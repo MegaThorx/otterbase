@@ -13,8 +13,11 @@ use gpui_kit::{
     *,
 };
 
-use super::groups;
-use crate::{registry::Tool, ui::DragPreview};
+use super::{document_tab, documents, groups};
+use crate::{
+    registry::{Registry, Tool},
+    ui::DragPreview,
+};
 
 /// The frame around a [`Tool`]. It is what the dock sees.
 struct ToolPanel<T: Tool> {
@@ -102,10 +105,42 @@ pub(super) fn move_to(
     });
 }
 
-/// Takes away sides whose last panel was moved or closed, so that they leave
-/// no hole.
-pub(super) fn remove_empty(window: &mut Window, cx: &mut App) {
-    super::dock(cx).update(cx, |dock, cx| {
+/// Documents live in the middle and tools at the sides, but the dock lets
+/// anything be dropped anywhere. Also takes away sides that were left empty,
+/// so that there is no hole.
+pub(super) fn tidy(window: &mut Window, cx: &mut App) {
+    let is_document = |dock: &DockArea, id: PanelId, cx: &App| {
+        let panel = dock.panel(id);
+        panel.is_some_and(|panel| panel.panel_name(cx) == document_tab::PANEL)
+    };
+    let dock = super::dock(cx);
+    let strays: Vec<_> = {
+        let dock = dock.read(cx);
+        let sides = SIDES.into_iter().filter_map(|side| dock.layout(side));
+        sides
+            .flat_map(|tree| tree.panels())
+            .filter(|id| is_document(dock, *id, cx))
+            .collect()
+    };
+    for id in strays {
+        documents::bring_back(id, window, cx);
+    }
+    let strays: Vec<_> = {
+        let dock = dock.read(cx);
+        let panels = dock.layout(DockPlacement::Center).into_iter();
+        let panels = panels.flat_map(|tree| tree.panels());
+        let tools = &Registry::global(cx).tools;
+        let homes = panels.filter_map(|id| {
+            let name = dock.panel(id)?.panel_name(cx);
+            let tool = tools.iter().find(|tool| tool.id == name)?;
+            Some((id, tool.placement, tool.size))
+        });
+        homes.collect()
+    };
+    for (id, side, size) in strays {
+        move_to(id, side, Some(size), window, cx);
+    }
+    dock.update(cx, |dock, cx| {
         for side in SIDES {
             let tree = dock.layout(side);
             if tree.is_some_and(|tree| tree.panels().next().is_none()) {
@@ -202,7 +237,7 @@ impl<T: Tool> Render for ToolPanel<T> {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{App, TestAppContext, base::dock::DockPlacement};
+    use gpui_kit::{App, TestAppContext, Window, base::dock::DockPlacement};
     use otterbase_store::Store;
 
     use super::{PanelId, SIDES, move_to, shown};
@@ -253,5 +288,39 @@ mod tests {
             Some((DockPlacement::Left, true))
         );
         app.update(|_, cx| assert!(!shell::dock(cx).read(cx).has_dock(DockPlacement::Right)));
+    }
+
+    #[gpui_kit::test]
+    fn everything_goes_back_to_its_area(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        for text in ["one", "two"] {
+            app.press("ctrl-t");
+            app.input(text);
+        }
+        let add = |id: PanelId, side, window: &mut Window, cx: &mut App| {
+            shell::dock(cx).update(cx, |dock, cx| {
+                let panel = dock.panel(id).unwrap().clone();
+                dock.add_panel_view(panel, side, None, window, cx);
+            });
+        };
+        app.update(|window, cx| {
+            let tree = PanelId::from(shown::<ObjectTree>(cx).unwrap().entity_id());
+            add(tree, DockPlacement::Center, window, cx);
+        });
+        assert_eq!(
+            app.update(|_, cx| side(cx)),
+            Some((DockPlacement::Left, true))
+        );
+        app.update(|window, cx| {
+            let tab = shell::documents(cx).read(cx).active_tab().unwrap();
+            add(tab.entity_id().into(), DockPlacement::Left, window, cx);
+        });
+        app.update(|_, cx| {
+            assert_eq!(shell::contents(cx).len(), 2);
+            let dock = shell::dock(cx).read(cx);
+            let count = |side| dock.layout(side).map_or(0, |tree| tree.panels().count());
+            assert_eq!(count(DockPlacement::Center), 2);
+            assert_eq!(count(DockPlacement::Left), 1);
+        });
     }
 }

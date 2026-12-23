@@ -153,7 +153,7 @@ impl Document for QueryEditor {
         });
         let hint = match came_back && end_of(&editor, cx) > 0 {
             true => "Results aren't kept when Otterbase quits. Run the query again to see them.",
-            false => "Press Ctrl+Enter to run the statement at the cursor.",
+            false => "Run a statement to see its result here.",
         };
         let outcome = cx.new(|_| Outcome::new(hint));
         let results = cx.new(|cx| Results::new("", window, cx));

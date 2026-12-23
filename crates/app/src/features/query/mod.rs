@@ -183,7 +183,7 @@ fn register_settings(registry: &mut Registry) {
         choice(
             &RUN,
             "Without a selection, run",
-            "What Ctrl+Enter does when no text is selected.",
+            "What Run does when no text is selected.",
             &[
                 (What::Statement, "The statement at the cursor"),
                 (What::Selection, "Everything"),
@@ -213,7 +213,7 @@ fn register_settings(registry: &mut Registry) {
         switch(
             &SUGGEST,
             "Suggest while typing",
-            "Without it, press Ctrl+Space to see suggestions.",
+            "Without it, they only come when you ask for them.",
         )
     });
     row(|_| {

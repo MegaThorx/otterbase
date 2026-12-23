@@ -118,7 +118,17 @@ pub(super) fn by_panel(id: PanelId, cx: &App) -> Option<Entity<DocumentTab>> {
 /// Puts a tab into the group of tabs that the user works in.
 pub(super) fn add(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
     track(&tab, cx);
-    let view = panel_handle(tab);
+    place(panel_handle(tab), window, cx);
+}
+
+/// From a side of the window to the middle again.
+pub(super) fn bring_back(id: PanelId, window: &mut Window, cx: &mut App) {
+    if let Some(view) = super::dock(cx).read(cx).panel(id).cloned() {
+        place(view, window, cx);
+    }
+}
+
+fn place(view: Arc<dyn PanelView>, window: &mut Window, cx: &mut App) {
     let (id, group) = (view.panel_id(cx), groups::active_group(cx));
     super::dock(cx).update(cx, |dock, cx| {
         dock.add_panel_view(view, DockPlacement::Center, None, window, cx);
@@ -211,8 +221,8 @@ pub(super) fn closed(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App
         }
         cx.emit(DocumentsEvent::Changed);
     });
-    // If a group goes with its last tab, no other tab is told that it is the
-    // active one now.
+    // Back to the tab that was used before. The dock would show a neighbor, or
+    // nothing if the group went with its last tab.
     window.defer(cx, |window, cx| {
         let documents = super::documents(cx).read(cx);
         if documents.active.is_some() {
@@ -223,8 +233,8 @@ pub(super) fn closed(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App
             .tabs
             .iter()
             .find(|tab| Some(&tab.entity_id()) == last);
-        if let Some(tab) = tab.cloned() {
-            focus(&tab, window, cx);
+        if let Some(tab) = tab {
+            groups::show(tab.entity_id().into(), window, cx);
         }
     });
 }

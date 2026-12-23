@@ -106,7 +106,8 @@ a key context, for example an editor. In a menu, entries of one group stand toge
 groups are sorted by name, hence the number. `enabled` runs often, so keep it cheap.
 
 The command also appears in the command palette and in the list of shortcuts, where the user can
-change its keys. To name them in a text, ask `commands::shortcut(id, cx)`.
+change its keys. Never
+write keys into a text; `commands::with_shortcut(text, id, cx)` adds them to a tooltip.
 
 ### Tab
 
@@ -129,7 +130,8 @@ the document says otherwise.
 ### Panel at the side
 
 Implement `Tool` and call `registry.tool::<MyPanel>()`. The command that shows it, with its
-menu entry, comes for free. The user may move it to another side, so use `shell::show_tool`
+menu entry, comes for free. Tools stay at the sides and documents in
+the middle, wherever they are dropped. The user may move a tool to another side, so use `shell::show_tool`
 and `shell::tool` instead of assuming a place.
 
 ### Entry in the object tree's context menu

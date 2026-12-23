@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu as MenuItems,
-    MenuItem, Window, base::GlobalState,
+    MenuItem, SharedString, Window, base::GlobalState,
 };
 
 use super::{Registry, Setting};
@@ -177,6 +178,14 @@ pub fn shortcut(id: &str, cx: &App) -> Option<Keystroke> {
     let command = Registry::global(cx).commands.iter().find(|c| c.id == id)?;
     let changed = CHANGED.get(cx);
     parse(keys(command, &changed)?, cx)
+}
+
+/// A tooltip that ends with the keys of a command, if it has any.
+pub fn with_shortcut(text: &str, id: &str, cx: &App) -> SharedString {
+    match shortcut(id, cx) {
+        Some(keys) => format!("{text} ({})", Kbd::format(&keys)).into(),
+        None => text.to_owned().into(),
+    }
 }
 
 fn parse(keys: &str, cx: &App) -> Option<Keystroke> {

@@ -325,3 +325,30 @@ fn a_tab_in_another_group_asks_before_it_closes(cx: &mut TestAppContext) {
     app.input("y");
     assert_eq!(text(&mut app), "lefty");
 }
+
+#[gpui_kit::test]
+fn after_closing_the_tab_on_show_is_the_active_one(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    for text in ["one", "two", "three"] {
+        app.press("ctrl-t");
+        app.input(text);
+    }
+    let shown = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let active = shell::active::<QueryEditor>(cx).unwrap();
+            let shown = shell::shown_contents(cx);
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].downcast::<QueryEditor>().as_ref(), Some(&active));
+            active.read(cx).editor.read(cx).value().to_string()
+        })
+    };
+    app.press("ctrl-pagedown");
+    assert_eq!(shown(&mut app), "one");
+    app.press("ctrl-w");
+    app.input("!");
+    // The one that was used before.
+    assert_eq!(shown(&mut app), "three!");
+    app.press("ctrl-w");
+    app.input("?");
+    assert_eq!(shown(&mut app), "two?");
+}

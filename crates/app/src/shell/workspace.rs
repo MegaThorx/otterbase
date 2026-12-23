@@ -61,7 +61,7 @@ impl Workspace {
         cx.subscribe_in(&dock, window, |this, _, event, window, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
                 this.save_layout_soon(cx);
-                window.defer(cx, tool_panel::remove_empty);
+                window.defer(cx, tool_panel::tidy);
             }
         })
         .detach();

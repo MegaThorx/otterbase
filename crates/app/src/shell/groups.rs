@@ -104,6 +104,15 @@ pub(super) fn is_shown(tab: &Entity<DocumentTab>, cx: &App) -> bool {
     groups.any(|(_, tabs, shown)| tabs.get(shown) == Some(&id))
 }
 
+/// What the user sees in the middle, one for each group.
+#[cfg(test)]
+pub fn shown_contents(cx: &App) -> Vec<super::Content> {
+    let tabs = groups(cx).into_iter().map(|(_, tabs, shown)| tabs[shown]);
+    let tabs = tabs.filter_map(|id| documents::by_panel(id, cx));
+    tabs.filter_map(|tab| tab.read(cx).content().cloned())
+        .collect()
+}
+
 fn split_active(side: Placement, window: &mut Window, cx: &mut App) {
     if let Some(tab) = active(cx) {
         split(&tab, side, window, cx);
@@ -177,7 +186,8 @@ fn next_group(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn show(id: PanelId, window: &mut Window, cx: &mut App) {
+/// Brings a tab to the front and goes there.
+pub(super) fn show(id: PanelId, window: &mut Window, cx: &mut App) {
     super::dock(cx).update(cx, |dock, cx| dock.select_panel(id, window, cx));
     if let Some(tab) = documents::by_panel(id, cx) {
         documents::focus(&tab, window, cx);

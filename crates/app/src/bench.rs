@@ -211,7 +211,7 @@ async fn names(cx: &mut AsyncWindowContext) -> Result<()> {
     })?;
     wait(cx, |cx| names.read(cx).len() > TABLES * COLUMNS).await?;
     println!("names ready for search   {:>8.1} ms", ms(started.elapsed()));
-    let mut slowest = 0f64;
+    let (mut slowest, mut found) = (0f64, 0);
     for text in [
         "t",
         "co",
@@ -226,10 +226,12 @@ async fn names(cx: &mut AsyncWindowContext) -> Result<()> {
             let names = names.read(cx);
             names.search(query, KindFilter::All, 100, cx)
         })?;
-        search.await;
+        found += search.await.len();
         slowest = slowest.max(ms(started.elapsed()));
     }
     println!("search by name, slowest  {slowest:>8.1} ms");
+    let all = cx.update(|_, cx| names.read(cx).len())?;
+    println!("found {found} in {all} names");
     Ok(())
 }
 

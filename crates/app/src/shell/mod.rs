@@ -15,6 +15,8 @@ mod workspace;
 pub use commands::register;
 pub use content::Content;
 pub use documents::{Documents, active, contents, find, open, show, show_content, show_single};
+#[cfg(test)]
+pub use groups::shown_contents;
 pub use start::start;
 pub use tool_panel::{focus_tool, register_tool, show_tool, tool};
 pub use workspace::Workspace;
