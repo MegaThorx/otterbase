@@ -480,9 +480,10 @@ fn knows_everything_once_connected(cx: &mut TestAppContext) {
     let catalogs = app.update(|_, cx| State::global(cx).catalogs.clone());
     app.wait(|_, cx| {
         let known = catalogs.read(cx).catalog(id).unwrap();
-        let mut schemas = known.schemas.iter();
-        let has_functions = known.schema("pg_catalog").is_some_and(|s| s.loaded);
-        has_functions && schemas.all(|schema| schema.system || schema.loaded)
+        // Other tests add and drop schemas of their own meanwhile.
+        ["pg_catalog", "public"]
+            .iter()
+            .all(|name| known.schema(name).is_some_and(|schema| schema.loaded))
     });
     app.wait(|_, cx| editor.read(cx).completion_scope().1.as_ref() == ["pg_catalog"]);
 }
