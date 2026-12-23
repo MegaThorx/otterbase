@@ -13,7 +13,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::{ConnectionColor, Environment, Remember, TlsMode};
+use otterbase_core::{ConnectionColor, Environment, Remember, TlsMode, driver};
 use uuid::Uuid;
 
 use super::{ConnectionForm, PAGES, Page, Test};
@@ -59,6 +59,17 @@ const COLORS: [(ConnectionColor, &str); 7] = [
 ];
 
 const LABEL_WIDTH: Pixels = px(130.);
+
+pub fn driver_choices() -> Vec<(&'static str, SharedString)> {
+    let name = |id, name| match id {
+        "mysql" => "MySQL or MariaDB",
+        _ => name,
+    };
+    let drivers = driver::ALL.iter();
+    drivers
+        .map(|driver| (driver.id(), name(driver.id(), driver.name()).into()))
+        .collect()
+}
 
 pub fn remember_choices(has_keychain: bool) -> Vec<(Remember, SharedString)> {
     let keychain = match has_keychain {
@@ -179,6 +190,7 @@ impl ConnectionForm {
             );
         v_flex()
             .gap_2()
+            .child(row("Server", self.driver.field("Kind of server")))
             .child(input("Name", &self.name))
             .child(row("Host", address))
             .child(input("Database", &self.database))
@@ -248,6 +260,19 @@ impl ConnectionForm {
             .gap_2()
             .child(row("Encryption", self.tls_mode.field("Encryption")))
             .children(meaning.map(|(_, _, text)| hint(*text, cx)));
+        let may_be_plain = matches!(mode, TlsMode::Disable | TlsMode::Prefer);
+        let trust = self.trust_option().filter(|_| may_be_plain).map(|_| {
+            let field = ui::checkbox("trust-server", "Send password without encryption")
+                .checked(self.trusts_server)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    this.trusts_server = *checked;
+                    cx.notify();
+                }));
+            let text = "Somebody between you and the server could then learn the password. \
+                        It isn't needed on this computer or through SSH.";
+            [row("", field), hint(text, cx)]
+        });
+        let page = page.children(trust.into_iter().flatten());
         if mode == TlsMode::Disable {
             return page;
         }
@@ -311,8 +336,10 @@ impl ConnectionForm {
                 "Seconds of silence before the network is checked. 0 turns it off.",
                 cx,
             ))
-            .child(input("Other parameters", &self.options))
-            .child(hint("As name=value, separated by spaces.", cx))
+            .when(self.has_options(), |this| {
+                this.child(input("Other parameters", &self.options))
+                    .child(hint("As name=value, separated by spaces.", cx))
+            })
     }
 
     /// What went wrong, or how the test went.
@@ -358,7 +385,7 @@ impl Render for ConnectionForm {
                     })),
             )
             // All pages are as tall as the tallest, so that nothing jumps.
-            .child(page.min_h(px(410.)))
+            .child(page.min_h(px(446.)))
             .children(self.message(cx))
     }
 }

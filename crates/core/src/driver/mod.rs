@@ -57,6 +57,13 @@ pub trait Driver: Send + Sync + 'static {
 
     fn dialect(&self) -> &'static dyn Dialect;
 
+    /// The name in [`ConnectionParams::options`] that, with the value `true`,
+    /// lets a password go to a server that can't prove who it is without
+    /// encryption. `None` if a login never needs that.
+    fn trust_option(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Splits a URL into what may be saved and what may not. An error must not
     /// quote the URL, which can hold a password.
     fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Credentials), ConnectError>;

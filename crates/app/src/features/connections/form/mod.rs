@@ -61,6 +61,8 @@ struct ConnectionForm {
     /// Everything the dialog has no field for stays as it was.
     profile: ConnectionProfile,
     page: Page,
+    /// By [`Driver::id`](otterbase_core::Driver::id).
+    driver: Choice<&'static str>,
     url: Entity<InputState>,
     name: Entity<InputState>,
     host: Entity<InputState>,
@@ -79,6 +81,8 @@ struct ConnectionForm {
     key_file: Entity<InputState>,
     key_passphrase: Entity<InputState>,
     crl_file: Entity<InputState>,
+    /// See [`Driver::trust_option`](otterbase_core::Driver::trust_option).
+    trusts_server: bool,
     use_ssh: bool,
     ssh_host: Entity<InputState>,
     ssh_port: Entity<InputState>,
@@ -99,11 +103,13 @@ pub fn add(window: &mut Window, cx: &mut App) {
 }
 
 pub fn add_to(folder: Option<Uuid>, window: &mut Window, cx: &mut App) {
-    // As if the user had pasted the shortest URL there is.
-    let Ok((mut params, _)) = parse_url("postgres://") else {
-        return;
+    let first = driver::ALL[0];
+    let params = ConnectionParams {
+        driver: first.id().into(),
+        host: "localhost".into(),
+        port: first.default_port(),
+        ..ConnectionParams::default()
     };
-    params.host = "localhost".into();
     let mut profile = ConnectionProfile::new(params);
     profile.name = String::new();
     profile.folder = folder;
@@ -196,6 +202,36 @@ fn footer(form: &Entity<ConnectionForm>, cx: &App) -> DialogFooter {
         ))
 }
 
+/// What an empty field stands for, which depends on the kind of server.
+struct Defaults {
+    database: &'static str,
+    ca_file: &'static str,
+    certificate_file: &'static str,
+    key_file: &'static str,
+    crl_file: &'static str,
+}
+
+impl Defaults {
+    fn of(driver: &str) -> Self {
+        match driver {
+            "postgres" => Self {
+                database: "Same as the user",
+                ca_file: "~/.postgresql/root.crt, if it exists",
+                certificate_file: "~/.postgresql/postgresql.crt, if it exists",
+                key_file: "~/.postgresql/postgresql.key, if it exists",
+                crl_file: "~/.postgresql/root.crl, if it exists",
+            },
+            _ => Self {
+                database: "None",
+                ca_file: "None",
+                certificate_file: "None",
+                key_file: "None",
+                crl_file: "None",
+            },
+        }
+    }
+}
+
 impl ConnectionForm {
     fn new(
         purpose: Purpose,
@@ -207,7 +243,8 @@ impl ConnectionForm {
         let has_keychain = connections.read(cx).has_keychain();
         let folders = view::folder_choices(connections.read(cx));
         let url = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("postgres://user@localhost:5432/database")
+            InputState::new(window, cx)
+                .placeholder("postgres://user@localhost/database or mysql://…")
         });
         let mut empty = |placeholder: &'static str, secret: bool| {
             cx.new(|cx| {
@@ -224,15 +261,15 @@ impl ConnectionForm {
             page: Page::General,
             name: empty("Same as the server", false),
             host: empty("localhost", false),
-            port: empty("5432", false),
-            database: empty("Same as the user", false),
+            port: empty("", false),
+            database: empty("", false),
             user: empty("Your system user", false),
             password: empty(unchanged, true),
-            ca_file: empty("~/.postgresql/root.crt, if it exists", false),
-            certificate_file: empty("~/.postgresql/postgresql.crt, if it exists", false),
-            key_file: empty("~/.postgresql/postgresql.key, if it exists", false),
+            ca_file: empty("", false),
+            certificate_file: empty("", false),
+            key_file: empty("", false),
             key_passphrase: empty(unchanged, true),
-            crl_file: empty("~/.postgresql/root.crl, if it exists", false),
+            crl_file: empty("", false),
             ssh_host: empty("A host name, or an alias from ~/.ssh/config", false),
             ssh_port: empty("22", false),
             ssh_user: empty("As in ~/.ssh/config", false),
@@ -241,6 +278,7 @@ impl ConnectionForm {
             connect_timeout: empty("10", false),
             keepalive: empty("60", false),
             options: empty("application_name=reports", false),
+            driver: Choice::new(view::driver_choices(), window, cx),
             remember: Choice::new(view::remember_choices(has_keychain), window, cx),
             environment: Choice::new(
                 ENVIRONMENTS.map(|e| (e, crate::ui::environment_name(e).into())),
@@ -251,6 +289,7 @@ impl ConnectionForm {
             tls_mode: Choice::new(view::TLS_MODES.map(|(m, t, _)| (m, t.into())), window, cx),
             color: None,
             read_only: false,
+            trusts_server: false,
             use_ssh: false,
             error: None,
             test: None,
@@ -290,8 +329,67 @@ impl ConnectionForm {
         let choice = this.tls_mode.state().clone();
         this._subscriptions
             .push(cx.observe(&choice, |_, _, cx| cx.notify()));
+        let choice = this.driver.state().clone();
+        this._subscriptions
+            .push(cx.observe_in(&choice, window, |this, _, window, cx| {
+                this.change_driver(window, cx);
+            }));
         this.fill(window, cx);
         this
+    }
+
+    /// Takes over which kind of server was picked.
+    fn change_driver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let old = driver::by_id(&self.profile.params.driver);
+        let new = self.driver.value(cx).and_then(driver::by_id);
+        // What an unknown driver has saved is left alone.
+        let (Some(old), Some(new)) = (old, new) else {
+            return;
+        };
+        if old.id() == new.id() {
+            return;
+        }
+        let params = &mut self.profile.params;
+        params.driver = new.id().into();
+        params.options.clear();
+        self.trusts_server = false;
+        self.options
+            .update(cx, |options, cx| options.set_value("", window, cx));
+        let port = self.port.read(cx).value();
+        if port.trim() == old.default_port().to_string() {
+            let port = new.default_port().to_string();
+            self.port
+                .update(cx, |input, cx| input.set_value(port, window, cx));
+        }
+        (self.test, self.error) = (None, None);
+        self.show_defaults(window, cx);
+    }
+
+    fn show_defaults(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = &self.profile.params.driver;
+        let defaults = Defaults::of(id);
+        let port = driver::by_id(id).map_or(String::new(), |d| d.default_port().to_string());
+        for (input, text) in [
+            (&self.port, SharedString::from(port)),
+            (&self.database, defaults.database.into()),
+            (&self.ca_file, defaults.ca_file.into()),
+            (&self.certificate_file, defaults.certificate_file.into()),
+            (&self.key_file, defaults.key_file.into()),
+            (&self.crl_file, defaults.crl_file.into()),
+        ] {
+            input.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The driver's option for an unsafe login, if it has one.
+    fn trust_option(&self) -> Option<&'static str> {
+        driver::by_id(&self.profile.params.driver)?.trust_option()
+    }
+
+    /// Whether the driver has more options than there are fields for.
+    fn has_options(&self) -> bool {
+        self.profile.params.driver == "postgres"
     }
 
     /// Shows what `self.profile` says.
@@ -322,6 +420,16 @@ impl ConnectionForm {
         set(&self.connect_timeout, number(params.connect_timeout));
         set(&self.keepalive, number(params.keepalive));
         set(&self.options, options_text(params));
+        if let Some(driver) = driver::by_id(&params.driver) {
+            self.driver.select(driver.id(), window, cx);
+        }
+        self.trusts_server = self.trust_option().is_some_and(|name| {
+            params
+                .options
+                .get(name)
+                .is_some_and(|value| value == "true")
+        });
+        self.show_defaults(window, cx);
         self.remember.select(profile.remember, window, cx);
         self.environment.select(profile.environment, window, cx);
         self.folder.select(profile.folder, window, cx);
@@ -412,8 +520,29 @@ impl ConnectionForm {
                 .map(Some)
                 .map_err(|_| Problem(Page::Options, "Times must be whole seconds.")),
         };
-        let hosts = read_hosts(&self.host.read(cx).value(), &self.port.read(cx).value())
-            .map_err(|message| Problem(Page::General, message))?;
+        let Some(driver) = driver::by_id(&self.profile.params.driver) else {
+            return Err(Problem(
+                Page::General,
+                "This version of Otterbase has no driver for this connection.",
+            ));
+        };
+        let hosts = read_hosts(
+            &self.host.read(cx).value(),
+            &self.port.read(cx).value(),
+            driver.default_port(),
+        )
+        .map_err(|message| Problem(Page::General, message))?;
+        let mut options = match self.has_options() {
+            true => read_options(&self.options.read(cx).value())
+                .map_err(|message| Problem(Page::Options, message))?,
+            false => self.profile.params.options.clone(),
+        };
+        if let Some(name) = driver.trust_option() {
+            options.remove(name);
+            if self.trusts_server {
+                options.insert(name.into(), "true".into());
+            }
+        }
         let mut hosts = hosts.into_iter();
         let first = hosts.next().unwrap_or_default();
         let old = &self.profile.params;
@@ -435,15 +564,8 @@ impl ConnectionForm {
             read_only: self.read_only,
             connect_timeout: seconds(&self.connect_timeout)?,
             keepalive: seconds(&self.keepalive)?,
-            options: read_options(&self.options.read(cx).value())
-                .map_err(|message| Problem(Page::Options, message))?,
+            options,
         };
-        if driver::by_id(&profile.params.driver).is_none() {
-            return Err(Problem(
-                Page::General,
-                "This version of Otterbase has no driver for this connection.",
-            ));
-        }
         if profile.name.is_empty() {
             profile.name = profile.params.label();
         }
@@ -571,7 +693,7 @@ fn hosts_text(params: &ConnectionParams) -> (String, String) {
     (hosts.join(","), ports.join(","))
 }
 
-fn read_hosts(hosts: &str, ports: &str) -> Result<Vec<HostPort>, &'static str> {
+fn read_hosts(hosts: &str, ports: &str, default: u16) -> Result<Vec<HostPort>, &'static str> {
     let ports: Vec<_> = ports.split(',').map(str::trim).collect();
     let hosts: Vec<_> = hosts.split(',').map(str::trim).collect();
     if ports.len() > 1 && ports.len() != hosts.len() {
@@ -585,7 +707,7 @@ fn read_hosts(hosts: &str, ports: &str) -> Result<Vec<HostPort>, &'static str> {
                 host => host.to_owned(),
             },
             port: match port {
-                "" => 5432,
+                "" => default,
                 port => port
                     .parse()
                     .ok()
@@ -634,9 +756,82 @@ fn read_options(text: &str) -> Result<Options, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{Entity, TestAppContext, prelude::*};
+    use otterbase_store::Store;
+
     use super::{
-        ConnectionParams, HostPort, hosts_text, options_text, parse_url, read_hosts, read_options,
+        ConnectionForm, ConnectionParams, ConnectionProfile, HostPort, Purpose, TlsMode,
+        hosts_text, options_text, parse_url, read_hosts, read_options,
     };
+    use crate::tests::TestApp;
+
+    fn form(app: &mut TestApp, url: &str) -> Entity<ConnectionForm> {
+        let profile = ConnectionProfile::new(parse_url(url).unwrap().0);
+        app.update(|window, cx| cx.new(|cx| ConnectionForm::new(Purpose::Add, profile, window, cx)))
+    }
+
+    #[gpui_kit::test]
+    fn fields_follow_the_kind_of_server(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let form = form(&mut app, "postgres://me@h/d?application_name=a");
+        let read = |app: &mut TestApp| {
+            app.update(|_, cx| form.read(cx).read(cx).map(|(profile, _)| profile.params))
+                .unwrap()
+        };
+        assert_eq!(read(&mut app).options["application_name"], "a");
+        let pick = |app: &mut TestApp, id| {
+            app.update(|window, cx| {
+                form.update(cx, |form, cx| form.driver.select(id, window, cx));
+                // As a click does.
+                let choice = form.read(cx).driver.state().clone();
+                choice.update(cx, |_, cx| cx.notify());
+            });
+        };
+        pick(&mut app, "mysql");
+        let params = read(&mut app);
+        assert_eq!((params.driver.as_str(), params.port), ("mysql", 3306));
+        assert_eq!(params.label(), "me@h/d");
+        // They mean nothing to another server.
+        assert!(params.options.is_empty());
+        // A port that was chosen stays.
+        app.update(|window, cx| {
+            let port = form.read(cx).port.clone();
+            port.update(cx, |port, cx| port.set_value("7", window, cx));
+        });
+        pick(&mut app, "postgres");
+        let params = read(&mut app);
+        assert_eq!((params.driver.as_str(), params.port), ("postgres", 7));
+    }
+
+    #[gpui_kit::test]
+    fn a_pasted_mysql_url_fills_the_fields(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let form = form(&mut app, "postgres://me@h/d");
+        let paste = |app: &mut TestApp, text: &'static str| {
+            app.update(|window, cx| {
+                let url = form.read(cx).url.clone();
+                url.update(cx, |url, cx| url.set_value(text, window, cx));
+                form.update(cx, |form, cx| form.read_url(window, cx));
+            });
+            app.update(|_, cx| form.read(cx).read(cx)).unwrap()
+        };
+        let (profile, credentials) = paste(
+            &mut app,
+            "jdbc:mysql://db:1/shop?user=a&password=x&sslMode=DISABLED&allowPublicKeyRetrieval=true",
+        );
+        let params = profile.params;
+        assert_eq!((params.driver.as_str(), params.port), ("mysql", 1));
+        assert_eq!(params.label(), "a@db/shop");
+        assert_eq!(params.tls.mode, TlsMode::Disable);
+        assert_eq!(credentials.password.unwrap().reveal(), "x");
+        let option = app.update(|_, cx| form.read(cx).trust_option()).unwrap();
+        assert_eq!(params.options[option], "true");
+        app.update(|_, cx| form.update(cx, |form, _| form.trusts_server = false));
+        let (profile, _) = app.update(|_, cx| form.read(cx).read(cx)).unwrap();
+        assert!(profile.params.options.is_empty());
+        let (profile, _) = paste(&mut app, "postgres://b@h/d");
+        assert_eq!(profile.params.driver, "postgres");
+    }
 
     #[test]
     fn hosts_there_and_back() {
@@ -647,16 +842,16 @@ mod tests {
         ] {
             let params = parse_url(url).unwrap().0;
             assert_eq!(hosts_text(&params), (hosts.into(), ports.into()));
-            let read = read_hosts(hosts, ports).unwrap();
+            let read = read_hosts(hosts, ports, 5432).unwrap();
             let expected = params.hosts().map(|(host, port)| HostPort {
                 host: host.into(),
                 port,
             });
             assert_eq!(read, expected.collect::<Vec<_>>());
         }
-        assert_eq!(read_hosts("", "").unwrap()[0].host, "localhost");
+        assert_eq!(read_hosts("", "", 1).unwrap()[0].port, 1);
         for (hosts, ports) in [("a", "x"), ("a", "0"), ("a", "70000"), ("a", "1,2")] {
-            assert!(read_hosts(hosts, ports).is_err(), "{ports}");
+            assert!(read_hosts(hosts, ports, 5432).is_err(), "{ports}");
         }
     }
 

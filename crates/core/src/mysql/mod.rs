@@ -56,9 +56,16 @@ impl Driver for MySql {
         &MySqlDialect
     }
 
+    fn recognizes(&self, url: &str) -> bool {
+        url::recognizes(url)
+    }
+
+    fn trust_option(&self) -> Option<&'static str> {
+        Some(url::FETCH_KEY)
+    }
+
     fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Credentials), ConnectError> {
-        let (params, password) = url::parse(url)?;
-        Ok((params, Credentials::password(password)))
+        url::parse(url)
     }
 
     fn targets(&self, params: &ConnectionParams) -> Vec<Target> {

@@ -79,8 +79,8 @@ impl Render for QuickOpen {
             .text_sm()
             .child(Input::new(&self.url).aria_label("Database URL"))
             .child(div().text_color(theme.muted_foreground).child(
-                "A postgres:// or jdbc:postgresql: URL, or host=… dbname=… The connection \
-                 isn't saved unless you save it later.",
+                "A URL such as postgres://, mysql://, or jdbc:…, or host=… dbname=… The \
+                 connection isn't saved unless you save it later.",
             ))
             .children(
                 self.error
