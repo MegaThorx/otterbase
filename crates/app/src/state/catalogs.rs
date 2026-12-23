@@ -70,13 +70,16 @@ impl Catalogs {
 
     /// Whether the contents of this schema are being read right now.
     pub fn is_reading_schema(&self, connection: Uuid, schema: &str) -> bool {
-        let reading = self.known.get(&connection).map(|known| &known.reading);
-        reading
-            .into_iter()
-            .flatten()
+        let Some(known) = self.known.get(&connection) else {
+            return false;
+        };
+        let is_users = known.catalog.schema(schema).is_some_and(|s| !s.system);
+        known
+            .reading
+            .iter()
             .any(|reading| match &reading.what.schemas {
                 Schemas::Named(names) => names.iter().any(|name| name == schema),
-                Schemas::User => true,
+                Schemas::User => is_users,
                 Schemas::None => false,
             })
     }

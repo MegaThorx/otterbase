@@ -35,7 +35,7 @@ use super::{
     outcome::{Outcome, OutcomeEvent, Place},
     parameters as ask,
     placeholders::Placeholders,
-    prepare::{What, choose, prepare},
+    prepare::{What, choose, is_password, prepare},
 };
 use crate::{
     registry::{Document, DocumentEvent, Saved},
@@ -908,14 +908,6 @@ impl QueryEditor {
                 ask::ask(wanted, &last, dialect, window, cx)
             });
             values = asked.ok()?.recv().await.ok()?;
-            let new = values.clone();
-            let _ = this.update(cx, |this, cx| {
-                let new = new
-                    .into_iter()
-                    .map(|(parameter, value)| (parameter.name, value));
-                this.values.extend(new);
-                this.changed(cx);
-            });
         }
 
         let prepared = cx.background_spawn(async move {
@@ -924,10 +916,20 @@ impl QueryEditor {
                 // Checked by the dialog already.
                 false => fill(&sql, &values, dialect).ok()?,
             };
+            values.retain(|(_, value)| !is_password(value, &filled.sql, dialect));
             let source = start.map(|start| (sql.into(), start));
-            Some(prepare(filled, source, dialect))
+            Some((prepare(filled, source, dialect), values))
         });
-        let prepared = prepared.await?;
+        let (prepared, values) = prepared.await?;
+        if !values.is_empty() {
+            let _ = this.update(cx, |this, cx| {
+                let values = values
+                    .into_iter()
+                    .map(|(parameter, value)| (parameter.name, value));
+                this.values.extend(values);
+                this.changed(cx);
+            });
+        }
 
         let connection = this.read_with(cx, |this, _| this.connection).ok()?;
         let allowed = window.update(cx, |_, window, cx| {

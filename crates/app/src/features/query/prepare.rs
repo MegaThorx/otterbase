@@ -5,10 +5,10 @@ use std::ops::Range;
 use gpui_kit::SharedString;
 use otterbase_core::{
     Dialect,
-    dialect::statement_at,
+    dialect::{redact, statement_at},
     sql::{
         analysis::{Analysis, ScopeId, ScopeKind, SourceKind, analyze},
-        params::Filled,
+        params::{Filled, Value},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,17 @@ pub fn prepare(
         source,
         filled,
     }
+}
+
+/// Whether a value stands where the log hides it, such as after `password`.
+/// It then isn't remembered, whatever its parameter is called.
+pub fn is_password(value: &Value, filled: &str, dialect: &dyn Dialect) -> bool {
+    let Ok(value) = value.sql(dialect) else {
+        return false;
+    };
+    let redacted = redact(filled, dialect.lex_rules());
+    let count = |text: &str| text.matches(value.as_str()).count();
+    count(&redacted) < count(filled)
 }
 
 /// Also true for a new role or schema, which can be part of the path.
@@ -136,6 +147,14 @@ mod tests {
         assert_eq!(chosen(7..8, 8, What::All), Some(text));
         assert_eq!(chosen(0..0, 0, What::Selection), Some(text));
         assert_eq!(chosen(10..17, 17, What::Selection), None);
+    }
+
+    #[test]
+    fn passwords_are_not_remembered() {
+        let secret = |value: &str, sql| is_password(&Value::Text(value.into()), sql, dialect());
+        assert!(secret("x", "alter role a password 'x'"));
+        assert!(!secret("x", "select 'x'"));
+        assert!(!secret("a", "alter role a password 'x'"));
     }
 
     #[test]

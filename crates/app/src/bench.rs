@@ -3,7 +3,8 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::*;
+use gpui_kit::{component::input::Rope, *};
+use lsp_types::{CompletionContext, CompletionResponse, CompletionTriggerKind};
 use otterbase_core::catalog::{Catalog, Relation, Schema};
 use uuid::Uuid;
 
@@ -158,6 +159,41 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
     let connection = connection.ok_or_else(|| anyhow::anyhow!("no connection"))?;
     let time = cx.update(|_, cx| tree(connection, cx))?;
     println!("tree of {TABLES} tables     {:>8.1} ms", ms(time));
+    completion(&view, cx).await
+}
+
+/// From pressing the key until the list is there, with a large schema.
+async fn completion(view: &Entity<QueryEditor>, cx: &mut AsyncWindowContext) -> Result<()> {
+    let mut times = Vec::new();
+    for sql in [
+        "select * from ",
+        "select * from t",
+        "select * from bench.table_77",
+    ] {
+        let started = Instant::now();
+        let answer = cx.update(|window, cx| {
+            let text = Rope::from(sql);
+            let provider = view.update(cx, |view, cx| {
+                let editor = view.editor.clone();
+                editor.update(cx, |editor, _| editor.lsp_mut().completion_provider.clone())
+            });
+            let context = CompletionContext {
+                trigger_kind: CompletionTriggerKind::INVOKED,
+                trigger_character: None,
+            };
+            provider.map(|provider| provider.completions(&text, text.len(), context, window, cx))
+        })?;
+        let answer = answer.ok_or_else(|| anyhow::anyhow!("no completion"))?;
+        let CompletionResponse::Array(items) = answer.await? else {
+            continue;
+        };
+        if items.is_empty() {
+            return Err(anyhow::anyhow!("nothing to complete"));
+        }
+        times.push(ms(started.elapsed()));
+    }
+    let slowest = times.into_iter().fold(0., f64::max);
+    println!("completion, slowest      {slowest:>8.1} ms");
     Ok(())
 }
 

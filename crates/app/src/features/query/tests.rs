@@ -339,6 +339,28 @@ fn commits_by_hand(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn knows_everything_once_connected(cx: &mut TestAppContext) {
+    let Some((mut app, id)) = connected(cx) else {
+        return;
+    };
+    let editor = tab(&mut app, "");
+    run(
+        &mut app,
+        &editor,
+        "set search_path to pg_catalog, x",
+        What::All,
+    );
+    let catalogs = app.update(|_, cx| State::global(cx).catalogs.clone());
+    app.wait(|_, cx| {
+        let known = catalogs.read(cx).catalog(id).unwrap();
+        let mut schemas = known.schemas.iter();
+        let has_functions = known.schema("pg_catalog").is_some_and(|s| s.loaded);
+        has_functions && schemas.all(|schema| schema.system || schema.loaded)
+    });
+    app.wait(|_, cx| editor.read(cx).completion_scope().1.as_ref() == ["pg_catalog"]);
+}
+
+#[gpui_kit::test]
 fn asks_for_parameters(cx: &mut TestAppContext) {
     let Some((mut app, id)) = connected(cx) else {
         return;

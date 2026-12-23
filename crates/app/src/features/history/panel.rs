@@ -416,3 +416,59 @@ impl Render for History {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use gpui_kit::TestAppContext;
+    use otterbase_core::{LogEntry, Origin};
+    use otterbase_store::{HistoryFilter, Store};
+
+    use super::{delete, insert, row, run_again};
+    use crate::{features::query::QueryEditor, registry::commands, shell, tests::TestApp};
+
+    #[gpui_kit::test]
+    fn entries_can_be_used_and_deleted(cx: &mut TestAppContext) {
+        let store = Store::in_memory();
+        let entry = LogEntry {
+            session: 1,
+            profile: None,
+            connection: "me@host/shop".into(),
+            origin: Origin::User,
+            sql: "select 1\nfrom a".into(),
+            started: SystemTime::now(),
+            elapsed: Duration::from_millis(12),
+            rows: Some(3),
+            error: None,
+        };
+        drop(store.history().add(&entry));
+        let mut app = TestApp::start(store.clone(), cx);
+        app.update(|window, cx| commands::run("history", window, cx));
+        let list = || {
+            let list = store.history().list(HistoryFilter::default());
+            list.recv_blocking().unwrap()
+        };
+        let entry = list().remove(0);
+        let shown = row(&entry, &entry.connection);
+        assert_eq!(shown.sql, "select 1 from a");
+        assert!(shown.details.ends_with("12 ms · 3 rows · me@host/shop"));
+
+        // Without a tab in front it opens one, otherwise it adds to that.
+        app.update(|window, cx| insert(&entry, window, cx));
+        app.update(|window, cx| insert(&entry, window, cx));
+        let text = app.update(|_, cx| {
+            let editor = shell::active::<QueryEditor>(cx).unwrap();
+            editor.read(cx).editor.read(cx).value().to_string()
+        });
+        assert_eq!(text.matches("select 1").count(), 2);
+
+        // Its connection is gone, so it doesn't run on another one.
+        app.update(|window, cx| run_again(&entry, window, cx));
+        let tabs = app.store.documents().list();
+        assert!(tabs.recv_blocking().unwrap().len() <= 1);
+
+        app.update(|window, cx| delete(&entry, window, cx));
+        assert!(list().is_empty());
+    }
+}
