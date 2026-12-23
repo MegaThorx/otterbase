@@ -4,5 +4,8 @@
 //! Everything here is pure and may run on any thread. It works on half-typed
 //! text, and positions are always byte ranges into the text that was passed in.
 
+pub mod analysis;
 pub mod comment;
+pub mod complete;
 pub mod format;
+pub mod fuzzy;

@@ -57,6 +57,11 @@ pub trait Dialect: Send + Sync + 'static {
         }
     }
 
+    /// How the database keeps a name that is written without quotes.
+    fn fold(&self, name: &str) -> String {
+        name.to_lowercase()
+    }
+
     /// `schema.name`, always quoted.
     fn qualified_name(&self, schema: &str, name: &str) -> String {
         let name = self.quote_identifier(name);
