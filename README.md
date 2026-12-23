@@ -9,17 +9,23 @@ See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan.
 cargo run --release
 ```
 
-Enter a URL such as `postgres://user@localhost:5432/database`, or set `OTTERBASE_URL`
-to connect at start. Ctrl+Enter runs the selection, or everything if nothing is selected.
-Ctrl+F2 cancels.
+Add a connection with a URL such as `postgres://user@localhost:5432/database`. Or set
+`OTTERBASE_URL` to open one at start without saving it. Ctrl+Enter runs the selection, or
+everything if nothing is selected. Ctrl+F2 cancels.
+
+Connections, history, and open tabs are kept in `~/.local/share/otterbase`, or in the folder
+`OTTERBASE_DATA_DIR` names. Passwords aren't saved; Otterbase asks again after a restart.
 
 Encrypted connections aren't supported yet: a URL with `sslmode=require` is refused, and
 any other connection is unencrypted. Only use databases on your own machine or a trusted network.
 
 ## Layout
 
-- `crates/core`: connections and query streaming. Knows nothing about the interface.
+- `crates/core`: drivers, sessions, and the catalog. Knows nothing about the interface.
+- `crates/store`: what is kept on disk.
 - `crates/app`: the window, built with GPUI and GPUI Kit.
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how to add to them.
 
 ## Test
 

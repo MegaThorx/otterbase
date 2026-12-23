@@ -1,5 +1,7 @@
 # Working on Otterbase
 
+[ARCHITECTURE.md](ARCHITECTURE.md) explains where things go.
+
 ## Rules
 
 - Use at most 4 CPU cores. Run every build, test, and program through `scripts/limit`,

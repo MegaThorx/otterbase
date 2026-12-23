@@ -3,8 +3,9 @@
 A fast, native desktop client for SQL databases.
 PostgreSQL on Linux first, then MySQL and others. Windows and macOS later.
 
-Status: features and stack are decided. The phase order is a proposal. A first slice of
-phase 1 works: connect by URL, edit and run SQL, stream results into the grid, and cancel.
+Status: features and stack are decided. The phase order is a proposal. The frame
+for all features works, with a small part of phase 1: saved connections by URL, a tree of
+schemas and tables, query tabs that survive a restart, streamed results, and cancel.
 
 ## Stack
 
@@ -17,6 +18,7 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Components | GPUI Kit | Apache-2.0 | Virtual data table, SQL editor with completion and diagnostics, docking, charts, themes |
 | Core | Rust library without any interface code | | Shared by the app and the command line mode |
 | Postgres driver | tokio-postgres | MIT or Apache-2.0 | Streaming, COPY, and cancel, on connections we open ourselves |
+| Local storage | SQLite with rusqlite | Public domain, MIT | Connections, history, saved queries, and tabs; never passwords |
 
 Planned, not added yet:
 
@@ -25,7 +27,6 @@ Planned, not added yet:
 | Encryption | rustls | TLS in Rust |
 | SSH tunnels | The system's OpenSSH | Respects `~/.ssh/config`, agents, hardware keys, and jump hosts |
 | SQL parsing | libpg_query for exact parsing, tree-sitter for half-typed SQL | Autocomplete has to work on incomplete SQL |
-| Local storage | SQLite | History, saved queries, tabs, and cached schema; never passwords |
 | Passwords | System keychain | KWallet or GNOME Keyring, and the Windows and macOS equivalents |
 
 Alternatives considered: Slint is GPL or its own license; Iced and egui are permissive but
@@ -42,10 +43,11 @@ display on the development machine, 2026-12-23:
 
 | Action | Target | Measured |
 | --- | --- | --- |
-| Start to usable window | under 300 ms | about 95 ms; 497 ms on the very first launch |
-| Drawing a frame while typing | under 16 ms | 0.6 ms busy on average, no dropped frames |
+| Start to usable window | under 300 ms | about 110 ms; 497 ms on the very first launch |
+| Drawing a frame while typing | under 16 ms | 1.0 ms busy on average, no dropped frames |
 | Drawing a frame while scrolling 1 million rows | under 16 ms | 1.6 to 2.1 ms busy on average, no dropped frames |
-| Memory when idle with one connection | under 150 MB | 119 to 129 MB |
+| Memory when idle with one connection | under 150 MB | about 127 MB |
+| Opening a schema of 10,000 tables in the tree | under 16 ms | 2.7 ms of interface thread, once it is read |
 | First rows on screen after the server sends them | under 50 ms | not measured on its own yet |
 | Autocomplete list, with 10,000 tables cached | under 50 ms | not built yet |
 
