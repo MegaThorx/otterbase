@@ -1,15 +1,16 @@
 //! Tests of the whole app in a window without a screen. Tests of one feature
 //! belong into its own module and can use [`TestApp`] as well.
 
+mod connections;
 mod restart;
 mod server;
 mod shell;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{component::Root, test::TestWindowExt as _, *};
 use otterbase_core::{ConnectionProfile, Core, parse_url};
-use otterbase_store::Store;
+use otterbase_store::{MemorySecrets, Secrets, Store, Vault};
 
 use crate::{shell as window_shell, shell::Workspace, state::State};
 
@@ -49,12 +50,17 @@ pub struct TestApp {
 impl TestApp {
     /// Starts the app. Pass on the store of an earlier one to restart it.
     pub fn start(store: Store, cx: &mut TestAppContext) -> Self {
+        // Never the keychain of whoever runs the tests.
+        Self::start_with(store, Arc::new(MemorySecrets::default()), cx)
+    }
+
+    pub fn start_with(store: Store, keychain: Arc<dyn Secrets>, cx: &mut TestAppContext) -> Self {
         cx.executor().allow_parking();
         let opened = store.flush();
         cx.update(|cx| {
             gpui_kit::init(cx);
             let core = Core::new().expect("network threads");
-            crate::init(core, store.clone(), cx);
+            crate::init(core, store.clone(), Vault::new(keychain), cx);
         });
         let window = cx.add_window(|window, cx| {
             let workspace = cx.new(|cx| Workspace::new(window, cx));
@@ -109,6 +115,16 @@ impl TestApp {
     pub fn quit(mut self) -> Store {
         self.update(|window, _| window.remove_window());
         self.cx.quit();
-        self.store
+        self.store.clone()
+    }
+}
+
+/// Work that waits for the store must hear from it while there is an app.
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = self.store.flush().recv_blocking();
+            self.cx.run_until_parked();
+        }
     }
 }

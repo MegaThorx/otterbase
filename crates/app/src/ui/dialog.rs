@@ -1,9 +1,10 @@
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 use gpui_kit::{
     component::{
         WindowExt as _,
         button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
         dialog::{DialogAction, DialogClose, DialogFooter},
         input::{Input, InputState},
     },
@@ -19,6 +20,33 @@ pub fn dialog_footer(ok: &'static str) -> DialogFooter {
         .child(DialogAction::new().child(Button::new("ok").label(ok).primary()))
 }
 
+/// A checkbox whose text isn't cut at the bottom, as that of the toolkit is.
+pub fn checkbox(id: &'static str, label: &'static str) -> Checkbox {
+    Checkbox::new(id)
+        .accessibility_label(SharedString::from(label))
+        .child(
+            div()
+                .text_sm()
+                .line_height(relative(1.5))
+                .mt(px(-2.))
+                .child(label),
+        )
+}
+
+/// Call this after opening a dialog and focusing its first input. A menu that
+/// opened it gives the focus back to what had it before, but only after the
+/// dialog is there. Without this, neither typing nor Escape reached the dialog.
+pub fn hold_focus(window: &mut Window, cx: &mut App) {
+    let Some(wanted) = window.focused(cx) else {
+        return;
+    };
+    window.on_next_frame(move |window, cx| {
+        if !wanted.contains_focused(window, cx) {
+            wanted.focus(window, cx);
+        }
+    });
+}
+
 /// Asks for a line of text, such as a new name. Nothing happens if it is left
 /// empty.
 pub fn ask_text(
@@ -32,15 +60,8 @@ pub fn ask_text(
     let title = title.into();
     let input = cx.new(|cx| InputState::new(window, cx).default_value(text.to_owned()));
     let done = Rc::new(done);
-    let first = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
-        if first.replace(false) {
-            input.update(cx, |input, cx| {
-                input.focus(window, cx);
-                let end = input.value().len();
-                input.set_selected_range(0..end, cx);
-            });
-        }
+    let shown = input.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
         let (entered, done) = (input.clone(), done.clone());
         dialog
             .title(title.clone())
@@ -55,4 +76,10 @@ pub fn ask_text(
                 true
             })
     });
+    shown.update(cx, |input, cx| {
+        input.focus(window, cx);
+        let end = input.value().len();
+        input.set_selected_range(0..end, cx);
+    });
+    hold_focus(window, cx);
 }

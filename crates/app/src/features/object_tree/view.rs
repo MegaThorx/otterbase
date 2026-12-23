@@ -18,7 +18,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{ObjectTree, SYSTEM, rows::Row};
+use super::{ObjectTree, SYSTEM, drag, rows::Row};
 use crate::{
     registry::{Registry, TreeAction, TreeNode, commands},
     state::State,
@@ -186,6 +186,7 @@ impl ObjectTree {
                     .child(label),
             )
             .child(detail)
+            .children(ui::environment_tag(row.environment))
             .children(row.color.map(|color| ui::color_dot(color, cx)));
         let id = row.id;
         let item = ListItem::new(ix)
@@ -229,12 +230,12 @@ impl ObjectTree {
                 })
             });
         match dragged(row, cx) {
-            Some(dragged) => wrapper
+            Some(dragged) => drag::row(wrapper, row.node.as_ref(), row.label.clone(), cx)
                 .on_drag(dragged, |dragged, _, _, cx| {
                     cx.new(|_| DragPreview(dragged.text.clone()))
                 })
                 .into_any_element(),
-            None => wrapper.into_any_element(),
+            None => drag::row(wrapper, row.node.as_ref(), row.label.clone(), cx).into_any_element(),
         }
     }
 
@@ -350,13 +351,15 @@ fn context_menu(node: &TreeNode, mut menu: PopupMenu, cx: &App) -> PopupMenu {
 
 impl Render for ObjectTree {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if State::global(cx)
-            .connections
-            .read(cx)
-            .profiles()
-            .next()
-            .is_none()
-        {
+        let add = |id: &'static str| {
+            Button::new(id)
+                .label("Add connection")
+                .icon(IconName::Plus)
+                .small()
+                .on_click(|_, window, cx| commands::run("connection.add", window, cx))
+        };
+        let connections = State::global(cx).connections.read(cx);
+        if connections.profiles().next().is_none() && connections.folders().next().is_none() {
             return v_flex()
                 .size_full()
                 .track_focus(&self.focus_handle)
@@ -366,14 +369,7 @@ impl Render for ObjectTree {
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child("No connections yet")
-                .child(
-                    Button::new("add-first")
-                        .label("Add connection")
-                        .icon(IconName::Plus)
-                        .small()
-                        .primary()
-                        .on_click(|_, window, cx| commands::run("connection.add", window, cx)),
-                )
+                .child(add("add-first").primary())
                 .into_any_element();
         }
         let this = cx.weak_entity();
@@ -399,8 +395,7 @@ impl Render for ObjectTree {
             .size_full()
             .child(self.header(cx))
             .child(
-                div()
-                    .id("tree")
+                drag::outside(div().id("tree"))
                     .key_context("Tree")
                     .track_focus(&self.focus_handle)
                     .relative()
@@ -425,6 +420,14 @@ impl Render for ObjectTree {
                             None => menu,
                         }
                     }),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .p_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(add("add-connection").ghost()),
             )
             .into_any_element()
     }

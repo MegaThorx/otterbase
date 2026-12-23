@@ -60,7 +60,7 @@ pub fn register(registry: &mut Registry) {
             TreeNode::Object { object, .. } => {
                 !matches!(object.kind, ObjectKind::Schema | ObjectKind::Database)
             }
-            TreeNode::Connection(_) => false,
+            TreeNode::Connection(_) | TreeNode::Folder(_) => false,
         },
         open_details,
     ));

@@ -75,7 +75,7 @@ pub fn selected(cx: &App) -> Option<TreeNode> {
 fn is_kind(node: &TreeNode, matches: fn(ObjectKind) -> bool) -> bool {
     match node {
         TreeNode::Object { object, .. } => matches(object.kind),
-        TreeNode::Connection(_) => false,
+        TreeNode::Connection(_) | TreeNode::Folder(_) => false,
     }
 }
 

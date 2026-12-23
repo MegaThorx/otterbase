@@ -1,10 +1,12 @@
 //! Byte streams to a server, whatever way it is reached.
 //!
-//! A [`Transport`] only moves bytes: directly, or later through an SSH tunnel.
+//! A [`Transport`] only moves bytes: directly, or through an SSH tunnel.
 //! Encryption is a layer the driver puts on top, because each protocol
 //! negotiates it differently. A driver keeps the transport and the endpoint it
 //! got, so that a cancel request takes exactly the same way as the connection.
+//! All sessions of a connection share one transport, so there is one tunnel.
 
+pub mod askpass;
 mod direct;
 mod hangup;
 pub mod ssh;
@@ -13,9 +15,12 @@ pub mod tls;
 use std::{fmt, io, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::watch,
+};
 
-use crate::{ConnectError, ConnectionParams};
+use crate::{Access, ConnectError, ConnectionParams};
 
 pub use direct::Direct;
 pub(crate) use hangup::WaitForHangup;
@@ -38,26 +43,48 @@ pub enum Target {
 pub enum Endpoint {
     Tcp(SocketAddr),
     Unix(PathBuf),
-    /// A name that only the far side of a tunnel can look up.
-    Remote {
-        host: String,
-        port: u16,
-    },
+    /// Our end of a tunnel. Names are looked up at its far side.
+    Tunnel(PathBuf),
 }
 
 #[async_trait]
 pub trait Transport: Send + Sync + fmt::Debug {
-    /// Opens a stream to the first target that answers.
-    async fn open(&self, targets: &[Target]) -> io::Result<(Endpoint, BoxIo)>;
+    /// Sets up the way, unless it is there already. This may ask the user, so
+    /// it takes as long as it takes. It is done before a driver connects.
+    async fn prepare(&self) -> Result<(), ConnectError> {
+        Ok(())
+    }
+
+    /// Opens a stream to a server.
+    async fn open(&self, target: &Target) -> io::Result<(Endpoint, BoxIo)>;
 
     /// Opens another stream to the same server.
     async fn reopen(&self, endpoint: &Endpoint) -> io::Result<BoxIo>;
+
+    /// Whether the way was there but is gone, so that [`Transport::prepare`]
+    /// would set it up again.
+    async fn is_broken(&self) -> bool {
+        false
+    }
+
+    /// Why a stream that opened fine ended right away, if this layer knows.
+    async fn problem(&self) -> Option<String> {
+        None
+    }
 }
 
-/// The way to the server that these parameters ask for.
-pub fn for_params(params: &ConnectionParams) -> Result<Arc<dyn Transport>, ConnectError> {
+/// The way to the server that these parameters ask for. A driver names the
+/// targets it is going to open. `stop` turns true when the app quits.
+pub(crate) fn for_params(
+    params: &ConnectionParams,
+    targets: Vec<Target>,
+    access: Arc<Access>,
+    stop: watch::Sender<bool>,
+) -> Result<Arc<dyn Transport>, ConnectError> {
     match &params.ssh {
-        Some(settings) => ssh::transport(settings),
-        None => Ok(Arc::new(Direct)),
+        Some(settings) => ssh::transport(settings, params, targets, access, stop),
+        None => Ok(Arc::new(Direct {
+            keepalive: params.keepalive(),
+        })),
     }
 }

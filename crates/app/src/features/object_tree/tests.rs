@@ -1,19 +1,19 @@
 use std::sync::Arc;
 
 use gpui_kit::TestAppContext;
-use otterbase_core::catalog::*;
-use otterbase_store::Store;
+use otterbase_core::{ConnectionProfile, Environment, catalog::*, parse_url};
+use otterbase_store::{Folder, Store};
 use uuid::Uuid;
 
 use super::{
     ObjectTree, memory,
     memory::Memory,
-    rows::{self, Row, Source, View, Want},
+    rows::{self, Entry, Row, Source, View, Want},
 };
 use crate::{
     registry::TreeNode,
     shell,
-    state::connections::ConnectionState,
+    state::{State, connections::ConnectionState},
     tests::{TestApp, connect},
 };
 
@@ -85,12 +85,17 @@ fn source() -> Source {
         id: ID,
         name: "mine".into(),
         color: None,
+        environment: Environment::Unspecified,
         state: ConnectionState::Open,
         catalog: Some(Arc::new(catalog())),
         is_reading_schema: Box::new(|_| false),
         is_reading_server: false,
         databases: Vec::new(),
     }
+}
+
+fn entry() -> Entry {
+    Entry::Connection(Box::new(source()))
 }
 
 /// Opens the way to the object and what is in it.
@@ -124,9 +129,9 @@ fn relation(name: &str) -> ObjectRef {
 #[test]
 fn only_what_is_expanded_has_rows() {
     let mut view = View::default();
-    assert_eq!(lines(&rows::build(&[source()], &view).rows), ["mine"]);
+    assert_eq!(lines(&rows::build(&[entry()], &view).rows), ["mine"]);
     show(&mut view, &relation("Customers"));
-    let built = rows::build(&[source()], &view);
+    let built = rows::build(&[entry()], &view);
     assert_eq!(
         lines(&built.rows),
         [
@@ -146,7 +151,7 @@ fn only_what_is_expanded_has_rows() {
         &mut view,
         &ObjectRef::new(ObjectKind::Sequence, ObjectName::new("unread", "x")),
     );
-    let built = rows::build(&[source()], &view);
+    let built = rows::build(&[entry()], &view);
     assert_eq!(built.wants, [Want::Schema(ID, "unread".into())]);
 }
 
@@ -165,7 +170,7 @@ fn every_object_is_where_its_path_leads() {
     ] {
         let mut view = View::default();
         let id = show(&mut view, &object);
-        let built = rows::build(&[source()], &view);
+        let built = rows::build(&[entry()], &view);
         let row = built.rows.iter().find(|row| row.id == id);
         let row = row.unwrap_or_else(|| panic!("{object:?}\n{:#?}", lines(&built.rows)));
         let node = Some(TreeNode::Object {
@@ -188,7 +193,7 @@ fn the_filter_finds_names_wherever_they_are() {
             filter: words.iter().map(|word| (*word).to_owned()).collect(),
             ..View::default()
         };
-        lines(&rows::build(&[source()], &view).rows)
+        lines(&rows::build(&[entry()], &view).rows)
     };
     assert_eq!(
         filter(&["cust"]),
@@ -208,12 +213,126 @@ fn system_schemas_are_hidden_at_first() {
     let mut view = View::default();
     show(&mut view, &relation("Customers"));
     let has_system = |view: &View| {
-        let rows = rows::build(&[source()], view).rows;
+        let rows = rows::build(&[entry()], view).rows;
         rows.iter().any(|row| row.label == "pg_catalog")
     };
     assert!(!has_system(&view));
     view.system = true;
     assert!(has_system(&view));
+}
+
+#[test]
+fn folders_are_open_at_first() {
+    let folder = |id, name: &'static str, entries| Entry::Folder {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        entries,
+    };
+    let shop = folder(11, "Shop", vec![entry()]);
+    let entries = [
+        folder(10, "Work", vec![shop, folder(12, "New", vec![])]),
+        folder(13, "Old", vec![]),
+    ];
+    let mut view = View::default();
+    show(&mut view, &ObjectRef::schema("shop"));
+    assert_eq!(
+        lines(&rows::build(&entries, &view).rows),
+        [
+            "Work",
+            "  Shop",
+            "    mine",
+            "      shop",
+            "      unread",
+            "      Databases",
+            "  New",
+            "    Empty",
+            "Old",
+            "  Empty",
+        ]
+    );
+    view.toggled.insert(rows::folder_id(Uuid::from_u128(11)));
+    let built = rows::build(&entries, &view);
+    assert_eq!(lines(&built.rows)[..3], ["Work", "  Shop", "  New"]);
+    // What is found shows even in a closed folder.
+    view.filter = vec!["cust".into()];
+    assert_eq!(
+        lines(&rows::build(&entries, &view).rows),
+        [
+            "Work",
+            "  Shop",
+            "    mine",
+            "      shop",
+            "        Tables",
+            "          Customers"
+        ]
+    );
+    view.filter = vec!["old".into()];
+    assert_eq!(lines(&rows::build(&entries, &view).rows), ["Old"]);
+}
+
+#[gpui_kit::test]
+fn folders_have_no_connection(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let profile = |name: &str| {
+        let mut profile = ConnectionProfile::new(parse_url("postgres://a@localhost/b").unwrap().0);
+        profile.name = name.into();
+        profile
+    };
+    let (inside, outside) = (profile("Inside"), profile("Outside"));
+    let (inside_id, outside_id) = (inside.id, outside.id);
+    let work = Folder {
+        id: Uuid::new_v4(),
+        parent: None,
+        name: "Work".into(),
+    };
+    let work_id = work.id;
+    app.update(|_, cx| {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| {
+            connections.save_folder(work, cx);
+            connections.save(inside, cx);
+            connections.save(outside, cx);
+            connections.move_connection(inside_id, Some(work_id), None, cx);
+        });
+    });
+    let shown = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let tree = shell::tool::<ObjectTree>(cx).unwrap().read(cx);
+            let active = State::global(cx).connections.read(cx).active();
+            let selected = tree.selected_node().cloned();
+            (lines(&tree.rows), selected, active)
+        })
+    };
+    app.press("ctrl-shift-e");
+    app.press("end");
+    let (rows, selected, active) = shown(&mut app);
+    assert_eq!(rows, ["Work", "  Inside", "Outside"]);
+    assert_eq!(selected, Some(TreeNode::Connection(outside_id)));
+    assert_eq!(active, Some(outside_id));
+    // Passing over the folder changes nothing.
+    app.press("home");
+    let (_, selected, active) = shown(&mut app);
+    assert_eq!(selected, Some(TreeNode::Folder(work_id)));
+    assert_eq!(active, Some(outside_id));
+    app.press("down");
+    assert_eq!(shown(&mut app).2, Some(inside_id));
+    // The selection goes along if another connection becomes the active one.
+    app.update(|_, cx| {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| connections.set_active(outside_id, cx));
+    });
+    let (_, selected, active) = shown(&mut app);
+    assert_eq!(selected, Some(TreeNode::Connection(outside_id)));
+    assert_eq!(active, Some(outside_id));
+
+    app.press("home");
+    app.press("left");
+    assert_eq!(shown(&mut app).0, ["Work", "Outside"]);
+    let mut app = TestApp::start(app.quit(), &mut cx.new_app());
+    app.wait(|_, cx| {
+        let tree = shell::tool::<ObjectTree>(cx).unwrap();
+        lines(&tree.read(cx).rows) == ["Work", "Outside"]
+    });
 }
 
 /// Without OTTERBASE_TEST_URL there is nothing to test.

@@ -305,6 +305,7 @@ impl Finder {
                         (object_tree::icon_of(object.kind), None)
                     }
                     Action::Object(_, TreeNode::Connection(_)) => (IconName::Database, None),
+                    Action::Object(_, TreeNode::Folder(_)) => (IconName::Folder, None),
                 };
                 let (title, matched) = (entry.title.clone(), entry.matched.clone());
                 item(icon, title, matched, SharedString::default(), keys)

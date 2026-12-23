@@ -5,7 +5,7 @@ use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use gpui_kit::{SharedString, assets::IconName};
 use otterbase_core::{
-    ConnectionColor,
+    ConnectionColor, Environment,
     catalog::{Catalog, ObjectKind, ObjectRef, Schema},
 };
 use uuid::Uuid;
@@ -13,11 +13,22 @@ use uuid::Uuid;
 use super::contents;
 use crate::{registry::TreeNode, state::connections::ConnectionState, ui};
 
+/// What isn't inside a connection.
+pub enum Entry {
+    Folder {
+        id: Uuid,
+        name: SharedString,
+        entries: Vec<Entry>,
+    },
+    Connection(Box<Source>),
+}
+
 /// A connection as the tree shows it.
 pub struct Source {
     pub id: Uuid,
     pub name: SharedString,
     pub color: Option<ConnectionColor>,
+    pub environment: Environment,
     pub state: ConnectionState,
     pub catalog: Option<Arc<Catalog>>,
     pub is_reading_schema: Box<dyn Fn(&str) -> bool>,
@@ -54,6 +65,7 @@ pub struct Row {
     pub busy: bool,
     pub muted: bool,
     pub color: Option<ConnectionColor>,
+    pub environment: Environment,
     /// The part of the label that the filter found.
     pub found: Option<Range<usize>>,
 }
@@ -75,22 +87,28 @@ pub struct Builder<'a> {
     pub view: &'a View,
     pub built: Built,
     connection: Uuid,
+    /// How many folders are around the rows that come next. Their own depth
+    /// doesn't count them.
+    folders: usize,
 }
 
-pub fn build(sources: &[Source], view: &View) -> Built {
+pub fn build(entries: &[Entry], view: &View) -> Built {
     let mut builder = Builder {
         view,
         built: Built::default(),
         connection: Uuid::nil(),
+        folders: 0,
     };
-    for source in sources {
-        builder.connection(source);
-    }
+    builder.entries(entries);
     builder.built
 }
 
 pub fn connection_id(id: Uuid) -> u64 {
     child_id(0, "connection", &id.to_string())
+}
+
+pub fn folder_id(id: Uuid) -> u64 {
+    child_id(0, "folder", &id.to_string())
 }
 
 /// The rest of the path to a row. FNV-1a, because the standard library's
@@ -116,6 +134,7 @@ impl Row {
             busy: false,
             muted: false,
             color: None,
+            environment: Environment::default(),
             found: None,
         }
     }
@@ -152,7 +171,8 @@ fn find(name: &str, word: &str) -> Option<Range<usize>> {
 }
 
 impl Builder<'_> {
-    pub fn push(&mut self, row: Row) {
+    pub fn push(&mut self, mut row: Row) {
+        row.depth += self.folders;
         self.built.rows.push(row);
     }
 
@@ -170,6 +190,46 @@ impl Builder<'_> {
         self.push(row);
     }
 
+    fn entries(&mut self, entries: &[Entry]) {
+        for entry in entries {
+            match entry {
+                Entry::Folder { id, name, entries } => self.folder(*id, name, entries),
+                Entry::Connection(source) => self.connection(source),
+            }
+        }
+    }
+
+    /// Open at first, so that nobody has to look for what is in a new one.
+    fn folder(&mut self, folder: Uuid, name: &SharedString, entries: &[Entry]) {
+        let id = folder_id(folder);
+        let filtering = self.view.is_filtering();
+        let expanded = self.view.is_expanded(id, true) || filtering;
+        let start = self.built.rows.len();
+        self.push(Row {
+            node: Some(TreeNode::Folder(folder)),
+            icon: Some(match expanded {
+                true => IconName::FolderOpen,
+                false => IconName::Folder,
+            }),
+            expanded: Some(expanded),
+            found: self.view.matches(name),
+            ..Row::new(id, 0, name.clone())
+        });
+        if !expanded {
+            return;
+        }
+        self.folders += 1;
+        self.entries(entries);
+        if entries.is_empty() && !filtering {
+            self.note(id, 0, "Empty");
+        }
+        self.folders -= 1;
+        let is_empty = self.built.rows.len() == start + 1;
+        if filtering && is_empty && self.built.rows[start].found.is_none() {
+            self.built.rows.truncate(start);
+        }
+    }
+
     fn connection(&mut self, source: &Source) {
         let id = connection_id(source.id);
         let expanded = self.view.is_expanded(id, false);
@@ -185,6 +245,7 @@ impl Builder<'_> {
             busy: source.state == ConnectionState::Connecting,
             muted: source.state != ConnectionState::Open,
             color: source.color,
+            environment: source.environment,
             found: self.view.matches(&source.name),
             ..Row::new(id, 0, source.name.clone())
         });

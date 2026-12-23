@@ -2,13 +2,14 @@
 
 mod actions;
 mod contents;
+mod drag;
 mod memory;
 mod rows;
 #[cfg(test)]
 mod tests;
 mod view;
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use gpui_kit::{
     base::dock::DockPlacement,
@@ -16,7 +17,10 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::catalog::{Catalog, ObjectKind, ObjectRef};
+use otterbase_core::{
+    ConnectionProfile,
+    catalog::{Catalog, ObjectKind, ObjectRef},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -30,7 +34,7 @@ use crate::{
     },
 };
 use memory::Memory;
-use rows::{Built, Row, Source, View, Want};
+use rows::{Built, Entry, Row, Source, View, Want};
 
 pub use actions::selected;
 pub use contents::icon_of;
@@ -62,7 +66,7 @@ pub fn show_all(connection: Uuid, schema: &str, filter: &str, cx: &mut App) -> u
         filter: filter.split_whitespace().map(str::to_owned).collect(),
         ..View::default()
     };
-    rows::build(&sources(cx), &view).rows.len()
+    rows::build(&entries(cx), &view).rows.len()
 }
 
 /// Shows an object in the tree, with everything around it expanded.
@@ -87,6 +91,8 @@ pub struct ObjectTree {
     rows: Vec<Row>,
     /// The id of the selected row, which can be gone for a while.
     selected: Option<u64>,
+    /// The active connection, as far as the selection has followed it.
+    active: Option<Uuid>,
     /// The row that was clicked with the right button.
     context: Option<u64>,
     filter: Entity<InputState>,
@@ -139,6 +145,7 @@ impl Tool for ObjectTree {
         let mut this = Self {
             rows: Vec::new(),
             selected: None,
+            active: None,
             context: None,
             filter,
             focus_handle: cx.focus_handle(),
@@ -161,46 +168,79 @@ impl Want {
     }
 }
 
-/// The connections as they are right now.
-fn sources(cx: &App) -> Vec<Source> {
+/// The folders and connections as they are right now.
+fn entries(cx: &App) -> Vec<Entry> {
+    level(None, &mut HashSet::new(), cx)
+}
+
+/// What is directly in a folder, or outside of all: folders first.
+fn level(parent: Option<Uuid>, seen: &mut HashSet<Uuid>, cx: &App) -> Vec<Entry> {
+    let connections = State::global(cx).connections.read(cx);
+    let mut entries = Vec::new();
+    for folder in connections.folders() {
+        // The second check ends a circle, which only a damaged file can have.
+        if connections.parent(folder) == parent && seen.insert(folder.id) {
+            entries.push(Entry::Folder {
+                id: folder.id,
+                name: folder.name.clone().into(),
+                entries: level(Some(folder.id), seen, cx),
+            });
+        }
+    }
+    for profile in connections.profiles() {
+        // A folder that is gone doesn't hide what was in it.
+        let folder = profile.folder;
+        let folder = folder.filter(|id| connections.folder(*id).is_some());
+        if folder != parent || connections.base(profile.id) != profile.id {
+            continue;
+        }
+        let databases = connections.databases(profile.id);
+        let databases = databases.filter_map(|(name, id)| {
+            let profile = connections.profile(id)?;
+            Some((name.to_owned(), source(profile, Vec::new(), cx)))
+        });
+        let source = source(profile, databases.collect(), cx);
+        entries.push(Entry::Connection(Box::new(source)));
+    }
+    entries
+}
+
+fn source(profile: &ConnectionProfile, databases: Vec<(String, Source)>, cx: &App) -> Source {
     let state = State::global(cx);
-    let connections = state.connections.read(cx);
-    let source = |id: Uuid| {
-        let profile = connections.profile(id)?;
-        let catalogs = state.catalogs.read(cx);
-        let catalog = catalogs.catalog(id);
-        let reading: Vec<String> =
-            catalog
-                .iter()
-                .flat_map(|c| &c.schemas)
-                .fold(Vec::new(), |mut reading, schema| {
-                    if catalogs.is_reading_schema(id, &schema.name) {
-                        reading.push(schema.name.clone());
-                    }
-                    reading
-                });
-        Some(Source {
-            id,
-            name: profile.name.clone().into(),
-            color: profile.color,
-            state: connections.state(id),
-            is_reading_schema: Box::new(move |name| reading.iter().any(|other| other == name)),
-            is_reading_server: catalogs.is_reading_server(id),
-            catalog,
-            databases: Vec::new(),
-        })
-    };
-    let profiles = connections.profiles().map(|profile| profile.id);
-    let profiles = profiles.filter(|id| connections.base(*id) == *id);
-    let sources = profiles.filter_map(|id| {
-        let databases = connections.databases(id);
-        let databases = databases.filter_map(|(name, id)| Some((name.to_owned(), source(id)?)));
-        Some(Source {
-            databases: databases.collect(),
-            ..source(id)?
-        })
-    });
-    sources.collect()
+    let (id, catalogs) = (profile.id, state.catalogs.read(cx));
+    let catalog = catalogs.catalog(id);
+    let schemas = catalog.iter().flat_map(|catalog| &catalog.schemas);
+    let reading: Vec<String> = schemas
+        .filter(|schema| catalogs.is_reading_schema(id, &schema.name))
+        .map(|schema| schema.name.clone())
+        .collect();
+    Source {
+        id,
+        name: profile.name.clone().into(),
+        color: profile.color,
+        environment: profile.environment,
+        state: state.connections.read(cx).state(id),
+        is_reading_schema: Box::new(move |name| reading.iter().any(|other| other == name)),
+        is_reading_server: catalogs.is_reading_server(id),
+        catalog,
+        databases,
+    }
+}
+
+/// The folder that a connection is in, the one around that, and so on.
+fn folders_around(connection: Uuid, cx: &App) -> Vec<Uuid> {
+    let connections = State::global(cx).connections.read(cx);
+    let profile = connections.profile(connection);
+    let mut at = profile.and_then(|profile| profile.folder);
+    let mut folders = Vec::new();
+    while let Some(folder) = at.and_then(|id| connections.folder(id)) {
+        if folders.contains(&folder.id) {
+            break;
+        }
+        folders.push(folder.id);
+        at = folder.parent;
+    }
+    folders
 }
 
 impl ObjectTree {
@@ -226,8 +266,9 @@ impl ObjectTree {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.rebuilding = false;
         self.expand_revealed(cx);
-        let Built { rows, mut wants } = rows::build(&sources(cx), &self.view(cx));
+        let Built { rows, mut wants } = rows::build(&entries(cx), &self.view(cx));
         self.rows = rows;
+        self.follow_active(cx);
         wants.retain(|want| !self.asked.contains(want));
         self.asked.extend(wants.iter().cloned());
         if !wants.is_empty() {
@@ -260,17 +301,53 @@ impl ObjectTree {
         self.selected_row()?.1.node.as_ref()
     }
 
+    /// The connection of a row, also if it only groups others.
+    fn connection_of(&self, ix: usize) -> Option<Uuid> {
+        let mut at = Some(ix);
+        while let Some(ix) = at {
+            match &self.rows.get(ix)?.node {
+                Some(TreeNode::Folder(_)) => return None,
+                Some(node) => return Some(node.connection()),
+                None => at = self.parent_of(ix),
+            }
+        }
+        None
+    }
+
+    /// The active connection follows the selection, but only when that
+    /// changes. Doing it again later could take back what the user made active
+    /// elsewhere, and the next query would go to the wrong server.
+    fn make_active(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.active = Some(id);
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| connections.set_active(id, cx));
+    }
+
+    /// The selection follows the active connection, if that changed elsewhere,
+    /// such as by going to another tab.
+    fn follow_active(&mut self, cx: &App) {
+        let active = State::global(cx).connections.read(cx).active();
+        let has_changed = std::mem::replace(&mut self.active, active) != active;
+        let (Some(active), Some(selected), true) = (active, self.selected, has_changed) else {
+            return;
+        };
+        if let Some(ix) = self.index_of(selected)
+            && (matches!(self.rows[ix].node, Some(TreeNode::Folder(_)))
+                || self.connection_of(ix) == Some(active))
+        {
+            return;
+        }
+        self.selected = Some(rows::connection_id(active));
+    }
+
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(ix) else {
             return;
         };
         self.selected = Some(row.id);
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-        // The active connection follows the selection.
-        if let Some(node) = &row.node {
-            let id = node.connection();
-            let connections = State::global(cx).connections.clone();
-            connections.update(cx, |connections, cx| connections.set_active(id, cx));
+        if let Some(id) = self.connection_of(ix) {
+            self.make_active(id, cx);
         }
         cx.notify();
     }
@@ -345,16 +422,14 @@ impl ObjectTree {
     }
 
     fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        // The connections stay open; what is in them is closed.
-        let connections: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|row| row.depth == 0 && row.expanded == Some(true))
-            .map(|row| row.id)
-            .collect();
+        // Folders and connections stay as they are; what is in them is closed.
+        let connections = State::global(cx).connections.read(cx);
+        let folders = connections.folders().map(|f| rows::folder_id(f.id));
+        let ids = connections.profiles().map(|profile| profile.id);
+        let ids = ids.filter(|id| connections.base(*id) == *id);
+        let kept: HashSet<_> = folders.chain(ids.map(rows::connection_id)).collect();
         let memory = cx.default_global::<Memory>();
-        memory.toggled.clear();
-        memory.toggled.extend(connections);
+        memory.toggled.retain(|id| kept.contains(id));
         self.save_soon(cx);
         self.rebuild_soon(cx);
     }
@@ -443,6 +518,7 @@ impl ObjectTree {
         self.show_system_for(connection, &object, cx);
         let state = State::global(cx);
         let base = state.connections.read(cx).base(connection);
+        let folders = folders_around(base, cx);
         let is_open = state.connections.read(cx).state(connection) == ConnectionState::Open;
         let catalog = state.catalogs.read(cx).catalog(connection);
         let schema = catalog.as_deref().and_then(|catalog: &Catalog| {
@@ -450,7 +526,9 @@ impl ObjectTree {
                 .schema(&object.name.schema)
                 .filter(|schema| schema.loaded)
         });
-        let (path, row) = memory::path(base, connection, &object, schema.map(|schema| &**schema));
+        let (mut path, row) =
+            memory::path(base, connection, &object, schema.map(|schema| &**schema));
+        path.extend(folders.into_iter().map(|id| (rows::folder_id(id), true)));
         // Touching the memory brings another rebuild, which must not go on
         // forever.
         let memory = cx.global::<Memory>();
@@ -465,6 +543,7 @@ impl ObjectTree {
             self.save_soon(cx);
         }
         self.selected = Some(row);
+        self.make_active(connection, cx);
         self.scroll_to_selected(cx);
         // Where exactly it stands is only known once its schema has been read.
         if is_open && object.kind.is_in_schema() && schema.is_none() {

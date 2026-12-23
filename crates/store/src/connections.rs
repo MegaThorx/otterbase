@@ -68,13 +68,19 @@ impl Connections<'_> {
 
     /// Puts the connections in this order.
     pub fn reorder(&self, ids: Vec<Uuid>) -> Reply<()> {
+        self.order("update connections set position = ? where id = ?", ids)
+    }
+
+    /// Puts the folders in this order.
+    pub fn reorder_folders(&self, ids: Vec<Uuid>) -> Reply<()> {
+        self.order("update folders set position = ? where id = ?", ids)
+    }
+
+    fn order(&self, update: &'static str, ids: Vec<Uuid>) -> Reply<()> {
         self.0.run(move |db| {
             let transaction = db.transaction()?;
             for (position, id) in (1_i64..).zip(ids) {
-                transaction.execute(
-                    "update connections set position = ? where id = ?",
-                    params![position, id.to_string()],
-                )?;
+                transaction.execute(update, params![position, id.to_string()])?;
             }
             Ok(transaction.commit()?)
         })
@@ -107,7 +113,8 @@ impl Connections<'_> {
         let folder = folder.clone();
         self.0.run(move |db| {
             db.execute(
-                "insert into folders (id, parent_id, name) values (?, ?, ?)
+                "insert into folders (id, parent_id, name, position)
+                 values (?, ?, ?, (select ifnull(max(position), 0) + 1 from folders))
                  on conflict (id) do update
                  set parent_id = excluded.parent_id, name = excluded.name",
                 params![

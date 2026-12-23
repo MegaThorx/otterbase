@@ -5,13 +5,20 @@ use uuid::Uuid;
 /// A row of the object tree.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TreeNode {
+    /// A folder with connections, or with more folders.
+    Folder(Uuid),
     Connection(Uuid),
-    Object { connection: Uuid, object: ObjectRef },
+    Object {
+        connection: Uuid,
+        object: ObjectRef,
+    },
 }
 
 impl TreeNode {
+    /// For a folder this is an id that no connection has.
     pub fn connection(&self) -> Uuid {
         match self {
+            Self::Folder(_) => Uuid::nil(),
             Self::Connection(connection) | Self::Object { connection, .. } => *connection,
         }
     }

@@ -8,7 +8,7 @@ rules first.
 | Crate | Job | Must not |
 | --- | --- | --- |
 | `crates/core` | Drivers, sessions, SQL splitting, catalog. Runs on its own threads. | know about any interface |
-| `crates/store` | Everything kept on disk, in one SQLite file with its own thread. | ever see a password |
+| `crates/store` | Everything kept on disk, in one SQLite file with its own thread. | write a password to its file |
 | `crates/app` | The window. | block, or talk to a server except through `core` |
 
 `core` and `store` don't know each other, except that `store` saves `ConnectionProfile`.
@@ -23,17 +23,19 @@ crates/core/src
   catalog/     the model of what a database contains, and the search for names in it
   ddl/         DDL written from the catalog
   sql/         understanding SQL without a server: analysis, completion, format, parameters
-  transport/   byte streams: direct, SSH and TLS (both still to be filled in)
+  transport/   byte streams: direct, through SSH, encrypted with TLS
   postgres/    the first driver, including introspection
 crates/store
   migrations/  one file per change
   src/         one file per table: connections, history, snippets, documents, ...
+               secrets and keychain are the exception: they never touch the file
 crates/app/src
   registry/    what features can plug in
   features/    one module per feature
   state/       connections, catalogs, jobs, notices, setting values
   shell/       window, dock, tabs, saving and restoring
   ui/          views and helpers that several features use
+  guard.rs     asks before SQL changes production
 ```
 
 ## How a statement runs
@@ -66,8 +68,34 @@ and the statement still takes full effect. `Query::cancel` and dropping a query 
 ### Runs from the editor
 
 Every run goes through `QueryEditor::run_steps`: choose the text, ask for parameters, prepare,
-`may_run`, connect, start. `may_run` in `features/query/editor.rs` is the one place to ask before
-something dangerous. It gets the SQL as it will be sent.
+`may_run`, connect, start. `may_run` gets the SQL as it will be sent, and hands it to the guard
+described next.
+
+### Ask before a change
+
+Whatever changes data or a schema asks the guard first, whether the user wrote the SQL or a
+feature generated it. In async code, and elsewhere:
+
+```rust
+if !guard::allows(connection, &sql, cx).await { return; }
+guard::confirm(self, connection, &sql, cx, |this, cx| this.apply(cx));
+```
+
+`confirm` calls the closure at once if nothing has to be asked, or after the user agreed, and
+never if they didn't. Pass exactly the SQL that will run, all statements in one text. What it asks
+depends on the connection's environment:
+
+| | Production | Staging | Others |
+| --- | --- | --- | --- |
+| Any change | asks | | |
+| `UPDATE` or `DELETE` without `WHERE`, `DROP`, `TRUNCATE` | wants the connection's name typed in | asks | |
+
+A read-only connection isn't asked about: `Session` and the server refuse the change. The
+guard reads SQL with `dialect::risks`, which can't see what a function does when it is called.
+Only the read-only mode is a lock.
+
+`ui::environment_tag`, `ui::environment_tint`, and `ui::connection_color` mark whatever belongs
+to a connection. Tabs get this by themselves if `Document::connection` returns it.
 
 ## Add a feature
 
@@ -140,8 +168,8 @@ and `shell::tool` instead of assuming a place.
 registry.tree_action(TreeAction::new("Copy name", "3 copy", applies, run));
 ```
 
-`applies` and `run` get a `TreeNode`: a connection, or an object of its catalog.
-The command palette offers it for the selected object, too.
+`applies` and `run` get a `TreeNode`: a connection, an object of its catalog, or a folder of
+connections, which has no connection. The command palette offers it for the selected object, too.
 `.on_double_click()` also runs it on a double click; the first that applies wins.
 
 ### Setting
@@ -164,7 +192,10 @@ global `SettingValues`.
 
 `State::global(cx)` has these entities. Subscribe to them instead of polling.
 
-- `connections`: saved connections, which are open, and which is active.
+- `connections`: saved connections and their folders, which are open, and which is active.
+  `open` returns a receiver for the `Connection`. A lost one is opened again by itself, but no
+  statement is ever repeated: after `Closed { lost: true }`, wait for `Opened` and take new
+  sessions.
 - `catalogs`: the latest `Arc<Catalog>` of each open connection. Snapshots never change, so
   take one to a background thread freely. `want_schema` reads a schema unless it is there.
 - `jobs`: work the user can watch and stop.
@@ -202,8 +233,24 @@ Then add a file in `crates/store/src` in the style of `snippets.rs`. Every metho
 closure to `Store::run` and returns a `Reply`. Pass replies of writes to `notices::report`,
 so that a full disk doesn't go unnoticed.
 
-Passwords only ever go into `Secrets`. For now they are forgotten on quitting; a keychain
-implements the same trait and is put in at `init` in `crates/app/src/main.rs`.
+### Passwords
+
+Passwords only ever go into `Secrets`. `keychain()` returns the one of the system: the Secret
+Service on Linux, and `NoSecrets` where there is none yet. For Windows and macOS, implement the
+trait next to `keychain/secret_service.rs` and return it there.
+
+`Vault` puts a memory in front of it and follows the connection's `Remember`: in the keychain,
+until Otterbase quits, or never. A keychain can wait for the user to unlock it, so the app only
+calls the vault on another thread, in order for each connection. A password is kept once it has
+opened a connection, or when the user typed it into the form and saved.
+
+Each secret is kept in one piece with the server it is for: `ConnectionParams::password_target`
+and `ssh_target`. If the host, port, user, or way there is different now, the vault only says
+that something is outdated, and the question tells the user why it is asked. Credentials that
+don't come from the vault, such as those of an open connection, go through
+`Credentials::moved` before they are used with other settings. Never merge them without it.
+
+`Password` doesn't show itself in `{:?}`. Call `reveal` only where it is handed on.
 
 ## Add a driver
 
@@ -223,9 +270,29 @@ Open streams only through `transport::for_params`, and use `Transport::reopen` f
 request, so that both take the same way. Values are passed on as the server's own text.
 Names for messages come from `ConnectionParams`, never from the URL, which can hold a password.
 
-SSH goes into `transport/ssh.rs` and encryption into `transport/tls.rs`. Until then,
-connections that ask for either are refused, never quietly downgraded. `COPY` data needs a
+`COPY` data needs a
 new method on `DriverConnection`.
+
+### Encryption and SSH
+
+`transport/tls.rs` follows libpq's `sslmode`, including its files in `~/.postgresql`. A
+connection is never quietly less protected than its settings ask for.
+
+`transport/ssh.rs` starts the system's `ssh`, one process per connection, and forwards a socket
+in a private folder to each database host. All sessions and cancel requests share it. Host keys
+are checked by `ssh` as usual, and never switched off. The process ends with the connection, and
+with the app even if that crashes.
+
+`ssh` asks its questions through `SSH_ASKPASS`, which is this same program: it is started with
+a socket in its environment, and `askpass::answer_if_asked`, the first line of `main`, passes
+the question on.
+
+### Questions while connecting
+
+`Core::open_with` takes `Prompts`. Whatever needs an answer, from the driver or from `ssh`,
+sends a `Prompt` there and waits; time the user takes doesn't count towards the timeout. Dropping
+a prompt declines it. `Core::open` has nobody to ask and fails instead. The app shows them in
+`features/connections/prompts.rs`.
 
 ### Catalog
 
@@ -274,7 +341,10 @@ let resolver = Resolver { analysis: &analysis, catalog: &catalog, search_path: &
 - Pure logic: `#[cfg(test)]` next to the code.
 - Against a server: `crates/core/tests`, with the helpers in `common`. They are skipped
   without `OTTERBASE_TEST_URL`. Create objects in a schema of the test's own.
+- Encryption and SSH: `crates/core/tests/tls.rs` and `ssh.rs`, against the servers from
+  `scripts/test-conn`. They are skipped, and say so, without `OTTERBASE_TEST_CONN`.
 - Store: `crates/store/tests`, on a temporary folder or `Store::in_memory()`.
+  The keychain is tested on a mock with a bus of its own, never on the user's.
 - The app: `TestApp` in `crates/app/src/tests` runs all of it in a window without a screen.
 
 ```rust

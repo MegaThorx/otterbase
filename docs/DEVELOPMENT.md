@@ -24,7 +24,8 @@
 ```bash
 scripts/limit cargo fmt --all --check
 scripts/limit cargo clippy --workspace --all-targets -- -D warnings
-OTTERBASE_TEST_URL=$(scripts/test-db up) scripts/limit cargo test --workspace
+OTTERBASE_TEST_URL=$(scripts/test-db up) OTTERBASE_TEST_CONN=$(scripts/test-conn up) \
+    scripts/limit cargo test --workspace
 ```
 
 After a change to the catalog or to DDL, also run the tests that create roles and databases,
@@ -36,6 +37,9 @@ scripts/limit cargo test -p otterbase-core
 scripts/test-servers down
 ```
 
+`scripts/test-conn` starts servers with encryption and SSH, with certificates and keys made for
+the occasion. `scripts/test-conn down` removes them.
+
 Anything visible is also tried in the real window and looked at in a screenshot:
 
 ```bash
@@ -45,5 +49,9 @@ scripts/hidden '(sleep 2; echo "click label:Run"; sleep 1; shot /tmp/run.png; ec
 
 The driver's commands (`click`, `key`, `type`, `scroll`, `drag`, `find`) are described in
 the `driver` module of the `gpui-kit` crate. Its own `screenshot` doesn't work on Linux; use `shot`.
+
+The hidden display has no keychain. To try one, build the mock with
+`cargo build -p otterbase-store --example mock_keychain` and start it first in the same
+`scripts/hidden` command.
 
 A feature is ticked in [ROADMAP.md](ROADMAP.md) only when it works in the real app and has tests.

@@ -38,6 +38,7 @@ use super::{
     prepare::{What, choose, is_password, prepare},
 };
 use crate::{
+    guard,
     registry::{Document, DocumentEvent, Saved},
     state::{State, connections::ConnectionsEvent, notices},
     ui::{self, DraggedObject, Results},
@@ -954,11 +955,27 @@ impl QueryEditor {
             });
         }
 
-        let connection = this.read_with(cx, |this, _| this.connection).ok()?;
+        // Settled before the question, so that the answer counts for the
+        // connection that was asked about.
+        let connection = this.update(cx, |this, cx| {
+            let connections = State::global(cx).connections.read(cx);
+            this.connection.or_else(|| connections.active())
+        });
+        let connection = connection.ok()?;
         let allowed = window.update(cx, |_, window, cx| {
             may_run(&prepared.filled.sql, connection, window, cx)
         });
         if !allowed.ok()?.await {
+            return None;
+        }
+        let is_same = this.update(cx, |this, cx| {
+            if this.connection.is_none() && connection.is_some() {
+                this.connection = connection;
+                this.changed(cx);
+            }
+            this.connection == connection
+        });
+        if !is_same.ok()? {
             return None;
         }
 
@@ -1090,10 +1107,13 @@ fn rope_piece(text: &gpui_kit::component::input::Rope, range: &Range<usize>) -> 
 }
 
 /// The one place that decides whether a run may start, after its parameters
-/// are filled in and before anything is sent. Questions about dangerous
-/// statements or protected connections belong here.
-fn may_run(_sql: &str, _connection: Option<Uuid>, _: &mut Window, _: &mut App) -> Task<bool> {
-    Task::ready(true)
+/// are filled in and before anything is sent.
+fn may_run(sql: &str, connection: Option<Uuid>, _: &mut Window, cx: &mut App) -> Task<bool> {
+    match connection {
+        Some(connection) => guard::allows(connection, sql, cx),
+        // There is nothing to run it on, which is said when connecting.
+        None => Task::ready(true),
+    }
 }
 
 impl Focusable for QueryEditor {
