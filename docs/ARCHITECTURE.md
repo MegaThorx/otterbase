@@ -24,6 +24,7 @@ crates/core/src
   sql/         understanding SQL without a server: analysis, completion, format, parameters
   transport/   byte streams: direct, SSH and TLS (both still to be filled in)
   postgres/    the first driver, including introspection
+  mysql/       MySQL and MariaDB, with its own client for the network protocol
 crates/store
   migrations/  one file per change
   src/         one file per table: connections, history, snippets, documents, ...
@@ -200,7 +201,8 @@ Write a module next to `postgres/` and add it to `driver::ALL`. Nothing in the a
 database. It needs
 
 - a `Dialect`: start with `LexRules` for strings, quotes, and comments. The splitter, the
-  quoting helpers, and the read-only check all build on it.
+  quoting helpers, and the read-only check all build on it. `Vocabulary` has the words
+  that completion offers. `only_reads` must say no to anything that isn't known.
 - `Driver`: `parse_url`, `connect`, `introspect`, and `resolve_columns`.
 - `DriverConnection::run`, which runs one statement and passes everything to `Output`:
   `start_result`, `row`, `notice`. `Output::row` returns when the next row is wanted; that is
@@ -215,6 +217,26 @@ Names for messages come from `ConnectionParams`, never from the URL, which can h
 SSH goes into `transport/ssh.rs` and encryption into `transport/tls.rs`. Until then,
 connections that ask for either are refused, never quietly downgraded. `COPY` data needs a
 new method on `DriverConnection`.
+
+### MySQL and MariaDB
+
+One driver serves both. `mysql/stream.rs` and `mysql/packets.rs` speak the text protocol
+themselves, because the usual clients open their own streams or read results to the end when
+they are dropped; `mysql_common` only does the handshake and the login methods. A few things
+work differently from Postgres:
+
+- A schema of the catalog is a database. `use name` is what the search path is there.
+- The server has no portals. A result waits because nobody reads its socket, so the session
+  sets `net_write_timeout` high enough that the server doesn't give up.
+- Cancel sends `kill query` over a second connection to the same server and waits for the
+  answer before the statement counts as done, so it can't hit the next one.
+- Definitions commit. The transaction state comes from the flags in each answer of the
+  server, and from a ping after an error, which carries none.
+- Read-only is `set session transaction read only`. As functions can switch that off on
+  MariaDB, it is set again before every statement, and the dialect refuses whatever it
+  doesn't know to only read.
+- `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES` are switched off for the session, because they
+  change how SQL is read.
 
 ### Catalog
 

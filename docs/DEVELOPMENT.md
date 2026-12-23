@@ -24,8 +24,14 @@
 ```bash
 scripts/limit cargo fmt --all --check
 scripts/limit cargo clippy --workspace --all-targets -- -D warnings
-OTTERBASE_TEST_URL=$(scripts/test-db up) scripts/limit cargo test --workspace
+export OTTERBASE_TEST_URL=$(scripts/test-db up)
+export OTTERBASE_TEST_MYSQL_URL=$(scripts/test-db up mysql)
+export OTTERBASE_TEST_MARIADB_URL=$(scripts/test-db up mariadb)
+scripts/limit cargo test --workspace
 ```
+
+Tests of a server whose variable isn't set are skipped. The containers are shared by
+everybody on the machine, so only stop one (`scripts/test-db down mysql`) that you started.
 
 Anything visible is also tried in the real window and looked at in a screenshot:
 

@@ -39,6 +39,8 @@ docker run -d --rm --name otterbase-test -p 127.0.0.1:55432:5432 -e POSTGRES_HOS
 OTTERBASE_TEST_URL=postgres://postgres@127.0.0.1:55432/postgres cargo test
 ```
 
+MySQL and MariaDB have variables of their own, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
 Measure the real window against the speed targets:
 
 ```bash

@@ -18,6 +18,7 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Components | GPUI Kit | Apache-2.0 | Virtual data table, SQL editor with completion and diagnostics, docking, charts, themes |
 | Core | Rust library without any interface code | | Shared by the app and the command line mode |
 | Postgres driver | tokio-postgres | MIT or Apache-2.0 | Streaming, COPY, and cancel, on connections we open ourselves |
+| MySQL driver | Our own client on mysql_common | MIT or Apache-2.0 | mysql_common does the login; rows, paging, and cancel are ours, as no permissive client takes our streams |
 | Local storage | SQLite with rusqlite | Public domain, MIT | Connections, history, saved queries, and tabs; never passwords |
 
 Planned, not added yet:
@@ -142,6 +143,8 @@ Each phase ends with something usable.
 ### Phase 5: MySQL, comparing, and moving data
 
 - [ ] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
+  (connecting, running, cancel, read-only, the catalog, and the editor work; the rest of
+  phases 1 to 4 is still to come)
 - [ ] 6.3 Import Excel, JSON, and XML
 - [ ] 6.5 Compare two schemas and generate a migration
 - [ ] 6.6 Compare and sync data between databases
