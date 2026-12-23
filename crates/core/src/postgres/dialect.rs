@@ -1,7 +1,9 @@
 use super::keywords::KEYWORDS;
 use crate::{
     TypeCategory,
-    dialect::{Dialect, Keyword, LexRules, Shortened, StatementClass, TokenKind, tokens},
+    dialect::{
+        Destruction, Dialect, Keyword, LexRules, Risk, Shortened, StatementClass, TokenKind, tokens,
+    },
 };
 
 pub struct PostgresDialect;
@@ -229,6 +231,37 @@ impl Dialect for PostgresDialect {
         }
     }
 
+    fn risk(&self, statement: &str) -> Risk {
+        let words = Words::of(statement);
+        let first = words.at(0);
+        let destroys = match first {
+            "truncate" => Some(Destruction::Truncate),
+            "drop" => Some(Destruction::Drop),
+            "alter" if words.drops_part() => Some(Destruction::Drop),
+            // Runs nothing yet.
+            "prepare" => None,
+            "explain" if !words.has("analyze") => None,
+            _ => words.changes_every_row(),
+        };
+        if let Some(destruction) = destroys {
+            return Risk::Destroys(destruction);
+        }
+        let writes = match self.classify(statement) {
+            StatementClass::Write | StatementClass::Definition | StatementClass::Other => true,
+            StatementClass::Query => match first {
+                // To a file on the server, or with a statement that changes rows.
+                "copy" => !words.has_sequence(&["to", "stdout"]) || words.changes_rows(),
+                "explain" => words.has("analyze") && words.has_any(&["create", "into"]),
+                _ => words.creates_table(),
+            },
+            StatementClass::Transaction | StatementClass::Session => false,
+        };
+        match writes {
+            true => Risk::Writes,
+            false => Risk::Reads,
+        }
+    }
+
     fn only_reads(&self, statement: &str) -> bool {
         if self.classify(statement) != StatementClass::Query {
             return false;
@@ -335,18 +368,31 @@ const HARMLESS_BEFORE_PARENTHESIS: &[&str] = &[
 /// Quoted names are included without their quotes.
 struct Words {
     words: Vec<String>,
+    /// How many parentheses are open around each word.
+    depths: Vec<usize>,
     /// A name is written with Unicode escapes, so it can't be read here.
     escaped_name: bool,
 }
 
 const ROW_CHANGES: [&str; 4] = ["insert", "update", "delete", "merge"];
+/// Words that mean nothing here when they are quoted.
+const NEVER_NAMES: [&str; 6] = ["insert", "update", "delete", "merge", "where", "into"];
 
 impl Words {
     fn of(statement: &str) -> Self {
         let mut words = Vec::new();
+        let mut depths = Vec::new();
+        let mut depth = 0_usize;
         let mut escaped_name = false;
         for token in tokens(statement, &RULES) {
             let text = &statement[token.range];
+            if token.kind == TokenKind::Symbol {
+                match text {
+                    "(" => depth += 1,
+                    ")" => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
             match token.kind {
                 TokenKind::Comment => {}
                 TokenKind::Word => words.push(text.to_ascii_lowercase()),
@@ -354,7 +400,7 @@ impl Words {
                     escaped_name |= !text.starts_with('"') && text.contains('\\');
                     // Quoted, it is a name and never a keyword.
                     let name = text.trim_matches('"').to_ascii_lowercase();
-                    words.push(match ROW_CHANGES.contains(&name.as_str()) {
+                    words.push(match NEVER_NAMES.contains(&name.as_str()) {
                         true => String::new(),
                         false => name,
                     });
@@ -363,9 +409,11 @@ impl Words {
                 TokenKind::Symbol if words.is_empty() && text == "(" => {}
                 _ => words.push(String::new()),
             }
+            depths.resize(words.len(), depth);
         }
         Self {
             words,
+            depths,
             escaped_name,
         }
     }
@@ -389,29 +437,73 @@ impl Words {
     }
 
     /// Whether a part of the statement inserts, updates, deletes, or merges.
-    /// These words can also be column names, so what follows is checked too.
     fn changes_rows(&self) -> bool {
-        match self.at(0) {
-            word if ROW_CHANGES.contains(&word) => return true,
-            "with" | "explain" | "prepare" => {}
-            _ => return false,
-        }
+        self.row_changes().next().is_some()
+    }
+
+    /// Where the statement or a part of it inserts, updates, deletes, or
+    /// merges. These words can also be column names, so what stands around
+    /// them is checked too.
+    fn row_changes(&self) -> impl Iterator<Item = usize> {
         let words = &self.words;
-        (1..words.len()).any(|ix| {
+        let has_parts = matches!(self.at(0), "with" | "explain" | "prepare" | "copy");
+        (0..words.len()).filter(move |&ix| {
+            if ix == 0 {
+                return ROW_CHANGES.contains(&self.at(0));
+            }
             // Only after a parenthesis, another symbol, or a leading keyword.
-            let starts = matches!(
-                words[ix - 1].as_str(),
-                "" | "analyze" | "verbose" | "explain" | "as"
-            );
-            let next = words.get(ix + 1).map_or("", String::as_str);
+            let starts = has_parts
+                && matches!(
+                    self.at(ix - 1),
+                    "" | "analyze" | "verbose" | "explain" | "as"
+                );
+            let next = self.at(ix + 1);
             starts
-                && match words[ix].as_str() {
+                && match self.at(ix) {
                     "insert" | "merge" => next == "into",
                     "delete" => next == "from",
                     "update" => !next.is_empty() && !matches!(next, "from" | "as"),
                     _ => false,
                 }
         })
+    }
+
+    /// Looks for an update or delete without a condition of its own.
+    fn changes_every_row(&self) -> Option<Destruction> {
+        self.row_changes().find_map(|start| {
+            let destruction = match self.at(start) {
+                "update" => Destruction::UpdateAll,
+                "delete" => Destruction::DeleteAll,
+                _ => return None,
+            };
+            let depth = self.depths[start];
+            let own = (start..self.words.len())
+                .take_while(|&ix| self.depths[ix] >= depth)
+                .filter(|&ix| self.depths[ix] == depth);
+            let mut own = own.map(|ix| self.at(ix));
+            (!own.any(|word| word == "where")).then_some(destruction)
+        })
+    }
+
+    /// Whether `ALTER` drops something that holds data, such as a column. A
+    /// default or a constraint can be added again.
+    fn drops_part(&self) -> bool {
+        self.words.iter().enumerate().any(|(ix, word)| {
+            word == "drop"
+                && !matches!(
+                    self.at(ix + 1),
+                    "default" | "not" | "expression" | "identity" | "constraint"
+                )
+        })
+    }
+
+    /// `SELECT … INTO`
+    fn creates_table(&self) -> bool {
+        let words = self.words.iter().zip(&self.depths);
+        matches!(self.at(0), "select" | "with")
+            && words
+                .into_iter()
+                .any(|(word, depth)| word == "into" && *depth == 0)
     }
 }
 
@@ -507,6 +599,80 @@ mod tests {
         ] {
             assert_eq!(DIALECT.classify(sql), class, "{sql}");
         }
+    }
+
+    #[test]
+    fn tells_how_much_a_statement_can_break() {
+        use Destruction::*;
+        let all = |what| Risk::Destroys(what);
+        for (sql, risk) in [
+            ("select 1", Risk::Reads),
+            ("select * from a for update", Risk::Reads),
+            ("select \"into\" from a", Risk::Reads),
+            ("with a as (select 1) select * from a", Risk::Reads),
+            ("explain delete from a", Risk::Reads),
+            ("prepare a as delete from b", Risk::Reads),
+            ("begin", Risk::Reads),
+            ("set a = 1", Risk::Reads),
+            ("copy a to stdout", Risk::Reads),
+            ("copy a to '/tmp/a'", Risk::Writes),
+            ("copy a from stdin", Risk::Writes),
+            (
+                "copy (delete from a where b returning *) to stdout",
+                Risk::Writes,
+            ),
+            ("select * into a from b", Risk::Writes),
+            ("insert into a select 1", Risk::Writes),
+            (
+                "insert into a values (1) on conflict (b) do update set c = 1",
+                Risk::Writes,
+            ),
+            ("update a set b = 1 where c", Risk::Writes),
+            ("delete from only a as x WHERE current of c", Risk::Writes),
+            (
+                "merge into a using b on c when matched then delete",
+                Risk::Writes,
+            ),
+            ("create table a ()", Risk::Writes),
+            (
+                "alter table a alter b drop default, add c int",
+                Risk::Writes,
+            ),
+            ("do $$ begin end $$", Risk::Writes),
+            ("call a()", Risk::Writes),
+            ("execute a", Risk::Writes),
+            ("vacuum", Risk::Writes),
+            ("🦦", Risk::Writes),
+            ("update a set b = 1", all(UpdateAll)),
+            ("update a set b = (select 1 from c where d)", all(UpdateAll)),
+            ("update a set b = 1 -- where c", all(UpdateAll)),
+            ("update a set b = ' where '", all(UpdateAll)),
+            ("update \"where\" set b = 1", all(UpdateAll)),
+            ("/* a */ delete from a", all(DeleteAll)),
+            (
+                "delete from a using (select 1 where true) b",
+                all(DeleteAll),
+            ),
+            (
+                "with a as (delete from b returning *) select * from a where c",
+                all(DeleteAll),
+            ),
+            ("with a as (select 1 where b) delete from c", all(DeleteAll)),
+            ("explain analyze delete from a", all(DeleteAll)),
+            (
+                "explain (analyze, buffers) update a set b = 1",
+                all(UpdateAll),
+            ),
+            ("truncate a", all(Truncate)),
+            ("drop table a", all(Drop)),
+            ("alter table a drop column b", all(Drop)),
+            ("alter table a drop b", all(Drop)),
+        ] {
+            assert_eq!(DIALECT.risk(sql), risk, "{sql}");
+        }
+        let found =
+            crate::dialect::risks(&DIALECT, "select 1; /* a */ drop table b; insert into c;");
+        assert_eq!(found, [(18..30, all(Drop)), (32..45, Risk::Writes)]);
     }
 
     #[test]

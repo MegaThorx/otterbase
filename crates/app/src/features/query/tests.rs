@@ -1,8 +1,8 @@
 //! Query tabs in the whole app. Those that need a server do nothing without
 //! OTTERBASE_TEST_URL.
 
-use gpui_kit::{Entity, TestAppContext, component::WindowExt as _};
-use otterbase_core::{ConnectionProfile, TransactionState, parse_url};
+use gpui_kit::{Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
+use otterbase_core::{ConnectionProfile, Environment, Origin, TransactionState, parse_url};
 use otterbase_store::{HistoryFilter, Snippet, Store};
 use uuid::Uuid;
 
@@ -480,9 +480,10 @@ fn knows_everything_once_connected(cx: &mut TestAppContext) {
     let catalogs = app.update(|_, cx| State::global(cx).catalogs.clone());
     app.wait(|_, cx| {
         let known = catalogs.read(cx).catalog(id).unwrap();
-        let mut schemas = known.schemas.iter();
-        let has_functions = known.schema("pg_catalog").is_some_and(|s| s.loaded);
-        has_functions && schemas.all(|schema| schema.system || schema.loaded)
+        // Other tests add and drop schemas of their own meanwhile.
+        ["pg_catalog", "public"]
+            .iter()
+            .all(|name| known.schema(name).is_some_and(|schema| schema.loaded))
     });
     app.wait(|_, cx| editor.read(cx).completion_scope().1.as_ref() == ["pg_catalog"]);
 }
@@ -518,4 +519,96 @@ fn asks_for_parameters(cx: &mut TestAppContext) {
     // The value is remembered with the tab.
     let saved = app.update(|_, cx| editor.read(cx).save(cx));
     assert!(saved.state["values"].to_string().contains("it's"));
+}
+
+/// What the user's tabs sent to a connection.
+fn sent(app: &mut TestApp, connection: Uuid) -> Vec<String> {
+    let entries = app.update(|_, cx| State::global(cx).core.log().recent());
+    let entries = entries
+        .iter()
+        .filter(|entry| entry.profile == Some(connection) && entry.origin == Origin::User);
+    entries.map(|entry| entry.sql.clone()).collect()
+}
+
+#[gpui_kit::test]
+fn production_is_asked_about_first(cx: &mut TestAppContext) {
+    let Some((mut app, plain)) = connected(cx) else {
+        return;
+    };
+    let schema = format!("editor_{}", Uuid::new_v4().simple());
+    let free = tab(&mut app, "");
+    let create = format!("create schema {schema}; create table {schema}.t (id int)");
+    // Nobody asks where nothing is protected.
+    run(&mut app, &free, &create, What::All);
+    assert_eq!(sent(&mut app, plain).len(), 2);
+
+    let live = app.update(|_, cx| {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| {
+            let mut profile = connections.profile(plain).unwrap().clone();
+            profile.id = Uuid::new_v4();
+            profile.name = "Live".into();
+            profile.environment = Environment::Production;
+            let id = profile.id;
+            connections.save(profile, cx);
+            connections.set_active(id, cx);
+            id
+        })
+    });
+    // Without a connection of its own, so it is about the active one.
+    let editor = tab(&mut app, "");
+    let ask = |app: &mut TestApp, sql: &str| {
+        let sql = sql.to_owned();
+        app.update(|_, cx| editor.update(cx, |editor, cx| editor.run_sql(sql, cx)));
+        app.wait(|window, cx| window.has_active_dialog(cx));
+    };
+    let is_idle = |app: &mut TestApp| {
+        app.wait(|window, cx| !window.has_active_dialog(cx) && !editor.read(cx).is_busy(cx));
+    };
+
+    let insert = format!("insert into {schema}.t values (1)");
+    ask(&mut app, &insert);
+    app.press("escape");
+    is_idle(&mut app);
+    assert_eq!(sent(&mut app, live), [""; 0]);
+    assert!(app.update(|_, cx| !editor.read(cx).is_connected()));
+
+    ask(&mut app, &insert);
+    app.update(|window, cx| window.click("run-anyway", cx));
+    is_idle(&mut app);
+    assert_eq!(sent(&mut app, live), [insert.as_str()]);
+
+    // A name that is wrong keeps the question open, and giving up is a no.
+    let delete = format!("delete from {schema}.t");
+    ask(&mut app, &delete);
+    app.input("Life");
+    app.press("enter");
+    assert!(app.update(|window, cx| window.has_active_dialog(cx)));
+    app.press("escape");
+    is_idle(&mut app);
+    // Cancelling the run takes the question back.
+    ask(&mut app, &delete);
+    app.update(|_, cx| editor.update(cx, |editor, cx| editor.cancel(cx)));
+    is_idle(&mut app);
+    // Nor does anything run if only a part of it is harmless.
+    ask(&mut app, &format!("select 1; {delete}"));
+    app.press("escape");
+    is_idle(&mut app);
+    assert_eq!(sent(&mut app, live).len(), 1);
+
+    let count = format!("select 1 / (count(*) - 1) from {schema}.t");
+    run(&mut app, &free, &count, What::All);
+    let said = messages(&mut app, &free);
+    assert!(
+        said.last().unwrap().contains("division by zero"),
+        "{said:?}"
+    );
+
+    ask(&mut app, &delete);
+    app.input("Live");
+    app.press("enter");
+    is_idle(&mut app);
+    assert_eq!(sent(&mut app, live), [insert, delete]);
+    let drop = format!("drop schema {schema} cascade");
+    run(&mut app, &free, &drop, What::All);
 }

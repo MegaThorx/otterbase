@@ -7,11 +7,11 @@ pub mod jobs;
 pub mod notices;
 pub mod settings;
 
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
 
 use gpui_kit::{App, AppContext as _, Entity, Global};
 use otterbase_core::Core;
-use otterbase_store::{Secrets, Store};
+use otterbase_store::{Store, Vault};
 
 use catalogs::Catalogs;
 use connections::Connections;
@@ -36,9 +36,9 @@ impl State {
     }
 }
 
-pub fn init(core: Core, store: Store, secrets: Arc<dyn Secrets>, cx: &mut App) {
+pub fn init(core: Core, store: Store, vault: Vault, cx: &mut App) {
     let core = Rc::new(core);
-    let connections = cx.new(|_| Connections::new(core.clone(), store.clone(), secrets));
+    let connections = cx.new(|cx| Connections::new(core.clone(), store.clone(), vault, cx));
     let state = State {
         catalogs: cx.new(|cx| Catalogs::new(&connections, cx)),
         jobs: cx.new(|_| Jobs::default()),

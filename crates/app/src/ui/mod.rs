@@ -1,6 +1,7 @@
 //! Pieces that several features show.
 
 mod dialog;
+mod environment;
 pub mod grid;
 mod results;
 mod statements;
@@ -9,7 +10,8 @@ mod time;
 use gpui_kit::{component::ActiveTheme as _, prelude::*, *};
 use otterbase_core::ConnectionColor;
 
-pub use dialog::{ask_text, dialog_footer};
+pub use dialog::{ask_text, checkbox, dialog_footer, hold_focus};
+pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
 pub use grid::ResultGrid;
 pub use results::{Results, TableLoad};
 pub use statements::{StatementRow, statement_details, statement_row};
@@ -36,8 +38,16 @@ pub fn count(number: usize, one: &str, many: &str) -> String {
 
 /// The color a user gave a connection.
 pub fn color_dot(color: ConnectionColor, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .size_2()
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(connection_color(color, cx))
+}
+
+pub fn connection_color(color: ConnectionColor, cx: &App) -> Hsla {
     let theme = cx.theme();
-    let color = match color {
+    match color {
         ConnectionColor::Red => theme.red,
         ConnectionColor::Orange => theme.red.blend(theme.yellow.opacity(0.5)),
         ConnectionColor::Yellow => theme.yellow,
@@ -45,8 +55,7 @@ pub fn color_dot(color: ConnectionColor, cx: &App) -> impl IntoElement + use<> {
         ConnectionColor::Blue => theme.blue,
         ConnectionColor::Purple => theme.magenta,
         ConnectionColor::Gray => theme.muted_foreground,
-    };
-    div().size_2().flex_shrink_0().rounded_full().bg(color)
+    }
 }
 
 #[cfg(test)]

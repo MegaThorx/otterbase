@@ -414,3 +414,17 @@ fn browsing_does_not_wait_for_a_running_query() {
     run(connection.metadata(), "select 1");
     assert!(started.elapsed() < Duration::from_secs(2));
 }
+
+#[test]
+fn a_silent_server_does_not_hold_us_forever() {
+    // The system accepts, but nobody ever reads.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let core = Core::new().unwrap();
+    let url = format!("postgres://a@127.0.0.1:{port}/b?connect_timeout=1");
+    let started = Instant::now();
+    let error = core.connect(&url).recv_blocking().unwrap().err().unwrap();
+    assert_eq!(error.kind, otterbase_core::ConnectErrorKind::Unreachable);
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert!(started.elapsed() < Duration::from_secs(3));
+}

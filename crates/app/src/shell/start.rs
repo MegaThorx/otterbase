@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use gpui_kit::{App, AsyncApp, Window};
 use otterbase_core::ConnectionProfile;
-use otterbase_store::{Reply, StoredDocument};
+use otterbase_store::{Folder, Reply, StoredDocument};
 use serde_json::Value;
 
 use super::layout;
@@ -16,6 +16,7 @@ use crate::{
 struct Loaded {
     settings: BTreeMap<String, Value>,
     profiles: Vec<ConnectionProfile>,
+    folders: Vec<Folder>,
     documents: Vec<StoredDocument>,
     layout: Option<Value>,
     /// What couldn't be read.
@@ -41,6 +42,7 @@ async fn load(opened: Reply<()>, cx: &mut AsyncApp) -> Loaded {
     }
     let settings = store.settings().all();
     let profiles = store.connections().list();
+    let folders = store.connections().folders();
     let documents = store.documents().list();
     let layout = store.layouts().get(layout::NAME);
     async fn read<T: Default>(reply: Reply<T>, errors: &mut Vec<String>) -> T {
@@ -52,6 +54,7 @@ async fn load(opened: Reply<()>, cx: &mut AsyncApp) -> Loaded {
     Loaded {
         settings: read(settings, &mut errors).await,
         profiles: read(profiles, &mut errors).await,
+        folders: read(folders, &mut errors).await,
         documents: read(documents, &mut errors).await,
         layout: read(layout, &mut errors).await,
         errors,
@@ -62,7 +65,7 @@ fn restore(loaded: Loaded, window: &mut Window, cx: &mut App) {
     cx.set_global(SettingValues(loaded.settings));
     let connections = State::global(cx).connections.clone();
     connections.update(cx, |connections, cx| {
-        connections.load(loaded.profiles, cx);
+        connections.load(loaded.profiles, loaded.folders, cx);
     });
     layout::restore(loaded.layout, loaded.documents, window, cx);
     for error in loaded.errors {

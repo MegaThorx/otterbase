@@ -3,7 +3,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use otterbase_core::{ConnectionProfile, LogEntry, Origin, Password, parse_url};
+use otterbase_core::{ConnectionProfile, LogEntry, Origin, parse_url};
 use otterbase_store::*;
 use serde_json::json;
 use uuid::Uuid;
@@ -224,21 +224,4 @@ fn a_connection_from_a_newer_version_is_kept() {
         })?)
     });
     assert_eq!(kept.recv_blocking().unwrap(), 1);
-}
-
-#[test]
-fn secrets_in_memory() {
-    let secrets = MemorySecrets::default();
-    let connection = Uuid::new_v4();
-    let key = SecretKey {
-        connection,
-        kind: SecretKind::Password,
-    };
-    assert_eq!(secrets.get(key).unwrap(), None);
-    secrets.set(key, &Password::new("x")).unwrap();
-    let found = credentials(&secrets, connection).unwrap();
-    assert_eq!(found.password, Some(Password::new("x")));
-    assert_eq!(found.ssh_passphrase, None);
-    secrets.remove(key).unwrap();
-    assert_eq!(secrets.get(key).unwrap(), None);
 }

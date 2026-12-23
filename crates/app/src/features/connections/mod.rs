@@ -1,15 +1,16 @@
-//! Adding, opening, and closing connections.
+//! The list of connections: adding, changing, opening, and closing them.
 
-mod add;
-mod password;
+mod folders;
+mod form;
+mod prompts;
+mod quick;
+mod status;
 
 use gpui_kit::{
-    AnyElement, App, Window,
-    component::{button::ButtonVariant, dialog::DialogButtonProps, h_flex},
-    prelude::*,
-    *,
+    App, Window,
+    component::{button::ButtonVariant, dialog::DialogButtonProps},
 };
-use otterbase_core::{ConnectErrorKind, ConnectionProfile, parse_url};
+use otterbase_core::Remember;
 use uuid::Uuid;
 
 use crate::{
@@ -21,16 +22,35 @@ use crate::{
         connections::{ConnectionState, ConnectionsEvent},
         notices,
     },
-    ui,
 };
 
 const SAMPLE: &str = "select * from pg_catalog.pg_class;\n";
 
 pub fn register(registry: &mut Registry) {
     registry.command(
-        Command::new("connection.add", "Add connection…", add::show)
+        Command::new("connection.add", "Add connection…", form::add)
             .menu(Menu::Connection, "1 list")
             .shortcut("secondary-shift-n"),
+    );
+    registry.command(
+        Command::new("connection.open_url", "Open a database URL…", quick::show)
+            .menu(Menu::Connection, "1 list")
+            .shortcut("secondary-shift-o"),
+    );
+    registry.command(
+        Command::new("connection.add_folder", "New folder…", |window, cx| {
+            folders::add(None, window, cx);
+        })
+        .menu(Menu::Connection, "1 list"),
+    );
+    registry.command(
+        Command::new("connection.edit", "Edit connection…", |window, cx| {
+            if let Some(id) = State::global(cx).connections.read(cx).active() {
+                form::edit(id, window, cx);
+            }
+        })
+        .menu(Menu::Connection, "2 connection")
+        .enabled(|cx| active_state(cx).is_some()),
     );
     registry.command(
         Command::new("connection.open", "Connect", |_, cx| {
@@ -59,15 +79,82 @@ pub fn register(registry: &mut Registry) {
         |node, _, cx| close(node.connection(), cx),
     ));
     registry.tree_action(TreeAction::new(
+        "Edit…",
+        "8 edit",
+        is_saved,
+        |node, window, cx| form::edit(node.connection(), window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Save…",
+        "8 edit",
+        is_temporary,
+        |node, window, cx| form::edit(node.connection(), window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Duplicate…",
+        "8 edit",
+        |node, _| matches!(node, TreeNode::Connection(_)),
+        |node, window, cx| form::duplicate(node.connection(), window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Forget its passwords",
+        "8 edit",
+        |node, cx| {
+            let connections = State::global(cx).connections.read(cx);
+            let profile = connections.profile(node.connection());
+            matches!(node, TreeNode::Connection(_))
+                && profile.is_some_and(|profile| profile.remember != Remember::Never)
+        },
+        |node, _, cx| {
+            let connections = State::global(cx).connections.clone();
+            connections.update(cx, |connections, cx| {
+                connections.forget_passwords(node.connection(), cx);
+            });
+        },
+    ));
+    registry.tree_action(TreeAction::new(
         "Remove…",
         "9 remove",
         |node, _| matches!(node, TreeNode::Connection(_)),
         |node, window, cx| confirm_remove(node.connection(), window, cx),
     ));
+    let is_folder = |node: &TreeNode, _: &App| folder(node).is_some();
+    registry.tree_action(TreeAction::new(
+        "Add connection…",
+        "1 add",
+        is_folder,
+        |node, window, cx| form::add_to(folder(node), window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "New folder…",
+        "1 add",
+        is_folder,
+        |node, window, cx| folders::add(folder(node), window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Rename…",
+        "8 edit",
+        is_folder,
+        |node, window, cx| {
+            if let Some(id) = folder(node) {
+                folders::rename(id, window, cx);
+            }
+        },
+    ));
+    registry.tree_action(TreeAction::new(
+        "Remove, and keep what is in it",
+        "9 remove",
+        is_folder,
+        |node, _, cx| {
+            if let Some(id) = folder(node) {
+                folders::remove(id, cx);
+            }
+        },
+    ));
     registry.status(StatusItem {
         id: "connection",
         side: Side::Left,
-        render: status,
+        render: status::render,
     });
     registry.on_start(start);
 }
@@ -76,11 +163,27 @@ fn can_open(state: ConnectionState) -> bool {
     matches!(state, ConnectionState::Closed | ConnectionState::Failed(_))
 }
 
+fn folder(node: &TreeNode) -> Option<Uuid> {
+    match node {
+        TreeNode::Folder(id) => Some(*id),
+        _ => None,
+    }
+}
+
+fn is_temporary(node: &TreeNode, cx: &App) -> bool {
+    let connections = State::global(cx).connections.read(cx);
+    matches!(node, TreeNode::Connection(id) if connections.is_temporary(*id))
+}
+
+fn is_saved(node: &TreeNode, cx: &App) -> bool {
+    matches!(node, TreeNode::Connection(_)) && !is_temporary(node, cx)
+}
+
 /// The state behind a connection's own row.
 fn state(node: &TreeNode, cx: &App) -> Option<ConnectionState> {
     match node {
         TreeNode::Connection(id) => Some(State::global(cx).connections.read(cx).state(*id)),
-        TreeNode::Object { .. } => None,
+        TreeNode::Object { .. } | TreeNode::Folder(_) => None,
     }
 }
 
@@ -120,7 +223,10 @@ fn confirm_remove(id: Uuid, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, _, _| {
         alert
             .title(title.clone())
-            .description("Otterbase forgets this connection. The database itself isn't changed.")
+            .description(
+                "Otterbase forgets this connection and its passwords. The database itself \
+                 isn't changed.",
+            )
             .button_props(
                 DialogButtonProps::default()
                     .ok_text("Remove")
@@ -136,27 +242,18 @@ fn confirm_remove(id: Uuid, window: &mut Window, cx: &mut App) {
 }
 
 fn start(window: &mut Window, cx: &mut App) {
+    prompts::listen(window, cx);
     let connections = State::global(cx).connections.clone();
-    let handle = window.window_handle();
-    cx.subscribe(&connections, move |_, event, cx| match event.clone() {
-        ConnectionsEvent::Failed(id, error) if error.kind == ConnectErrorKind::Authentication => {
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, cx| {
-                    password::ask(id, &error.message, window, cx);
-                });
-            });
-        }
+    cx.subscribe(&connections, |_, event, cx| match event.clone() {
         ConnectionsEvent::Failed(id, error) => {
             let title = format!("Can't connect to {}", name(id, cx));
             notices::error(title, error.message, cx);
         }
         ConnectionsEvent::Closed { id, lost: true } => {
             let title = format!("The connection to {} was lost", name(id, cx));
-            notices::error(
-                title,
-                "The server closed it. An open transaction is gone.",
-                cx,
-            );
+            let message = "If a transaction was open, it is gone. Otterbase tries to connect \
+                           again, but never repeats a statement.";
+            notices::error(title, message, cx);
         }
         _ => {}
     })
@@ -170,45 +267,11 @@ fn open_from_environment(window: &mut Window, cx: &mut App) {
     if url.is_empty() {
         return;
     }
-    let (params, credentials) = match parse_url(&url) {
-        Ok(parsed) => parsed,
-        Err(error) => return notices::error("OTTERBASE_URL can't be used", error.message, cx),
-    };
-    let profile = ConnectionProfile::new(params);
-    let id = profile.id;
-    let connections = State::global(cx).connections.clone();
-    connections.update(cx, |connections, cx| {
-        connections.add_temporary(profile, cx);
-        connections.set_active(id, cx);
-        match credentials.password {
-            Some(password) => connections.open_with_password(id, password, cx),
-            None => drop(connections.open(id, cx)),
+    match quick::open(&url, cx) {
+        Ok(id) if shell::documents(cx).read(cx).is_empty() => {
+            query::open(SAMPLE, Some(id), window, cx);
         }
-    });
-    if shell::documents(cx).read(cx).is_empty() {
-        query::open(SAMPLE, Some(id), window, cx);
+        Ok(_) => {}
+        Err(error) => notices::error("OTTERBASE_URL can't be used", error.message, cx),
     }
-}
-
-/// The active connection and how it is doing.
-fn status(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let connections = State::global(cx).connections.read(cx);
-    let Some(profile) = connections.active().and_then(|id| connections.profile(id)) else {
-        return Some("No connection".into_any_element());
-    };
-    let text = match connections.state(profile.id) {
-        ConnectionState::Closed => format!("{} · not connected", profile.name),
-        ConnectionState::Connecting => format!("{} · connecting…", profile.name),
-        ConnectionState::Failed(_) => format!("{} · couldn't connect", profile.name),
-        ConnectionState::Open => {
-            let server = connections.connection(profile.id).map(|c| c.server());
-            let version = server.map_or("", |server| server.version.as_str());
-            format!("{} · {version}", profile.name)
-        }
-    };
-    let row = h_flex()
-        .gap_2()
-        .children(profile.color.map(|color| ui::color_dot(color, cx)))
-        .child(div().truncate().child(text));
-    Some(row.into_any_element())
 }

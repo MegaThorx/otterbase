@@ -16,6 +16,10 @@ pub enum ConnectErrorKind {
     Unreachable,
     /// The user or password was refused, so asking for another makes sense.
     Authentication,
+    /// The server's own rules keep this user out, whatever the password.
+    Refused,
+    /// The server, or the SSH server before it, couldn't prove who it is.
+    Untrusted,
     /// This build can't do what the settings ask for.
     Unsupported,
     /// The server refused for another reason.
