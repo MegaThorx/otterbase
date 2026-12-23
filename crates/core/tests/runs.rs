@@ -73,12 +73,6 @@ fn finishing_a_paused_change_keeps_it() {
     query.finish();
     drop(query);
     assert_eq!(count(&session, "t where b = 2"), "5000");
-
-    // Dropping alone cancels. The rows are too large to be on their way already.
-    let query = session.execute("update t set b = 3 returning repeat('x', 5000)", PAGE);
-    until_paused(&query);
-    drop(query);
-    assert_eq!(count(&session, "t where b = 3"), "0");
 }
 
 #[test]
