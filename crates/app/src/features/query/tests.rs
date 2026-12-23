@@ -485,7 +485,38 @@ fn knows_everything_once_connected(cx: &mut TestAppContext) {
             .iter()
             .all(|name| known.schema(name).is_some_and(|schema| schema.loaded))
     });
-    app.wait(|_, cx| editor.read(cx).completion_scope().1.as_ref() == ["pg_catalog"]);
+    app.wait(|_, cx| editor.read(cx).completion_scope(cx).1.as_ref() == ["pg_catalog"]);
+}
+
+/// Names are needed most while the first query is written.
+#[gpui_kit::test]
+fn knows_names_before_anything_has_run(cx: &mut TestAppContext) {
+    let Some((mut app, id)) = connected(cx) else {
+        return;
+    };
+    let (connections, catalogs) = app.update(|_, cx| {
+        let state = State::global(cx);
+        (state.connections.clone(), state.catalogs.clone())
+    });
+    let is_known = |cx: &gpui_kit::App| {
+        let known = catalogs.read(cx).catalog(id);
+        known.is_some_and(|known| known.schema("public").is_some_and(|schema| schema.loaded))
+    };
+    // The tab is there first, as after a restart.
+    let editor = tab(&mut app, "");
+    app.update(|_, cx| connections.update(cx, |all, cx| drop(all.open(id, cx))));
+    app.wait(|_, cx| is_known(cx));
+    assert!(app.update(|_, cx| editor.read(cx).session.is_none()));
+
+    // The connection is there first.
+    app.update(|_, cx| connections.update(cx, |all, cx| all.close(id, cx)));
+    app.wait(|_, cx| connections.read(cx).connection(id).is_none());
+    app.press("ctrl-w");
+    app.wait(|_, cx| shell::documents(cx).read(cx).is_empty());
+    app.update(|_, cx| connections.update(cx, |all, cx| drop(all.open(id, cx))));
+    app.wait(|_, cx| connections.read(cx).connection(id).is_some());
+    app.update(|window, cx| open("", Some(id), window, cx));
+    app.wait(|_, cx| is_known(cx));
 }
 
 #[gpui_kit::test]

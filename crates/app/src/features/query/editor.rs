@@ -175,8 +175,9 @@ impl Document for QueryEditor {
                 ConnectionsEvent::Closed { id, lost } if this.connection == Some(*id) => {
                     this.disconnect(*lost, cx);
                 }
-                // To save rows that were changed before the connection was lost.
-                ConnectionsEvent::Opened(id) if this.connection == Some(*id) => {
+                ConnectionsEvent::Opened(id) if this.next_connection(cx) == Some(*id) => {
+                    this.want_names(cx);
+                    // To save rows that were changed before the connection was lost.
                     let has_changes = this.outcome.read(cx).is_unsaved(cx);
                     if has_changes && this.session.is_none() && this.preparing.is_none() {
                         this.connect(None, cx);
@@ -218,6 +219,7 @@ impl Document for QueryEditor {
             _subscriptions: subscriptions,
         };
         this.look(cx);
+        this.want_names(cx);
         this
     }
 
@@ -347,8 +349,15 @@ impl QueryEditor {
     }
 
     /// The connection and the schemas whose names completion offers.
-    pub(super) fn completion_scope(&self) -> (Option<Uuid>, Arc<[String]>) {
-        (self.connection, self.search_path.clone())
+    pub(super) fn completion_scope(&self, cx: &App) -> (Option<Uuid>, Arc<[String]>) {
+        (self.next_connection(cx), self.search_path.clone())
+    }
+
+    /// Where the text would run. A tab without a connection takes the active
+    /// one, but not if its own is gone.
+    fn next_connection(&self, cx: &App) -> Option<Uuid> {
+        let connections = &State::global(cx).connections;
+        self.connection.or_else(|| connections.read(cx).active())
     }
 
     /// Something that is saved with the tab is different now.
@@ -728,6 +737,7 @@ impl QueryEditor {
             let connections = State::global(cx).connections.clone();
             connections.update(cx, |connections, cx| connections.set_active(id, cx));
             self.changed(cx);
+            self.want_names(cx);
         }
     }
 
@@ -859,8 +869,15 @@ impl QueryEditor {
                 cx.notify();
             });
         });
-        // Completion wants to know everything there is.
-        if let Some(id) = self.connection {
+        self.want_names(cx);
+        cx.notify();
+    }
+
+    /// Reads the names completion offers, unless they are known. There has to be
+    /// an open connection, but not a session yet: names are needed most while
+    /// the first query is written.
+    fn want_names(&self, cx: &mut Context<Self>) {
+        if let Some(id) = self.next_connection(cx) {
             let catalogs = State::global(cx).catalogs.clone();
             catalogs.update(cx, |catalogs, cx| {
                 let unread = catalogs.catalog(id).is_some_and(|catalog| {
@@ -877,7 +894,6 @@ impl QueryEditor {
                 catalogs.want_schema(id, "pg_catalog", cx);
             });
         }
-        cx.notify();
     }
 
     /// Asks where names without a schema are looked for.
