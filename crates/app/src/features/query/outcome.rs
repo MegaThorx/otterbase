@@ -15,7 +15,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    Notice, Origin, Query, QueryError, QueryEvent, Request, Session, StatementSummary,
+    Connection, Notice, Origin, Query, QueryError, QueryEvent, Request, Session, StatementSummary,
     sql::params::Filled,
 };
 
@@ -260,12 +260,27 @@ impl Outcome {
             }
             self.fail("The connection was closed.", cx);
         }
-        if let Some(session) = self.session.take() {
+        if let Some(session) = &self.session {
             session.let_go();
         }
         for set in &self.sets {
             set.view.update(cx, |view, cx| view.disconnect(cx));
         }
+    }
+
+    /// The tab has a session, which writes values with these settings.
+    pub fn connected(
+        &mut self,
+        connection: &Connection,
+        session: Session,
+        settings: Option<Vec<String>>,
+    ) {
+        // Results from before a reconnect can be saved with it.
+        let known = self.session.take();
+        let shared = known.filter(|shared| shared.is_for(connection));
+        let shared = shared.unwrap_or_else(|| Rc::new(TabSession::new(connection)));
+        shared.renew(session, settings);
+        self.session = Some(shared);
     }
 
     /// For committing by hand: what starts a transaction. Changed rows of
@@ -306,14 +321,17 @@ impl Outcome {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(shared) = self.session.clone() else {
+            return self.fail("The connection was closed.", cx);
+        };
         self.clear(cx);
         let id = self.id();
-        // The tab has another session only after the last one was closed.
-        let known = self.session.take();
-        let shared = known.filter(|shared| shared.get().is_some());
-        let shared = shared.unwrap_or_else(|| Rc::new(TabSession::new(session.clone())));
         shared.set_begin(begin.clone());
-        self.session = Some(shared.clone());
+        let statements = &prepared.statements;
+        if statements.iter().any(|statement| statement.changes_text) {
+            // Until somebody asks again.
+            shared.set_settings(None);
+        }
         let query = Rc::new(session.run(Request {
             sql: prepared.filled.sql.clone(),
             origin: Origin::User,

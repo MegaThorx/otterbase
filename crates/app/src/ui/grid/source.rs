@@ -4,10 +4,12 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui_kit::SharedString;
 use otterbase_core::{
-    ColumnInfo, Connection, Dialect, Session, TransactionState,
+    ColumnInfo, Connection, ConnectionParams, Dialect, Session, TransactionState,
     catalog::{Column, Generated, ObjectName},
     data::{EditTarget, Locator, TableDetails, reads_table_once},
 };
+
+use uuid::Uuid;
 
 use super::delegate::ColumnNote;
 
@@ -43,19 +45,41 @@ pub enum Worker {
 
 /// The session of a query tab. All results of the tab share this, so that none
 /// of them keeps the session, and with it a transaction, once the tab has let
-/// go of it.
+/// go of it. After a reconnect it gets another one.
 pub struct TabSession {
+    connection: Uuid,
+    params: ConnectionParams,
     session: RefCell<Option<Session>>,
+    /// How the session writes values, as far as that is known.
+    settings: RefCell<Option<Vec<String>>>,
     /// For committing by hand: what starts a transaction.
     begin: RefCell<Option<String>>,
 }
 
 impl TabSession {
-    pub fn new(session: Session) -> Self {
+    pub fn new(connection: &Connection) -> Self {
+        let profile = connection.profile();
         Self {
-            session: RefCell::new(Some(session)),
+            connection: profile.id,
+            params: profile.params.clone(),
+            session: RefCell::new(None),
+            settings: RefCell::new(None),
             begin: RefCell::new(None),
         }
+    }
+
+    /// Whether rows from here can be saved there.
+    pub fn is_for(&self, connection: &Connection) -> bool {
+        is_same(self.connection, &self.params, connection)
+    }
+
+    pub fn renew(&self, session: Session, settings: Option<Vec<String>>) {
+        self.session.replace(Some(session));
+        self.settings.replace(settings);
+    }
+
+    pub fn connection(&self) -> Uuid {
+        self.connection
     }
 
     pub fn get(&self) -> Option<Session> {
@@ -67,30 +91,63 @@ impl TabSession {
         self.session.replace(None);
     }
 
+    pub fn settings(&self) -> Option<Vec<String>> {
+        self.settings.borrow().clone()
+    }
+
+    pub fn set_settings(&self, settings: Option<Vec<String>>) {
+        self.settings.replace(settings);
+    }
+
     pub fn set_begin(&self, begin: Option<String>) {
         self.begin.replace(begin);
     }
 }
 
+/// A saved connection can be changed to lead to another server, where the same
+/// table has other rows.
+fn is_same(id: Uuid, params: &ConnectionParams, connection: &Connection) -> bool {
+    let profile = connection.profile();
+    profile.id == id && profile.params == *params
+}
+
 pub struct OwnWorker {
-    connection: Connection,
+    connection: RefCell<Connection>,
     session: RefCell<Option<Session>>,
 }
 
 impl Worker {
     pub fn own(connection: Connection) -> Self {
         Self::Own(Rc::new(OwnWorker {
-            connection,
+            connection: RefCell::new(connection),
             session: RefCell::new(None),
         }))
+    }
+
+    /// The saved connection behind it.
+    pub fn connection(&self) -> Uuid {
+        match self {
+            Self::Same(tab) => tab.connection(),
+            Self::Own(own) => own.connection.borrow().profile().id,
+        }
+    }
+
+    /// Goes on with a connection that was opened again.
+    pub fn reconnected(&self, connection: &Connection) {
+        if let Self::Own(own) = self {
+            let profile = own.connection.borrow().profile().clone();
+            if is_same(profile.id, &profile.params, connection) {
+                own.connection.replace(connection.clone());
+            }
+        }
     }
 
     pub async fn session(&self) -> Result<Session, String> {
         let own = match self {
             Self::Same(tab) => {
                 return tab.get().ok_or_else(|| {
-                    "The session of these rows is closed. Run the query again, then make your \
-                     changes."
+                    "The session of these rows is closed. Connect again, or run a \
+                     query on the same connection, then save."
                         .into()
                 });
             }
@@ -100,7 +157,8 @@ impl Worker {
         if let Some(session) = open.filter(|session| !session.is_closed()) {
             return Ok(session);
         }
-        match own.connection.open_session().recv().await {
+        let opening = own.connection.borrow().open_session();
+        match opening.recv().await {
             Ok(Ok(session)) => {
                 own.session.replace(Some(session.clone()));
                 Ok(session)

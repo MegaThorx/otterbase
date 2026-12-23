@@ -8,7 +8,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    ColumnInfo,
+    ColumnInfo, Connection,
     catalog::ObjectName,
     data::{ConflictKind, Filter, Sort},
 };
@@ -369,14 +369,25 @@ impl GridView {
         cx.notify();
     }
 
-    /// The settings of the session follow, once this is closed.
-    pub fn wait_for_settings(&mut self, settling: async_channel::Receiver<()>) {
-        self.settings = None;
+    /// The settings of the session are certain once this is closed.
+    pub fn wait_for_settings(
+        &mut self,
+        settling: async_channel::Receiver<()>,
+        likely: Option<Vec<String>>,
+    ) {
+        self.settings = likely;
         self.settling = Some(settling);
     }
 
-    pub fn set_settings(&mut self, settings: Option<Vec<String>>) {
-        self.settings = settings;
+    pub fn set_settings(&mut self, settings: Vec<String>) {
+        self.settings = Some(settings);
+    }
+
+    /// Changed rows can be saved again after the connection was lost.
+    pub fn reconnected(&self, connection: &Connection) {
+        if let Some(source) = &self.source {
+            source.worker.reconnected(connection);
+        }
     }
 
     /// Closed once it is known how the session wrote the values.

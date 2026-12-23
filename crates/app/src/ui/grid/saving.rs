@@ -6,7 +6,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        dialog::{DialogClose, DialogFooter},
+        dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex,
         input::{Editor, EditorState},
         v_flex,
@@ -15,12 +15,12 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    QueryError,
+    Environment, QueryError,
     data::{self, Change, ConflictKind, EditTarget, Known, NewValue, SaveError, SavedRow},
 };
 
 use super::{GridEvent, GridView, Source, Worker, delegate::preview, edits::RowId, model::Model};
-use crate::ui;
+use crate::{guard, state::State, ui};
 
 /// More statements than anybody reads.
 const PREVIEWED: usize = 500;
@@ -122,17 +122,19 @@ impl GridView {
             .then(|| "Wait until this is done.".into())
     }
 
-    /// Does work on the session of the rows, which has to be free for it.
-    fn work_on_session(&mut self, what: &'static str, work: Task<()>, cx: &mut Context<Self>) {
+    /// Says what is being done, and has the session of the rows freed for it.
+    fn need_session(&mut self, what: &'static str, cx: &mut Context<Self>) {
         // Rows that would come later hold it up. They are given up, but the
         // server may take a while to get through them.
-        let what = match (&self.source, self.grid(cx).is_waiting_for_more()) {
-            (Some(source), true) if matches!(source.worker, Worker::Same(_)) => {
-                format!("{what} Waiting for the query to end.").into()
-            }
-            _ => what.into(),
-        };
-        self.work = Some((what, work));
+        let is_same = |source: &Source| matches!(source.worker, Worker::Same(_));
+        let waits =
+            self.source.as_ref().is_some_and(is_same) && self.grid(cx).is_waiting_for_more();
+        if let Some((label, _)) = &mut self.work {
+            *label = match waits {
+                true => format!("{what} Waiting for the query to end.").into(),
+                false => what.into(),
+            };
+        }
         cx.emit(GridEvent::NeedsSession);
         cx.notify();
     }
@@ -149,7 +151,11 @@ impl GridView {
         };
         let count = plan.changes.len();
         let shown = &plan.changes[..count.min(PREVIEWED)];
-        let sql = plan.target.preview(shown, dialect);
+        let sql = plan.target.script(shown, dialect);
+        let environment = self.environment(cx);
+        let is_production = environment == Some(Environment::Production);
+        // What saving compares with, so that nothing else goes unasked.
+        let seen = (count <= PREVIEWED).then(|| SharedString::from(sql.clone()));
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("sql")
@@ -157,7 +163,7 @@ impl GridView {
         });
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
-            let saved = this.clone();
+            let (saved, seen) = (this.clone(), seen.clone());
             let hint = match count > PREVIEWED {
                 true => format!(
                     "The first {PREVIEWED} of {}.",
@@ -179,6 +185,10 @@ impl GridView {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(hint),
                         )
+                        .children(environment.and_then(ui::environment_tag).map(|tag| {
+                            // In a line of its own, or it would be as wide as the dialog.
+                            h_flex().child(tag)
+                        }))
                         .child(
                             div()
                                 .h(px(380.))
@@ -195,18 +205,42 @@ impl GridView {
                                 ),
                         ),
                 )
-                .footer(ui::dialog_footer("Save"))
+                .footer(match is_production {
+                    true => DialogFooter::new()
+                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(
+                            DialogAction::new()
+                                .child(Button::new("ok").label("Save to production").danger()),
+                        ),
+                    false => ui::dialog_footer("Save"),
+                })
                 .on_ok(move |_, window, cx| {
-                    let _ = saved.update(cx, |this, cx| this.save(window, cx));
+                    let seen = seen.clone();
+                    let _ = saved.update(cx, |this, cx| this.save_seen(seen, window, cx));
                     true
                 })
         });
     }
 
-    /// Saves every change in one transaction. This is the only place in the
-    /// app that does so. Asking the user first, for example on a production
-    /// database, belongs in front of `write`.
+    /// What the connection of the rows is used for.
+    fn environment(&self, cx: &App) -> Option<Environment> {
+        let connection = self.source.as_ref()?.worker.connection();
+        let connections = State::global(cx).connections.read(cx);
+        Some(connections.profile(connection)?.environment)
+    }
+
+    /// Saves every change in one transaction.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_seen(None, window, cx);
+    }
+
+    /// `seen` is the SQL that the user has just read and agreed to.
+    fn save_seen(
+        &mut self,
+        seen: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.has_changes(cx) {
             return;
         }
@@ -227,10 +261,14 @@ impl GridView {
                 cut.map(move |column| (RowId::Read(row), column))
             })
             .collect();
-        self.with_whole_values(cut, window, cx, |this, _, cx| this.write(cx));
+        self.with_whole_values(cut, window, cx, move |this, _, cx| {
+            this.write(seen, cx);
+        });
     }
 
-    fn write(&mut self, cx: &mut Context<Self>) {
+    /// The only place in the app that sends changed rows, after asking the user
+    /// where that is needed.
+    fn write(&mut self, seen: Option<SharedString>, cx: &mut Context<Self>) {
         let (plan, source) = match (self.plan(cx), self.source.clone()) {
             (Ok(plan), Some(source)) => (plan, source),
             (Err(why), _) => return self.refuse(why, cx),
@@ -245,6 +283,28 @@ impl GridView {
                 changes,
                 rows,
             } = plan;
+            let dialect = source.dialect;
+            let script = cx.background_spawn(async move {
+                let sql = target.script(&changes, dialect);
+                (sql, target, changes)
+            });
+            let (sql, target, changes) = script.await;
+            let connection = source.worker.connection();
+            let allowed = cx.update(|cx| match seen.is_some_and(|seen| seen == sql) {
+                true => guard::allows_seen(connection, &sql, cx),
+                false => guard::allows(connection, &sql, cx),
+            });
+            let is_allowed = allowed.await;
+            let _ = this.update(cx, |this, cx| match is_allowed {
+                true => this.need_session("Saving…", cx),
+                false => {
+                    this.work = None;
+                    this.set_status("Nothing was saved. Your changes are still here.", false, cx);
+                }
+            });
+            if !is_allowed {
+                return;
+            }
             let ready: Result<_, String> = async {
                 let settings = match &source.worker {
                     Worker::Own(_) => source.settings.clone(),
@@ -275,7 +335,8 @@ impl GridView {
                 cx.notify();
             });
         });
-        self.work_on_session("Saving…", work, cx);
+        self.work = Some(("Saving…".into(), work));
+        cx.notify();
     }
 
     /// How the session wrote the values of a query.
@@ -604,7 +665,8 @@ impl GridView {
                 }
             });
         });
-        self.work_on_session("Loading long values…", work, cx);
+        self.work = Some(("Loading long values…".into(), work));
+        self.need_session("Loading long values…", cx);
     }
 }
 

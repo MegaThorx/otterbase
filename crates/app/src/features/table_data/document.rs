@@ -146,6 +146,14 @@ impl Document for TableData {
                 ConnectionsEvent::Closed { id, .. } if this.connection == Some(*id) => {
                     this.disconnect(cx);
                 }
+                ConnectionsEvent::Opened(id) if this.connection == Some(*id) => {
+                    let connections = State::global(cx).connections.read(cx);
+                    if let Some(connection) = connections.connection(*id) {
+                        let grid = this.results.read(cx).grid.read(cx);
+                        grid.reconnected(connection);
+                    }
+                    cx.notify();
+                }
                 ConnectionsEvent::Changed | ConnectionsEvent::Opened(_) => cx.notify(),
                 _ => {}
             }),

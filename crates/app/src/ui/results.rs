@@ -157,28 +157,6 @@ impl Results {
         }
     }
 
-    /// Runs what the user wrote, in place of whatever ran before. Changes that
-    /// aren't saved are never thrown away for that.
-    #[allow(dead_code, reason = "for views with a single result")]
-    pub fn run(&mut self, session: &Session, sql: &str, page: usize, cx: &mut Context<Self>) {
-        if self.grid.read(cx).is_unsaved(cx) {
-            return self.say(
-                "Save or discard your changes first, then run again.",
-                true,
-                cx,
-            );
-        }
-        self.load = None;
-        let request = Request {
-            sql: sql.to_owned(),
-            origin: Origin::User,
-            page,
-            begin: None,
-        };
-        self.begin(session, request, "Running…", cx);
-        self.grid.update(cx, |grid, cx| grid.show_message("", cx));
-    }
-
     /// Reads rows of a table. Those on the screen stay until new ones are
     /// there.
     pub fn load(&mut self, session: &Session, load: TableLoad, cx: &mut Context<Self>) {
@@ -201,11 +179,7 @@ impl Results {
         cx: &mut Context<Self>,
     ) {
         self.stop(cx);
-        self.belong_to(
-            Rc::new(TabSession::new(session.clone())),
-            request.sql.clone(),
-            cx,
-        );
+        self.resolving = Task::ready(());
         let query = Rc::new(session.run(request));
         let events = query.events();
         self.query = Some(query);
@@ -239,21 +213,18 @@ impl Results {
     ) {
         self.stop(cx);
         self.load = None;
-        self.belong_to(tab, sql, cx);
-        self.lock = lock;
-        self.query = Some(query);
-    }
-
-    fn belong_to(&mut self, tab: Rc<TabSession>, sql: String, cx: &mut Context<Self>) {
         self.resolving = Task::ready(());
-        self.connection = tab.get().and_then(|session| session.profile());
-        self.tab = Some(tab);
-        self.sql = sql;
-        self.lock = None;
+        self.connection = Some(tab.connection());
         let (settling, settled) = async_channel::bounded(1);
         self.settling = Some(settling);
+        // These count if the connection is lost before the query is over.
+        let settings = tab.settings();
         self.grid
-            .update(cx, |grid, _| grid.wait_for_settings(settled));
+            .update(cx, |grid, _| grid.wait_for_settings(settled, settings));
+        self.tab = Some(tab);
+        self.sql = sql;
+        self.lock = lock;
+        self.query = Some(query);
     }
 
     /// The tab gave up its session. The rows stay as they are.
@@ -380,13 +351,18 @@ impl Results {
     /// they are saved, they could mean something else.
     fn remember_settings(&mut self, cx: &mut Context<Self>) {
         let settling = self.settling.take();
-        let Some(session) = self.tab.as_ref().and_then(|tab| tab.get()) else {
+        let Some(tab) = self.tab.clone() else {
+            return;
+        };
+        let Some(session) = tab.get() else {
             return;
         };
         let grid = self.grid.downgrade();
         cx.spawn(async move |_, cx| {
-            let settings = data::text_settings(&session).await.ok();
-            let _ = grid.update(cx, |grid, _| grid.set_settings(settings));
+            if let Ok(settings) = data::text_settings(&session).await {
+                tab.set_settings(Some(settings.clone()));
+                let _ = grid.update(cx, |grid, _| grid.set_settings(settings));
+            }
             drop(settling);
         })
         .detach();

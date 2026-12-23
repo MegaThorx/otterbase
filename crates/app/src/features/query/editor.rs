@@ -18,6 +18,7 @@ use gpui_kit::{
 use otterbase_core::{
     Dialect, Session, TransactionState,
     catalog::{Introspect, Schemas},
+    data::text_settings,
     dialect::{Isolation, Statement, statement_at},
     driver,
     sql::{
@@ -173,6 +174,13 @@ impl Document for QueryEditor {
             cx.subscribe(&connections, |this, _, event, cx| match event {
                 ConnectionsEvent::Closed { id, lost } if this.connection == Some(*id) => {
                     this.disconnect(*lost, cx);
+                }
+                // To save rows that were changed before the connection was lost.
+                ConnectionsEvent::Opened(id) if this.connection == Some(*id) => {
+                    let has_changes = this.outcome.read(cx).is_unsaved(cx);
+                    if has_changes && this.session.is_none() && this.preparing.is_none() {
+                        this.connect(None, cx);
+                    }
                 }
                 ConnectionsEvent::Changed => cx.notify(),
                 _ => {}
@@ -794,12 +802,22 @@ impl QueryEditor {
             Err(session) => return session,
         };
         let session = match opened.recv().await {
-            Ok(Ok(connection)) => connection.open_session().recv().await,
+            Ok(Ok(connection)) => match connection.open_session().recv().await {
+                Ok(Ok(session)) => {
+                    let settings = text_settings(&session).await.ok();
+                    Ok(Ok((connection, session, settings)))
+                }
+                Ok(Err(error)) => Ok(Err(error)),
+                Err(error) => Err(error),
+            },
             Ok(Err(error)) => Ok(Err(error)),
             Err(error) => Err(error),
         };
         let session = this.update(cx, |this, cx| match session {
-            Ok(Ok(session)) => {
+            Ok(Ok((connection, session, settings))) => {
+                this.outcome.update(cx, |outcome, _| {
+                    outcome.connected(&connection, session.clone(), settings);
+                });
                 this.connected(session.clone(), cx);
                 Some(session)
             }

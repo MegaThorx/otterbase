@@ -2,18 +2,19 @@
 //! something else goes on in the tab, or when it closes.
 
 use gpui_kit::{Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
-use otterbase_core::{ConnectionProfile, TransactionState, parse_url};
+use otterbase_core::{ConnectionProfile, Environment, TransactionState, parse_url};
 
 use super::{
     CopyAs, GridView,
     tests::{PEOPLE, Tester, start, table},
 };
-use crate::{features::query::QueryEditor, shell, state::State};
+use crate::{features::query::QueryEditor, guard, shell, state::State};
 
 const ROWS: &str = "select * from $.t order by id";
 /// More than fit into a page.
 const MANY: &str = "create table t (id int primary key, n int);
-    insert into t select n, n from generate_series(1, 25000) n";
+    insert into t select n, n from generate_series(1, 25000) n;
+    create table few as select * from t limit 3; alter table few add primary key (id)";
 
 impl Tester {
     /// Runs SQL in the query tab in front, until the server has nothing to do.
@@ -45,6 +46,64 @@ impl Tester {
     fn transaction(&mut self) -> TransactionState {
         let editor = self.editor();
         self.app.update(|_, cx| editor.read(cx).open_transaction())
+    }
+
+    /// From now on, this is a production server.
+    fn go_live(&mut self) {
+        let id = self.connection;
+        self.app.update(|_, cx| {
+            let connections = State::global(cx).connections.clone();
+            connections.update(cx, |connections, cx| {
+                let mut profile = connections.profile(id).unwrap().clone();
+                profile.name = "Live".into();
+                profile.environment = Environment::Production;
+                connections.save(profile, cx);
+            });
+        });
+    }
+
+    /// The updates and deletes that were sent on this connection.
+    fn sent(&mut self) -> Vec<String> {
+        let id = self.connection;
+        let entries = self
+            .app
+            .update(|_, cx| State::global(cx).core.log().recent());
+        let entries = entries.iter().filter(|entry| {
+            let is_change = ["update", "delete", "begin"]
+                .iter()
+                .any(|word| entry.sql.starts_with(word));
+            entry.profile == Some(id) && is_change
+        });
+        entries.map(|entry| entry.sql.clone()).collect()
+    }
+
+    fn is_asked(&mut self) -> bool {
+        self.app.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    /// Saves and waits for the question.
+    fn save_and_ask(&mut self) {
+        self.act(|view, window, cx| view.save(window, cx));
+        self.app.wait(|window, cx| window.has_active_dialog(cx));
+    }
+
+    /// The server hangs up, and the app comes back by itself.
+    fn lose_connection(&mut self) {
+        let id = self.connection;
+        let connection = self.app.update(|_, cx| {
+            let connections = State::global(cx).connections.read(cx);
+            connections.connection(id).unwrap().clone()
+        });
+        // Its last answer never comes.
+        let kill = "select pg_terminate_backend(pg_backend_pid())";
+        let query = connection.metadata().execute(kill, 1);
+        self.app.wait(|_, _| connection.metadata().is_closed());
+        drop(query);
+        self.app.wait(|_, cx| {
+            let connections = State::global(cx).connections.read(cx);
+            let open = connections.connection(id);
+            open.is_some_and(|open| !open.metadata().is_closed())
+        });
     }
 
     fn unkept(&mut self) -> String {
@@ -219,11 +278,7 @@ fn changing_the_connection_ends_the_transaction(cx: &mut TestAppContext) {
     let free = "set lock_timeout = '5s'; update t set name = 'free' where id = 2 returning name";
     assert_eq!(t.sql(free), [Some("free".into())]);
     t.save();
-    assert!(
-        t.problem().contains("Run the query again"),
-        "{}",
-        t.problem()
-    );
+    assert!(t.problem().contains("is closed"), "{}", t.problem());
     assert!(t.act(|view, _, cx| view.has_changes(cx)));
 }
 
@@ -269,4 +324,118 @@ fn results_have_the_tools_of_the_grid(cx: &mut TestAppContext) {
     t.select(0, 1);
     t.act(|view, window, cx| view.toggle_panel(window, cx));
     t.act(|view, _, _| assert!(view.has_panel));
+}
+
+#[gpui_kit::test]
+fn saving_to_production_is_asked_about_once(cx: &mut TestAppContext) {
+    let Some(mut t) = table("grid_live", PEOPLE, cx) else {
+        return;
+    };
+    let name = "select name from t where id = 1";
+    t.go_live();
+    t.set(0, 1, "x");
+    // No means that nothing is sent, and nothing is lost.
+    t.save_and_ask();
+    t.app.press("escape");
+    t.idle();
+    assert_eq!(t.sent(), [""; 0]);
+    assert!(t.status().contains("still here"), "{}", t.status());
+    assert_eq!(t.cells()[0], "1|x|1815-12-10|t");
+    assert!(t.act(|view, _, cx| view.has_changes(cx)));
+    // Yes saves once, however often somebody asks for it.
+    t.save_and_ask();
+    t.act(|view, window, cx| view.save(window, cx));
+    t.app.update(|window, cx| window.click("run-anyway", cx));
+    t.idle();
+    assert!(!t.is_asked());
+    assert_eq!(t.problem(), "");
+    assert_eq!(t.sent().len(), 2, "{:?}", t.sent());
+    assert_eq!(t.sql(name), [Some("x".into())]);
+
+    // Whoever has just read the SQL isn't shown it again.
+    t.set(0, 1, "y");
+    t.act(|view, window, cx| view.preview_changes(window, cx));
+    t.app.wait(|window, cx| window.has_active_dialog(cx));
+    t.app.update(|window, cx| window.click("ok", cx));
+    t.idle();
+    assert!(!t.is_asked());
+    assert_eq!(t.sent().len(), 4, "{:?}", t.sent());
+    assert_eq!(t.sql(name), [Some("y".into())]);
+}
+
+#[gpui_kit::test]
+fn results_are_saved_to_production_after_a_question(cx: &mut TestAppContext) {
+    let Some(mut t) = start("grid_live_query", MANY, cx) else {
+        return;
+    };
+    t.go_live();
+    t.query(ROWS);
+    t.set(0, 1, "-1");
+    t.save_and_ask();
+    t.app.press("escape");
+    t.idle();
+    assert_eq!(t.sent(), [""; 0]);
+    // The query still waits, as nothing needed its session.
+    assert!(t.act(|view, _, cx| view.grid(cx).is_waiting_for_more()));
+    t.save_and_ask();
+    t.app.update(|window, cx| window.click("run-anyway", cx));
+    t.idle();
+    assert_eq!(t.problem(), "");
+    assert_eq!(t.sql("select n from t where id = 1"), [Some("-1".into())]);
+}
+
+#[gpui_kit::test]
+fn a_look_at_the_sql_does_not_replace_the_name(cx: &mut TestAppContext) {
+    let Some(mut t) = start("grid_live_name", PEOPLE, cx) else {
+        return;
+    };
+    t.go_live();
+    let id = t.connection;
+    let insert = t
+        .app
+        .update(|_, cx| guard::allows_seen(id, "insert into t values (1)", cx));
+    assert!(!t.is_asked());
+    drop(insert);
+    let answer = t
+        .app
+        .update(|_, cx| guard::allows_seen(id, "delete from t", cx));
+    assert!(t.is_asked());
+    // A click alone isn't enough.
+    t.app.press("enter");
+    assert!(t.is_asked());
+    t.app.input("Live");
+    t.app.press("enter");
+    assert!(!t.is_asked());
+    drop(answer);
+}
+
+#[gpui_kit::test]
+fn changed_rows_survive_a_reconnect(cx: &mut TestAppContext) {
+    let Some(mut t) = start("grid_reconnect", MANY, cx) else {
+        return;
+    };
+    // A result whose query still waits for somebody to scroll down.
+    t.query(ROWS);
+    let result = t.view.clone();
+    t.set(0, 1, "-1");
+    t.open_table("few");
+    let rows = t.view.clone();
+    t.set(1, 1, "-2");
+    t.lose_connection();
+    for (view, table, ix, id) in [(&rows, "few", 1, 2), (&result, "t", 0, 1)] {
+        t.view = view.clone();
+        assert!(t.act(|view, _, cx| view.has_changes(cx)));
+        assert_eq!(t.cells()[ix], format!("{id}|-{id}"));
+        // The tab gets its session back in the background.
+        t.app.wait(|window, cx| {
+            view.update(cx, |view, cx| {
+                if view.has_changes(cx) && view.work.is_none() {
+                    view.save(window, cx);
+                }
+                !view.has_changes(cx) && view.work.is_none()
+            })
+        });
+        let saved = t.sql(&format!("select n from {table} where id = {id}"));
+        assert_eq!(saved, [Some(format!("-{id}"))]);
+    }
 }

@@ -219,11 +219,14 @@ and sorts. `ui::grid::current(cx)` is the grid the user worked in last, for comm
   the changes, with undo. Neither knows GPUI's views, so test there first.
 - `Source` is the table behind the rows. Without one, `fixed` says why nothing can be
   changed.
-- `GridView::write` in `saving.rs` is the only place that saves. A question before writing
-  to a production server belongs in front of it.
+- `GridView::write` in `saving.rs` is the only place that saves. It asks `guard::allows` with
+  the statements it is about to send. After a click on Save below the full preview it asks
+  `guard::allows_seen` instead, which only insists on what needs more than a click.
 - Results of a query tab share its `TabSession`, so that none of them keeps the session, and
   its transaction, when the tab lets go of it. They save on that session.
   `GridEvent::NeedsSession` makes the tab end a query that waits.
+- Changed rows outlive a lost connection and are saved on the next one, provided that it has
+  the same parameters.
 - A result with changed rows stays when the next run begins, as if it was pinned.
 - Commands call `GridView::settle` first, which takes over what is still being typed.
 - Table tabs read only the start of values over 5,000 bytes. Anything that needs all of

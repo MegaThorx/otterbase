@@ -241,15 +241,13 @@ impl EditTarget {
         format!("{sql}\nreturning {}", returned.join(", "))
     }
 
-    /// Everything [`save`](super::save) would run, for the user to read.
-    pub fn preview(&self, changes: &[Change], dialect: &dyn Dialect) -> String {
-        let mut out = String::from("begin;\n\n");
-        for change in changes {
-            out.push_str(&self.statement(change, dialect));
-            out.push_str(";\n\n");
-        }
-        out.push_str("commit;\n");
-        out
+    /// Every change [`save`](super::save) would run, for the user to read.
+    pub fn script(&self, changes: &[Change], dialect: &dyn Dialect) -> String {
+        let statements = changes.iter().map(|change| self.statement(change, dialect));
+        statements
+            .map(|sql| sql + ";\n")
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Reads one row again, as `expressions` show it.
