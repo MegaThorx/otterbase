@@ -1,7 +1,7 @@
 //! Pieces that several features show.
 
 mod dialog;
-mod grid;
+pub mod grid;
 mod results;
 
 use gpui_kit::{component::ActiveTheme as _, prelude::*, *};
@@ -9,7 +9,7 @@ use otterbase_core::ConnectionColor;
 
 pub use dialog::dialog_footer;
 pub use grid::ResultGrid;
-pub use results::Results;
+pub use results::{Results, TableLoad};
 
 /// `1234567` as `1,234,567`.
 pub fn grouped(number: usize) -> String {

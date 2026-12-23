@@ -80,6 +80,7 @@ fn main() {
 /// Sets up everything that doesn't need a window.
 fn init(core: Core, store: Store, cx: &mut App) {
     cx.set_global(registry());
+    ui::grid::bind(cx);
     commands::bind(cx);
     state::init(core, store, Arc::new(MemorySecrets::default()), cx);
 }

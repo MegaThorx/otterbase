@@ -1,0 +1,303 @@
+//! Where the rows of a grid come from, and what can be done with them there.
+
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use gpui_kit::SharedString;
+use otterbase_core::{
+    ColumnInfo, Connection, Dialect, Session, TransactionState,
+    catalog::{Column, Generated, ObjectName},
+    data::{EditTarget, Locator, TableDetails, reads_table_once},
+};
+
+use super::delegate::ColumnNote;
+
+/// The table behind a grid.
+#[derive(Clone)]
+pub struct Source {
+    pub dialect: &'static dyn Dialect,
+    pub details: Arc<TableDetails>,
+    /// For each column of the grid the column of the table, unless it was
+    /// computed.
+    pub columns: Vec<Option<String>>,
+    /// What reads a row again, one expression for each column of the data.
+    pub expressions: Vec<String>,
+    /// How rows are changed, or why they can't be.
+    pub target: Result<EditTarget, SharedString>,
+    /// How a row is found again just to read it.
+    pub finder: Option<EditTarget>,
+    /// Where the columns of [`Dialect::row_address`] start in the data.
+    pub address: Option<usize>,
+    /// See [`save`](otterbase_core::data::save).
+    pub settings: Option<Vec<String>>,
+    pub worker: Worker,
+}
+
+/// The session that saves and looks things up.
+#[derive(Clone)]
+pub enum Worker {
+    /// The one the rows came from, with its transaction and its settings.
+    Same(Session),
+    /// One of its own, opened when it is first needed.
+    Own(Rc<OwnWorker>),
+}
+
+pub struct OwnWorker {
+    connection: Connection,
+    session: RefCell<Option<Session>>,
+}
+
+impl Worker {
+    pub fn own(connection: Connection) -> Self {
+        Self::Own(Rc::new(OwnWorker {
+            connection,
+            session: RefCell::new(None),
+        }))
+    }
+
+    pub async fn session(&self) -> Result<Session, String> {
+        let own = match self {
+            Self::Same(session) if session.is_closed() => {
+                return Err("The connection was closed.".into());
+            }
+            Self::Same(session) => return Ok(session.clone()),
+            Self::Own(own) => own,
+        };
+        let open = own.session.borrow().clone();
+        if let Some(session) = open.filter(|session| !session.is_closed()) {
+            return Ok(session);
+        }
+        match own.connection.open_session().recv().await {
+            Ok(Ok(session)) => {
+                own.session.replace(Some(session.clone()));
+                Ok(session)
+            }
+            Ok(Err(error)) => Err(error.message),
+            Err(_) => Err("The connection was closed.".into()),
+        }
+    }
+
+    /// Whether what it saves waits for a commit by the user.
+    pub fn is_in_transaction(&self) -> bool {
+        match self {
+            Self::Same(session) => session.transaction() != TransactionState::None,
+            Self::Own(_) => false,
+        }
+    }
+}
+
+const READ_ONLY: &str = "This connection is read-only.";
+
+impl Source {
+    /// The table behind the result of a query. The error says why there is
+    /// none, or none whose rows could be told apart.
+    pub async fn of_query(
+        connection: &Connection,
+        session: &Session,
+        columns: Vec<ColumnInfo>,
+        sql: &str,
+    ) -> Result<(Self, Vec<ColumnInfo>), (SharedString, Vec<ColumnInfo>)> {
+        let unresolved = columns.clone();
+        let columns = match connection.resolve_columns(columns).recv().await {
+            Ok(Ok(columns)) => columns,
+            Ok(Err(error)) => return Err((error.message.into(), unresolved)),
+            Err(_) => return Err(("The connection was closed.".into(), unresolved)),
+        };
+        let fail = |why: &str| (SharedString::from(why.to_owned()), columns.clone());
+        let mut tables = columns
+            .iter()
+            .filter_map(|column| column.source.as_ref()?.table.as_ref());
+        let Some(table) = tables.next().cloned() else {
+            return Err(fail("These values were computed and belong to no table."));
+        };
+        if tables.any(|other| *other != table) {
+            return Err(fail(
+                "Rows can't be changed because they come from more than one table.",
+            ));
+        }
+        let dialect = connection.dialect();
+        if !reads_table_once(sql, &table.name, dialect) {
+            return Err(fail(
+                "Rows can't be changed because the query may read the table more than once.",
+            ));
+        }
+        let names: Vec<_> = columns
+            .iter()
+            .map(|column| column.source.as_ref()?.column.clone())
+            .collect();
+        let details = match connection.describe_table(&table).recv().await {
+            Ok(Ok(Some(details))) => details,
+            Ok(Ok(None)) => return Err(fail("The table doesn't exist any more.")),
+            Ok(Err(error)) => return Err(fail(&error.message)),
+            Err(_) => return Err(fail("The connection was closed.")),
+        };
+        let expressions = names
+            .iter()
+            .map(|name| match name {
+                Some(name) => dialect.quote_identifier(name),
+                None => "null".into(),
+            })
+            .collect();
+        let worker = Worker::Same(session.clone());
+        let mut source = Self::new(dialect, details, names, expressions, None, worker);
+        if session.is_read_only() {
+            source.target = Err(READ_ONLY.into());
+        }
+        Ok((source, columns))
+    }
+
+    pub fn new(
+        dialect: &'static dyn Dialect,
+        details: TableDetails,
+        columns: Vec<Option<String>>,
+        expressions: Vec<String>,
+        address_at: Option<usize>,
+        worker: Worker,
+    ) -> Self {
+        let shown: Vec<&str> = columns.iter().flatten().map(String::as_str).collect();
+        let has_twice = (1..shown.len()).any(|ix| shown[..ix].contains(&shown[ix]));
+        let target = match has_twice {
+            true => Err("Rows can't be changed because a column is shown twice.".into()),
+            false => EditTarget::find(&details, &shown, address_at.is_some(), dialect)
+                .map_err(SharedString::from),
+        };
+        let finder = target.clone().ok().or_else(|| {
+            let mut keys = details.keys.iter();
+            let key = keys.find(|key| key.iter().all(|name| shown.contains(&name.as_str())));
+            let address = || {
+                let names = dialect.row_address().iter();
+                Locator::Address(names.map(|name| (*name).to_owned()).collect())
+            };
+            let locator = match key {
+                Some(key) => Some(Locator::Key(key.clone())),
+                None => address_at.map(|_| address()),
+            };
+            Some(EditTarget {
+                name: details.name.clone(),
+                columns: details.columns(),
+                locator: locator.filter(|_| !has_twice)?,
+            })
+        });
+        Self {
+            dialect,
+            details: Arc::new(details),
+            columns,
+            expressions,
+            target,
+            finder,
+            address: address_at,
+            settings: None,
+            worker,
+        }
+    }
+
+    pub fn refuse(&mut self) {
+        self.target = Err(READ_ONLY.into());
+    }
+
+    pub fn table(&self) -> &ObjectName {
+        &self.details.name
+    }
+
+    pub fn column(&self, column: usize) -> Option<&Column> {
+        let name = self.columns.get(column)?.as_ref()?;
+        self.details.relation.column(name)
+    }
+
+    /// Which column of the grid shows this one of the table.
+    pub fn place(&self, name: &str) -> Option<usize> {
+        self.columns
+            .iter()
+            .position(|column| column.as_deref() == Some(name))
+    }
+
+    pub fn labels(&self, column: usize) -> Option<&Vec<String>> {
+        self.details.labels.get(self.columns.get(column)?.as_ref()?)
+    }
+
+    /// Why values of this column can't be changed. Rows as a whole may be
+    /// fixed as well; see `target`.
+    pub fn locked(&self, column: usize, is_new: bool) -> Option<SharedString> {
+        let Some(known) = self.column(column) else {
+            return Some("This column was computed by the query.".into());
+        };
+        match known.generated {
+            Generated::Stored(_) | Generated::Virtual(_) => {
+                return Some("The server computes this column.".into());
+            }
+            Generated::IdentityAlways => {
+                return Some("The server numbers this column by itself.".into());
+            }
+            Generated::No | Generated::IdentityByDefault => {}
+        }
+        if !is_new && !self.details.may_update.contains(&known.name) {
+            return Some("You don't have permission to change this column.".into());
+        }
+        None
+    }
+
+    /// What the header says about each column.
+    pub fn notes(&self) -> Vec<ColumnNote> {
+        let relation = &self.details.relation;
+        let key = self.details.keys.first();
+        let notes = self.columns.iter().enumerate().map(|(ix, name)| {
+            let mut note = ColumnNote::default();
+            let (Some(name), Some(column)) = (name, self.column(ix)) else {
+                note.locked = self.locked(ix, false);
+                return note;
+            };
+            note.is_key = key.is_some_and(|key| key.contains(name));
+            let mut references = relation
+                .foreign_keys
+                .iter()
+                .filter(|key| key.columns.contains(name));
+            if let Some(reference) = references.next() {
+                note.is_reference = true;
+                let table = &reference.references.name;
+                note.details.push(format!("Refers to {table}").into());
+            }
+            if !column.nullable {
+                note.details.push("Never NULL".into());
+            }
+            match &column.generated {
+                Generated::No => note.details.extend(
+                    column
+                        .default
+                        .iter()
+                        .map(|text| format!("Default {text}").into()),
+                ),
+                Generated::IdentityAlways | Generated::IdentityByDefault => {
+                    note.details.push("Default is the next number".into());
+                }
+                Generated::Stored(sql) | Generated::Virtual(sql) => {
+                    note.details.push(format!("Computed as {sql}").into());
+                }
+            }
+            note.details
+                .extend(column.comment.clone().map(SharedString::from));
+            note.locked = self.locked(ix, false);
+            note
+        });
+        notes.collect()
+    }
+
+    /// The columns of the data that find a row again: each with its name.
+    pub fn locator(&self) -> Vec<(String, usize)> {
+        let Some(finder) = &self.finder else {
+            return Vec::new();
+        };
+        match &finder.locator {
+            Locator::Key(names) => names
+                .iter()
+                .filter_map(|name| Some((name.clone(), self.place(name)?)))
+                .collect(),
+            Locator::Address(names) => {
+                let first = self.address.unwrap_or_default();
+                names.iter().cloned().zip(first..).collect()
+            }
+        }
+    }
+
+    pub fn is_by_address(&self) -> bool {
+        matches!(&self.target, Ok(target) if matches!(target.locator, Locator::Address(_)))
+    }
+}
