@@ -1,6 +1,7 @@
 use crate::dialect::Vocabulary;
 
 pub(super) const VOCABULARY: Vocabulary = Vocabulary {
+    built_in: Some("pg_catalog"),
     types: TYPES,
     functions: SPECIAL_FUNCTIONS,
     common: COMMON,

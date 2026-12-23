@@ -2,6 +2,8 @@
 /// keywords that all databases share.
 #[derive(Debug, Clone, Copy)]
 pub struct Vocabulary {
+    /// The schema with the built-in functions and types, if there is one.
+    pub built_in: Option<&'static str>,
     /// Types by the names people write.
     pub types: &'static [&'static str],
     /// Functions that no catalog lists, with their arguments.
@@ -22,6 +24,7 @@ pub struct Vocabulary {
 
 impl Vocabulary {
     pub const EMPTY: Self = Self {
+        built_in: None,
         types: &[],
         functions: &[],
         common: &[],

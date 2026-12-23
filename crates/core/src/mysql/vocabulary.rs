@@ -2,6 +2,7 @@ use crate::dialect::Vocabulary;
 
 #[rustfmt::skip]
 pub(super) const VOCABULARY: Vocabulary = Vocabulary {
+    built_in: None,
     types: &[
         "bigint", "binary", "bit", "blob", "boolean", "char", "date", "datetime", "decimal",
         "double", "enum", "float", "int", "json", "longblob", "longtext", "mediumblob",
