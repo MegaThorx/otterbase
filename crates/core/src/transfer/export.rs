@@ -344,6 +344,27 @@ pub fn export_loaded(
     files.finish()
 }
 
+/// Like [`Export::preview`], for rows that are in memory.
+pub fn preview_loaded(
+    format: &ExportFormat,
+    columns: &[OutputColumn],
+    target: &SqlTarget,
+    rows: impl IntoIterator<Item = RowBatch>,
+    dialect: &dyn Dialect,
+) -> String {
+    let mut writer = TextWriter::new(format, columns, target, dialect);
+    let mut out = String::new();
+    writer.start(&mut out);
+    for batch in rows {
+        for row in 0..batch.rows() {
+            let cells: Vec<_> = (0..columns.len()).map(|ix| batch.cell(row, ix)).collect();
+            writer.row(&mut out, &cells);
+        }
+    }
+    writer.finish(&mut out);
+    out
+}
+
 pub(super) fn closed() -> JobError {
     JobError::new(super::ErrorKind::Connection, "The connection was closed.")
 }

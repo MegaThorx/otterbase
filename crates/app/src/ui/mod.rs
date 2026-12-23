@@ -1,5 +1,6 @@
 //! Pieces that several features show.
 
+mod choice;
 mod dialog;
 mod dragged;
 mod environment;
@@ -12,6 +13,7 @@ mod time;
 use gpui_kit::{component::ActiveTheme as _, prelude::*, *};
 use otterbase_core::ConnectionColor;
 
+pub use choice::Choice;
 pub use dialog::{ask_text, checkbox, dialog_footer, hold_focus};
 pub use dragged::{DragPreview, DraggedObject};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};

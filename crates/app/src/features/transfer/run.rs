@@ -1,0 +1,326 @@
+//! Runs jobs, and remembers what became of them.
+
+use std::time::{Instant, SystemTime};
+
+use gpui_kit::{prelude::*, *};
+use otterbase_core::{
+    Connection,
+    catalog::{Introspect, Schemas},
+    transfer::{ErrorKind, Job, JobError, Progress, Report, Running},
+};
+use uuid::Uuid;
+
+use crate::{
+    guard, shell,
+    state::{State, jobs, jobs::JobHandle, notices},
+    ui,
+};
+
+/// The oldest go first.
+const KEPT: usize = 50;
+const MAX_LINES: usize = 5_000;
+
+/// Everything that ran since the app was started.
+pub struct Log {
+    pub entries: Vec<Entry>,
+    next: u64,
+    _jobs: Subscription,
+}
+
+pub struct Entry {
+    pub id: u64,
+    /// In [`Jobs`](jobs::Jobs), while it runs.
+    pub job: Option<u64>,
+    pub title: SharedString,
+    pub connection: SharedString,
+    pub started: SystemTime,
+    pub state: EntryState,
+    /// What programs said, and what the user should know.
+    pub lines: Vec<SharedString>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryState {
+    Running(SharedString),
+    Done(SharedString),
+    /// Some of it was left out.
+    Partial(SharedString),
+    Failed(SharedString),
+    Cancelled,
+}
+
+struct Shared(Entity<Log>);
+
+impl Global for Shared {}
+
+pub fn log(cx: &mut App) -> Entity<Log> {
+    if let Some(log) = cx.try_global::<Shared>() {
+        return log.0.clone();
+    }
+    let jobs = State::global(cx).jobs.clone();
+    let log = cx.new(|cx| Log {
+        entries: Vec::new(),
+        next: 0,
+        _jobs: cx.subscribe(&jobs, |log: &mut Log, jobs, _, cx| {
+            // A job that was stopped can't say so itself.
+            for entry in &mut log.entries {
+                let is_job = |job: &jobs::Job| Some(job.id) == entry.job;
+                let is_gone = entry.job.is_some() && !jobs.read(cx).running().iter().any(is_job);
+                if is_gone && entry.is_running() {
+                    entry.state = EntryState::Cancelled;
+                    cx.notify();
+                }
+            }
+        }),
+    });
+    cx.set_global(Shared(log.clone()));
+    log
+}
+
+impl Log {
+    fn add(
+        &mut self,
+        title: SharedString,
+        connection: SharedString,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.next += 1;
+        if self.entries.len() >= KEPT
+            && let Some(old) = self.entries.iter().position(|entry| !entry.is_running())
+        {
+            self.entries.remove(old);
+        }
+        self.entries.push(Entry {
+            id: self.next,
+            job: None,
+            title,
+            connection,
+            started: SystemTime::now(),
+            state: EntryState::Running("Starting".into()),
+            lines: Vec::new(),
+        });
+        cx.notify();
+        self.next
+    }
+
+    fn change(&mut self, id: u64, cx: &mut Context<Self>, change: impl FnOnce(&mut Entry)) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            change(entry);
+            cx.notify();
+        }
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.entries.retain(Entry::is_running);
+        cx.notify();
+    }
+}
+
+impl Entry {
+    pub fn is_running(&self) -> bool {
+        matches!(self.state, EntryState::Running(_))
+    }
+
+    fn say(&mut self, lines: impl IntoIterator<Item = String>) {
+        self.lines.extend(lines.into_iter().map(SharedString::from));
+        let extra = self.lines.len().saturating_sub(MAX_LINES);
+        self.lines.drain(..extra);
+    }
+}
+
+/// Runs a job once the user agrees, and tells how it went.
+pub fn run(title: impl Into<SharedString>, connection: Uuid, job: Job, cx: &mut App) {
+    let shows_output = matches!(job, Job::Backup(_) | Job::Restore(_));
+    let changes = match &job {
+        Job::Import(job) => Some(job.table.schema.clone()),
+        Job::Restore(_) => Some(String::new()),
+        _ => None,
+    };
+    start(
+        title.into(),
+        connection,
+        shows_output,
+        cx,
+        async move |opened: Connection, cx| {
+            let (asked, used) = (job.clone(), opened.clone());
+            // This can read a file, or start a program.
+            let sql = Running::start(move |control| asked.sql(&used, control));
+            let sql = sql.result().await?;
+            if !cx.update(|cx| guard::allows(connection, &sql, cx)).await {
+                return Ok(None);
+            }
+            Ok(Some(job.start(opened)))
+        },
+        move |cx| {
+            // What the tree shows is no longer all there is.
+            let Some(schema) = &changes else { return };
+            let what = match schema.is_empty() {
+                true => Introspect {
+                    schemas: Schemas::User,
+                    ..Introspect::default()
+                },
+                false => Introspect::schema(schema.clone()),
+            };
+            let catalogs = State::global(cx).catalogs.clone();
+            catalogs.update(cx, |catalogs, cx| catalogs.read(connection, what, cx));
+        },
+    );
+}
+
+/// Runs work that needs no connection and changes nothing in a database.
+pub fn run_local(
+    title: impl Into<SharedString>,
+    connection: SharedString,
+    begin: impl FnOnce() -> Running<Report> + 'static,
+    cx: &mut App,
+) {
+    let title = title.into();
+    let id = log(cx).update(cx, |log, cx| log.add(title.clone(), connection, cx));
+    let job = jobs::start(title.clone(), cx, async move |handle, cx| {
+        let result = watch(begin(), id, &handle, cx).await;
+        finish(id, &title, result, cx);
+        Ok::<_, JobError>(())
+    });
+    attach(id, job, cx);
+}
+
+fn start(
+    title: SharedString,
+    connection: Uuid,
+    shows_output: bool,
+    cx: &mut App,
+    begin: impl AsyncFnOnce(Connection, &mut AsyncApp) -> Result<Option<Running<Report>>, JobError>
+    + 'static,
+    done: impl FnOnce(&mut App) + 'static,
+) {
+    let connections = State::global(cx).connections.clone();
+    let name = connections.read(cx).profile(connection);
+    let name = name.map_or(SharedString::default(), |profile| {
+        profile.name.clone().into()
+    });
+    let id = log(cx).update(cx, |log, cx| log.add(title.clone(), name, cx));
+    let opened = connections.update(cx, |connections, cx| connections.open(connection, cx));
+    let job = jobs::start(title.clone(), cx, async move |handle, cx| {
+        let result = async {
+            let closed = || JobError::new(ErrorKind::Connection, "The connection was closed.");
+            let opened = opened.recv().await.map_err(|_| closed())?;
+            let opened =
+                opened.map_err(|error| JobError::new(ErrorKind::Connection, error.message))?;
+            let Some(running) = begin(opened, cx).await? else {
+                return Err(JobError::new(ErrorKind::Cancelled, "It didn't start."));
+            };
+            if shows_output {
+                show_panel(cx);
+            }
+            watch(running, id, &handle, cx).await
+        }
+        .await;
+        let is_over = !matches!(&result, Err(error) if error.kind == ErrorKind::Cancelled);
+        finish(id, &title, result, cx);
+        if is_over {
+            cx.update(done);
+        }
+        Ok::<_, JobError>(())
+    });
+    attach(id, job, cx);
+}
+
+fn attach(id: u64, job: u64, cx: &mut App) {
+    log(cx).update(cx, |log, cx| {
+        log.change(id, cx, |entry| entry.job = Some(job));
+    });
+}
+
+fn show_panel(cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        if let Some(window) = shell::window(cx) {
+            let _ = window.update(cx, |_, window, cx| {
+                shell::show_tool::<super::panel::Transfers>(window, cx);
+            });
+        }
+    });
+}
+
+/// `Reading orders · 12,000 rows · 40 %`.
+fn describe(progress: &Progress) -> String {
+    let mut parts = Vec::new();
+    if !progress.step.is_empty() {
+        parts.push(progress.step.clone());
+    }
+    if progress.rows > 0 {
+        parts.push(ui::count(progress.rows as usize, "row", "rows"));
+    }
+    if let Some(done) = progress.thousandths {
+        parts.push(format!("{} %", done / 10));
+    }
+    parts.join(" · ")
+}
+
+async fn watch(
+    mut running: Running<Report>,
+    id: u64,
+    handle: &JobHandle,
+    cx: &mut AsyncApp,
+) -> Result<Report, JobError> {
+    let log = cx.update(log);
+    let lines = running.lines().clone();
+    let mut shown: Option<Instant> = None;
+    loop {
+        let progress = running.progress().await;
+        let new: Vec<_> = std::iter::from_fn(|| lines.try_recv().ok()).collect();
+        if !new.is_empty() {
+            log.update(cx, |log, cx| log.change(id, cx, |entry| entry.say(new)));
+        }
+        let Some(progress) = progress else { break };
+        // Faster than anyone can read would only cost frames.
+        if shown.is_some_and(|shown| shown.elapsed().as_millis() < 80) {
+            continue;
+        }
+        shown = Some(Instant::now());
+        let detail = SharedString::from(describe(&progress));
+        let share = progress.thousandths.map(|done| f32::from(done) / 1000.);
+        handle.report(share, detail.clone(), cx);
+        log.update(cx, |log, cx| {
+            log.change(id, cx, |entry| entry.state = EntryState::Running(detail));
+        });
+    }
+    running.result().await
+}
+
+fn finish(id: u64, title: &SharedString, result: Result<Report, JobError>, cx: &mut AsyncApp) {
+    let title = title.clone();
+    cx.update(|cx| {
+        let log = log(cx);
+        let (state, notes) = match result {
+            Ok(report) => {
+                let summary = SharedString::from(report.summary);
+                let mut message = summary.to_string();
+                let first = report.notes.iter().take(3);
+                for note in first {
+                    message.push_str(&format!("\n{note}"));
+                }
+                if report.notes.len() > 3 {
+                    message.push_str("\nThe rest is in the panel “Transfers”.");
+                }
+                notices::info(title, message, cx);
+                let state = match report.is_partial {
+                    true => EntryState::Partial(summary),
+                    false => EntryState::Done(summary),
+                };
+                (state, report.notes)
+            }
+            Err(error) if error.kind == ErrorKind::Cancelled => (EntryState::Cancelled, Vec::new()),
+            Err(error) => {
+                let message = SharedString::from(error.message);
+                notices::error(title, message.clone(), cx);
+                (EntryState::Failed(message), Vec::new())
+            }
+        };
+        log.update(cx, |log, cx| {
+            log.change(id, cx, |entry| {
+                entry.state = state;
+                entry.say(notes);
+            });
+        });
+    });
+}

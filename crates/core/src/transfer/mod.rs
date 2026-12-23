@@ -29,7 +29,7 @@ pub use control::{Control, Progress, Running};
 pub use error::{ErrorKind, JobError};
 pub use export::{
     CsvOptions, ExcelOptions, Export, ExportFormat, Exported, IfExists, InsertOptions, JsonOptions,
-    JsonShape, Source, Target, export_loaded, is_folder, suggest_name,
+    JsonShape, Source, Target, export_loaded, is_folder, preview_loaded, suggest_name,
 };
 pub use file::{Compression, Output, open_input};
 pub use generate::{ColumnPlan, Generate, Generator, Spread};

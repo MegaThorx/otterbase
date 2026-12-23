@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Backup, BackupTools, Control, Export, Generate, Import, JobError, Restore, RunSql, Running,
-    Source, is_archive,
+    Backup, BackupTools, Control, Export, Exported, Generate, Import, JobError, Restore, RunSql,
+    Running, Source, is_archive,
 };
 use crate::{Connection, dialect::Risk, dialect::risks};
 
@@ -92,9 +92,7 @@ impl Job {
                 format!("{statements} run, {} returned", count(ran.rows, "row"))
             }
             Self::Export(job) => {
-                let done = job.run(connection, control)?;
-                report.notes = done.notes;
-                format!("{} exported", count(done.rows, "row"))
+                return Ok(job.run(connection, control)?.into());
             }
             Self::Import(job) => {
                 let done = job.run(connection, control)?;
@@ -131,6 +129,20 @@ impl Job {
             }
         };
         Ok(report)
+    }
+}
+
+impl From<Exported> for Report {
+    fn from(done: Exported) -> Self {
+        let size = match done.bytes {
+            0 => String::new(),
+            size => format!(", {}", bytes(size)),
+        };
+        Self {
+            summary: format!("{} exported{size}", count(done.rows, "row")),
+            notes: done.notes,
+            is_partial: false,
+        }
     }
 }
 

@@ -18,7 +18,10 @@ use otterbase_core::{
 };
 
 use super::{GridEvent, GridView, ResultGrid, edits::RowId, selection::Unit};
-use crate::{registry::RunCommand, ui};
+use crate::{
+    registry::{RunCommand, commands},
+    ui,
+};
 
 type Act = fn(&mut GridView, &mut Window, &mut Context<GridView>);
 
@@ -412,6 +415,19 @@ impl GridView {
                         columns_menu(&view, menu, cx)
                     }),
             )
+            .when(!is_grouped, |tools| {
+                tools.child(
+                    Button::new("grid-export")
+                        .icon(IconName::Download)
+                        .small()
+                        .ghost()
+                        .tooltip(commands::with_shortcut("Export", "transfer.export", cx))
+                        .accessibility_label("Export")
+                        .on_click(|_, window, cx| {
+                            commands::run("transfer.export", window, cx);
+                        }),
+                )
+            })
             .child(
                 Button::new("grid-copy")
                     .icon(IconName::Copy)
