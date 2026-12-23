@@ -234,6 +234,12 @@ until Otterbase quits, or never. A keychain can wait for the user to unlock it, 
 calls the vault on another thread, in order for each connection. A password is kept once it has
 opened a connection, or when the user typed it into the form and saved.
 
+Each secret is kept in one piece with the server it is for: `ConnectionParams::password_target`
+and `ssh_target`. If the host, port, user, or way there is different now, the vault only says
+that something is outdated, and the question tells the user why it is asked. Credentials that
+don't come from the vault, such as those of an open connection, go through
+`Credentials::moved` before they are used with other settings. Never merge them without it.
+
 `Password` doesn't show itself in `{:?}`. Call `reveal` only where it is handed on.
 
 ## Add a driver

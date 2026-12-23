@@ -460,6 +460,19 @@ impl ConnectionForm {
         Ok((profile, credentials))
     }
 
+    /// Whether a password that was saved can't be used with what the fields
+    /// say now.
+    fn leads_elsewhere(&self, cx: &App) -> bool {
+        let connections = State::global(cx).connections.read(cx);
+        let saved = connections.profile(self.profile.id);
+        saved.is_some_and(|saved| {
+            let read = self.read(cx);
+            read.is_ok_and(|(new, _)| {
+                new.params.password_target() != saved.params.password_target()
+            })
+        })
+    }
+
     /// Like [`Self::read`], but shows the user what is wrong.
     fn check(&mut self, cx: &mut Context<Self>) -> Option<(ConnectionProfile, Credentials)> {
         self.error = None;

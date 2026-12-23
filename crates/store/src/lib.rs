@@ -26,7 +26,9 @@ pub use keychain::SecretService;
 pub use keychain::keychain;
 pub use layouts::Layouts;
 pub use paths::data_dir;
-pub use secrets::{MemorySecrets, NoSecrets, SecretError, SecretKey, SecretKind, Secrets, Vault};
+pub use secrets::{
+    Known, MemorySecrets, NoSecrets, SecretError, SecretKey, SecretKind, Secrets, Vault,
+};
 pub use settings::Settings;
 pub use snippets::{Snippet, Snippets};
 pub use store::{Reply, Store};

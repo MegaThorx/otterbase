@@ -11,7 +11,7 @@ use async_channel::{Receiver, Sender, bounded, unbounded};
 use tokio::{sync::watch, time::Instant};
 use uuid::Uuid;
 
-use crate::{Credentials, Password};
+use crate::{Credentials, Outdated, Password};
 
 /// Something only the user can answer, while a connection is being opened.
 ///
@@ -21,6 +21,9 @@ pub struct Prompt {
     /// [`ConnectionProfile::id`](crate::ConnectionProfile::id)
     pub connection: Uuid,
     pub question: Question,
+    /// Whether an answer is kept, but for another server than the one the
+    /// connection leads to now, so that it isn't used.
+    pub is_outdated: bool,
     answer: Sender<Password>,
     /// Closed when nobody waits any more.
     over: Receiver<()>,
@@ -90,12 +93,25 @@ impl Prompt {
 
 /// Where prompts go. Clones lead to the same place.
 #[derive(Clone)]
-pub struct Prompts(Sender<Prompt>);
+pub struct Prompts {
+    to: Sender<Prompt>,
+    outdated: Outdated,
+}
 
 impl Prompts {
     pub fn new() -> (Self, Receiver<Prompt>) {
         let (tx, rx) = unbounded();
-        (Self(tx), rx)
+        let prompts = Self {
+            to: tx,
+            outdated: Outdated::default(),
+        };
+        (prompts, rx)
+    }
+
+    /// For a connection where these secrets can't be used any more, so that
+    /// the user learns why they are asked.
+    pub fn explaining(self, outdated: Outdated) -> Self {
+        Self { outdated, ..self }
     }
 }
 
@@ -130,13 +146,19 @@ impl Access {
         let prompts = self.prompts.as_ref()?;
         let (tx, answer) = bounded(1);
         let (_open, over) = bounded(1);
+        let is_outdated = match &question {
+            Question::Password { refused: None, .. } => prompts.outdated.password,
+            Question::Ssh { refused: false, .. } => prompts.outdated.ssh && question.is_lasting(),
+            _ => false,
+        };
         let prompt = Prompt {
             connection: self.connection,
+            is_outdated,
             question,
             answer: tx,
             over,
         };
-        prompts.0.try_send(prompt).ok()?;
+        prompts.to.try_send(prompt).ok()?;
         let _waiting = Waiting::start(&self.waiting);
         answer.recv().await.ok()
     }

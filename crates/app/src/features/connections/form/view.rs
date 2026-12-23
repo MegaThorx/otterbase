@@ -184,6 +184,12 @@ impl ConnectionForm {
             .child(input("Database", &self.database))
             .child(input("User", &self.user))
             .child(secret("Password", &self.password))
+            .children(self.leads_elsewhere(cx).then(|| {
+                hint(
+                    "This leads to another server or user, so a saved password isn't used.",
+                    cx,
+                )
+            }))
             .child(row("Keep passwords", self.remember.field("Keep passwords")))
             .child(row("Environment", self.environment.field("Environment")))
             .children(marks.map(|text| hint(text, cx)))

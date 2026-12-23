@@ -17,6 +17,7 @@ postgres-protocol = "0.6"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }
 rustls-native-certs = "0.8"
 serde.workspace = true
+serde_json.workspace = true
 socket2 = { version = "0.6", features = ["all"] }
 tempfile = "3"
 tokio-postgres.workspace = true
@@ -32,4 +33,3 @@ libc = "0.2"
 [dev-dependencies]
 libc = "0.2"
 tokio = { workspace = true, features = ["test-util"] }
-serde_json.workspace = true

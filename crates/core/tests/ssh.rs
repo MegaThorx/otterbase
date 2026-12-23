@@ -14,8 +14,8 @@ use std::{
 
 use common::{assert_cancel_works, fetch, open_with, test_conn};
 use otterbase_core::{
-    ConnectError, ConnectErrorKind, Connection, ConnectionProfile, Core, Credentials, Password,
-    Prompts, Question, SshSettings, parse_url, transport::askpass,
+    ConnectError, ConnectErrorKind, Connection, ConnectionProfile, Core, Credentials, Outdated,
+    Password, Prompts, Question, SshSettings, parse_url, transport::askpass,
 };
 use tempfile::TempDir;
 
@@ -305,6 +305,43 @@ fn a_password_only_goes_to_the_host_it_is_for() {
         refused: false,
     };
     assert_eq!(asked, [&expected]);
+}
+
+/// `ssh` asks for both with the same words, as it leaves out the port and the
+/// name in the configuration.
+#[test]
+fn a_password_does_not_move_to_another_ssh_server() {
+    let Some(setup) = Setup::new("PubkeyAuthentication no") else {
+        return;
+    };
+    let old = setup.profile("front", |_| {});
+    let text = "otter@127.0.0.1's password:";
+    let mut known = Credentials::default();
+    known.ssh.insert(text.into(), Password::new("old-secret"));
+    let new = setup.profile("127.0.0.1", |ssh| ssh.port = Some(FRONT));
+    let known = known.moved(&old.params, &new.params);
+
+    let (prompts, asked) = Prompts::new();
+    let prompts = prompts.explaining(Outdated {
+        password: true,
+        ssh: true,
+    });
+    let opened = setup.core.open_with(&new, known, Some(prompts));
+    let prompt = asked.recv_blocking().unwrap();
+    assert!(is_host_key(&prompt.question) && !prompt.is_outdated);
+    prompt.accept();
+    let prompt = asked.recv_blocking().unwrap();
+    let question = (prompt.question.clone(), prompt.is_outdated);
+    prompt.answer(Password::new("otter"));
+    let connection = opened.recv_blocking().unwrap().unwrap();
+    // Not refused, so the old one was never tried.
+    let expected = Question::Ssh {
+        text: text.into(),
+        refused: false,
+    };
+    assert_eq!(question, (expected, true));
+    assert!(asked.is_empty());
+    assert_eq!(connection.credentials().ssh[text].reveal(), "otter");
 }
 
 #[test]

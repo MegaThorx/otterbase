@@ -4,7 +4,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use otterbase_core::{Credentials, Password, Remember};
+use otterbase_core::{ConnectionParams, Credentials, Outdated, Password, Remember};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Where passwords are kept.
@@ -96,51 +97,103 @@ impl Vault {
         self.keychain.is_available()
     }
 
-    /// What is known about a connection. If the keychain can't be read, the
-    /// error comes with whatever is known without it.
+    /// What is known about a connection that leads to `params`. What was kept
+    /// for another server isn't returned, only that it is there.
     pub fn credentials(
         &self,
         connection: Uuid,
         remember: Remember,
-    ) -> (Credentials, Option<SecretError>) {
+        params: &ConnectionParams,
+    ) -> Known {
+        let mut known = Known::default();
         if remember == Remember::Never {
-            return (Credentials::default(), None);
+            return known;
         }
         let mut error = None;
         let mut get = |kind| {
             let key = SecretKey { connection, kind };
-            let known = self.memory.get(key).ok().flatten();
-            if known.is_some() || remember != Remember::Keychain || error.is_some() {
-                return known;
-            }
-            match self.keychain.get(key) {
-                Ok(found) => {
-                    if let Some(found) = &found {
-                        let _ = self.memory.set(key, "", found);
-                    }
-                    found
-                }
-                Err(problem) => {
-                    error = Some(problem);
-                    None
-                }
-            }
+            // Whoever didn't unlock the keychain isn't asked for each secret.
+            let remember = match error {
+                Some(_) => Remember::Session,
+                None => remember,
+            };
+            self.read(key, remember).unwrap_or_else(|problem| {
+                error = Some(problem);
+                None
+            })
         };
-        let credentials = Credentials {
-            password: get(SecretKind::Password),
-            key_passphrase: get(SecretKind::KeyPassphrase),
-            ssh: get(SecretKind::Ssh).map_or_else(BTreeMap::new, |json| ssh_from_json(&json)),
-        };
-        (credentials, error)
+        for kind in SecretKind::ALL {
+            let Some(bound) = get(kind).and_then(|json| Bound::from_json(&json)) else {
+                continue;
+            };
+            let is_outdated = bound.target != target(kind, params);
+            let secret = (!is_outdated).then_some(Password::new(bound.secret));
+            match kind {
+                SecretKind::Password => {
+                    known.credentials.password = secret;
+                    known.outdated.password = is_outdated;
+                }
+                SecretKind::KeyPassphrase => known.credentials.key_passphrase = secret,
+                SecretKind::Ssh => {
+                    known.credentials.ssh =
+                        secret.map_or_else(BTreeMap::new, |json| ssh_from_json(&json));
+                    known.outdated.ssh = is_outdated;
+                }
+            }
+        }
+        known.problem = error;
+        known
     }
 
-    /// Replaces what is kept for a connection. `name` is shown in the
-    /// keychain. Call [`Vault::forget`] first if `remember` is different now.
+    fn read(&self, key: SecretKey, remember: Remember) -> Result<Option<Password>, SecretError> {
+        let known = self.memory.get(key)?;
+        if known.is_some() || remember != Remember::Keychain {
+            return Ok(known);
+        }
+        let found = self.keychain.get(key)?;
+        if let Some(found) = &found {
+            self.memory.set(key, "", found)?;
+        }
+        Ok(found)
+    }
+
+    /// Keeps the same secrets somewhere else, still for the same server.
+    pub fn move_to(
+        &self,
+        connection: Uuid,
+        name: &str,
+        from: Remember,
+        to: Remember,
+    ) -> Result<(), SecretError> {
+        let mut secrets = Vec::new();
+        if from != Remember::Never && to != Remember::Never {
+            for kind in SecretKind::ALL {
+                let key = SecretKey { connection, kind };
+                secrets.extend(self.read(key, from)?.map(|secret| (key, secret)));
+            }
+        }
+        self.forget(connection, from)?;
+        let mut result = Ok(());
+        for (key, secret) in secrets {
+            self.memory.set(key, "", &secret)?;
+            if to == Remember::Keychain {
+                let written = self.keychain.set(key, &label(name, key.kind), &secret);
+                result = result.and(written);
+            }
+        }
+        result
+    }
+
+    /// Replaces what is kept for a connection, together with the server in
+    /// `params` that it is for. `name` is shown in the keychain. What is kept
+    /// for another server only makes way for something new. Call
+    /// [`Vault::move_to`] first if `remember` is different now.
     pub fn keep(
         &self,
         connection: Uuid,
         name: &str,
         remember: Remember,
+        params: &ConnectionParams,
         credentials: &Credentials,
     ) -> Result<(), SecretError> {
         let secrets = [
@@ -155,6 +208,18 @@ impl Vault {
         for (kind, secret) in secrets {
             let key = SecretKey { connection, kind };
             let before = self.memory.get(key)?;
+            let target = target(kind, params);
+            let is_for_another = || {
+                let before = before.as_ref().and_then(Bound::from_json);
+                before.is_some_and(|before| before.target != target)
+            };
+            if secret.is_none() && remember != Remember::Never && is_for_another() {
+                continue;
+            }
+            let secret = secret.map(|secret| {
+                let secret = secret.reveal().to_owned();
+                Bound { target, secret }.to_json()
+            });
             match &secret {
                 Some(secret) if remember != Remember::Never => self.memory.set(key, "", secret)?,
                 _ => self.memory.remove(key)?,
@@ -165,10 +230,7 @@ impl Vault {
                 continue;
             }
             let written = match &secret {
-                Some(secret) => {
-                    let label = format!("Otterbase: {name} ({})", kind.name());
-                    self.keychain.set(key, &label, secret)
-                }
+                Some(secret) => self.keychain.set(key, &label(name, kind), secret),
                 None => self.keychain.remove(key),
             };
             result = result.and(written);
@@ -192,6 +254,48 @@ impl Vault {
             Err(SecretError::Unavailable) => Ok(()),
             result => result,
         }
+    }
+}
+
+/// What the user sees in the keychain's own window.
+fn label(name: &str, kind: SecretKind) -> String {
+    format!("Otterbase: {name} ({})", kind.name())
+}
+
+/// What a [`Vault`] knows.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    pub credentials: Credentials,
+    /// What is kept, but for another server.
+    pub outdated: Outdated,
+    /// Why the keychain couldn't be read. The rest is what is known without.
+    pub problem: Option<SecretError>,
+}
+
+/// How a secret is kept: in one piece with what it is for, so that no change
+/// of the connection can ever separate them.
+#[derive(Serialize, Deserialize)]
+struct Bound {
+    #[serde(rename = "for")]
+    target: String,
+    secret: String,
+}
+
+impl Bound {
+    fn to_json(&self) -> Password {
+        Password::new(serde_json::to_string(self).expect("strings"))
+    }
+
+    fn from_json(json: &Password) -> Option<Self> {
+        serde_json::from_str(json.reveal()).ok()
+    }
+}
+
+fn target(kind: SecretKind, params: &ConnectionParams) -> String {
+    match kind {
+        SecretKind::Password => params.password_target(),
+        SecretKind::KeyPassphrase => params.tls.key_file.clone().unwrap_or_default(),
+        SecretKind::Ssh => params.ssh_target(),
     }
 }
 

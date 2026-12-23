@@ -40,6 +40,11 @@ fn seconds(seconds: u32) -> Option<Duration> {
     (seconds > 0).then(|| Duration::from_secs(seconds.into()))
 }
 
+/// Only ever compared.
+fn target(parts: &impl Serialize) -> String {
+    serde_json::to_string(parts).expect("strings and numbers")
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostPort {
     pub host: String,
@@ -68,6 +73,30 @@ impl ConnectionParams {
             false => &self.database,
         };
         format!("{}@{}/{database}", self.user, self.host)
+    }
+
+    /// The server and user that the password is for, and the way there: behind
+    /// another SSH server, `localhost` is another machine.
+    pub fn password_target(&self) -> String {
+        let hosts: Vec<_> = self.hosts().collect();
+        target(&(&self.driver, hosts, &self.user, self.ssh_target()))
+    }
+
+    /// The SSH servers and users that the answers in [`Credentials::ssh`] are
+    /// for. The questions of `ssh` don't name everything, such as the port.
+    pub fn ssh_target(&self) -> String {
+        let target = |ssh: &SshSettings| {
+            let SshSettings {
+                host,
+                port,
+                user,
+                key_file: _,
+                jump_hosts,
+                config_file,
+            } = ssh;
+            target(&(host, port, user, jump_hosts, config_file))
+        };
+        self.ssh.as_ref().map_or_else(String::new, target)
     }
 
     pub fn hosts(&self) -> impl Iterator<Item = (&str, u16)> {
@@ -231,5 +260,79 @@ impl Credentials {
             password,
             ..Self::default()
         }
+    }
+
+    /// What of this may be used with `to`, if it was given for `from`. No
+    /// secret is ever offered to another server than the one it is for.
+    pub fn moved(mut self, from: &ConnectionParams, to: &ConnectionParams) -> Self {
+        if from.password_target() != to.password_target() {
+            self.password = None;
+        }
+        if from.ssh_target() != to.ssh_target() {
+            self.ssh.clear();
+        }
+        if from.tls.key_file != to.tls.key_file {
+            self.key_passphrase = None;
+        }
+        self
+    }
+}
+
+/// Which secrets are kept, but for another server than the one that the
+/// connection leads to now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outdated {
+    pub password: bool,
+    pub ssh: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_stay_with_the_server_they_are_for() {
+        let from = ConnectionParams {
+            host: "a".into(),
+            port: 5432,
+            user: "me".into(),
+            ssh: Some(SshSettings {
+                host: "front".into(),
+                ..SshSettings::default()
+            }),
+            ..ConnectionParams::default()
+        };
+        let known = Credentials {
+            password: Some(Password::new("x")),
+            key_passphrase: Some(Password::new("y")),
+            ssh: BTreeMap::from([("me@front's password:".into(), Password::new("z"))]),
+        };
+        let check = |change: &dyn Fn(&mut ConnectionParams), password: bool, ssh: bool| {
+            let mut to = from.clone();
+            change(&mut to);
+            let left = known.clone().moved(&from, &to);
+            assert_eq!(left.password.is_none(), password, "{to:?}");
+            assert_eq!(left.ssh.is_empty(), ssh, "{to:?}");
+            assert!(left.key_passphrase.is_some());
+        };
+        check(&|_| {}, false, false);
+        check(&|to| to.database = "other".into(), false, false);
+        check(&|to| to.host = "b".into(), true, false);
+        check(&|to| to.port = 1, true, false);
+        check(&|to| to.user = "you".into(), true, false);
+        check(
+            &|to| to.fallback_hosts = vec![HostPort::default()],
+            true,
+            false,
+        );
+        check(&|to| to.ssh = None, true, true);
+        let ssh = |change: fn(&mut SshSettings)| {
+            move |to: &mut ConnectionParams| change(to.ssh.as_mut().unwrap())
+        };
+        check(&ssh(|ssh| ssh.host = "b".into()), true, true);
+        check(&ssh(|ssh| ssh.port = Some(1)), true, true);
+        check(&ssh(|ssh| ssh.user = Some("you".into())), true, true);
+        check(&ssh(|ssh| ssh.jump_hosts = vec!["b".into()]), true, true);
+        check(&ssh(|ssh| ssh.key_file = Some("k".into())), false, false);
     }
 }

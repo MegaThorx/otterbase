@@ -1,4 +1,10 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    io::{Read as _, Write as _},
+    net::{TcpListener, TcpStream},
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use gpui_kit::{
     App, Context, Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _,
@@ -24,7 +30,65 @@ fn profile(name: &str) -> ConnectionProfile {
     profile
 }
 
+/// Asks everyone for their password in plain text, notes down all they send,
+/// and refuses them.
+struct Curious {
+    port: u16,
+    heard: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Curious {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let notes = heard.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = Self::listen(stream, &notes);
+            }
+        });
+        Self { port, heard }
+    }
+
+    fn listen(mut stream: TcpStream, notes: &Mutex<Vec<u8>>) -> std::io::Result<()> {
+        let mut buffer = [0; 4096];
+        let count = stream.read(&mut buffer)?;
+        notes.lock().unwrap().extend(&buffer[..count]);
+        stream.write_all(b"R\0\0\0\x08\0\0\0\x03")?;
+        let count = stream.read(&mut buffer)?;
+        notes.lock().unwrap().extend(&buffer[..count]);
+        let error = b"SFATAL\0C28P01\0Mno\0\0";
+        stream.write_all(b"E")?;
+        stream.write_all(&(error.len() as u32 + 4).to_be_bytes())?;
+        stream.write_all(error)
+    }
+
+    fn heard(&self, text: &str) -> bool {
+        let heard = self.heard.lock().unwrap();
+        heard
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+    }
+}
+
 impl TestApp {
+    /// Waits for a question. Whether it says that a saved password isn't used.
+    #[track_caller]
+    fn is_asked_again(&mut self) -> bool {
+        self.wait(|window, cx| window.has_active_dialog(cx));
+        self.update(|window, _| !window.find_all("outdated").is_empty())
+    }
+
+    #[track_caller]
+    fn decline(&mut self) {
+        self.press("escape");
+        // It is still drawn for a moment while it closes.
+        self.wait(|window, cx| {
+            !window.has_active_dialog(cx) && window.find_all("outdated").is_empty()
+        });
+    }
+
     fn connections<T>(
         &mut self,
         act: impl FnOnce(&mut Connections, &mut Context<Connections>) -> T,
@@ -151,6 +215,133 @@ fn passwords_are_where_the_user_wants_them(cx: &mut TestAppContext) {
     app.wait(|_, _| is_kept());
     app.connections(|connections, cx| connections.remove(id, cx));
     app.wait(|_, _| !is_kept());
+}
+
+#[gpui_kit::test]
+fn a_saved_password_never_reaches_another_server(cx: &mut TestAppContext) {
+    let keychain = Arc::new(MemorySecrets::default());
+    let mut app = TestApp::start_with(Store::in_memory(), keychain.clone(), cx);
+    let (first, second, third) = (Curious::start(), Curious::start(), Curious::start());
+    let at = |server: &Curious| {
+        let url = format!("postgres://me@127.0.0.1:{}/b?sslmode=disable", server.port);
+        parse_url(&url).unwrap().0
+    };
+    let mut profile = profile("a");
+    profile.remember = Remember::Keychain;
+    profile.params = at(&first);
+    let id = profile.id;
+    let given = Credentials::password(Some(Password::new("old-secret")));
+    let saved = profile.clone();
+    app.connections(|connections, cx| {
+        connections.save_with(saved, given, cx);
+        drop(connections.open(id, cx));
+    });
+    // The server it is for gets it, so the others would show if they did.
+    assert!(!app.is_asked_again());
+    assert!(first.heard("old-secret"));
+    app.decline();
+
+    // Saved with another port, and opened.
+    profile.params = at(&second);
+    let saved = profile.clone();
+    app.connections(|connections, cx| {
+        connections.save(saved, cx);
+        drop(connections.open(id, cx));
+    });
+    assert!(app.is_asked_again());
+    app.input("new-secret");
+    app.press("enter");
+    app.wait(|_, _| second.heard("new-secret"));
+    // Now it was refused, which is another reason to ask.
+    app.wait(|window, cx| window.has_active_dialog(cx) && window.find_all("outdated").is_empty());
+    app.decline();
+
+    // Tested without saving, also as another user of the same server.
+    let mut other_user = profile.clone();
+    other_user.params = at(&first);
+    other_user.params.user = "you".into();
+    let mut elsewhere = profile.clone();
+    elsewhere.params = at(&third);
+    first.heard.lock().unwrap().clear();
+    for changed in [elsewhere.clone(), other_user] {
+        let test = app
+            .connections(|connections, cx| connections.test(changed, Credentials::default(), cx));
+        assert!(app.is_asked_again());
+        app.decline();
+        drop(test);
+    }
+
+    // Saved together with another place to keep it in, and after a restart.
+    elsewhere.remember = Remember::Session;
+    app.connections(|connections, cx| {
+        connections.save(elsewhere.clone(), cx);
+        drop(connections.open(id, cx));
+    });
+    assert!(app.is_asked_again());
+    app.decline();
+    elsewhere.remember = Remember::Keychain;
+    app.connections(|connections, cx| connections.save(elsewhere, cx));
+    let key = SecretKey {
+        connection: id,
+        kind: SecretKind::Password,
+    };
+    let store = app.quit();
+    let mut app = TestApp::start_with(store, keychain.clone(), &mut cx.new_app());
+    app.connections(|connections, cx| drop(connections.open(id, cx)));
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.decline();
+    for server in [&first, &second, &third] {
+        assert!(server.heard("user"));
+        assert!(!server.heard("old-secret"));
+    }
+    // Whatever is still kept says which server it is for.
+    if let Some(kept) = keychain.get(key).unwrap() {
+        assert!(kept.reveal().contains(&first.port.to_string()));
+    }
+}
+
+/// Settings that change while a connection is open count once it is lost.
+#[gpui_kit::test]
+fn a_password_does_not_follow_a_lost_connection(cx: &mut TestAppContext) {
+    if std::env::var_os("OTTERBASE_TEST_CONN").is_none() {
+        eprintln!("SKIPPED: OTTERBASE_TEST_CONN is not set");
+        return;
+    }
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let name = Uuid::new_v4();
+    let url = format!(
+        "postgres://scram_user@127.0.0.1:55441/postgres?sslmode=require&application_name={name}"
+    );
+    let mut profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+    let id = profile.id;
+    let saved = profile.clone();
+    let given = Credentials::password(Some(Password::new("otter")));
+    app.connections(|connections, cx| {
+        connections.save_with(saved, given, cx);
+        drop(connections.open(id, cx));
+    });
+    let is = |cx: &App, state: fn(&ConnectionState) -> bool| {
+        state(&State::global(cx).connections.read(cx).state(id))
+    };
+    app.wait(|_, cx| is(cx, |state| *state == ConnectionState::Open));
+
+    let server = Curious::start();
+    profile.params.host = "127.0.0.1".into();
+    profile.params.port = server.port;
+    profile.params.tls.mode = otterbase_core::TlsMode::Disable;
+    app.connections(|connections, cx| connections.save(profile, cx));
+    let ends = format!(
+        "select pg_terminate_backend(pid) from pg_stat_activity \
+         where application_name = '{name}' and pid <> pg_backend_pid()"
+    );
+    app.run(&ends, id);
+    // Nobody may be there to answer, so it only fails.
+    app.wait(|_, cx| is(cx, |state| matches!(state, ConnectionState::Failed(_))));
+    assert!(server.heard("scram_user"));
+    app.connections(|connections, cx| drop(connections.open(id, cx)));
+    assert!(app.is_asked_again());
+    app.decline();
+    assert!(!server.heard("otter\0"));
 }
 
 /// Otherwise the next query could go to another server than the user thinks.

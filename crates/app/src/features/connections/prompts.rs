@@ -62,6 +62,7 @@ pub fn listen(window: &mut Window, cx: &mut App) {
 struct PromptView {
     connection: Uuid,
     question: Question,
+    is_outdated: bool,
     input: Entity<InputState>,
     /// `None` if there is nothing to keep, or nowhere to keep it.
     keep: Option<bool>,
@@ -137,6 +138,7 @@ fn show(
     let view = cx.new(|cx| PromptView {
         connection: id,
         question: prompt.question.clone(),
+        is_outdated: prompt.is_outdated,
         // One-time codes can be seen, everything else is hidden.
         input: cx.new(|cx| InputState::new(window, cx).masked(!is_code)),
         keep,
@@ -183,6 +185,7 @@ fn show(
                 let form = PromptView {
                     connection: form.connection,
                     question: form.question.clone(),
+                    is_outdated: form.is_outdated,
                     input: form.input.clone(),
                     keep: form.keep,
                 };
@@ -259,7 +262,26 @@ impl Render for PromptView {
                     .child(text.trim().to_owned()),
             ),
         };
-        body.when(self.wants_text(), |this| {
+        let moved = match &self.question {
+            Question::Ssh { .. } => {
+                "The SSH server or user of this connection has changed, so the saved password \
+                 isn't used."
+            }
+            _ => {
+                "The server or user of this connection has changed, so the saved password isn't \
+                 used."
+            }
+        };
+        body.when(self.is_outdated, |this| {
+            this.child(
+                div()
+                    .id("outdated")
+                    .test_support()
+                    .text_color(muted)
+                    .child(moved),
+            )
+        })
+        .when(self.wants_text(), |this| {
             this.child(Input::new(&self.input).aria_label("Answer").mask_toggle())
         })
         .children(self.keep.map(|keep| {

@@ -1,9 +1,9 @@
 //! Keeping passwords, in memory and in a mock of the system's keychain that
 //! has a bus of its own. The user's keychain is never touched.
 
-use otterbase_core::{Credentials, Password, Remember};
+use otterbase_core::{ConnectionParams, Credentials, Outdated, Password, Remember, SshSettings};
 use otterbase_store::{
-    MemorySecrets, NoSecrets, SecretError, SecretKey, SecretKind, Secrets, Vault,
+    Known, MemorySecrets, NoSecrets, SecretError, SecretKey, SecretKind, Secrets, Vault,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -19,24 +19,32 @@ fn credentials(password: &str) -> Credentials {
 #[test]
 fn what_is_kept_depends_on_the_choice() {
     let keychain = Arc::new(MemorySecrets::default());
-    let id = Uuid::new_v4();
+    let (id, params) = (Uuid::new_v4(), ConnectionParams::default());
     for (remember, now, after_restart) in [
         (Remember::Never, false, false),
         (Remember::Session, true, false),
         (Remember::Keychain, true, true),
     ] {
         let vault = Vault::new(keychain.clone());
-        vault.keep(id, "a", remember, &credentials("x")).unwrap();
+        vault
+            .keep(id, "a", remember, &params, &credentials("x"))
+            .unwrap();
         let expected = |there: bool| match there {
-            true => (credentials("x"), None),
-            false => (Credentials::default(), None),
+            true => Known {
+                credentials: credentials("x"),
+                ..Known::default()
+            },
+            false => Known::default(),
         };
-        assert_eq!(vault.credentials(id, remember), expected(now));
+        assert_eq!(vault.credentials(id, remember, &params), expected(now));
         let vault = Vault::new(keychain.clone());
-        assert_eq!(vault.credentials(id, remember), expected(after_restart));
+        assert_eq!(
+            vault.credentials(id, remember, &params),
+            expected(after_restart)
+        );
         // An answer that is gone is removed.
         vault
-            .keep(id, "a", remember, &Credentials::default())
+            .keep(id, "a", remember, &params, &Credentials::default())
             .unwrap();
         vault.forget(id, remember).unwrap();
         for kind in SecretKind::ALL {
@@ -50,18 +58,61 @@ fn what_is_kept_depends_on_the_choice() {
 }
 
 #[test]
+fn what_is_kept_is_for_one_server() {
+    let keychain = Arc::new(MemorySecrets::default());
+    let vault = Vault::new(keychain.clone());
+    let id = Uuid::new_v4();
+    let ssh = |host: &str| ConnectionParams {
+        ssh: Some(SshSettings {
+            host: host.into(),
+            ..SshSettings::default()
+        }),
+        ..ConnectionParams::default()
+    };
+    let (old, new) = (ssh("a"), ssh("b"));
+    let keep = |params, credentials: &Credentials| {
+        vault
+            .keep(id, "a", Remember::Keychain, params, credentials)
+            .unwrap();
+    };
+    keep(&old, &credentials("x"));
+    let elsewhere = Known {
+        outdated: Outdated {
+            password: true,
+            ssh: true,
+        },
+        ..Known::default()
+    };
+    // Also after a restart.
+    for vault in [&vault, &Vault::new(keychain)] {
+        let known = vault.credentials(id, Remember::Keychain, &new);
+        assert_eq!(known, elsewhere);
+    }
+    // The new server wants no password, so the old one is still right for the
+    // old server.
+    keep(&new, &Credentials::default());
+    let known = vault.credentials(id, Remember::Keychain, &old);
+    assert_eq!(known.credentials, credentials("x"));
+    keep(&new, &credentials("y"));
+    let known = vault.credentials(id, Remember::Keychain, &new);
+    assert_eq!(known.credentials, credentials("y"));
+    let known = vault.credentials(id, Remember::Keychain, &old);
+    assert_eq!(known, elsewhere);
+}
+
+#[test]
 fn without_a_keychain_passwords_last_until_the_app_quits() {
     let vault = Vault::new(Arc::new(NoSecrets));
-    let id = Uuid::new_v4();
+    let (id, params) = (Uuid::new_v4(), ConnectionParams::default());
     assert!(!vault.has_keychain());
-    let kept = vault.keep(id, "a", Remember::Keychain, &credentials("x"));
+    let kept = vault.keep(id, "a", Remember::Keychain, &params, &credentials("x"));
     assert_eq!(kept, Err(SecretError::Unavailable));
-    let (known, _) = vault.credentials(id, Remember::Keychain);
-    assert_eq!(known, credentials("x"));
+    let known = vault.credentials(id, Remember::Keychain, &params);
+    assert_eq!(known.credentials, credentials("x"));
     vault.forget(id, Remember::Keychain).unwrap();
-    let (known, error) = vault.credentials(id, Remember::Keychain);
-    assert_eq!(known, Credentials::default());
-    assert_eq!(error, Some(SecretError::Unavailable));
+    let known = vault.credentials(id, Remember::Keychain, &params);
+    assert_eq!(known.credentials, Credentials::default());
+    assert_eq!(known.problem, Some(SecretError::Unavailable));
 }
 
 #[cfg(target_os = "linux")]

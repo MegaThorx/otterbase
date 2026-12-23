@@ -5,10 +5,10 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use async_channel::{Receiver, Sender, bounded};
 use gpui_kit::{AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use otterbase_core::{
-    ConnectError, ConnectErrorKind, Connection, ConnectionProfile, Core, Credentials, Pending,
-    Prompt, Prompts, Remember,
+    ConnectError, ConnectErrorKind, Connection, ConnectionParams, ConnectionProfile, Core,
+    Credentials, Pending, Prompt, Prompts, Remember,
 };
-use otterbase_store::{Folder, SecretError, Store, Vault};
+use otterbase_store::{Folder, Known, SecretError, Store, Vault};
 use uuid::Uuid;
 
 use super::notices;
@@ -51,6 +51,8 @@ enum Status {
     /// It was open, and nobody asked for it to end.
     Reconnecting {
         credentials: Credentials,
+        /// Where these lead to.
+        params: Box<ConnectionParams>,
         _work: Task<()>,
     },
     Failed(ConnectError),
@@ -197,22 +199,23 @@ impl Connections {
         notices::report(self.store.connections().save(&profile), cx);
         self.temporary.retain(|id| *id != profile.id);
         let (id, name, remember) = (profile.id, profile.name.clone(), profile.remember);
+        let params = profile.params.clone();
         let before = self.profile(id).map(|old| old.remember);
         self.put(profile, cx);
         if given == Credentials::default() && before.is_none_or(|before| before == remember) {
             return;
         }
-        let open = self.connection(id).map(Connection::credentials);
+        let open = self.connection(id);
+        let open = open.and_then(|open| open_credentials(open, &params));
         let moved = self.with_vault(id, cx, move |vault| {
-            let known = match (open, before) {
-                (Some(open), _) => open,
-                (None, Some(before)) => vault.credentials(id, before).0,
-                (None, None) => Credentials::default(),
+            let moved = match before.filter(|before| *before != remember) {
+                Some(before) => vault.move_to(id, &name, before, remember),
+                None => Ok(()),
             };
-            if let Some(before) = before.filter(|before| *before != remember) {
-                vault.forget(id, before)?;
-            }
-            vault.keep(id, &name, remember, &merge(given, known))
+            let known =
+                open.unwrap_or_else(|| vault.credentials(id, remember, &params).credentials);
+            let kept = vault.keep(id, &name, remember, &params, &merge(given, known));
+            moved.and(kept)
         });
         self.report_vault(moved, cx);
     }
@@ -448,6 +451,7 @@ impl Connections {
         cx: &mut Context<Self>,
     ) -> Receiver<Opened> {
         let (tx, rx) = bounded(1);
+        let mut had = None;
         match self.status.get_mut(&id) {
             Some(Status::Open { connection, .. }) => {
                 let _ = tx.try_send(Ok(connection.clone()));
@@ -458,26 +462,35 @@ impl Connections {
                 return rx;
             }
             // Someone needs it now, and can answer questions.
-            Some(Status::Reconnecting { credentials, .. }) => {
-                given = merge(given, credentials.clone());
-            }
+            Some(Status::Reconnecting {
+                credentials,
+                params,
+                ..
+            }) => had = Some((credentials.clone(), params.clone())),
             Some(Status::Failed(_)) | None => {}
         }
         // Without a profile `tx` is dropped, and whoever waits hears that.
         let Some(profile) = self.profile(id).cloned() else {
             return rx;
         };
-        let remember = profile.remember;
-        let known = self.with_vault(id, cx, move |vault| vault.credentials(id, remember));
+        if let Some((credentials, params)) = had {
+            given = merge(given, credentials.moved(&params, &profile.params));
+        }
+        let (remember, params) = (profile.remember, profile.params.clone());
+        let known = self.with_vault(id, cx, move |vault| {
+            vault.credentials(id, remember, &params)
+        });
         let (core, prompts) = (self.core.clone(), self.prompts.clone());
         let work = cx.spawn(async move |this, cx| {
-            let (known, problem) = known.await;
+            let known = known.await;
             // Whoever has no keychain knows that already.
-            if let Some(problem) = problem.filter(|p| *p != SecretError::Unavailable) {
+            if let Some(problem) = known.problem.filter(|p| *p != SecretError::Unavailable) {
                 let title = "Saved passwords can't be read";
                 cx.update(|cx| notices::error(title, problem.to_string(), cx));
             }
-            let pending = core.open_with(&profile, merge(given, known), Some(prompts));
+            let prompts = prompts.explaining(known.outdated);
+            let given = merge(given, known.credentials);
+            let pending = core.open_with(&profile, given, Some(prompts));
             let result = opened(pending).await;
             let _ = this.update(cx, |this, cx| this.finish(id, result, cx));
         });
@@ -518,10 +531,15 @@ impl Connections {
         let Some(profile) = self.profile(id) else {
             return;
         };
+        let params = profile.params.clone();
+        // None if it was changed meanwhile to lead somewhere else, where the
+        // user may have given another password already.
+        let Some(credentials) = open_credentials(connection, &params) else {
+            return;
+        };
         let (name, remember) = (profile.name.clone(), profile.remember);
-        let credentials = connection.credentials();
         let kept = self.with_vault(id, cx, move |vault| {
-            vault.keep(id, &name, remember, &credentials)
+            vault.keep(id, &name, remember, &params, &credentials)
         });
         self.report_vault(kept, cx);
     }
@@ -535,18 +553,25 @@ impl Connections {
         cx: &mut Context<Self>,
     ) -> Task<Opened> {
         let id = profile.id;
-        let open = self.connection(id).map(Connection::credentials);
+        let open = self.connection(id);
+        let open = open.and_then(|open| open_credentials(open, &profile.params));
         let known = match (open, self.profile(id).map(|saved| saved.remember)) {
-            (Some(open), _) => Task::ready(open),
+            (Some(credentials), _) => Task::ready(Known {
+                credentials,
+                ..Known::default()
+            }),
             (None, Some(before)) => {
-                self.with_vault(id, cx, move |vault| vault.credentials(id, before).0)
+                let params = profile.params.clone();
+                self.with_vault(id, cx, move |vault| vault.credentials(id, before, &params))
             }
-            (None, None) => Task::ready(Credentials::default()),
+            (None, None) => Task::ready(Known::default()),
         };
         let (core, prompts) = (self.core.clone(), self.prompts.clone());
         cx.spawn(async move |_, _| {
             let known = known.await;
-            opened(core.open_with(&profile, merge(given, known), Some(prompts))).await
+            let prompts = prompts.explaining(known.outdated);
+            let given = merge(given, known.credentials);
+            opened(core.open_with(&profile, given, Some(prompts))).await
         })
     }
 
@@ -561,11 +586,13 @@ impl Connections {
     }
 
     fn lost(&mut self, id: Uuid, connection: &Connection, cx: &mut Context<Self>) {
-        let credentials = connection.credentials();
         // With the settings it has now, not those it was opened with.
         let Some(profile) = self.profile(id).cloned() else {
             return;
         };
+        let params = profile.params.clone();
+        let credentials = connection.credentials();
+        let credentials = credentials.moved(&connection.profile().params, &params);
         let (core, with) = (self.core.clone(), credentials.clone());
         let work = cx.spawn(async move |this, cx| {
             let result = reconnect(&core, &profile, with, cx).await;
@@ -573,6 +600,7 @@ impl Connections {
         });
         let status = Status::Reconnecting {
             credentials,
+            params: Box::new(params),
             _work: work,
         };
         self.status.insert(id, status);
@@ -587,6 +615,13 @@ impl Connections {
             cx.emit(ConnectionsEvent::Changed);
         }
     }
+}
+
+/// What opened a connection, if `params` lead to the same server.
+fn open_credentials(connection: &Connection, params: &ConnectionParams) -> Option<Credentials> {
+    let used = &connection.profile().params;
+    (used.password_target() == params.password_target())
+        .then(|| connection.credentials().moved(used, params))
 }
 
 /// What the user just typed goes before what was kept.

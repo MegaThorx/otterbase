@@ -30,7 +30,7 @@ pub use driver::{
 pub use error::{ConnectError, ConnectErrorKind, QueryError};
 pub use params::{
     ConnectionColor, ConnectionParams, ConnectionProfile, Credentials, Environment, HostPort,
-    Password, Remember, SshSettings, TlsMode, TlsSettings,
+    Outdated, Password, Remember, SshSettings, TlsMode, TlsSettings,
 };
 pub use result::{ColumnInfo, ColumnSource, Notice, QueryEvent, StatementSummary, TypeCategory};
 pub use runtime::{Core, Pending, parse_url};
