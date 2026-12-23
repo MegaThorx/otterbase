@@ -87,7 +87,7 @@ Each phase ends with something usable.
 - [ ] 3.5 Query history
 - [ ] 3.8 Manual or automatic commit, with rollback
 - [ ] 3.13 Log of every statement the app runs
-- [ ] 4.1 Fast scrolling through large tables
+- [x] 4.1 Fast scrolling through large tables
 - [ ] 9.1 Light and dark themes
 - [ ] 9.4 Restore tabs and unsaved work after restart
 
@@ -98,15 +98,15 @@ Each phase ends with something usable.
 - [ ] 2.7 Table and index sizes at a glance
 - [ ] 3.6 Saved queries and snippets
 - [ ] 3.7 Query parameters
-- [ ] 4.2 Edit, add, and delete rows inline
-- [ ] 4.3 Preview the generated SQL before saving
-- [ ] 4.4 Filter and sort
-- [ ] 4.5 Follow foreign keys to related rows
-- [ ] 4.6 Form view for a single row
-- [ ] 4.7 JSON, array, image, and binary cell viewers
-- [ ] 4.8 Copy rows as INSERT, CSV, JSON, or Markdown
-- [ ] 4.9 Sum, average, and count of selected cells
-- [ ] 4.10 Group and count result rows without writing SQL
+- [x] 4.2 Edit, add, and delete rows inline
+- [x] 4.3 Preview the generated SQL before saving
+- [x] 4.4 Filter and sort
+- [x] 4.5 Follow foreign keys to related rows
+- [x] 4.6 Form view for a single row
+- [x] 4.7 JSON, array, image, and binary cell viewers
+- [x] 4.8 Copy rows as INSERT, CSV, JSON, or Markdown
+- [x] 4.9 Sum, average, and count of selected cells
+- [x] 4.10 Group and count result rows without writing SQL
 - [ ] 6.1 Export to CSV, JSON, SQL, and Excel
 - [ ] 6.2 Import CSV with column mapping
 - [ ] 9.2 Command palette

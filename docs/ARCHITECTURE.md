@@ -21,6 +21,7 @@ crates/core/src
   dialect/     Dialect: quoting, splitting, keywords, type categories, redaction
   session/     Session: the only way to run a statement; paging, cancel, log
   catalog/     the model of what a database contains
+  data/        rows as text, files, and SQL; filters; saving changed rows
   transport/   byte streams: direct, SSH and TLS (both still to be filled in)
   postgres/    the first driver, including introspection
 crates/store
@@ -64,8 +65,8 @@ and add two lines to `features/mod.rs`, in order of the names: `pub mod <name>;`
 Everything else belongs into the feature's own folder. Move code to `ui/` or `state/` once
 a second feature needs it, not before.
 
-Features may call each other's public functions, as the object tree's "Open data" does with
-`query::open`. Commands can also be run by name: `commands::run("connection.add", window, cx)`.
+Features may call each other's public functions, as results of queries do with
+`table_data::open` to follow a foreign key. Commands can also be run by name: `commands::run("connection.add", window, cx)`.
 
 `registry.on_start(|window, cx| ...)` runs once connections and settings are loaded. Use it
 to subscribe to state.
@@ -99,6 +100,9 @@ shell then writes it to disk after a short pause, and on quitting. `open` must a
 `Saved::default()` and state from older versions. A tab of an unknown kind isn't shown, but
 stays saved.
 
+A tab whose changes are not on disk returns `true` from `is_unsaved`. It gets a dot, and
+closing it asks first.
+
 ### Panel at the side
 
 Implement `Tool` and call `registry.tool::<MyPanel>()`. The command that shows it, with its
@@ -128,6 +132,51 @@ global `SettingValues`.
 ### Status bar
 
 `registry.status(StatusItem { id, side, render })`, where `render` may return `None`.
+
+## Rows
+
+`otterbase_core::data` knows nothing of the interface. Use it for anything that exports,
+imports, copies, or compares rows. Values are the server's own text, and `None` is NULL.
+
+- `RowWriter` writes rows in a `Format`: CSV, TSV, JSON, Markdown, `INSERT`, `UPDATE`, or an
+  `IN` list. Call `start`, `row` for each, and `finish`; it appends to a `String` that can be
+  written out and cleared in between, so rows needn't all be in memory.
+- `delimited` reads CSV and pasted cells, `parse_array` reads arrays, `json` checks and
+  formats JSON without changing its numbers.
+- `TableQuery` with a `Filter` and `Sort`s builds the SQL that shows, counts, or groups a
+  table. Conditions that the user writes go through `check_condition`.
+- `Connection::describe_table` returns `TableDetails`: columns, keys, references in both
+  directions, and what the user may do.
+- `EditTarget` finds the key of a table, or says why its rows can't be changed. `save` runs
+  a list of `Change`s in one transaction. Each has to find exactly one row that still has
+  the values it had, or nothing is saved and the `Conflict`s come back. It returns the rows
+  as they are now.
+
+```rust
+let columns = vec![OutputColumn { .. }];
+let mut writer = RowWriter::new(Format::csv(true), &columns, connection.dialect());
+let mut out = String::new();
+writer.start(&mut out);
+writer.row(&mut out, &[Some("1"), None]);
+writer.finish(&mut out);
+```
+
+### The grid
+
+`ui::Results` runs a statement and feeds a `GridView` (`ui/grid`), which does all the rest:
+selection, changes, filter, groups, copying, and the panel for one value or row. Queries
+use `Results::new`. A tab with a table uses `Results::of_table`, where the server filters
+and sorts. `ui::grid::current(cx)` is the grid the user worked in last, for commands.
+
+- `model.rs` maps what is on the screen to rows and columns of the data. `edits.rs` holds
+  the changes, with undo. Neither knows GPUI's views, so test there first.
+- `Source` is the table behind the rows. Without one, `fixed` says why nothing can be
+  changed.
+- `GridView::write` in `saving.rs` is the only place that saves. A question before writing
+  to a production server belongs in front of it.
+- Commands call `GridView::settle` first, which takes over what is still being typed.
+- Table tabs read only the start of values over 5,000 bytes. Anything that needs all of
+  them, like copying and saving, goes through `with_whole_values`.
 
 ## App-wide state
 
