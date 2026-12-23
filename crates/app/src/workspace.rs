@@ -210,7 +210,9 @@ impl Workspace {
             cx.notify();
             match &event {
                 QueryEvent::Columns(names) => {
-                    table.delegate_mut().start(names.clone());
+                    table
+                        .delegate_mut()
+                        .start(names.iter().map(|c| c.name.clone()).collect());
                     table.refresh(cx);
                     table.scroll_to_row(0, cx);
                 }
@@ -233,15 +235,16 @@ impl Workspace {
                     false,
                 );
             }
-            QueryEvent::StatementDone(count) => {
-                self.set_status(format!("{} rows", grouped(count as usize)), false);
+            QueryEvent::StatementDone(done) => {
+                self.set_status(format!("{} rows", grouped(done.rows as usize)), false);
             }
             QueryEvent::Finished { elapsed } => {
                 let ms = elapsed.as_secs_f64() * 1000.;
                 self.set_status(format!("{} · {ms:.0} ms", self.status), false);
                 self.query = None;
             }
-            QueryEvent::Failed(message) => {
+            QueryEvent::Failed(error) => {
+                let message = error.message;
                 if rows == 0 {
                     self.table.update(cx, |table, cx| {
                         table.delegate_mut().show_message(message.clone());
@@ -251,7 +254,7 @@ impl Workspace {
                 self.set_status(message.lines().next().unwrap_or_default().to_owned(), true);
                 self.query = None;
             }
-            QueryEvent::Columns(_) => {}
+            QueryEvent::Columns(_) | QueryEvent::Notice(_) => {}
         }
     }
 }

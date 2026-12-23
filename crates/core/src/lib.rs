@@ -1,13 +1,35 @@
-//! Otterbase core: connections and query streaming, with no knowledge of any
-//! user interface.
+//! Otterbase core: connections, query streaming, and the catalog, with no
+//! knowledge of any user interface.
 //!
 //! All network work runs on a private thread pool. Callers talk to it through
 //! channels that work with any async runtime, so an interface thread never has
 //! to wait for the network.
 
 mod batch;
-mod endpoint;
+pub mod catalog;
+mod connection;
+pub mod dialect;
+pub mod driver;
+mod error;
+mod params;
+mod postgres;
+mod result;
+mod runtime;
 mod session;
+pub mod transport;
 
 pub use batch::RowBatch;
-pub use session::{ConnectError, Core, Query, QueryEvent, Session};
+pub use connection::Connection;
+pub use dialect::Dialect;
+pub use driver::{Capabilities, Driver, DriverConnection, Outcome, ServerInfo};
+pub use error::{ConnectError, ConnectErrorKind, QueryError};
+pub use params::{
+    ConnectionColor, ConnectionParams, ConnectionProfile, Credentials, Environment, HostPort,
+    Password, SshSettings, TlsMode, TlsSettings,
+};
+pub use result::{ColumnInfo, ColumnSource, Notice, QueryEvent, StatementSummary, TypeCategory};
+pub use runtime::{Core, Pending, parse_url};
+pub use session::{
+    LogEntry, Origin, Output, Query, Request, Row, Rows, Session, StatementLog, Status, Step,
+    TransactionState,
+};

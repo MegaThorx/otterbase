@@ -7,6 +7,15 @@ rust-version.workspace = true
 
 [dependencies]
 async-channel.workspace = true
+async-trait.workspace = true
+fallible-iterator = "0.2"
 futures-util = "0.3"
+postgres-protocol = "0.6"
+serde.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
+uuid.workspace = true
+bytes = "1"
+
+[dev-dependencies]
+serde_json.workspace = true

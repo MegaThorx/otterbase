@@ -1,0 +1,315 @@
+use super::keywords::KEYWORDS;
+use crate::{
+    TypeCategory,
+    dialect::{Dialect, Keyword, LexRules, StatementClass, TokenKind, tokens},
+};
+
+pub struct PostgresDialect;
+
+pub const RULES: LexRules = LexRules {
+    nested_comments: true,
+    hash_comments: false,
+    dollar_quotes: true,
+    escape_strings: true,
+    backslash_in_strings: false,
+    double_quoted_strings: false,
+    backtick_identifiers: false,
+    bracket_identifiers: false,
+    routine_bodies: true,
+};
+
+impl Dialect for PostgresDialect {
+    fn lex_rules(&self) -> &'static LexRules {
+        &RULES
+    }
+
+    fn keywords(&self) -> &'static [Keyword] {
+        KEYWORDS
+    }
+
+    fn quote_identifier(&self, name: &str) -> String {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+
+    /// Uses the E form for backslashes, which reads the same whatever
+    /// `standard_conforming_strings` is set to.
+    fn quote_literal(&self, text: &str) -> String {
+        let quoted = text.replace('\'', "''");
+        match quoted.contains('\\') {
+            true => format!("E'{}'", quoted.replace('\\', "\\\\")),
+            false => format!("'{quoted}'"),
+        }
+    }
+
+    fn type_category(&self, type_name: &str) -> TypeCategory {
+        use TypeCategory::*;
+        if type_name.ends_with("[]") {
+            return Array;
+        }
+        let base = type_name.split('(').next().unwrap_or_default().trim_end();
+        match base {
+            "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint" | "numeric" | "float4"
+            | "float8" | "real" | "double precision" | "money" | "oid" => Number,
+            "text" | "varchar" | "character varying" | "bpchar" | "character" | "char"
+            | "\"char\"" | "name" | "citext" => Text,
+            "bool" | "boolean" => Boolean,
+            "date" | "time" | "timetz" | "timestamp" | "timestamptz" => DateTime,
+            _ if base.starts_with("time") => DateTime,
+            _ if base.starts_with("interval") => Interval,
+            "json" | "jsonb" | "jsonpath" => Json,
+            "xml" => Xml,
+            "bytea" | "bit" | "varbit" | "bit varying" => Binary,
+            "uuid" => Uuid,
+            "int4range" | "int8range" | "numrange" | "tsrange" | "tstzrange" | "daterange"
+            | "int4multirange" | "int8multirange" | "nummultirange" | "tsmultirange"
+            | "tstzmultirange" | "datemultirange" => Range,
+            "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle" | "geometry"
+            | "geography" => Geometry,
+            "inet" | "cidr" | "macaddr" | "macaddr8" => Network,
+            "record" => Composite,
+            _ => Other,
+        }
+    }
+
+    fn classify(&self, statement: &str) -> StatementClass {
+        let words = Words::of(statement);
+        match words.at(0) {
+            "select" | "table" | "values" | "show" | "fetch" => StatementClass::Query,
+            "with" if words.changes_rows() => StatementClass::Write,
+            "with" => StatementClass::Query,
+            "explain" if words.has("analyze") && words.changes_rows() => StatementClass::Write,
+            "explain" => StatementClass::Query,
+            "insert" | "update" | "delete" | "merge" => StatementClass::Write,
+            "copy" if words.has("from") => StatementClass::Write,
+            "copy" => StatementClass::Query,
+            "create" | "alter" | "drop" | "truncate" | "comment" | "grant" | "revoke"
+            | "reassign" | "security" | "import" | "refresh" => StatementClass::Definition,
+            "begin" | "start" | "commit" | "end" | "rollback" | "abort" | "savepoint"
+            | "release" => StatementClass::Transaction,
+            "set" | "reset" | "discard" | "listen" | "unlisten" | "prepare" | "deallocate"
+            | "declare" | "close" | "move" => StatementClass::Session,
+            _ => StatementClass::Other,
+        }
+    }
+
+    fn read_only_violation(&self, statement: &str) -> Option<String> {
+        let words = Words::of(statement);
+        let refuse = |what: &str| Some(format!("This connection is read-only: {what}"));
+        let first = words.at(0);
+        // Everything that isn't known to only read is refused.
+        let reads = match first {
+            "" | "select" | "table" | "values" | "show" | "with" | "explain" | "begin"
+            | "start" | "commit" | "end" | "rollback" | "abort" | "savepoint" | "release"
+            | "set" | "reset" | "discard" | "listen" | "unlisten" | "prepare" | "execute"
+            | "deallocate" | "declare" | "fetch" | "move" | "close" => true,
+            // Copying to a file or program would write on the server.
+            "copy" => words.has_sequence(&["to", "stdout"]),
+            _ => false,
+        };
+        if !reads || words.changes_rows() {
+            let what = match first {
+                "with" | "explain" | "prepare" => "this statement changes data".to_owned(),
+                _ => format!("{} isn't allowed.", first.to_uppercase()),
+            };
+            return refuse(what.trim_end_matches('.')).map(|text| text + ".");
+        }
+        let switches_mode = words.has_sequence(&["read", "write"])
+            || (matches!(first, "set" | "reset")
+                && words.has_any(&["transaction_read_only", "default_transaction_read_only"]));
+        if switches_mode || words.has("set_config") || words.escaped_name {
+            return refuse("statements that could switch that off aren't allowed.");
+        }
+        None
+    }
+}
+
+/// The words of a statement, lower case, with everything else as `""`.
+/// Quoted names are included without their quotes.
+struct Words {
+    words: Vec<String>,
+    /// A name is written with Unicode escapes, so it can't be read here.
+    escaped_name: bool,
+}
+
+const ROW_CHANGES: [&str; 4] = ["insert", "update", "delete", "merge"];
+
+impl Words {
+    fn of(statement: &str) -> Self {
+        let mut words = Vec::new();
+        let mut escaped_name = false;
+        for token in tokens(statement, &RULES) {
+            let text = &statement[token.range];
+            match token.kind {
+                TokenKind::Comment => {}
+                TokenKind::Word => words.push(text.to_ascii_lowercase()),
+                TokenKind::QuotedIdentifier => {
+                    escaped_name |= !text.starts_with('"') && text.contains('\\');
+                    // Quoted, it is a name and never a keyword.
+                    let name = text.trim_matches('"').to_ascii_lowercase();
+                    words.push(match ROW_CHANGES.contains(&name.as_str()) {
+                        true => String::new(),
+                        false => name,
+                    });
+                }
+                // `(select 1)` and `((select 1))` are queries.
+                TokenKind::Symbol if words.is_empty() && text == "(" => {}
+                _ => words.push(String::new()),
+            }
+        }
+        Self {
+            words,
+            escaped_name,
+        }
+    }
+
+    fn at(&self, ix: usize) -> &str {
+        self.words.get(ix).map_or("", String::as_str)
+    }
+
+    fn has(&self, word: &str) -> bool {
+        self.words.iter().any(|other| other == word)
+    }
+
+    fn has_any(&self, words: &[&str]) -> bool {
+        words.iter().any(|word| self.has(word))
+    }
+
+    fn has_sequence(&self, sequence: &[&str]) -> bool {
+        self.words
+            .windows(sequence.len())
+            .any(|window| window == sequence)
+    }
+
+    /// Whether a part of the statement inserts, updates, deletes, or merges.
+    /// These words can also be column names, so what follows is checked too.
+    fn changes_rows(&self) -> bool {
+        match self.at(0) {
+            word if ROW_CHANGES.contains(&word) => return true,
+            "with" | "explain" | "prepare" => {}
+            _ => return false,
+        }
+        let words = &self.words;
+        (1..words.len()).any(|ix| {
+            // Only after a parenthesis, another symbol, or a leading keyword.
+            let starts = matches!(
+                words[ix - 1].as_str(),
+                "" | "analyze" | "verbose" | "explain" | "as"
+            );
+            let next = words.get(ix + 1).map_or("", String::as_str);
+            starts
+                && match words[ix].as_str() {
+                    "insert" | "merge" => next == "into",
+                    "delete" => next == "from",
+                    "update" => !next.is_empty() && !matches!(next, "from" | "as"),
+                    _ => false,
+                }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIALECT: PostgresDialect = PostgresDialect;
+
+    #[test]
+    fn keywords_are_sorted() {
+        assert!(KEYWORDS.is_sorted_by(|a, b| a.word < b.word));
+        assert!(DIALECT.keyword("SELECT").unwrap().reserved);
+        assert!(DIALECT.keyword("otter").is_none());
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(DIALECT.quote_identifier("a\"b"), "\"a\"\"b\"");
+        assert_eq!(DIALECT.quote_literal("it's"), "'it''s'");
+        assert_eq!(DIALECT.quote_literal(r"\'"), r"E'\\'''");
+        assert_eq!(DIALECT.identifier("orders_2"), "orders_2");
+        for name in ["Orders", "select", "2a", "", "a b", "é", "a$"] {
+            assert_eq!(DIALECT.identifier(name), format!("\"{name}\""));
+        }
+        assert_eq!(DIALECT.qualified_name("a.b", "c"), "\"a.b\".\"c\"");
+    }
+
+    #[test]
+    fn classifies() {
+        use StatementClass::*;
+        for (sql, class) in [
+            ("select 1", Query),
+            ("/* a */ ( (select 1))", Query),
+            ("with a as (select 1) select * from a", Query),
+            (
+                "with a as (delete from b returning *) select * from a",
+                Write,
+            ),
+            ("with a as (select 1) insert into b select 1", Write),
+            ("explain update b set c = 1", Query),
+            ("explain analyze update b set c = 1", Write),
+            ("Update b set c = 1", Write),
+            ("create table a ()", Definition),
+            ("begin", Transaction),
+            ("set a = 1", Session),
+            ("vacuum", Other),
+        ] {
+            assert_eq!(DIALECT.classify(sql), class, "{sql}");
+        }
+    }
+
+    #[test]
+    fn read_only_lets_reading_through() {
+        for sql in [
+            "select 1",
+            "(select 1) union (select 2)",
+            "table a",
+            "with a as (select 1) select * from a",
+            "with a as (select (update), delete, merge from b) select * from a",
+            "explain (analyze) select 1",
+            "explain select \"insert\" from a",
+            "begin isolation level repeatable read read only",
+            "show transaction_read_only",
+            "select current_setting('transaction_read_only')",
+            "set search_path = a",
+            "reset all",
+            "copy a to stdout",
+            "select 'read write'",
+        ] {
+            assert_eq!(DIALECT.read_only_violation(sql), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn read_only_refuses_changes_and_ways_out() {
+        for sql in [
+            "insert into a values (1)",
+            "/* select */ delete from a",
+            "with a as (insert into b values (1) returning *) select * from a",
+            "with a as materialized (update b set c = 1 returning *) select * from a",
+            "with a as (select 1) delete from b",
+            "explain analyze delete from a",
+            "explain (analyze) update a set b = 1",
+            "prepare a as insert into b values (1)",
+            "create table a ()",
+            "truncate a",
+            "do $$ begin end $$",
+            "call a()",
+            "vacuum",
+            "copy a from stdin",
+            "copy a to '/tmp/a'",
+            "copy a to program 'cat'",
+            "begin read write",
+            "start transaction isolation level serializable, read /* */ write",
+            "set transaction read write",
+            "set session characteristics as transaction read write",
+            "set transaction_read_only = off",
+            "set session \"default_transaction_read_only\" to off",
+            "reset default_transaction_read_only",
+            "select set_config('default_transaction_read_only', 'off', false)",
+            "select pg_catalog.\"set_config\"('a', 'b', false)",
+            "select U&\"set\\005fconfig\"('a', 'b', false)",
+            "🦦",
+        ] {
+            assert!(DIALECT.read_only_violation(sql).is_some(), "{sql}");
+        }
+    }
+}

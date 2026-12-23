@@ -1,0 +1,75 @@
+//! The PostgreSQL driver.
+
+mod columns;
+mod connect;
+mod dialect;
+mod introspect;
+mod keywords;
+mod run;
+mod tap;
+mod url;
+
+use async_trait::async_trait;
+
+use crate::{
+    ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver, DriverConnection,
+    Password, QueryError, Session,
+    catalog::{Catalog, Introspect},
+};
+
+pub use dialect::PostgresDialect;
+#[cfg(test)]
+pub(crate) use dialect::RULES;
+
+pub struct Postgres;
+
+#[async_trait]
+impl Driver for Postgres {
+    fn id(&self) -> &'static str {
+        "postgres"
+    }
+
+    fn name(&self) -> &'static str {
+        "PostgreSQL"
+    }
+
+    fn url_schemes(&self) -> &'static [&'static str] {
+        &["postgres", "postgresql"]
+    }
+
+    fn default_port(&self) -> u16 {
+        5432
+    }
+
+    fn dialect(&self) -> &'static dyn Dialect {
+        &PostgresDialect
+    }
+
+    fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Option<Password>), ConnectError> {
+        url::parse(url)
+    }
+
+    async fn connect(
+        &self,
+        params: &ConnectionParams,
+        credentials: &Credentials,
+    ) -> Result<Box<dyn DriverConnection>, ConnectError> {
+        Ok(Box::new(connect::connect(params, credentials).await?))
+    }
+
+    async fn introspect(
+        &self,
+        session: &Session,
+        what: &Introspect,
+    ) -> Result<Catalog, QueryError> {
+        introspect::introspect(session, what).await
+    }
+
+    async fn resolve_columns(
+        &self,
+        session: &Session,
+        columns: &mut [ColumnInfo],
+    ) -> Result<(), QueryError> {
+        columns::resolve(session, columns).await
+    }
+}

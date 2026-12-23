@@ -1,0 +1,66 @@
+//! Tests run against a real server. See docs/DEVELOPMENT.md for how to start
+//! one. They are skipped, loudly, when OTTERBASE_TEST_URL is not set.
+#![allow(dead_code, reason = "each test file uses some of these")]
+
+use otterbase_core::{
+    Connection, ConnectionProfile, Core, Query, QueryError, QueryEvent, Rows, Session, parse_url,
+};
+
+pub fn url() -> Option<String> {
+    let url = std::env::var("OTTERBASE_TEST_URL").ok();
+    if url.is_none() {
+        eprintln!("SKIPPED: OTTERBASE_TEST_URL is not set");
+    }
+    url
+}
+
+pub fn connect() -> Option<(Core, Session)> {
+    let core = Core::new().unwrap();
+    let session = core.connect(&url()?).recv_blocking().unwrap().unwrap();
+    Some((core, session))
+}
+
+/// A saved connection, after `change` has been applied to it.
+pub fn open(change: impl FnOnce(&mut ConnectionProfile)) -> Option<(Core, Connection)> {
+    let core = Core::new().unwrap();
+    let (params, credentials) = parse_url(&url()?).unwrap();
+    let mut profile = ConnectionProfile::new(params);
+    change(&mut profile);
+    let connection = core.open(&profile, credentials);
+    Some((core, connection.recv_blocking().unwrap().unwrap()))
+}
+
+pub fn events(query: &Query) -> Vec<QueryEvent> {
+    let rx = query.events();
+    std::iter::from_fn(|| rx.recv_blocking().ok()).collect()
+}
+
+pub fn fetch(session: &Session, sql: &str) -> Result<Rows, QueryError> {
+    block_on(session.fetch(sql))
+}
+
+/// Waits on this thread, to show that no async runtime is needed.
+pub fn block_on<T>(future: impl Future<Output = T>) -> T {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::sync::Arc::new(Unpark(std::thread::current())).into();
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+            return value;
+        }
+        std::thread::park();
+    }
+}
+
+/// Runs a script that must work.
+pub fn run(session: &Session, sql: &str) {
+    if let Err(error) = fetch(session, sql) {
+        panic!("{error}\n{sql}");
+    }
+}

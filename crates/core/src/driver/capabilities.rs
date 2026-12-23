@@ -1,0 +1,30 @@
+/// What a server supports. The interface shows and hides features based on
+/// this, never on which database it is.
+///
+/// The default is nothing, so a new field is off until a driver turns it on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Tables live in schemas inside a database.
+    pub schemas: bool,
+    /// The server can be told to refuse writing on a session.
+    pub read_only_sessions: bool,
+    pub transactions: bool,
+    /// `create`, `alter`, and `drop` can be rolled back.
+    pub transactional_ddl: bool,
+    pub explain: bool,
+    pub materialized_views: bool,
+    pub partitions: bool,
+    pub functions: bool,
+    pub procedures: bool,
+    pub triggers: bool,
+    pub sequences: bool,
+    pub enums: bool,
+    pub domains: bool,
+    pub extensions: bool,
+    pub row_policies: bool,
+    pub roles: bool,
+    /// Loading and unloading rows in bulk.
+    pub copy: bool,
+    /// Listing and ending other sessions.
+    pub sessions: bool,
+}
