@@ -47,6 +47,14 @@ use crate::{
 /// for again. Short enough to seem instant.
 const LOOK_AFTER: Duration = Duration::from_millis(30);
 
+/// The statement with a mark next to it, and the color of that.
+#[derive(PartialEq)]
+enum Marked {
+    /// The text is another one now, so the marks have to be set again.
+    Unknown,
+    Is(Option<(Range<usize>, Hsla)>),
+}
+
 pub struct QueryEditor {
     number: u64,
     name: Option<String>,
@@ -84,7 +92,7 @@ pub struct QueryEditor {
     mark: GutterDecorationCollection,
     frame: RangeDecorationCollection,
     /// Where they are, and their color.
-    marked: Option<(Range<usize>, Hsla)>,
+    marked: Marked,
     /// The cursor and scroll position that were last saved.
     place: (usize, i64),
     window: AnyWindowHandle,
@@ -195,7 +203,7 @@ impl Document for QueryEditor {
             looking: Task::ready(()),
             mark,
             frame,
-            marked: None,
+            marked: Marked::Unknown,
             place: (selection.end, scroll),
             window: window.window_handle(),
             _subscriptions: subscriptions,
@@ -369,7 +377,7 @@ impl QueryEditor {
             let (statements, unsaved) = looked.await;
             let _ = this.update(cx, |this, cx| {
                 this.statements = Arc::new(statements);
-                this.marked = None;
+                this.marked = Marked::Unknown;
                 this.mark_statement(cx);
                 if this.unsaved != unsaved {
                     this.unsaved = unsaved;
@@ -392,6 +400,7 @@ impl QueryEditor {
         let wanted = wanted
             .map(|range| range.start.min(end)..range.end.min(end))
             .map(|range| (range, cx.theme().blue));
+        let wanted = Marked::Is(wanted);
         if wanted == self.marked {
             return;
         }
@@ -407,14 +416,17 @@ impl QueryEditor {
                 || after.is_some_and(|other| row(other.range.start) == row(range.end))
         };
         let selected = !editor.selected_range().is_empty();
-        let frame = wanted
+        let Marked::Is(range) = &wanted else {
+            return;
+        };
+        let frame = range
             .iter()
             .filter(|(range, _)| !selected && shares_line(range))
             .map(|(range, color)| {
                 RangeDecoration::new(range.clone()).with_color(color.opacity(0.5))
             });
         let frame = frame.collect();
-        let mark = wanted.iter().map(|(range, color)| {
+        let mark = range.iter().map(|(range, color)| {
             // Whole lines, as the mark is missing if the range starts in
             // the wrapped part of one.
             let from = editor.text().line_start_offset(row(range.start));

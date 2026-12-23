@@ -45,89 +45,18 @@ impl CompletionProvider for Provider {
         _: &mut Window,
         cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
-        let nothing = || Task::ready(Ok(CompletionResponse::Array(Vec::new())));
         let automatic = trigger.trigger_kind != CompletionTriggerKind::INVOKED;
         if automatic && text.len() > MAX_AUTOMATIC {
-            return nothing();
+            return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
         }
-        let Ok((connection, search_path)) = self
-            .editor
-            .read_with(cx, |editor, _| editor.completion_scope())
-        else {
-            return nothing();
-        };
-        let state = State::global(cx);
-        let catalog = connection.and_then(|id| state.catalogs.read(cx).catalog(id));
-        let open = connection.and_then(|id| state.connections.read(cx).connection(id));
-        // Keywords are the same everywhere, so any dialect is better than none.
-        let Some(dialect) = open
-            .map(|open| open.dialect())
-            .or_else(|| Some(driver::by_id("postgres")?.dialect()))
-        else {
-            return nothing();
-        };
-        let (keywords, aliases) = (KEYWORDS.get(cx), ALIASES.get(cx));
-        let snippets = snippets::abbreviations(connection, cx);
         let (text, editor) = (text.clone(), self.editor.clone());
-        let work = cx.background_spawn(async move {
-            let sql = text.to_string();
-            let found = complete(&Request {
-                sql: &sql,
-                offset,
-                dialect,
-                catalog: &catalog.unwrap_or_default(),
-                search_path: &search_path,
-                keywords,
-                aliases,
-            });
-            let typed = &sql[found.range.start..offset];
-            if automatic && !worth_showing(&found, typed, &sql[..found.range.start]) {
-                return (Vec::new(), Vec::new());
-            }
-            let range = text.offset_to_position(found.range.start)
-                ..text.offset_to_position(found.range.end);
-            let mut follow = Vec::new();
-            let mut items = Vec::new();
-            for snippet in &snippets {
-                let is_start = !typed.is_empty() && snippet.abbreviation.starts_with(typed);
-                if !is_start
-                    || !sql[..found.range.start].ends_with([' ', '\n', '\t', '(', ';', ','])
-                        && found.range.start > 0
-                {
-                    continue;
-                }
-                let (text, stops) = placeholders::expand(&snippet.sql);
-                let mut new = item(
-                    snippet.abbreviation.clone(),
-                    CompletionItemKind::SNIPPET,
-                    text.clone(),
-                    &range,
-                );
-                new.data = Some((0..typed.len()).collect::<Vec<_>>().into());
-                new.detail = Some(snippet.name.clone());
-                items.push(new);
-                if !stops.is_empty() {
-                    follow.push(Follow { text, stops });
-                }
-            }
-            for found in found.items {
-                let matched = found.matched;
-                if let Some(cursor) = found.cursor {
-                    follow.push(Follow {
-                        text: found.insert.clone(),
-                        stops: vec![vec![cursor..cursor]],
-                    });
-                }
-                let mut new = item(found.label, kind(found.kind), found.insert, &range);
-                new.data = Some(matched.into());
-                new.detail = Some(found.detail).filter(|detail| !detail.is_empty());
-                new.documentation = found.comment.map(Documentation::String);
-                items.push(new);
-            }
-            (items, follow)
-        });
+        // Whoever asks may be changing the tab right now, so it is read later.
         cx.spawn(async move |cx| {
-            let (items, follow) = work.await;
+            let work = cx.update(|cx| find(&editor, text, offset, automatic, cx));
+            let (items, follow) = match work {
+                Some(work) => work.await,
+                None => Default::default(),
+            };
             let _ = editor.update(cx, |editor, _| editor.follow = follow);
             Ok(CompletionResponse::Array(items))
         })
@@ -137,6 +66,85 @@ impl CompletionProvider for Provider {
         let typed_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '"' | ' ' | '(');
         SUGGEST.get(cx) && text.chars().count() == 1 && text.chars().all(typed_name)
     }
+}
+
+/// Collects what is known and searches it on another thread.
+fn find(
+    editor: &WeakEntity<QueryEditor>,
+    text: Rope,
+    offset: usize,
+    automatic: bool,
+    cx: &mut App,
+) -> Option<Task<(Vec<CompletionItem>, Vec<Follow>)>> {
+    let (connection, search_path) = editor
+        .read_with(cx, |editor, _| editor.completion_scope())
+        .ok()?;
+    let state = State::global(cx);
+    let catalog = connection.and_then(|id| state.catalogs.read(cx).catalog(id));
+    let open = connection.and_then(|id| state.connections.read(cx).connection(id));
+    // Keywords are the same everywhere, so any dialect is better than none.
+    let dialect = open
+        .map(|open| open.dialect())
+        .or_else(|| Some(driver::by_id("postgres")?.dialect()))?;
+    let (keywords, aliases) = (KEYWORDS.get(cx), ALIASES.get(cx));
+    let snippets = snippets::abbreviations(connection, cx);
+    Some(cx.background_spawn(async move {
+        let sql = text.to_string();
+        let found = complete(&Request {
+            sql: &sql,
+            offset,
+            dialect,
+            catalog: &catalog.unwrap_or_default(),
+            search_path: &search_path,
+            keywords,
+            aliases,
+        });
+        let typed = &sql[found.range.start..offset];
+        if automatic && !worth_showing(&found, typed, &sql[..found.range.start]) {
+            return (Vec::new(), Vec::new());
+        }
+        let range =
+            text.offset_to_position(found.range.start)..text.offset_to_position(found.range.end);
+        let mut follow = Vec::new();
+        let mut items = Vec::new();
+        for snippet in &snippets {
+            let is_start = !typed.is_empty() && snippet.abbreviation.starts_with(typed);
+            if !is_start
+                || !sql[..found.range.start].ends_with([' ', '\n', '\t', '(', ';', ','])
+                    && found.range.start > 0
+            {
+                continue;
+            }
+            let (text, stops) = placeholders::expand(&snippet.sql);
+            let mut new = item(
+                snippet.abbreviation.clone(),
+                CompletionItemKind::SNIPPET,
+                text.clone(),
+                &range,
+            );
+            new.data = Some((0..typed.len()).collect::<Vec<_>>().into());
+            new.detail = Some(snippet.name.clone());
+            items.push(new);
+            if !stops.is_empty() {
+                follow.push(Follow { text, stops });
+            }
+        }
+        for found in found.items {
+            let matched = found.matched;
+            if let Some(cursor) = found.cursor {
+                follow.push(Follow {
+                    text: found.insert.clone(),
+                    stops: vec![vec![cursor..cursor]],
+                });
+            }
+            let mut new = item(found.label, kind(found.kind), found.insert, &range);
+            new.data = Some(matched.into());
+            new.detail = Some(found.detail).filter(|detail| !detail.is_empty());
+            new.documentation = found.comment.map(Documentation::String);
+            items.push(new);
+        }
+        (items, follow)
+    }))
 }
 
 /// Which parts of a label stand out: the letters that were typed. The kit only

@@ -149,6 +149,45 @@ fn files_and_names(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn every_text_command_works_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let editor = tab(&mut app, "sel");
+    select(&mut app, &editor, 3..3);
+    app.press("ctrl-space");
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        app.pass(std::time::Duration::from_millis(50));
+        app.update(|_, _| ());
+    }
+    app.press("enter");
+    let completed = text(&mut app, &editor);
+    assert!(completed.starts_with("select"), "{completed}");
+    app.press("ctrl-/");
+    assert!(text(&mut app, &editor).starts_with("-- select"));
+    app.press("ctrl-/");
+    app.press("alt-shift-f");
+    assert!(text(&mut app, &editor).to_lowercase().starts_with("select"));
+}
+
+#[gpui_kit::test]
+fn renaming_gives_the_focus_back(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let editor = tab(&mut app, "a");
+    select(&mut app, &editor, 1..1);
+    app.press("f2");
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.input("Mine");
+    app.press("enter");
+    app.wait(|window, cx| !window.has_active_dialog(cx));
+    app.update(|_, cx| assert_eq!(editor.read(cx).title(cx), "Mine"));
+    // The dialog fades out first.
+    app.update(|_, _| ());
+    app.pass(std::time::Duration::from_millis(500));
+    app.input("b");
+    assert_eq!(text(&mut app, &editor), "ab");
+}
+
+#[gpui_kit::test]
 fn opens_files(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     let path = std::env::temp_dir().join(format!("otterbase-{}.sql", Uuid::new_v4()));
