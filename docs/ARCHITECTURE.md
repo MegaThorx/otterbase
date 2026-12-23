@@ -21,6 +21,7 @@ crates/core/src
   dialect/     Dialect: quoting, splitting, keywords, type categories, redaction
   session/     Session: the only way to run a statement; paging, cancel, log
   catalog/     the model of what a database contains
+  sql/         understanding SQL without a server: analysis, completion, format, parameters
   transport/   byte streams: direct, SSH and TLS (both still to be filled in)
   postgres/    the first driver, including introspection
 crates/store
@@ -49,7 +50,23 @@ The history keeps only `Origin::User`.
 A `Connection` holds a metadata session for browsing. Every editor tab opens its own with
 `Connection::open_session`, so neither waits for the other.
 
-A script isn't wrapped in a transaction. Each statement stands alone, as in `psql`.
+A script isn't wrapped in a transaction. Each statement stands alone, as in `psql`. With
+`Request::begin`, the session opens a transaction before a statement if none is open; that is
+manual commit. `Session::transaction()` is what the server last reported, never a guess.
+
+### Results that wait
+
+The server sends rows only as they are wanted, and an unfinished result blocks its session.
+So only the last result of a run can load more when you scroll. The others are cut off after
+their first page, and the last one as soon as the session is needed again: for the next run, a
+commit, or when its tab closes. That is `Query::finish`. Rows that arrived stay, pinned or not,
+and the statement still takes full effect. `Query::cancel` and dropping a query do stop it.
+
+### Runs from the editor
+
+Every run goes through `QueryEditor::run_steps`: choose the text, ask for parameters, prepare,
+`may_run`, connect, start. `may_run` in `features/query/editor.rs` is the one place to ask before
+something dangerous. It gets the SQL as it will be sent.
 
 ## Add a feature
 
@@ -93,6 +110,9 @@ Implement `Document` for a view and call `registry.document::<MyView>()`. Open o
 `shell::open::<MyView>(Saved { .. }, window, cx)`. Get the one in front with
 `shell::active::<MyView>(cx)`. Use `shell::show_single` for tabs that exist once, like the
 settings.
+
+Return a sentence from `closing()` if closing the tab would lose something; the user is asked
+first. If that also gets lost by quitting, return `false` from `is_kept()`.
 
 Emit `DocumentEvent::Changed` whenever `save()` or `title()` would return something else. The
 shell then writes it to disk after a short pause, and on quitting. `open` must accept
@@ -202,6 +222,28 @@ new method on `DriverConnection`.
 `#[serde(default)]` rather than keeping a separate model in a feature. Read in few large
 queries, not one per table: `cargo run --release -p otterbase-core --example catalog`
 measures it with 10,000 tables.
+
+## Understanding SQL
+
+`otterbase_core::sql` works on half-typed text, on any thread. All positions are byte ranges
+into the text that was passed in.
+
+```rust
+let analysis = analyze(sql, statement.range, dialect);
+let scope = analysis.scope_at(cursor);
+let resolver = Resolver { analysis: &analysis, catalog: &catalog, search_path: &path };
+```
+
+- `Analysis` has the scopes (one for each query, inside each other) with their CTEs, tables,
+  aliases, and clauses, and every reference to a table, column, or function with its range.
+  `reference_at(offset)` finds the one under the cursor.
+- `Resolver` looks references up in a catalog: `table`, `columns`, `column`, `routines`. It
+  tells where a column comes from, also through subqueries and CTEs. Error checks, going to a
+  definition, and renaming should build on it instead of reading SQL themselves.
+- `complete(&Request)` gives the completion list. `cargo run --release -p otterbase-core
+  --example completion` measures it with 10,000 tables.
+- `format` returns `None` rather than text that could mean something else.
+- `parameters` and `fill` find and replace `:name`, `$1`, and `${name}`.
 
 ## Tests
 

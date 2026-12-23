@@ -22,11 +22,12 @@ use tokio::{runtime::Handle, sync::Mutex};
 use uuid::Uuid;
 
 use crate::{
-    Driver, DriverConnection, QueryError, QueryEvent, ServerInfo, StatementSummary,
-    dialect::{Statement, redact},
+    Driver, DriverConnection, Outcome, QueryError, QueryEvent, ServerInfo, StatementSummary,
+    dialect::{Statement, StatementClass, redact},
 };
 
 pub use log::{LogEntry, Origin, StatementLog};
+use output::Ending;
 pub use output::{Output, Step};
 pub use query::Query;
 pub use rows::{Row, Rows};
@@ -50,6 +51,9 @@ pub struct Request {
     /// After this many rows the server is made to wait for
     /// [`Query::fetch_more`].
     pub page: usize,
+    /// For committing by hand: the statement that starts a transaction, which
+    /// is sent ahead of each statement that would run outside of one.
+    pub begin: Option<String>,
 }
 
 /// An open session. Clones share it.
@@ -123,6 +127,7 @@ impl Session {
             sql: sql.to_owned(),
             origin: Origin::User,
             page,
+            begin: None,
         })
     }
 
@@ -131,7 +136,8 @@ impl Session {
     /// Statements are sent one by one, each on its own as in `psql`, up to the
     /// first that fails. After `page` rows the server is made to wait, so a
     /// huge table is neither transferred nor held in memory unless it is asked
-    /// for. Queries on the same session run one after another.
+    /// for. Queries on the same session run one after another, so a new one
+    /// waits until the last is told to [finish](Query::finish) or cancelled.
     pub fn run(&self, request: Request) -> Query {
         let (query, output) = query::channel(request.page);
         let inner = self.inner.clone();
@@ -151,6 +157,7 @@ impl Session {
             sql: sql.to_owned(),
             origin: Origin::App,
             page: usize::MAX,
+            begin: None,
         });
         let events = query.events();
         let mut rows = Rows::default();
@@ -207,17 +214,44 @@ impl Inner {
                 return output.emit(QueryEvent::Failed(error)).await;
             }
             let text = &sql[statement.range.clone()];
+            let class = self.driver.dialect().classify(text);
+            let in_transaction = self.status.transaction() != TransactionState::None;
+            if let Some(begin) = &request.begin
+                && !in_transaction
+                && class != StatementClass::Transaction
+            {
+                output.start_statement(Ending::default());
+                if let Err(error) = self.begin(connection, begin, &mut output).await {
+                    return output.emit(QueryEvent::Failed(error)).await;
+                }
+            }
+            output.start_statement(Ending {
+                more_statements: ix + 1 < statements.len(),
+                // Stopping it would break an open transaction, and take back
+                // what its functions have written.
+                can_stop: class == StatementClass::Query
+                    && self.status.transaction() == TransactionState::None
+                    && self.driver.dialect().only_reads(text),
+            });
             let (started_at, started, paused) =
                 (SystemTime::now(), Instant::now(), output.paused());
             let result = connection.run(text, &mut output).await;
             output.flush().await;
             let elapsed = started.elapsed().saturating_sub(output.paused() - paused);
+            let cut_off = output.cut_off();
+            let result = match (result, cut_off) {
+                (Err(_), Some(rows)) if output.was_stopped() && !self.status.is_closed() => {
+                    Ok(Outcome { rows, tag: None })
+                }
+                (result, _) => result,
+            };
             match result {
                 Ok(outcome) => {
                     self.log(&request, text, started_at, elapsed, Ok(outcome.rows));
                     let summary = StatementSummary {
                         range: statement.range.clone(),
                         rows: outcome.rows,
+                        cut_off,
                         tag: outcome.tag,
                         elapsed,
                     };
@@ -232,6 +266,29 @@ impl Inner {
         }
         let elapsed = started.elapsed().saturating_sub(output.paused());
         output.emit(QueryEvent::Finished { elapsed }).await;
+    }
+
+    async fn begin(
+        &self,
+        connection: &mut dyn DriverConnection,
+        sql: &str,
+        output: &mut Output,
+    ) -> Result<(), QueryError> {
+        let (started_at, started) = (SystemTime::now(), Instant::now());
+        let result = connection.run(sql, output).await;
+        let request = Request {
+            sql: sql.to_owned(),
+            origin: Origin::App,
+            page: 0,
+            begin: None,
+        };
+        let logged = result.as_ref().map(|outcome| outcome.rows);
+        self.log(&request, sql, started_at, started.elapsed(), logged);
+        // The position belongs to a text the user doesn't see.
+        result.map(drop).map_err(|error| QueryError {
+            offset: None,
+            ..error
+        })
     }
 
     /// The first statement a read-only session won't send, and why. Everything

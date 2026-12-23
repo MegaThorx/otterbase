@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use gpui_kit::{
     TestAppContext,
-    component::{ActiveTheme as _, Theme, ThemeMode},
+    component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _},
     px,
 };
 use otterbase_core::{ConnectionProfile, parse_url};
@@ -11,7 +13,7 @@ use uuid::Uuid;
 use super::TestApp;
 use crate::{
     features::query::{self, PAGE_ROWS, QueryEditor},
-    registry::{Document as _, commands},
+    registry::{Document as _, Saved, commands},
     shell,
     state::{State, jobs, settings},
 };
@@ -183,12 +185,12 @@ fn tabs_can_stand_side_by_side(cx: &mut TestAppContext) {
     app.press("ctrl-\\");
     assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 2);
     app.input("copy ");
-    assert_eq!(text(&mut app).as_deref(), Some("copy one"));
+    assert_eq!(text(&mut app).as_deref(), Some("onecopy "));
     // New tabs open in the group the user works in.
     app.press("ctrl-t");
     app.input("two");
     app.press("ctrl-pagedown");
-    assert_eq!(text(&mut app).as_deref(), Some("copy one"));
+    assert_eq!(text(&mut app).as_deref(), Some("onecopy "));
     app.press("ctrl-pageup");
     assert_eq!(text(&mut app).as_deref(), Some("two"));
     app.press("ctrl-alt-pagedown");
@@ -277,4 +279,49 @@ fn colors_and_sizes_follow_the_settings(cx: &mut TestAppContext) {
     // A scheme that is gone is the same as none.
     app.update(|_, cx| settings::set("appearance.dark", Some("gone"), cx));
     assert_eq!(background(&mut app), dark);
+}
+
+#[gpui_kit::test]
+fn a_tab_in_another_group_asks_before_it_closes(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let text = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let editor = shell::active::<QueryEditor>(cx).unwrap();
+            editor.read(cx).editor.read(cx).value().to_string()
+        })
+    };
+    let count = |app: &mut TestApp| app.update(|_, cx| shell::contents(cx).len());
+    app.press("ctrl-t");
+    app.input("left");
+    // A file that holds something else than the tab does.
+    let file = json!({ "file": { "path": "/nowhere/report.sql", "hash": 1 } });
+    let saved = Saved {
+        state: file,
+        text: "right".into(),
+        ..Saved::default()
+    };
+    let editor = app.update(|window, cx| shell::open::<QueryEditor>(saved, window, cx));
+    app.wait(|_, cx| editor.read(cx).closing(cx).is_some());
+    app.press("ctrl-\\");
+    // An answer of no leaves everything as it is, and typing goes on there.
+    app.press("ctrl-w");
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.press("escape");
+    app.wait(|window, cx| !window.has_active_dialog(cx));
+    app.update(|_, _| ());
+    app.pass(Duration::from_millis(500));
+    app.input("x");
+    assert!(text(&mut app).contains('x'));
+    assert_eq!(count(&mut app), 2);
+    // Yes takes the group away with its last tab, and the other one is active.
+    app.press("ctrl-w");
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.press("tab");
+    app.press("enter");
+    app.wait(|_, cx| shell::contents(cx).len() == 1);
+    assert_eq!(text(&mut app), "left");
+    app.update(|_, _| ());
+    app.pass(Duration::from_millis(500));
+    app.input("y");
+    assert_eq!(text(&mut app), "lefty");
 }

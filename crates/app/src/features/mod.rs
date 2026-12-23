@@ -13,6 +13,8 @@ pub mod query;
 pub mod settings;
 pub mod shortcuts;
 pub mod sizes;
+pub mod snippets;
+pub mod statement_log;
 pub mod usages;
 
 use crate::registry::Registry;
@@ -31,4 +33,6 @@ pub const ALL: &[fn(&mut Registry)] = &[
     shortcuts::register,
     sizes::register,
     usages::register,
+    snippets::register,
+    statement_log::register,
 ];

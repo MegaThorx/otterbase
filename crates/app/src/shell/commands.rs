@@ -12,9 +12,13 @@ pub fn register(registry: &mut Registry) {
             .enabled(documents::has_active),
     );
     registry.command(
-        Command::new("app.quit", "Quit", |_, cx| cx.quit())
-            .menu(Menu::File, "9 quit")
-            .shortcut("secondary-q"),
+        Command::new("app.quit", "Quit", |window, cx| {
+            if documents::may_quit(|_, cx| cx.quit(), window, cx) {
+                cx.quit();
+            }
+        })
+        .menu(Menu::File, "9 quit")
+        .shortcut("secondary-q"),
     );
     registry.command(
         Command::new(

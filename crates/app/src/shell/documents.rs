@@ -1,9 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
 use gpui_kit::{
-    App, AppContext as _, Entity, EntityId, EventEmitter, Window,
+    App, AppContext as _, Entity, EntityId, EventEmitter, SharedString, Window,
     base::dock::{DockPlacement, InsertTarget, PanelId, PanelView},
-    component::dock::panel_handle,
+    component::{WindowExt as _, button::ButtonVariant, dock::panel_handle},
 };
 use otterbase_store::StoredDocument;
 use uuid::Uuid;
@@ -172,11 +172,13 @@ pub(super) fn ready(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Whether another tab than this one is active and has the focus.
+/// Whether the user works in another tab than this one, which is still on show.
 pub(super) fn is_in_use(than: EntityId, window: &Window, cx: &App) -> bool {
     let documents = super::documents(cx).read(cx);
     let other = documents.active.as_ref();
-    let other = other.filter(|tab| tab.entity_id() != than && documents.tabs.contains(tab));
+    let other = other.filter(|tab| {
+        tab.entity_id() != than && documents.tabs.contains(tab) && groups::is_shown(tab, cx)
+    });
     let content = other.and_then(|tab| tab.read(cx).content());
     content.is_some_and(|content| content.focus_handle(cx).contains_focused(window, cx))
 }
@@ -200,7 +202,7 @@ pub(super) fn activate(tab: Entity<DocumentTab>, content: Option<&Content>, cx: 
     }
 }
 
-pub(super) fn closed(tab: Entity<DocumentTab>, cx: &mut App) {
+pub(super) fn closed(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
     super::documents(cx).update(cx, |documents, cx| {
         documents.tabs.retain(|other| *other != tab);
         documents.before.retain(|id| *id != tab.entity_id());
@@ -211,7 +213,7 @@ pub(super) fn closed(tab: Entity<DocumentTab>, cx: &mut App) {
     });
     // If a group goes with its last tab, no other tab is told that it is the
     // active one now.
-    cx.defer(|cx| {
+    window.defer(cx, |window, cx| {
         let documents = super::documents(cx).read(cx);
         if documents.active.is_some() {
             return;
@@ -222,8 +224,7 @@ pub(super) fn closed(tab: Entity<DocumentTab>, cx: &mut App) {
             .iter()
             .find(|tab| Some(&tab.entity_id()) == last);
         if let Some(tab) = tab.cloned() {
-            let content = tab.read(cx).content().cloned();
-            activate(tab, content.as_ref(), cx);
+            focus(&tab, window, cx);
         }
     });
 }
@@ -238,8 +239,70 @@ pub fn active<T: Document>(cx: &App) -> Option<Entity<T>> {
 pub(super) fn close_active(window: &mut Window, cx: &mut App) {
     let active = super::documents(cx).read(cx).active.clone();
     if let Some(tab) = active {
-        super::dock(cx).update(cx, |dock, cx| dock.remove_panel(tab, window, cx));
+        close(&tab, window, cx);
     }
+}
+
+/// Closes a tab, after asking if something would get lost.
+pub(super) fn close(tab: &Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
+    let lost = tab
+        .read(cx)
+        .content()
+        .and_then(|content| content.closing(cx));
+    let Some(lost) = lost else {
+        return remove(tab.clone(), window, cx);
+    };
+    let tab = tab.clone();
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let tab = tab.clone();
+        alert
+            .title("Close this tab?")
+            .description(lost.clone())
+            .ok_text("Close")
+            .ok_variant(ButtonVariant::Danger)
+            .show_cancel(true)
+            .on_ok(move |_, window, cx| {
+                remove(tab.clone(), window, cx);
+                true
+            })
+    });
+}
+
+fn remove(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
+    super::dock(cx).update(cx, |dock, cx| dock.remove_panel(tab, window, cx));
+}
+
+/// What quitting would lose, a sentence for each tab.
+fn unkept(cx: &App) -> Vec<SharedString> {
+    let tabs = super::documents(cx).read(cx).tabs.iter();
+    let contents = tabs.filter_map(|tab| tab.read(cx).content());
+    contents
+        .filter(|content| !content.is_kept(cx))
+        .filter_map(|content| content.closing(cx))
+        .collect()
+}
+
+/// Whether the app may quit right now. If not, the user is asked, and `quit`
+/// runs once they agree.
+pub(super) fn may_quit(quit: fn(&mut Window, &mut App), window: &mut Window, cx: &mut App) -> bool {
+    let lost = unkept(cx);
+    if lost.is_empty() {
+        return true;
+    }
+    let text: SharedString = lost.join("\n").into();
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        alert
+            .title("Quit Otterbase?")
+            .description(text.clone())
+            .ok_text("Quit")
+            .ok_variant(ButtonVariant::Danger)
+            .show_cancel(true)
+            .on_ok(move |_, window, cx| {
+                quit(window, cx);
+                true
+            })
+    });
+    false
 }
 
 pub(super) fn has_active(cx: &App) -> bool {

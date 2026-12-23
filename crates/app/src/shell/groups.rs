@@ -97,6 +97,13 @@ pub(super) fn active_group(cx: &App) -> Option<NodeId> {
     groups.next().map(|(node, ..)| node)
 }
 
+/// Whether a tab is the one on show in its group.
+pub(super) fn is_shown(tab: &Entity<DocumentTab>, cx: &App) -> bool {
+    let id = PanelId::from(tab.entity_id());
+    let mut groups = groups(cx).into_iter();
+    groups.any(|(_, tabs, shown)| tabs.get(shown) == Some(&id))
+}
+
 fn split_active(side: Placement, window: &mut Window, cx: &mut App) {
     if let Some(tab) = active(cx) {
         split(&tab, side, window, cx);

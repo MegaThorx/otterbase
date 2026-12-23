@@ -113,6 +113,25 @@ impl History<'_> {
         })
     }
 
+    pub fn delete(&self, id: i64) -> Reply<()> {
+        self.0.run(move |db| {
+            db.execute("delete from history where id = ?", [id])?;
+            Ok(())
+        })
+    }
+
+    /// Deletes the oldest entries, so that at most `keep` are left.
+    pub fn trim(&self, keep: u32) -> Reply<()> {
+        self.0.run(move |db| {
+            db.prepare_cached(
+                "delete from history
+                 where id <= (select id from history order by id desc limit 1 offset ?)",
+            )?
+            .execute([keep])?;
+            Ok(())
+        })
+    }
+
     pub fn clear(&self) -> Reply<()> {
         self.0.run(|db| {
             db.execute("delete from history", [])?;
