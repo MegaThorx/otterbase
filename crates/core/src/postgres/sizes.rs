@@ -76,7 +76,7 @@ order by x.relname collate \"C\""
         estimated_rows: row.parse(2),
         // Tables can go away while the server is looking.
         table: row.parse(3).unwrap_or_default(),
-        toast: row.parse(4).unwrap_or_default(),
+        toast: Some(row.parse(4).unwrap_or_default()),
         indexes: row.parse(5).unwrap_or_default(),
         index_sizes: by_table.remove(row.text(0)).unwrap_or_default(),
     });

@@ -1,11 +1,17 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use super::{Answers, Contents, Roles};
 use crate::{
     Dialect as _, Row, Rows,
     catalog::*,
     data::{Reference, TableDetails},
-    mysql::dialect::{MySqlDialect, is_approximate, labels},
+    mysql::{
+        ddl::{NOT_VERSIONED, VERSIONED, definer, qualified_calls, references},
+        dialect::{MySqlDialect, is_approximate, labels},
+    },
 };
 
 pub(super) fn catalog(answers: &Answers, wanted: &Schemas) -> Catalog {
@@ -21,6 +27,8 @@ pub(super) fn catalog(answers: &Answers, wanted: &Schemas) -> Catalog {
                 Schemas::Named(names) => names.contains(&name),
             },
             name,
+            collation: filled(row, 1),
+            comment: filled(row, 2),
             ..Schema::default()
         }
     });
@@ -51,7 +59,7 @@ pub(super) struct TableParts {
 pub(super) fn table(name: &ObjectName, parts: &TableParts, is_maria: bool) -> Option<TableDetails> {
     let contents = &parts.contents;
     let relation = tables(contents, is_maria).into_values().next()?;
-    let engine = contents.tables.iter().next()?.text(8);
+    let engine = contents.tables.iter().next()?.text(6);
     let keys = keys(&relation, &contents.indexes);
     let mut details = TableDetails {
         name: name.clone(),
@@ -101,6 +109,20 @@ fn keys(relation: &Relation, indexes: &Rows) -> Vec<Vec<String>> {
     keys.into_iter().map(|(_, columns)| columns).collect()
 }
 
+/// Tables with columns that are in an index, but without any index.
+pub(super) fn incomplete(contents: &Contents) -> HashSet<(&str, &str)> {
+    let mut incomplete: HashSet<_> = contents
+        .columns
+        .iter()
+        .filter(|row| !row.text(14).is_empty())
+        .map(|row| (row.text(0), row.text(1)))
+        .collect();
+    for row in contents.indexes.iter() {
+        incomplete.remove(&(row.text(0), row.text(1)));
+    }
+    incomplete
+}
+
 /// Tables by schema and name, as nothing here has a number.
 type Tables<'a> = HashMap<(&'a str, &'a str), Relation>;
 
@@ -133,9 +155,15 @@ fn fill(schemas: &mut [Schema], contents: &Contents, is_maria: bool) {
             schema.events.push(event(row));
         }
     }
+    let types: HashMap<_, _> = contents
+        .sequence_types
+        .iter()
+        .map(|row| ((row.text(0), row.text(1)), row.text(2)))
+        .collect();
     let details: HashMap<_, _> = contents
         .sequences
         .iter()
+        .flat_map(Rows::iter)
         .map(|row| ((row.text(0), row.text(1)), row))
         .collect();
     let sequences = contents
@@ -144,8 +172,15 @@ fn fill(schemas: &mut [Schema], contents: &Contents, is_maria: bool) {
         .filter(|row| row.text(2) == "SEQUENCE");
     for row in sequences {
         if let Some(schema) = find(schemas, row.text(0)) {
-            let details = details.get(&(row.text(0), row.text(1)));
-            schema.sequences.push(sequence(row, details.copied()));
+            let key = (row.text(0), row.text(1));
+            let type_name = types.get(&key).copied().unwrap_or("bigint");
+            let details = details.get(&key).copied();
+            schema.sequences.push(sequence(row, type_name, details));
+        }
+    }
+    for row in contents.schema_privileges.iter() {
+        if let Some(schema) = find(schemas, &row.text(0).replace('\\', "")) {
+            schema.privileges.granted.push(grant(row));
         }
     }
     for schema in schemas {
@@ -188,12 +223,27 @@ fn tables(contents: &Contents, is_maria: bool) -> Tables<'_> {
     for row in contents.tables.iter() {
         let key = (row.text(0), row.text(1));
         if row.text(2) != "SEQUENCE" {
-            collations.insert(key, row.text(7));
+            collations.insert(key, row.text(5));
             tables.insert(key, relation(row));
         }
     }
     each(&mut tables, &contents.views, |table, row| {
-        table.definition = row.string(2).filter(|text| !text.is_empty());
+        table.definition = filled(row, 2).map(|sql| qualified_calls(&sql, row.text(0)));
+        table.owner = row.text(3).to_owned();
+        let usual = ["", "UNDEFINED", "DEFINER", "NONE"];
+        let options = [
+            ("algorithm", 7),
+            ("security", 4),
+            ("check_option", 5),
+            ("collation_connection", 6),
+        ];
+        let options = options.map(|(name, cell)| (name, row.text(cell)));
+        let options = options.iter().filter(|(_, value)| !usual.contains(value));
+        table.options = options
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        let needs = table.definition.iter().flat_map(|sql| references(sql));
+        table.depends_on = needs.collect();
     });
     each(&mut tables, &contents.columns, |table, row| {
         let collation = collations.get(&(row.text(0), row.text(1)));
@@ -215,14 +265,26 @@ fn tables(contents: &Contents, is_maria: bool) -> Tables<'_> {
         {
             column.type_name = "json".into();
             column.category = MySqlDialect.type_category("json");
+            column.collation = None;
             return;
         }
         table.constraints.push(check(row, is_maria));
     });
-    each(&mut tables, &contents.partitions, |table, row| {
-        table.kind = RelationKind::PartitionedTable;
-        let expression = row.text(3);
-        table.partition_key = Some(format!("{} ({expression})", row.text(2)));
+    for rows in groups(&contents.partitions, 2) {
+        if let Some(table) = tables.get_mut(&(rows[0].text(0), rows[0].text(1))) {
+            table.kind = RelationKind::PartitionedTable;
+            table.partition_key = Some(format!("{} ({})", rows[0].text(2), rows[0].text(3)));
+            table.partitions = partitions(&rows);
+        }
+    }
+    each(&mut tables, &contents.table_privileges, |table, row| {
+        table.privileges.granted.push(grant(row));
+    });
+    each(&mut tables, &contents.column_privileges, |table, row| {
+        let mut columns = table.columns.iter_mut();
+        if let Some(column) = columns.find(|column| column.name == row.text(2)) {
+            column.privileges.granted.push(grant(row));
+        }
     });
     each(&mut tables, &contents.triggers, |table, row| {
         table.triggers.push(trigger(row));
@@ -253,8 +315,13 @@ fn tables(contents: &Contents, is_maria: bool) -> Tables<'_> {
         table.constraints.sort_by(|a, b| a.name.cmp(&b.name));
         table.foreign_keys.sort_by(|a, b| a.name.cmp(&b.name));
         table.indexes.sort_by(|a, b| a.name.cmp(&b.name));
-        table.triggers.sort_by(|a, b| a.name.cmp(&b.name));
     }
+    for key in incomplete(contents) {
+        tables.remove(&key);
+    }
+    // Created while this was read, so its columns aren't known. A view without
+    // any is one that doesn't work.
+    tables.retain(|_, table| table.kind == RelationKind::View || !table.columns.is_empty());
     tables
 }
 
@@ -290,6 +357,17 @@ fn expression(text: &str, is_maria: bool) -> String {
 
 fn relation(row: Row<'_>) -> Relation {
     let is_view = row.text(2).ends_with("VIEW");
+    let mut options = Vec::new();
+    if !is_view {
+        let fields = [("engine", 6), ("collate", 5)];
+        let fields = fields.map(|(name, cell)| Some(format!("{name}={}", filled(row, cell)?)));
+        options.extend(fields.into_iter().flatten());
+        let others = row.text(7).split_whitespace();
+        options.extend(others.filter(|o| *o != "partitioned").map(str::to_owned));
+        if row.text(2) == "SYSTEM VERSIONED" {
+            options.push(VERSIONED.to_owned());
+        }
+    }
     Relation {
         name: row.text(1).to_owned(),
         kind: match is_view {
@@ -299,8 +377,7 @@ fn relation(row: Row<'_>) -> Relation {
         // For a view it only says so.
         comment: filled(row, 3).filter(|_| !is_view),
         estimated_rows: row.parse(4),
-        data_bytes: row.parse(5),
-        index_bytes: row.parse(6),
+        options,
         ..Relation::default()
     }
 }
@@ -310,7 +387,15 @@ fn column(row: Row<'_>, is_maria: bool) -> Column {
     let has = |what: &str| extra.to_ascii_uppercase().contains(what);
     let computed = expression(row.text(8), is_maria);
     let type_name = row.text(4).to_owned();
+    let mut options = Vec::new();
+    options.extend(row.get(13).map(|srid| format!("SRID {srid}")));
+    for option in [NOT_VERSIONED, "INVISIBLE"] {
+        if has(option) {
+            options.push(option.to_owned());
+        }
+    }
     Column {
+        options,
         name: row.text(2).to_owned(),
         number: row.parse(3).unwrap_or_default(),
         category: MySqlDialect.type_category(&type_name),
@@ -343,6 +428,11 @@ fn default(row: Row<'_>, is_maria: bool) -> Option<String> {
         let category = MySqlDialect.type_category(row.text(4));
         if is_maria || text.starts_with("b'") && row.text(11) == "bit" {
             text.to_owned()
+        } else if let Some(bytes) = text.strip_prefix("0x")
+            && matches!(row.text(11), "binary" | "varbinary")
+        {
+            // MySQL itself cuts them off at the first zero.
+            format!("x'{bytes}'")
         } else if is_expression {
             let text = expression(text, is_maria);
             match text.starts_with("CURRENT_TIMESTAMP") {
@@ -370,7 +460,8 @@ fn index_part(row: Row<'_>, is_maria: bool) -> String {
         Some(column) => quoted(column),
         None => format!("({})", expression(row.text(8), is_maria)),
     };
-    if let Some(length) = row.get(5) {
+    // For a spatial index, it is the size of a rectangle.
+    if let Some(length) = row.get(5).filter(|_| row.text(7) != "SPATIAL") {
         part.push_str(&format!("({length})"));
     }
     if row.text(6) == "D" {
@@ -390,7 +481,7 @@ fn index(rows: &[Row<'_>], is_maria: bool) -> Index {
     let unique = !row.bool(3);
     let parts = index_parts(rows, is_maria);
     let table = MySqlDialect.qualified_name(row.text(0), row.text(1));
-    let definition = match (name, method) {
+    let mut definition = match (name, method) {
         ("PRIMARY", _) => format!("ALTER TABLE {table} ADD PRIMARY KEY ({parts})"),
         (_, "FULLTEXT" | "SPATIAL" | "VECTOR") => {
             format!(
@@ -404,13 +495,20 @@ fn index(rows: &[Row<'_>], is_maria: bool) -> Index {
             format!("CREATE {kind}INDEX {name} ON {table} ({parts}) USING {method}")
         }
     };
+    let used = row.bool(9);
+    if !used {
+        definition.push_str(if is_maria { " IGNORED" } else { " INVISIBLE" });
+    }
+    let comment = filled(row, 10);
+    definition.extend(comment.as_deref().map(comment_clause));
     Index {
         name: name.to_owned(),
         method: method.to_ascii_lowercase(),
         unique,
         primary: name == "PRIMARY",
         // One that the server ignores is as good as none.
-        valid: row.bool(9),
+        valid: used,
+        comment,
         columns: rows.iter().map(|row| row.string(4)).collect(),
         definition,
         ..Index::default()
@@ -438,14 +536,24 @@ fn unique(index: &Index, rows: &[Row<'_>], is_maria: bool) -> Constraint {
 
 fn check(row: Row<'_>, is_maria: bool) -> Constraint {
     let condition = expression(row.text(3), is_maria);
+    let enforced = row.text(4) == "YES";
+    let mut definition = match condition.starts_with('(') && !is_maria {
+        true => format!("CHECK {condition}"),
+        false => format!("CHECK ({condition})"),
+    };
+    if !enforced {
+        definition.push_str(" NOT ENFORCED");
+    }
     Constraint {
         name: row.text(2).to_owned(),
         kind: ConstraintKind::Check,
-        definition: match condition.starts_with('(') && !is_maria {
-            true => format!("CHECK {condition}"),
-            false => format!("CHECK ({condition})"),
+        definition,
+        // One that was written with a column has the name of the column.
+        columns: match row.bool(5) {
+            true => vec![row.text(2).to_owned()],
+            false => Vec::new(),
         },
-        validated: row.text(4) == "YES",
+        validated: enforced,
         ..Constraint::default()
     }
 }
@@ -491,21 +599,95 @@ fn foreign_key(rows: &[Row<'_>], rules: Option<Row<'_>>) -> ForeignKey {
     }
 }
 
-/// `` DEFINER=`root`@`%` ``
-fn definer(account: &str) -> String {
-    let (user, host) = account.rsplit_once('@').unwrap_or((account, "%"));
-    match user.is_empty() {
-        true => String::new(),
-        false => format!("DEFINER={}@{} ", quoted(user), quoted(host)),
+/// ` COMMENT 'text'`
+pub(in crate::mysql) fn comment_clause(text: &str) -> String {
+    format!(" COMMENT {}", MySqlDialect.quote_literal(text))
+}
+
+/// What `PARTITION BY` needs, or `None` if the server keeps that to itself.
+fn partitions(rows: &[Row<'_>]) -> Option<String> {
+    let row = rows[0];
+    let method = row.text(2);
+    if method.starts_with("SYSTEM_TIME") {
+        return None;
     }
+    let mut clause = format!("PARTITION BY {method} ({})", row.text(3));
+    let parts: Vec<_> = rows
+        .chunk_by(|a, b| a.text(4) == b.text(4))
+        .map(|parts| (parts[0], parts))
+        .collect();
+    let has_parts = row.get(7).is_some();
+    // Without names of their own, their number says it all.
+    let plain_parts = parts.iter().all(|(row, parts)| {
+        let mut names = parts.iter().enumerate();
+        names.all(|(ix, part)| part.text(9) == format!("{}sp{ix}", row.text(4)))
+    });
+    if has_parts {
+        clause.push_str(&format!(
+            "\nSUBPARTITION BY {} ({})",
+            row.text(7),
+            row.text(8)
+        ));
+        if plain_parts {
+            clause.push_str(&format!("\nSUBPARTITIONS {}", parts[0].1.len()));
+        }
+    }
+    let is_plain = |(ix, (row, _)): (usize, &(Row<'_>, _))| {
+        row.text(4) == format!("p{ix}") && row.get(5).is_none() && row.text(6).is_empty()
+    };
+    if parts.iter().enumerate().all(is_plain) && !has_parts {
+        clause.push_str(&format!("\nPARTITIONS {}", parts.len()));
+        return Some(clause);
+    }
+    let parts = parts.iter().map(|(row, parts)| {
+        let mut part = format!("PARTITION {}", quoted(row.text(4)));
+        part.push_str(&match (method, row.get(5)) {
+            (_, None) => String::new(),
+            ("RANGE", Some("MAXVALUE")) => " VALUES LESS THAN MAXVALUE".to_owned(),
+            (_, Some("DEFAULT")) => " DEFAULT".to_owned(),
+            (method, Some(values)) if method.starts_with("RANGE") => {
+                format!(" VALUES LESS THAN ({values})")
+            }
+            (_, Some(values)) => format!(" VALUES IN ({values})"),
+        });
+        if let Some(comment) = filled(*row, 6) {
+            part.push_str(&comment_clause(&comment));
+        }
+        if has_parts && !plain_parts {
+            let names = parts.iter().map(|part| part.text(9));
+            let names: Vec<_> = names
+                .map(|name| format!("SUBPARTITION {}", quoted(name)))
+                .collect();
+            part.push_str(&format!(" ({})", names.join(", ")));
+        }
+        part
+    });
+    let parts: Vec<_> = parts.collect();
+    clause.push_str(&format!("\n(\n  {}\n)", parts.join(",\n  ")));
+    Some(clause)
+}
+
+/// Only those the server tells.
+fn settings<const N: usize>(values: [(&str, Option<&str>); N]) -> Vec<String> {
+    let values = values.into_iter();
+    values
+        .filter_map(|(name, value)| Some(format!("{name}={}", value?)))
+        .collect()
+}
+
+/// ` CHARACTER SET latin1 COLLATE latin1_bin` for a parameter or result, if it
+/// is a text.
+fn collation_clause(row: Row<'_>, [set, collation]: [usize; 2]) -> Option<String> {
+    let (set, collation) = (filled(row, set)?, filled(row, collation)?);
+    Some(format!(" CHARACTER SET {set} COLLATE {collation}"))
 }
 
 fn trigger(row: Row<'_>) -> Trigger {
     let name = row.text(2);
     let definition = format!(
-        "CREATE {}TRIGGER {} {} {} ON {} FOR EACH ROW {}",
+        "CREATE {}TRIGGER {} {} {} ON {} FOR EACH ROW\n{}",
         definer(row.text(6)),
-        quoted(name),
+        MySqlDialect.qualified_name(row.text(0), name),
         row.text(3),
         row.text(4),
         MySqlDialect.qualified_name(row.text(0), row.text(1)),
@@ -515,6 +697,10 @@ fn trigger(row: Row<'_>) -> Trigger {
         name: name.to_owned(),
         enabled: true,
         definition,
+        settings: settings([
+            ("sql_mode", row.get(7)),
+            ("collation_connection", row.get(8)),
+        ]),
         ..Trigger::default()
     }
 }
@@ -524,17 +710,21 @@ fn routine(row: Row<'_>, parameters: &[Row<'_>]) -> Routine {
         "PROCEDURE" => RoutineKind::Procedure,
         _ => RoutineKind::Function,
     };
-    let arguments: Vec<_> = parameters
-        .iter()
-        .map(|parameter| {
+    // With a collation for every text, or only for those that aren't usual.
+    let arguments = |every: bool| {
+        let arguments = parameters.iter().map(|parameter| {
             let mode = match (kind, parameter.get(3)) {
                 (RoutineKind::Procedure, Some(mode)) => format!("{mode} "),
                 _ => String::new(),
             };
             let name = MySqlDialect.identifier(parameter.text(4));
-            format!("{mode}{name} {}", parameter.text(5))
-        })
-        .collect();
+            let collation = collation_clause(*parameter, [6, 7])
+                .filter(|_| every || parameter.text(7) != row.text(12));
+            let collation = collation.unwrap_or_default();
+            format!("{mode}{name} {}{collation}", parameter.text(5))
+        });
+        arguments.collect::<Vec<_>>().join(", ")
+    };
     let types: Vec<_> = parameters.iter().map(|row| row.text(5)).collect();
     let returns = filled(row, 3).filter(|_| kind == RoutineKind::Function);
     let comment = filled(row, 5);
@@ -545,9 +735,15 @@ fn routine(row: Row<'_>, parameters: &[Row<'_>]) -> Routine {
             definer(row.text(4)),
             row.text(2),
             MySqlDialect.qualified_name(row.text(0), name),
-            arguments.join(", "),
+            // Without it, they get that of the database the session is in.
+            arguments(true),
         )];
-        lines.extend(returns.as_ref().map(|returns| format!("RETURNS {returns}")));
+        let collation = collation_clause(row, [13, 14]).unwrap_or_default();
+        lines.extend(
+            returns
+                .as_ref()
+                .map(|returns| format!("RETURNS {returns}{collation}")),
+        );
         if row.text(6) == "YES" {
             lines.push("DETERMINISTIC".into());
         }
@@ -566,12 +762,16 @@ fn routine(row: Row<'_>, parameters: &[Row<'_>]) -> Routine {
         name: name.to_owned(),
         kind,
         owner: row.text(4).to_owned(),
-        arguments: arguments.join(", "),
+        arguments: arguments(false),
         signature: types.join(", "),
         returns,
         language: "SQL".into(),
         comment,
         definition,
+        settings: settings([
+            ("sql_mode", row.get(10)),
+            ("collation_connection", row.get(11)),
+        ]),
         ..Routine::default()
     }
 }
@@ -603,9 +803,13 @@ fn event(row: Row<'_>) -> Event {
         MySqlDialect.qualified_name(row.text(0), row.text(1)),
         row.text(10),
     );
-    if !enabled {
-        definition.push_str("\nDISABLE");
-    }
+    definition.push_str(match row.text(9) {
+        "ENABLED" => "",
+        // This server copies another, where the event runs.
+        "SLAVESIDE_DISABLED" => "\nDISABLE ON SLAVE",
+        "REPLICA_SIDE_DISABLED" => "\nDISABLE ON REPLICA",
+        _ => "\nDISABLE",
+    });
     if let Some(comment) = &comment {
         definition.push_str(&format!(
             "\nCOMMENT {}",
@@ -620,25 +824,50 @@ fn event(row: Row<'_>) -> Event {
         enabled,
         comment,
         definition,
+        settings: settings([
+            ("sql_mode", row.get(13)),
+            ("collation_connection", row.get(14)),
+            ("time_zone", row.get(15)),
+        ]),
     }
 }
 
-fn sequence(table: Row<'_>, details: Option<Row<'_>>) -> Sequence {
+fn sequence(table: Row<'_>, type_name: &str, details: Option<Row<'_>>) -> Sequence {
     let number = |cell: usize| {
         let details = details?;
         details.parse(cell)
     };
     Sequence {
         name: table.text(1).to_owned(),
-        type_name: details.map_or("bigint", |row| row.text(2)).to_owned(),
-        start: number(3).unwrap_or(1),
-        min: number(4).unwrap_or(1),
-        max: number(5).unwrap_or(i64::MAX - 1),
-        increment: number(6).unwrap_or(1),
-        cycles: details.is_some_and(|row| row.bool(7)),
+        type_name: type_name.to_owned(),
+        start: number(2).unwrap_or(1),
+        min: number(3).unwrap_or(1),
+        max: number(4).unwrap_or(i64::MAX - 1),
+        increment: number(5).unwrap_or(1),
+        cycles: details.is_some_and(|row| row.bool(6)),
+        cache: number(7).unwrap_or(1000),
         comment: filled(table, 3),
         ..Sequence::default()
     }
+}
+
+/// Who and what are behind the schema, table, and column.
+fn grant(row: Row<'_>) -> Grant {
+    Grant {
+        role: Some(grantee(row.text(3))),
+        privilege: row.text(4).to_owned(),
+        grantable: row.bool(5),
+    }
+}
+
+/// `'root'@'%'` as it is in the list of roles.
+fn grantee(quoted: &str) -> String {
+    let bare = quoted.strip_prefix('\'').and_then(|q| q.strip_suffix('\''));
+    let bare = bare.unwrap_or(quoted);
+    // A role of MariaDB has an empty host, or none.
+    bare.replacen("'@'", "@", 1)
+        .trim_end_matches('@')
+        .to_owned()
 }
 
 fn roles(rows: &Roles) -> Vec<Role> {
@@ -654,6 +883,12 @@ fn roles(rows: &Roles) -> Vec<Role> {
             .or_default()
             .push(full_name(row.text(2), row.text(3)));
     }
+    let mut granted: HashMap<String, Vec<Grant>> = HashMap::new();
+    for row in rows.privileges.iter() {
+        let grant = grant(row);
+        let name = grant.role.clone().unwrap_or_default();
+        granted.entry(name).or_default().push(grant);
+    }
     let mut roles: Vec<_> = rows
         .users
         .iter()
@@ -661,7 +896,23 @@ fn roles(rows: &Roles) -> Vec<Role> {
             let name = full_name(row.text(0), row.text(1));
             let mut member_of = members.remove(&name).unwrap_or_default();
             member_of.sort();
+            let memberships = member_of.iter().map(|role| Membership {
+                role: role.clone(),
+                ..Membership::default()
+            });
             Role {
+                system: [
+                    "mysql.sys",
+                    "mysql.session",
+                    "mysql.infoschema",
+                    "mariadb.sys",
+                ]
+                .contains(&row.text(0)),
+                memberships: memberships.collect(),
+                privileges: Privileges {
+                    granted: granted.remove(&name).unwrap_or_default(),
+                    revoked: Vec::new(),
+                },
                 can_login: row.bool(2),
                 superuser: row.bool(3),
                 create_databases: row.bool(4),
@@ -689,11 +940,5 @@ mod tests {
         let plain = r"concat(`b`,_utf8mb4'x\'y\\n')";
         assert_eq!(expression(stored, false), plain);
         assert_eq!(expression(plain, true), plain);
-    }
-
-    #[test]
-    fn definers_are_split_at_the_last_sign() {
-        assert_eq!(definer("a@b@%"), "DEFINER=`a@b`@`%` ");
-        assert_eq!(definer(""), "");
     }
 }

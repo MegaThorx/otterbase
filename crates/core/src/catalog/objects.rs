@@ -20,6 +20,9 @@ pub struct Routine {
     pub comment: Option<String>,
     /// The whole `CREATE` statement, if definitions were asked for.
     pub definition: Option<String>,
+    /// What the session was set to when it was created, if it keeps that, such
+    /// as `sql_mode=ANSI_QUOTES`.
+    pub settings: Vec<String>,
     pub privileges: Privileges,
     /// The extension it came with.
     pub extension: Option<String>,
@@ -72,6 +75,9 @@ pub struct Event {
     pub comment: Option<String>,
     /// The whole `CREATE EVENT` statement.
     pub definition: String,
+    /// What the session was set to when it was created, such as
+    /// `time_zone=SYSTEM`.
+    pub settings: Vec<String>,
 }
 
 /// A type somebody defined.
@@ -190,6 +196,8 @@ pub struct Role {
     /// Such as `work_mem=64MB`.
     pub settings: Vec<String>,
     pub comment: Option<String>,
+    /// What it may do on the whole server, beyond the fields above.
+    pub privileges: Privileges,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,8 +3,8 @@ use std::time::Instant;
 use otterbase_core::{
     TypeCategory,
     catalog::{
-        Catalog, ConstraintKind, ForeignKeyAction, Generated, Introspect, ObjectName, RelationKind,
-        RoutineKind, Schemas,
+        Catalog, ConstraintKind, ForeignKeyAction, Generated, Introspect, ObjectKind, ObjectName,
+        ObjectRef, RelationKind, RoutineKind, Schemas,
     },
     sql::{
         complete::{Request, complete},
@@ -95,7 +95,6 @@ fn reads_every_kind_of_object() {
         assert_eq!(customers.kind, RelationKind::Table);
         assert_eq!(customers.comment.as_deref(), Some("Who buys"));
         assert_eq!(customers.estimated_rows, Some(2));
-        assert!(customers.data_bytes.unwrap() > 0 && customers.index_bytes.unwrap() > 0);
         assert_eq!(customers.columns.len(), 10);
         let column = |name: &str| customers.column(name).unwrap();
         let id = column("id");
@@ -270,6 +269,68 @@ fn lists_databases_without_reading_them() {
     });
 }
 
+/// Names of the tables that are only half there.
+fn torn(catalog: &Catalog) -> Vec<String> {
+    let tables = catalog.schemas.iter().flat_map(|schema| {
+        let tables = schema.relations.iter();
+        tables.filter(|table| table.name == "come_and_go")
+    });
+    let torn = tables.filter(|table| (table.columns.len(), table.indexes.len()) != (2, 2));
+    torn.map(|table| format!("{table:?}")).collect()
+}
+
+#[test]
+fn reads_while_others_create_and_drop() {
+    each("busy", |server| {
+        let connection = server.open(|_| {});
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for ix in 0..2 {
+                let done = &done;
+                scope.spawn(move || {
+                    let connection = server.open(|_| {});
+                    let session = connection.open_session().recv_blocking().unwrap().unwrap();
+                    let schema = format!("otter_busy_{ix}");
+                    let drop = format!("drop database if exists {schema}");
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        run(&session, &drop);
+                        run(
+                            &session,
+                            &format!(
+                                "create database {schema}; \
+                                 create table {schema}.come_and_go (id int primary key, a int, \
+                                 key by_a (a)); \
+                                 create view {schema}.v as select * from {schema}.come_and_go; \
+                                 create function {schema}.f(a int) returns int no sql return a",
+                            ),
+                        );
+                        if server.is_maria {
+                            run(&session, &format!("create sequence {schema}.s"));
+                        }
+                    }
+                    run(&session, &drop);
+                });
+            }
+            let results: Vec<_> = (0..60)
+                .map(|ix| {
+                    let what = Introspect {
+                        schemas: Schemas::User,
+                        definitions: ix % 2 == 0,
+                        ..Introspect::default()
+                    };
+                    connection.introspect(what).recv_blocking().unwrap()
+                })
+                .collect();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            for result in results {
+                let catalog = result.unwrap_or_else(|error| panic!("{error}"));
+                let torn = torn(&catalog);
+                assert!(torn.is_empty(), "{torn:?}");
+            }
+        });
+    });
+}
+
 #[test]
 fn reads_thousands_of_tables() {
     const TABLES: usize = 5000;
@@ -312,6 +373,13 @@ fn reads_thousands_of_tables() {
             );
             println!("read {TABLES} tables within {elapsed:?} ({name} time)");
             assert!(elapsed.as_secs() < 30);
+            let table = ObjectName::new("otter_many", "t4999");
+            let table = ObjectRef::new(ObjectKind::Relation(RelationKind::Table), table);
+            let started = Instant::now();
+            let catalog_of_one = read(server, Introspect::object(&table));
+            println!("read one of them within {:?}", started.elapsed());
+            let alone = &catalog_of_one.schema("otter_many").unwrap().relations;
+            assert_eq!(alone[..], [schema.relation("t4999").unwrap().clone()]);
             for sql in ["select * from T", "select A from T4999 where "] {
                 let started = Instant::now();
                 let found = complete(&Request {

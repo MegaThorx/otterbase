@@ -7,7 +7,6 @@
 
 mod names;
 mod objects;
-mod order;
 mod relation;
 mod server;
 
@@ -17,7 +16,7 @@ use super::PostgresDialect;
 use crate::{
     Dialect as _,
     catalog::*,
-    ddl::{DdlWriter, Options, Script, Step},
+    ddl::{DdlWriter, Options, Script, Step, order},
     dialect::{TokenKind, tokens},
 };
 
@@ -35,7 +34,10 @@ impl DdlWriter for PostgresDdl {
             }
             ObjectKind::Routine(_) => {
                 let signature = object.detail.as_deref().unwrap_or_default();
-                writer.routine(schema?, schema?.routine(&object.name.name, signature)?);
+                writer.routine(
+                    schema?,
+                    schema?.routine(object.kind, &object.name.name, signature)?,
+                );
             }
             ObjectKind::Sequence => {
                 let sequence = schema?.sequence(&object.name.name)?;
@@ -90,6 +92,7 @@ impl DdlWriter for PostgresDdl {
                 object.detail.as_deref().unwrap_or_default()
             ),
             ObjectKind::Sequence => format!("DROP SEQUENCE {name}"),
+            ObjectKind::Event => format!("DROP EVENT {name}"),
             ObjectKind::Type(DataTypeKind::Domain) => format!("DROP DOMAIN {name}"),
             ObjectKind::Type(_) => format!("DROP TYPE {name}"),
             ObjectKind::Extension => format!("DROP EXTENSION {}", id(&object.name.name)),
@@ -161,6 +164,7 @@ impl<'a> Writer<'a> {
         self.steps.sort_by_key(|(stage, _)| *stage);
         Script {
             steps: self.steps.into_iter().map(|(_, step)| step).collect(),
+            delimiter: None,
         }
     }
 

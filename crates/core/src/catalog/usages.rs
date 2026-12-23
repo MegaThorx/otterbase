@@ -12,9 +12,9 @@ pub struct Usage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Evidence {
-    /// The database keeps track of it, and wouldn't let the object go.
+    /// The database knows it for sure.
     Dependency,
-    /// The name stands in the text of a routine, which may mean something
+    /// The name stands in a text, such as that of a routine, which may mean something
     /// else. Lines count from 1.
     Text { line: usize, text: String },
 }

@@ -12,9 +12,10 @@ pub struct RelationSize {
     pub estimated_rows: Option<u64>,
     /// In bytes, without the next two.
     pub table: u64,
-    /// Long values, which the server keeps apart from the rows.
-    pub toast: u64,
+    /// Long values, if the server keeps them apart from the rows.
+    pub toast: Option<u64>,
     pub indexes: u64,
+    /// Empty if the server doesn't tell.
     pub index_sizes: Vec<IndexSize>,
 }
 
@@ -26,6 +27,6 @@ pub struct IndexSize {
 
 impl RelationSize {
     pub fn total(&self) -> u64 {
-        self.table + self.toast + self.indexes
+        self.table + self.toast.unwrap_or_default() + self.indexes
     }
 }

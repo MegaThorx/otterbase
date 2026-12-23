@@ -112,11 +112,12 @@ impl Catalog {
             ObjectKind::Schema => None,
             ObjectKind::Routine(_) => {
                 let signature = object.detail.as_deref().unwrap_or_default();
-                let routine = schema.routine(name, signature);
+                let routine = schema.routine(object.kind, name, signature);
                 routine.and_then(|routine| routine.extension.as_ref())
             }
             ObjectKind::Sequence => schema.sequence(name).and_then(|s| s.extension.as_ref()),
             ObjectKind::Type(_) => schema.data_type(name).and_then(|t| t.extension.as_ref()),
+            ObjectKind::Event => None,
             _ => schema.relation(name).and_then(|r| r.extension.as_ref()),
         };
         schema.system || extension.is_some()
@@ -147,6 +148,8 @@ pub struct Schema {
     pub name: String,
     pub owner: String,
     pub comment: Option<String>,
+    /// How texts in it are compared, if schemas have a say in that.
+    pub collation: Option<String>,
     /// Belongs to the database itself, such as `pg_catalog`.
     pub system: bool,
     /// False if only the fields above are known.
@@ -176,11 +179,18 @@ impl Schema {
         by_name(&self.types, name, |data_type| &data_type.name)
     }
 
-    /// The routine with these argument types.
-    pub fn routine(&self, name: &str, signature: &str) -> Option<&Routine> {
-        self.routines
-            .iter()
-            .find(|routine| routine.name == name && routine.signature == signature)
+    pub fn event(&self, name: &str) -> Option<&Event> {
+        by_name(&self.events, name, |event| &event.name)
+    }
+
+    /// The routine with these argument types. In some databases a procedure can
+    /// have everything in common with a function.
+    pub fn routine(&self, kind: ObjectKind, name: &str, signature: &str) -> Option<&Routine> {
+        self.routines.iter().find(|routine| {
+            ObjectKind::Routine(routine.kind) == kind
+                && routine.name == name
+                && routine.signature == signature
+        })
     }
 
     /// The partitions of a table, sorted by name.
@@ -279,6 +289,7 @@ pub enum ObjectKind {
     Policy,
     Routine(RoutineKind),
     Sequence,
+    Event,
     Type(DataTypeKind),
     Extension,
     Role,
@@ -307,7 +318,7 @@ impl ObjectKind {
         self.is_part()
             || matches!(
                 self,
-                Self::Relation(_) | Self::Routine(_) | Self::Sequence | Self::Type(_)
+                Self::Relation(_) | Self::Routine(_) | Self::Sequence | Self::Event | Self::Type(_)
             )
     }
 
@@ -332,6 +343,7 @@ impl ObjectKind {
             Self::Routine(RoutineKind::Aggregate) => "aggregate",
             Self::Routine(RoutineKind::Window) => "window function",
             Self::Sequence => "sequence",
+            Self::Event => "event",
             Self::Type(DataTypeKind::Enum) => "enum",
             Self::Type(DataTypeKind::Domain) => "domain",
             Self::Type(DataTypeKind::Composite) => "composite type",

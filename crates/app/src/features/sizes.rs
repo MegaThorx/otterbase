@@ -109,19 +109,30 @@ const TABLES: &[(&str, f32)] = &[
     ("Long values", 120.),
     ("Indexes", 110.),
 ];
+/// For servers that keep long values among the rows.
+const TABLES_WITHOUT_LONG: &[(&str, f32)] = &[
+    ("Table", 260.),
+    ("Rows, about", 130.),
+    ("Total", 110.),
+    ("Rows take up", 120.),
+    ("Indexes", 110.),
+];
 const INDEXES: &[(&str, f32)] = &[("Index", 320.), ("Table", 260.), ("Size", 110.)];
 
 fn table_rows(schema: &str, sizes: &[RelationSize]) -> Vec<Row> {
-    let row = |size: &RelationSize| Row {
-        object: relation(schema, size),
-        values: vec![
+    let row = |size: &RelationSize| {
+        let mut values = vec![
             Value::Text(size.name.clone()),
             Value::Rows(size.estimated_rows),
             Value::Bytes(size.total()),
             Value::Bytes(size.table),
-            Value::Bytes(size.toast),
-            Value::Bytes(size.indexes),
-        ],
+        ];
+        values.extend(size.toast.map(Value::Bytes));
+        values.push(Value::Bytes(size.indexes));
+        Row {
+            object: relation(schema, size),
+            values,
+        }
     };
     sizes.iter().map(row).collect()
 }
@@ -172,7 +183,15 @@ impl List {
     fn new(kept: &Kept, sizes: &[RelationSize]) -> Self {
         let (columns, mut rows) = match kept.indexes {
             true => (INDEXES, index_rows(&kept.schema, sizes)),
-            false => (TABLES, table_rows(&kept.schema, sizes)),
+            false => {
+                let has_long = sizes.iter().all(|size| size.toast.is_some());
+                let columns = if has_long {
+                    TABLES
+                } else {
+                    TABLES_WITHOUT_LONG
+                };
+                (columns, table_rows(&kept.schema, sizes))
+            }
         };
         sort(&mut rows, 2, true);
         Self {
@@ -487,7 +506,7 @@ mod tests {
             kind: RelationKind::Table,
             estimated_rows: None,
             table,
-            toast: 0,
+            toast: Some(0),
             indexes: indexes.iter().map(|(_, bytes)| bytes).sum(),
             index_sizes: indexes.iter().map(index).collect(),
         }

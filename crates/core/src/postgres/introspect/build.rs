@@ -400,6 +400,7 @@ fn trigger(row: Row<'_>) -> Trigger {
         mode: firing(row.text(6)),
         inherited: row.bool(7),
         comment: row.string(8),
+        settings: Vec::new(),
     }
 }
 
@@ -429,6 +430,7 @@ fn routine(row: Row<'_>) -> Routine {
         definition: row.string(10),
         privileges: privileges(row, 11),
         extension: row.string(12),
+        settings: Vec::new(),
         depends_on: Vec::new(),
     }
 }
@@ -600,6 +602,7 @@ fn role(row: Row<'_>) -> Role {
         valid_until: row.string(10),
         settings: array(row.text(11)),
         comment: row.string(12),
+        privileges: Privileges::default(),
     }
 }
 

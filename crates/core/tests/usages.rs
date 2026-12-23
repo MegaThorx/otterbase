@@ -130,7 +130,7 @@ fn finds_usages_and_sizes() {
     let names: Vec<_> = sizes.iter().map(|size| size.name.as_str()).collect();
     assert_eq!(names, ["customers", "orders", "part_1", "part_2", "parts"]);
     let customers = &sizes[0];
-    assert!(customers.toast > customers.table && customers.estimated_rows.is_none());
+    assert!(customers.toast > Some(customers.table) && customers.estimated_rows.is_none());
     assert_eq!(
         customers
             .index_sizes

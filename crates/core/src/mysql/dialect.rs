@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
-use super::{keywords::KEYWORDS, split, vocabulary::VOCABULARY};
+use super::{ddl::MySqlDdl, keywords::KEYWORDS, split, vocabulary::VOCABULARY};
 use crate::{
     TypeCategory,
+    ddl::DdlWriter,
     dialect::{
         Destruction, Dialect, Isolation, Keyword, LexRules, Risk, Shortened, Statement,
         StatementClass, Token, TokenKind, Vocabulary, tokens,
@@ -334,6 +335,10 @@ impl Dialect for MySqlDialect {
              @@session.character_set_connection, @@session.character_set_results, \
              find_in_set('PAD_CHAR_TO_FULL_LENGTH', @@session.sql_mode) > 0",
         )
+    }
+
+    fn ddl(&self) -> Option<&'static dyn DdlWriter> {
+        Some(&MySqlDdl)
     }
 
     fn identifier(&self, name: &str) -> String {

@@ -7,15 +7,18 @@
 
 mod columns;
 mod connect;
+mod ddl;
 mod dialect;
 mod introspect;
 mod keywords;
 mod packets;
 mod place;
 mod run;
+mod sizes;
 mod split;
 mod stream;
 mod url;
+mod usages;
 mod vocabulary;
 
 use std::sync::Arc;
@@ -97,15 +100,19 @@ impl Driver for MySql {
 
     async fn sizes(
         &self,
-        _: &Session,
-        _: &str,
-        _: Option<&str>,
+        session: &Session,
+        schema: &str,
+        table: Option<&str>,
     ) -> Result<Vec<RelationSize>, QueryError> {
-        Ok(Vec::new())
+        sizes::sizes(session, schema, table).await
     }
 
-    async fn usages(&self, _: &Session, _: &ObjectRef) -> Result<Vec<Usage>, QueryError> {
-        Ok(Vec::new())
+    async fn usages(
+        &self,
+        session: &Session,
+        object: &ObjectRef,
+    ) -> Result<Vec<Usage>, QueryError> {
+        usages::usages(session, object).await
     }
 
     async fn describe_table(

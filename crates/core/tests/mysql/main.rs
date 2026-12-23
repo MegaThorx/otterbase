@@ -6,10 +6,12 @@ mod common;
 
 mod catalog;
 mod data;
+mod ddl;
 mod encryption;
 mod read_only;
 mod runs;
 mod server;
+mod usages;
 mod values;
 
 use server::{Server, cell, done, each, series, until_paused};
