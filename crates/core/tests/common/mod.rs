@@ -4,6 +4,7 @@
 
 pub mod catalogs;
 pub mod server;
+pub mod shop;
 
 use otterbase_core::{
     ConnectError, Connection, ConnectionProfile, Core, Credentials, Prompt, Prompts, Query,

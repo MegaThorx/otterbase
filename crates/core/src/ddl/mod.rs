@@ -8,9 +8,12 @@
 //! [`Introspect::definitions`]: crate::catalog::Introspect::definitions
 //! [`Introspect::object`]: crate::catalog::Introspect::object
 
+mod action;
 mod apply;
 mod design;
+mod edit;
 mod plan;
+mod text;
 
 use std::fmt;
 
@@ -18,9 +21,12 @@ use crate::catalog::{
     Catalog, Column, Constraint, ForeignKey, Index, ObjectName, ObjectRef, Policy,
 };
 
+pub use action::{Action, Bound};
 pub use apply::{Applied, Apply, ApplyError, ApplyEvent, Baseline, apply};
 pub use design::{DesignColumn, Problem, TableDesign, same_objects};
+pub use edit::{Changed, TypeDesign, TypePart};
 pub use plan::{Change, ChangeOptions, Plan, PlanStep, Renames, Warning};
+pub use text::{TextHeader, TextPlan, definition, has_text, place_in_text, save_text};
 
 /// Writes DDL for one kind of database. Get it from
 /// [`Dialect::ddl`](crate::Dialect::ddl).
@@ -45,6 +51,17 @@ pub trait DdlWriter: Send + Sync + 'static {
     /// Turns one state into the other, with as little as possible. `None` if
     /// this isn't supported.
     fn alter(&self, _change: Change<'_>) -> Option<Plan> {
+        None
+    }
+
+    /// The steps of something that needs no comparison. None if the database
+    /// can't do it.
+    fn act(&self, _action: &Action<'_>) -> Vec<PlanStep> {
+        Vec::new()
+    }
+
+    /// Reads which view, routine, trigger, or rule a statement creates.
+    fn text_header(&self, _sql: &str) -> Option<TextHeader> {
         None
     }
 

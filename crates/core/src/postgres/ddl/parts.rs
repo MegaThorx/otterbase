@@ -4,7 +4,7 @@
 use super::{id, ids, qualified, wrapped};
 use crate::{
     catalog::*,
-    ddl::{Argument, ArgumentMode, RoutineHeader},
+    ddl::{Argument, ArgumentMode, RoutineHeader, TextHeader},
     dialect::{Dialect as _, Token, TokenKind, tokens},
     postgres::PostgresDialect,
 };
@@ -265,6 +265,90 @@ pub(super) fn routine_header(sql: &str) -> Option<RoutineHeader> {
         or_replace,
         arguments,
     })
+}
+
+/// Reads `CREATE [OR REPLACE] VIEW name`, and the same for the others that are
+/// edited as text.
+pub(super) fn text_header(sql: &str) -> Option<TextHeader> {
+    let tokens: Vec<Token> = tokens(sql, PostgresDialect.lex_rules())
+        .filter(|token| token.kind != TokenKind::Comment)
+        .collect();
+    let text = |ix: usize| tokens.get(ix).map_or("", |token| &sql[token.range.clone()]);
+    let is = |ix: usize, word: &str| text(ix).eq_ignore_ascii_case(word);
+    if !is(0, "create") {
+        return None;
+    }
+    let or_replace = is(1, "or") && is(2, "replace");
+    let mut at = if or_replace { 3 } else { 1 };
+    let replace_at = tokens.get(at)?.range.start;
+    let name = |mut at: usize| {
+        let mut names = vec![name_of_token(text(at))];
+        while text(at + 1) == "." {
+            at += 2;
+            names.push(name_of_token(text(at)));
+        }
+        let name = names.pop().unwrap_or_default();
+        (
+            ObjectName::new(names.pop().unwrap_or_default(), name),
+            at + 1,
+        )
+    };
+    while ["temp", "temporary", "recursive", "constraint"]
+        .iter()
+        .any(|word| is(at, word))
+    {
+        at += 1;
+    }
+    let header = |object: ObjectRef| TextHeader {
+        object,
+        replace_at,
+        or_replace,
+    };
+    if is(at, "function") || is(at, "procedure") {
+        let routine = routine_header(sql)?;
+        let kind = match routine.is_procedure {
+            true => RoutineKind::Procedure,
+            false => RoutineKind::Function,
+        };
+        let types = routine.arguments.iter().filter(|argument| {
+            // `OUT` arguments of a procedure have to be given as well.
+            routine.is_procedure && argument.mode == ArgumentMode::Out
+                || !matches!(argument.mode, ArgumentMode::Out | ArgumentMode::Table)
+        });
+        let types: Vec<_> = types.map(|argument| argument.type_name.as_str()).collect();
+        let object = ObjectRef::new(ObjectKind::Routine(kind), routine.name);
+        return Some(header(object.with_detail(types.join(", "))));
+    }
+    if is(at, "trigger") || is(at, "rule") {
+        let kind = match is(at, "rule") {
+            true => ObjectKind::Rule,
+            false => ObjectKind::Trigger,
+        };
+        let (own, next) = name(at + 1);
+        // The table stands behind `ON` or, for a rule, `TO`.
+        let word = if kind == ObjectKind::Rule { "to" } else { "on" };
+        let mut after = (next..tokens.len()).filter(|at| is(*at, word));
+        let (table, _) = name(after.next()? + 1);
+        return Some(header(ObjectRef::new(kind, table).with_detail(own.name)));
+    }
+    let materialized = is(at, "materialized");
+    at += usize::from(materialized);
+    if !is(at, "view") {
+        return None;
+    }
+    at += 1;
+    if is(at, "if") {
+        at += 3;
+    }
+    tokens.get(at)?;
+    let kind = match materialized {
+        true => RelationKind::MaterializedView,
+        false => RelationKind::View,
+    };
+    Some(header(ObjectRef::new(
+        ObjectKind::Relation(kind),
+        name(at).0,
+    )))
 }
 
 /// Reads up to the closing parenthesis, and says what comes after that.

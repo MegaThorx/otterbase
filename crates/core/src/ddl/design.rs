@@ -4,7 +4,7 @@ use std::{collections::HashSet, fmt, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Change, ChangeOptions, DdlWriter, Part, Plan, Renames};
+use super::{ChangeOptions, Changed, DdlWriter, Part, Plan, Renames};
 use crate::catalog::*;
 
 /// A new table, or changes of an existing one that aren't saved yet.
@@ -71,13 +71,6 @@ impl fmt::Display for Problem {
             }
         }
     }
-}
-
-/// What to compare: the old state, the new one, and what was renamed.
-pub struct Changed {
-    pub from: Catalog,
-    pub to: Catalog,
-    pub renames: Renames,
 }
 
 impl TableDesign {
@@ -494,13 +487,7 @@ impl TableDesign {
     }
 
     pub fn plan(&self, ddl: &dyn DdlWriter, options: &ChangeOptions) -> Option<Plan> {
-        let changed = self.changed(ddl);
-        ddl.alter(Change {
-            from: &changed.from,
-            to: &changed.to,
-            renames: &changed.renames,
-            options,
-        })
+        self.changed(ddl).plan(ddl, options)
     }
 
     /// Sequences of identity columns follow their columns.
@@ -673,10 +660,26 @@ fn only(schema: &str, relation: Relation) -> Catalog {
     catalog
 }
 
-fn put(catalog: &mut Catalog, schema: Schema) {
+pub(super) fn put(catalog: &mut Catalog, schema: Schema) {
     catalog.schemas.retain(|other| other.name != schema.name);
     catalog.schemas.push(Arc::new(schema));
     catalog.schemas.sort_by(|a, b| a.name.cmp(&b.name));
+}
+
+/// A copy of a schema to change. One that isn't known is added to both states
+/// first, or it would look like a new one.
+pub(super) fn schema_or_new(from: &mut Catalog, to: &mut Catalog, name: &str) -> Schema {
+    if let Some(schema) = to.schema(name) {
+        return (**schema).clone();
+    }
+    let schema = Schema {
+        name: name.to_owned(),
+        loaded: true,
+        ..Schema::default()
+    };
+    put(from, schema.clone());
+    put(to, schema.clone());
+    schema
 }
 
 /// What a table changes about its columns also changes in those that have

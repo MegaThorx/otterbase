@@ -5,6 +5,7 @@
 //! here. The goal is that running a script in an empty database gives the same
 //! catalog again; `tests/ddl.rs` checks that.
 
+mod action;
 mod alter;
 mod names;
 mod objects;
@@ -20,8 +21,8 @@ use crate::{
     Dialect as _,
     catalog::*,
     ddl::{
-        Change, DdlWriter, Options, Part, Plan, PlanStep, Renames, RoutineHeader, Script, Step,
-        Warning,
+        Action, Change, DdlWriter, Options, Part, Plan, PlanStep, Renames, RoutineHeader, Script,
+        Step, TextHeader, Warning,
     },
     dialect::{TokenKind, tokens},
 };
@@ -72,37 +73,15 @@ impl DdlWriter for PostgresDdl {
     }
 
     fn drop(&self, object: &ObjectRef) -> String {
-        let name = qualified(&object.name);
-        let part = || id(object.detail.as_deref().unwrap_or_default());
-        match object.kind {
-            ObjectKind::Schema => format!("DROP SCHEMA {}", id(&object.name.schema)),
-            ObjectKind::Relation(kind) => format!("DROP {} {name}", relation_word(kind)),
-            ObjectKind::Column => format!("ALTER TABLE {name} DROP COLUMN {}", part()),
-            ObjectKind::Constraint | ObjectKind::ForeignKey => {
-                format!("ALTER TABLE {name} DROP CONSTRAINT {}", part())
-            }
-            ObjectKind::Index => {
-                let index = object.detail.clone().unwrap_or_default();
-                let index = ObjectName::new(object.name.schema.clone(), index);
-                format!("DROP INDEX {}", qualified(&index))
-            }
-            ObjectKind::Trigger => format!("DROP TRIGGER {} ON {name}", part()),
-            ObjectKind::Policy => format!("DROP POLICY {} ON {name}", part()),
-            ObjectKind::Rule => format!("DROP RULE {} ON {name}", part()),
-            ObjectKind::Routine(kind) => format!(
-                "DROP {} {name}({})",
-                routine_word(kind),
-                object.detail.as_deref().unwrap_or_default()
-            ),
-            ObjectKind::Sequence => format!("DROP SEQUENCE {name}"),
-            ObjectKind::Type(DataTypeKind::Domain) => format!("DROP DOMAIN {name}"),
-            ObjectKind::Type(_) => format!("DROP TYPE {name}"),
-            ObjectKind::Extension => format!("DROP EXTENSION {}", id(&object.name.name)),
-            ObjectKind::Role => format!("DROP ROLE {}", id(&object.name.name)),
-            ObjectKind::Database => format!("DROP DATABASE {}", id(&object.name.name)),
-            ObjectKind::ForeignServer => format!("DROP SERVER {}", id(&object.name.name)),
-            ObjectKind::Publication => format!("DROP PUBLICATION {}", id(&object.name.name)),
-        }
+        drop(object)
+    }
+
+    fn act(&self, action: &Action<'_>) -> Vec<PlanStep> {
+        action::act(action)
+    }
+
+    fn text_header(&self, sql: &str) -> Option<TextHeader> {
+        parts::text_header(sql)
     }
 
     fn column(&self, column: &Column) -> String {
@@ -190,6 +169,40 @@ enum Node<'a> {
     Sequence(&'a Schema, &'a Sequence),
     Routine(&'a Schema, &'a Routine),
     Relation(&'a Schema, &'a Relation),
+}
+
+fn drop(object: &ObjectRef) -> String {
+    let name = qualified(&object.name);
+    let part = || id(object.detail.as_deref().unwrap_or_default());
+    match object.kind {
+        ObjectKind::Schema => format!("DROP SCHEMA {}", id(&object.name.schema)),
+        ObjectKind::Relation(kind) => format!("DROP {} {name}", relation_word(kind)),
+        ObjectKind::Column => format!("ALTER TABLE {name} DROP COLUMN {}", part()),
+        ObjectKind::Constraint | ObjectKind::ForeignKey => {
+            format!("ALTER TABLE {name} DROP CONSTRAINT {}", part())
+        }
+        ObjectKind::Index => {
+            let index = object.detail.clone().unwrap_or_default();
+            let index = ObjectName::new(object.name.schema.clone(), index);
+            format!("DROP INDEX {}", qualified(&index))
+        }
+        ObjectKind::Trigger => format!("DROP TRIGGER {} ON {name}", part()),
+        ObjectKind::Policy => format!("DROP POLICY {} ON {name}", part()),
+        ObjectKind::Rule => format!("DROP RULE {} ON {name}", part()),
+        ObjectKind::Routine(kind) => format!(
+            "DROP {} {name}({})",
+            routine_word(kind),
+            object.detail.as_deref().unwrap_or_default()
+        ),
+        ObjectKind::Sequence => format!("DROP SEQUENCE {name}"),
+        ObjectKind::Type(DataTypeKind::Domain) => format!("DROP DOMAIN {name}"),
+        ObjectKind::Type(_) => format!("DROP TYPE {name}"),
+        ObjectKind::Extension => format!("DROP EXTENSION {}", id(&object.name.name)),
+        ObjectKind::Role => format!("DROP ROLE {}", id(&object.name.name)),
+        ObjectKind::Database => format!("DROP DATABASE {}", id(&object.name.name)),
+        ObjectKind::ForeignServer => format!("DROP SERVER {}", id(&object.name.name)),
+        ObjectKind::Publication => format!("DROP PUBLICATION {}", id(&object.name.name)),
+    }
 }
 
 struct Writer<'a> {

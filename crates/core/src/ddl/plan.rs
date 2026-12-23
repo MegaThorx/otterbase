@@ -14,10 +14,10 @@ use crate::catalog::{Catalog, ObjectKind, ObjectName, ObjectRef};
 /// have been read with [`Introspect::definitions`], or be made from such a
 /// catalog. Only schemas that both have loaded are compared. Things that
 /// depend on a changed object can only be dealt with if `from` and `to` have
-/// them; [`Connection::with_dependents`] reads them for one object.
+/// them; [`Introspect::with_dependents`] reads them for one object.
 ///
 /// [`Introspect::definitions`]: crate::catalog::Introspect::definitions
-/// [`Connection::with_dependents`]: crate::Connection::with_dependents
+/// [`Introspect::with_dependents`]: crate::catalog::Introspect::with_dependents
 #[derive(Clone, Copy)]
 pub struct Change<'a> {
     pub from: &'a Catalog,
@@ -193,7 +193,8 @@ impl Plan {
                 && step.step.sql.starts_with("DROP ")
                 && !found.contains(&object)
                 && self.steps[ix + 1..].iter().any(|later| {
-                    later.step.object == *object && later.step.sql.starts_with("CREATE ")
+                    let word = later.step.sql.trim_start().get(..7).unwrap_or_default();
+                    later.step.object == *object && word.eq_ignore_ascii_case("CREATE ")
                 })
             {
                 found.push(object);
