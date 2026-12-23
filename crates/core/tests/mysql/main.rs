@@ -5,6 +5,7 @@
 mod common;
 
 mod catalog;
+mod encryption;
 mod read_only;
 mod runs;
 mod server;

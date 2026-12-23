@@ -1,15 +1,23 @@
 #!/bin/sh
-# scripts/test-conn up|down: throwaway servers to test encryption and SSH with,
+# scripts/test-conn up|down [mysql]: throwaway servers to test encryption and SSH with,
 # limited to CPU cores 0-3. `up` prints the folder with their certificates and
-# keys, which tests expect in OTTERBASE_TEST_CONN.
+# keys, which tests expect in OTTERBASE_TEST_CONN, or for `mysql` in
+# OTTERBASE_TEST_CONN_MYSQL.
 #
 #   55441  Postgres with a certificate for the name localhost, from our own CA
 #   55442  Postgres with an old self-signed certificate for localhost
 #   55422  sshd; behind it a Postgres without encryption at localhost:5432 and
 #          a second sshd at localhost:2222
+#
+# With `mysql` instead:
+#
+#   55341  MySQL with a certificate for the name localhost, from our own CA
+#   55342  MariaDB with the same
+#   55322  sshd; behind it that MySQL at localhost:3306 and as a socket
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dir=${CARGO_TARGET_DIR:-$here/../target}/test-conn
+start="$here/test-conn.d"
 image=postgres:18.1-bookworm
 # With an init process, or the server takes a dead sshd for one of its own.
 run="docker run -d --rm --init --cpuset-cpus 0-3 --tmpfs /var/lib/postgresql"
@@ -45,15 +53,61 @@ certificates() {
     chmod 600 ./*.key
 }
 
-case "${1:-}" in
-up)
+# certificates_or_log FOLDER
+certificates_or_log() {
+    log="${TMPDIR:-/tmp}/otterbase-$(basename "$1").log"
+    (dir=$1 && certificates) >"$log" 2>&1 || { cat "$log" >&2; exit 1; }
+}
+
+mysql_up() {
+    dir=$dir-mysql
+    names="otterbase-mysql-tls otterbase-mariadb-tls otterbase-mysql-ssh"
+    # shellcheck disable=SC2086
+    if ! docker inspect $names >/dev/null 2>&1; then
+        mysql_down
+        certificates_or_log "$dir"
+        run="docker run -d --rm --init --cpuset-cpus 0-3 -v $dir:/conn:ro -v $start:/start:ro"
+        # The socket is in a volume, to share it with the sshd.
+        $run --name otterbase-mysql-tls --memory 1g -p 127.0.0.1:55341:3306 -p 127.0.0.1:55322:22 \
+            -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=test \
+            --entrypoint /start/mysql-tls mysql:8.4 mysqld >/dev/null
+        $run --name otterbase-mariadb-tls --memory 1g -p 127.0.0.1:55342:3306 \
+            -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes -e MARIADB_DATABASE=test \
+            --entrypoint /start/mysql-tls mariadb:11 mariadbd >/dev/null
+        docker build -q --cpuset-cpus 0-3 -t otterbase-conn-ssh "$start" >/dev/null
+        $run --name otterbase-mysql-ssh -e SSH_ONLY=yes --network container:otterbase-mysql-tls \
+            --volumes-from otterbase-mysql-tls --entrypoint /start/sshd otterbase-conn-ssh >/dev/null
+    fi
+    for name in mysql mariadb; do
+        admin=mysqladmin && [ $name = mariadb ] && admin=mariadb-admin
+        tries=0
+        # Over TCP, as the images first start a server for themselves on a socket.
+        until docker exec otterbase-$name-tls $admin -h 127.0.0.1 ping >/dev/null 2>&1; do
+            tries=$((tries + 1))
+            [ $tries -lt 300 ] || { docker logs otterbase-$name-tls >&2; exit 1; }
+            sleep 0.3
+        done
+    done
+    cd "$dir" && pwd
+}
+
+mysql_down() {
+    for name in mysql-ssh mysql-tls mariadb-tls; do
+        docker stop otterbase-$name >/dev/null 2>&1 || true
+    done
+    # `--rm` finishes a moment after `stop` returns.
+    while docker ps -a --format '{{.Names}}' | grep -qE '^otterbase-(mysql|mariadb)-(tls|ssh)$'; do
+        sleep 0.2
+    done
+}
+
+case "${1:-} ${2:-}" in
+"up mysql") mysql_up ;;
+"down mysql") mysql_down ;;
+"up ")
     if ! docker inspect otterbase-conn-tls otterbase-conn-old otterbase-conn-ssh >/dev/null 2>&1; then
         "$0" down
-        (certificates) >"${TMPDIR:-/tmp}/otterbase-conn.log" 2>&1 || {
-            cat "${TMPDIR:-/tmp}/otterbase-conn.log" >&2
-            exit 1
-        }
-        start="$here/test-conn.d"
+        certificates_or_log "$dir"
         for name in tls old; do
             port=55441 && cert=server
             [ $name = old ] && port=55442 && cert=old
@@ -76,10 +130,10 @@ up)
     done
     cd "$dir" && pwd
     ;;
-down)
+"down ")
     for name in tls old ssh; do docker stop otterbase-conn-$name >/dev/null 2>&1 || true; done
     # `--rm` finishes a moment after `stop` returns.
     while docker ps -a --format '{{.Names}}' | grep -q '^otterbase-conn-'; do sleep 0.2; done
     ;;
-*) echo "usage: scripts/test-conn up|down" >&2; exit 2 ;;
+*) echo "usage: scripts/test-conn up|down [mysql]" >&2; exit 2 ;;
 esac

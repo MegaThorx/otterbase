@@ -1,5 +1,6 @@
 #!/bin/sh
-# Starts a Postgres that only listens inside the container, and two sshds.
+# Starts a Postgres that only listens inside the container, and two sshds. With
+# SSH_ONLY, there is no Postgres.
 set -eu
 useradd -m otter && echo otter:otter | chpasswd
 mkdir -p /run/sshd /home/otter/.ssh
@@ -13,4 +14,5 @@ for port in 22 2222; do
         -o UsePAM=no -o PidFile=none -o PasswordAuthentication=yes -o MaxStartups=100 \
         -o KbdInteractiveAuthentication=no -o AllowStreamLocalForwarding=yes
 done
+[ -z "${SSH_ONLY:-}" ] || exec sleep infinity
 exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1

@@ -49,6 +49,7 @@ pub(super) fn parse(url: &str) -> Result<(ConnectionParams, Option<Password>), C
             "sslca" => tls.ca_file = Some(value),
             "sslcert" => tls.certificate_file = Some(value),
             "sslkey" => tls.key_file = Some(value),
+            "sslcrl" => tls.crl_file = Some(value),
             _ if key.contains("ssl") || key.contains("tls") => {
                 return Err(ConnectError::unsupported(
                     "The URL has an option for encryption that isn't supported.",
