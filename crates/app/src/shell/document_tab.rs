@@ -92,6 +92,11 @@ impl DocumentTab {
         self.content.as_ref()
     }
 
+    pub fn is_unsaved(&self, cx: &App) -> bool {
+        let content = self.content.as_ref();
+        content.is_some_and(|content| content.is_unsaved(cx))
+    }
+
     fn save_soon(&mut self, cx: &mut Context<Self>) {
         self.saving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
@@ -135,6 +140,12 @@ impl Focusable for DocumentTab {
 impl BasePanel for DocumentTab {
     fn panel_name(&self) -> &'static str {
         PANEL
+    }
+
+    /// The cross on the tab can't ask, so it is gone until everything is
+    /// saved. The command to close a tab does ask.
+    fn closable(&self, cx: &App) -> bool {
+        !self.is_unsaved(cx)
     }
 
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
@@ -181,6 +192,16 @@ impl Panel for DocumentTab {
             .gap_1p5()
             .child(Icon::new(icon).xsmall())
             .child(div().max_w(px(220.)).truncate().child(title))
+            .when(self.is_unsaved(cx), |line| {
+                line.child(
+                    div()
+                        .size_1p5()
+                        .rounded_full()
+                        .bg(cx.theme().warning)
+                        .id("unsaved")
+                        .aria_label("Not saved"),
+                )
+            })
             .children(color.map(|color| ui::color_dot(color, cx)))
     }
 

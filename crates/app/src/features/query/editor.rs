@@ -106,6 +106,10 @@ impl Document for QueryEditor {
     fn connection(&self) -> Option<Uuid> {
         self.connection
     }
+
+    fn is_unsaved(&self, cx: &App) -> bool {
+        self.results.read(cx).grid.read(cx).is_unsaved(cx)
+    }
 }
 
 impl QueryEditor {

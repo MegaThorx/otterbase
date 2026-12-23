@@ -21,6 +21,7 @@ trait AnyDocument {
     fn title(&self, cx: &App) -> SharedString;
     fn icon(&self, cx: &App) -> IconName;
     fn connection(&self, cx: &App) -> Option<Uuid>;
+    fn is_unsaved(&self, cx: &App) -> bool;
     fn focus_handle(&self, cx: &App) -> FocusHandle;
     fn on_change(&self, cx: &mut App, changed: OnChange) -> Subscription;
 }
@@ -48,6 +49,10 @@ impl<T: Document> AnyDocument for Entity<T> {
 
     fn connection(&self, cx: &App) -> Option<Uuid> {
         self.read(cx).connection()
+    }
+
+    fn is_unsaved(&self, cx: &App) -> bool {
+        self.read(cx).is_unsaved(cx)
     }
 
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -92,6 +97,10 @@ impl Content {
 
     pub fn connection(&self, cx: &App) -> Option<Uuid> {
         self.0.connection(cx)
+    }
+
+    pub fn is_unsaved(&self, cx: &App) -> bool {
+        self.0.is_unsaved(cx)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {

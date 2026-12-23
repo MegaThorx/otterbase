@@ -30,6 +30,12 @@ pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> + Sized {
     fn connection(&self) -> Option<Uuid> {
         None
     }
+
+    /// Whether closing it would lose something that [`Document::save`] doesn't
+    /// keep, such as rows that aren't written yet. The user is asked first.
+    fn is_unsaved(&self, _: &App) -> bool {
+        false
+    }
 }
 
 /// Everything a document needs to come back.

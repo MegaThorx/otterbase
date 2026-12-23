@@ -1,9 +1,11 @@
 use std::{collections::HashMap, sync::Arc};
 
 use gpui_kit::{
-    App, AppContext as _, Entity, EventEmitter, Window,
+    App, AppContext as _, Entity, EntityId, EventEmitter, Window,
     base::dock::{DockPlacement, PanelView},
-    component::dock::panel_handle,
+    component::{
+        WindowExt as _, button::ButtonVariant, dialog::DialogButtonProps, dock::panel_handle,
+    },
 };
 use otterbase_store::StoredDocument;
 use uuid::Uuid;
@@ -158,11 +160,41 @@ pub fn active<T: Document>(cx: &App) -> Option<Entity<T>> {
     tab.read(cx).content()?.downcast()
 }
 
+/// Tells one tab from another. `None` if there is no active one.
+pub fn active_tab(cx: &App) -> Option<EntityId> {
+    let documents = super::documents(cx).read(cx);
+    documents.active.as_ref().map(Entity::entity_id)
+}
+
 pub(super) fn close_active(window: &mut Window, cx: &mut App) {
     let active = super::documents(cx).read(cx).active.clone();
-    if let Some(tab) = active {
+    let Some(tab) = active else {
+        return;
+    };
+    let close = |tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App| {
         super::dock(cx).update(cx, |dock, cx| dock.remove_panel(tab, window, cx));
+    };
+    if !tab.read(cx).is_unsaved(cx) {
+        return close(tab, window, cx);
     }
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let tab = tab.clone();
+        dialog
+            .title("Close without saving?")
+            .description("Changes to rows that aren't saved are lost.")
+            .button_props(
+                DialogButtonProps::default()
+                    .ok_text("Close")
+                    .ok_variant(ButtonVariant::Danger)
+                    .cancel_text("Keep open")
+                    .show_cancel(true),
+            )
+            .on_ok(move |_, window, cx| {
+                let tab = tab.clone();
+                window.defer(cx, move |window, cx| close(tab, window, cx));
+                true
+            })
+    });
 }
 
 pub(super) fn has_active(cx: &App) -> bool {
