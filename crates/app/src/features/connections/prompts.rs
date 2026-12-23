@@ -1,6 +1,6 @@
 //! Shows the questions that come up while a connection is being opened.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use async_channel::{Sender, bounded};
 use gpui_kit::{
@@ -35,7 +35,8 @@ pub fn listen(window: &mut Window, cx: &mut App) {
             while let Ok(prompt) = asked.recv().await {
                 let withdrawn = prompt.withdrawn();
                 let (closed, wait) = bounded::<()>(1);
-                let Ok(dialog) = cx.update(|window, cx| show(prompt, closed, window, cx)) else {
+                let shown = cx.update(|window, cx| show(prompt, closed, window, cx));
+                let Ok((dialog, prompt)) = shown else {
                     return;
                 };
                 // Whichever is first: the user answers, or nobody waits any more.
@@ -49,6 +50,8 @@ pub fn listen(window: &mut Window, cx: &mut App) {
                     false
                 };
                 if futures_lite::future::or(answered, gone).await {
+                    // Or closing it would count as the user giving up.
+                    prompt.borrow_mut().take();
                     let _ = cx.update(|window, cx| window.close_dialog_by_id(dialog, cx));
                 }
             }
@@ -107,8 +110,16 @@ impl PromptView {
     }
 }
 
-/// `closed` is dropped with the dialog, and with it the prompt.
-fn show(prompt: Prompt, closed: Sender<()>, window: &mut Window, cx: &mut App) -> DialogId {
+/// `None` once it is answered.
+type Unanswered = Rc<RefCell<Option<Prompt>>>;
+
+/// `closed` is dropped with the dialog.
+fn show(
+    prompt: Prompt,
+    closed: Sender<()>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (DialogId, Unanswered) {
     let connections = State::global(cx).connections.read(cx);
     let id = prompt.connection;
     let saved = connections
@@ -134,8 +145,9 @@ fn show(prompt: Prompt, closed: Sender<()>, window: &mut Window, cx: &mut App) -
     let has_answer = !matches!(prompt.question, Question::Notice { .. });
     let wants_text = view.read(cx).wants_text();
     // Taken when it is answered. Closing the dialog drops, which declines.
-    let prompt = std::rc::Rc::new(RefCell::new(Some(prompt)));
-    let closed = std::rc::Rc::new(closed);
+    let prompt = Rc::new(RefCell::new(Some(prompt)));
+    let closed = Rc::new(closed);
+    let unanswered = prompt.clone();
     let input = view.read(cx).input.clone();
     let dialog = window.open_dialog(cx, move |dialog, _, _| {
         let footer = DialogFooter::new()
@@ -188,7 +200,7 @@ fn show(prompt: Prompt, closed: Sender<()>, window: &mut Window, cx: &mut App) -
         input.update(cx, |input, cx| input.focus(window, cx));
     }
     ui::hold_focus(window, cx);
-    dialog
+    (dialog, unanswered)
 }
 
 /// Whoever doesn't answer doesn't want to connect, and needs no message that

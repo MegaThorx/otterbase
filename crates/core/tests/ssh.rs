@@ -6,6 +6,7 @@ mod common;
 
 use std::{
     fs,
+    os::unix::fs::PermissionsExt as _,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -394,7 +395,15 @@ fn stopping_ends_ssh_at_any_moment() {
     // When the app quits, even if something still holds a session.
     let (connection, _) = setup.open(&profile, Credentials::default(), nothing);
     let connection = connection.unwrap();
+    let line = fs::read(format!("/proc/{}/cmdline", setup.processes()[0])).unwrap();
+    let line = String::from_utf8(line).unwrap();
+    let mut parts = line.split('\0').skip_while(|part| *part != "-L");
+    let socket = parts.nth(1).unwrap().split(':').next().unwrap();
+    let folder = std::path::Path::new(socket).parent().unwrap();
+    let mode = folder.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
     setup.core.shut_down();
     setup.assert_all_gone();
+    assert!(!folder.exists());
     drop(connection);
 }

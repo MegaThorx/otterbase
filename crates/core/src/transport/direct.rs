@@ -41,6 +41,11 @@ impl Transport for Direct {
 
 impl Direct {
     fn tcp(&self, stream: TcpStream) -> io::Result<BoxIo> {
+        self.set_up(&stream)?;
+        Ok(Box::new(stream))
+    }
+
+    fn set_up(&self, stream: &TcpStream) -> io::Result<()> {
         stream.set_nodelay(true)?;
         if let Some(idle) = self.keepalive {
             // Gives up after about as long again as it waited for the first.
@@ -49,13 +54,13 @@ impl Direct {
                 .with_interval((idle / 4).max(Duration::from_secs(1)));
             #[cfg(not(any(target_os = "openbsd", target_os = "windows")))]
             let keepalive = keepalive.with_retries(4);
-            let socket = SockRef::from(&stream);
+            let socket = SockRef::from(stream);
             socket.set_tcp_keepalive(&keepalive)?;
             // Keepalive doesn't run while something we sent is unanswered.
             #[cfg(target_os = "linux")]
             socket.set_tcp_user_timeout(Some(idle * 2))?;
         }
-        Ok(Box::new(stream))
+        Ok(())
     }
 }
 
@@ -89,4 +94,25 @@ async fn unix(path: &std::path::Path) -> io::Result<BoxIo> {
 #[cfg(not(unix))]
 async fn unix(_: &std::path::Path) -> io::Result<BoxIo> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_dead_network_is_noticed() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        for idle in [None, Some(Duration::from_secs(60))] {
+            let stream = TcpStream::connect(address).await.unwrap();
+            Direct { keepalive: idle }.set_up(&stream).unwrap();
+            let socket = SockRef::from(&stream);
+            assert_eq!(socket.keepalive().unwrap(), idle.is_some());
+            #[cfg(target_os = "linux")]
+            if let Some(idle) = idle {
+                assert_eq!(socket.tcp_keepalive_time().unwrap(), idle);
+            }
+        }
+    }
 }

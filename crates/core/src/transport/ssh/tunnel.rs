@@ -1,5 +1,6 @@
 use std::{
     io,
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -136,6 +137,7 @@ impl Ssh {
         let (declined, mut unanswered) = mpsc::unbounded_channel();
         let supervisor = tokio::spawn(supervise(
             child,
+            folder.path().to_owned(),
             said.clone(),
             askpass::serve(listener, self.access.clone(), declined),
             self.stop.subscribe(),
@@ -236,7 +238,9 @@ fn private_folder() -> io::Result<TempDir> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let places = runtime.into_iter().chain([std::env::temp_dir()]);
     let mut builder = tempfile::Builder::new();
-    builder.prefix("otterbase-");
+    builder
+        .prefix("otterbase-")
+        .permissions(std::fs::Permissions::from_mode(0o700));
     for place in places {
         if place.as_os_str().len() < 60
             && let Ok(folder) = builder.tempdir_in(&place)
@@ -278,6 +282,7 @@ impl Drop for Group {
 
 async fn supervise(
     mut child: Group,
+    folder: PathBuf,
     said: Arc<Mutex<Said>>,
     answers: impl Future<Output = ()>,
     mut stop: watch::Receiver<bool>,
@@ -313,7 +318,10 @@ async fn supervise(
     tokio::select! {
         () = run => {}
         () = answers => {}
-        _ = stop.wait_for(|stop| *stop) => {}
+        _ = stop.wait_for(|stop| *stop) => {
+            // The app quits, and won't get to drop the tunnel.
+            let _ = std::fs::remove_dir_all(folder);
+        }
     }
     drop(child);
     ended.send_replace(true);

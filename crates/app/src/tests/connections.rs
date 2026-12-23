@@ -199,6 +199,12 @@ fn on_production(cx: &mut TestAppContext) {
     app.wait(|window, cx| !window.has_active_dialog(cx));
     assert_eq!(app.state(id), ConnectionState::Closed);
 
+    // The question goes away once nobody waits for the answer.
+    app.connections(|connections, cx| drop(connections.open(id, cx)));
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.connections(|connections, cx| connections.close(id, cx));
+    app.wait(|window, cx| !window.has_active_dialog(cx));
+
     app.connections(|connections, cx| drop(connections.open(id, cx)));
     app.wait(|window, cx| window.has_active_dialog(cx));
     app.input("otter");
