@@ -20,6 +20,17 @@ fn works_like_postgres(variable: &str, cx: &mut TestAppContext) {
     });
     app.update(|_, cx| connections.update(cx, |connections, cx| connections.save(profile, cx)));
 
+    // The first run comes before there is a connection, which must not make it
+    // read this as the SQL of another database, with parameters in it.
+    let sql = r"select '\':no parameter' as a # :either";
+    let editor = app.update(|window, cx| query::open(sql, Some(id), window, cx));
+    app.update(|_, cx| editor.update(cx, |editor, cx| editor.run_part(What::Statement, cx)));
+    app.wait(|_, cx| !editor.read(cx).is_busy(cx));
+    app.update(|_, cx| {
+        let outcome = editor.read(cx).outcome.read(cx);
+        assert_eq!(outcome.titles().len(), 1, "{:?}", outcome.texts());
+    });
+
     let sql = "drop database if exists otter_app; create database otter_app; use otter_app;\n\
                create table things (id int primary key, `the name` text);\n\
                insert into things values (1, 'é'), (2, null);\n\

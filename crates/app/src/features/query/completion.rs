@@ -82,10 +82,10 @@ fn find(
         .ok()?;
     let state = State::global(cx);
     let catalog = connection.and_then(|id| state.catalogs.read(cx).catalog(id));
-    let open = connection.and_then(|id| state.connections.read(cx).connection(id));
+    let connections = state.connections.read(cx);
     // Keywords are the same everywhere, so any dialect is better than none.
-    let dialect = open
-        .map(|open| open.dialect())
+    let dialect = connection
+        .and_then(|id| connections.dialect(id))
         .or_else(|| Some(driver::by_id("postgres")?.dialect()))?;
     let (keywords, aliases) = (KEYWORDS.get(cx), ALIASES.get(cx));
     let snippets = snippets::abbreviations(connection, cx);

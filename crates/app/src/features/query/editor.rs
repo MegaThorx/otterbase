@@ -301,11 +301,11 @@ impl QueryEditor {
 
     pub fn dialect(&self, cx: &App) -> &'static dyn Dialect {
         let connections = State::global(cx).connections.read(cx);
-        let open = self.connection.and_then(|id| connections.connection(id));
-        match (&self.session, open) {
+        let known = self.connection.and_then(|id| connections.dialect(id));
+        match (&self.session, known) {
             (Some(session), _) => session.driver().dialect(),
-            (None, Some(open)) => open.dialect(),
-            // Splitting and formatting work before there is a connection.
+            (None, Some(dialect)) => dialect,
+            // Splitting and formatting work without a connection.
             (None, None) => {
                 let driver = driver::by_id("postgres").expect("it is always there");
                 driver.dialect()

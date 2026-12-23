@@ -5,7 +5,7 @@ use std::{collections::HashMap, rc::Rc, sync::Arc};
 use async_channel::{Receiver, Sender, bounded};
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use otterbase_core::{
-    ConnectError, ConnectErrorKind, Connection, ConnectionProfile, Core, Password,
+    ConnectError, ConnectErrorKind, Connection, ConnectionProfile, Core, Dialect, Password, driver,
 };
 use otterbase_store::{SecretKey, SecretKind, Secrets, Store, credentials};
 use uuid::Uuid;
@@ -100,6 +100,12 @@ impl Connections {
             Some(Status::Open { connection, .. }) => Some(connection),
             _ => None,
         }
+    }
+
+    /// How SQL for a connection is written, which is known before it is open.
+    pub fn dialect(&self, id: Uuid) -> Option<&'static dyn Dialect> {
+        let driver = driver::by_id(&self.profile(id)?.params.driver)?;
+        Some(driver.dialect())
     }
 
     /// The connection the user works with right now, open or not. New tabs
