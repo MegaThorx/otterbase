@@ -244,10 +244,10 @@ impl Connections {
                 })
             })
         });
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             if let Err(error) = removed.await {
                 let title = "The password is still stored";
-                cx.update(|cx| notices::error(title, error.to_string(), cx));
+                let _ = this.update(cx, |_, cx| notices::error(title, error.to_string(), cx));
             }
         })
         .detach();

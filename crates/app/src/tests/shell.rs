@@ -1,4 +1,8 @@
-use gpui_kit::{TestAppContext, component::ActiveTheme as _, component::ThemeMode};
+use gpui_kit::{
+    TestAppContext,
+    component::{ActiveTheme as _, Theme, ThemeMode},
+    px,
+};
 use otterbase_core::{ConnectionProfile, parse_url};
 use otterbase_store::Store;
 use serde_json::json;
@@ -9,7 +13,7 @@ use crate::{
     features::query::{self, PAGE_ROWS, QueryEditor},
     registry::{Document as _, commands},
     shell,
-    state::{State, jobs},
+    state::{State, jobs, settings},
 };
 
 #[gpui_kit::test]
@@ -245,4 +249,32 @@ fn a_reset_keeps_the_tab_in_front(cx: &mut TestAppContext) {
         editor.read(cx).editor.read(cx).value().to_string()
     });
     assert_eq!(text, "threein ");
+}
+
+#[gpui_kit::test]
+fn colors_and_sizes_follow_the_settings(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let background = |app: &mut TestApp| app.update(|_, cx| Theme::global(cx).background);
+    let light = background(&mut app);
+    app.update(|_, cx| settings::set("appearance.theme", Some("dark"), cx));
+    let dark = background(&mut app);
+    assert_ne!(light, dark);
+    app.update(|_, cx| {
+        let theme = Theme::global(cx);
+        assert_eq!(theme.table_head_foreground, theme.muted_foreground);
+        settings::set("appearance.dark", Some("nord"), cx);
+        settings::set("appearance.interface_size", Some(20), cx);
+        settings::set("appearance.editor_size", Some(900), cx);
+        settings::set("appearance.editor_font", Some("No such mono font"), cx);
+    });
+    assert_ne!(background(&mut app), dark);
+    app.update(|_, cx| {
+        let theme = Theme::global(cx);
+        assert_eq!(theme.font_size, px(20.));
+        assert_eq!(theme.mono_font_size, px(32.));
+        assert_ne!(theme.mono_font_family, "No such mono font");
+    });
+    // A scheme that is gone is the same as none.
+    app.update(|_, cx| settings::set("appearance.dark", Some("gone"), cx));
+    assert_eq!(background(&mut app), dark);
 }

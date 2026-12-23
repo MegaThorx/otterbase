@@ -77,8 +77,11 @@ pub fn start<E: Display>(
         let name = title.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = work(handle, cx).await;
-            let _ = this.update(cx, |jobs, cx| jobs.remove(id, cx));
-            if let Err(error) = result {
+            let running = this.update(cx, |jobs, cx| jobs.remove(id, cx)).is_ok();
+            // Work also fails because the app is closing.
+            if let Err(error) = result
+                && running
+            {
                 cx.update(|cx| notices::error(name, error.to_string(), cx));
             }
         });
