@@ -48,7 +48,7 @@ display on the development machine, 2026-12-23:
 | Drawing a frame while scrolling 1 million rows | under 16 ms | 1.6 to 2.1 ms busy on average, no dropped frames |
 | Memory when idle with one connection | under 150 MB | about 127 MB |
 | First rows on screen after the server sends them | under 50 ms | not measured on its own yet |
-| Autocomplete list, with 10,000 tables cached | under 50 ms | 1 to 5 ms |
+| Autocomplete list, with 10,000 tables cached | under 50 ms | 1 to 5 ms; 11 ms with other builds running |
 
 Loading 1 million rows of 8 columns takes about 0.8 s and brings memory to about 260 MB.
 Building the object tree's rows for 10,000 tables takes 2.7 ms, without reading or drawing them.
