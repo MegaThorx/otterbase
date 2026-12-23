@@ -1,6 +1,7 @@
 //! How much space tables take up. The server has to look at every file, so
 //! this is no part of the catalog.
 
+use super::introspect::read;
 use std::collections::HashMap;
 
 use super::introspect::relation_kind;
@@ -59,7 +60,7 @@ group by 1, 2
 order by x.relname collate \"C\""
     );
     let mut by_table = HashMap::<String, Vec<IndexSize>>::new();
-    for row in session.fetch(&indexes).await?.iter() {
+    for row in read(session, &indexes).await?.iter() {
         by_table
             .entry(row.text(0).to_owned())
             .or_default()
@@ -68,7 +69,7 @@ order by x.relname collate \"C\""
                 bytes: row.parse(2).unwrap_or_default(),
             });
     }
-    let rows = session.fetch(&tables).await?;
+    let rows = read(session, &tables).await?;
     let sizes = rows.iter().map(|row| RelationSize {
         name: row.text(0).to_owned(),
         kind: relation_kind(row.text(1)),

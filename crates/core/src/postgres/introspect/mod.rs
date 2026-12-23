@@ -7,12 +7,18 @@ mod scope;
 
 pub(super) use build::{relation_kind, routine_kind, type_kind};
 
+use std::time::Duration;
+
 use crate::{
-    QueryError, Rows, Session,
+    QueryError, Rows, Session, TransactionState,
     catalog::{Catalog, Introspect, ObjectName},
     data::TableDetails,
 };
 use scope::Scope;
+
+const MAX_ATTEMPTS: u32 = 20;
+/// Longer after each attempt.
+const PAUSE: Duration = Duration::from_millis(5);
 
 /// The answers to [`queries`].
 struct Answers {
@@ -58,18 +64,18 @@ pub(super) async fn introspect(
         .fetch("select set_config('search_path', '', false), set_config('jit', 'off', false)")
         .await?;
     let major = session.server().major;
-    let schemas = session.fetch(&queries::schemas()).await?;
+    let schemas = read(session, &queries::schemas()).await?;
     let contents = match Scope::new(what, major, session.driver().dialect()) {
         Some(scope) => Some(contents(session, &scope).await?),
         None => None,
     };
     let server = match what.server_objects {
         true => Some(Server {
-            databases: session.fetch(&queries::databases(major)).await?,
-            extensions: session.fetch(queries::EXTENSIONS).await?,
-            roles: session.fetch(&queries::roles(major)).await?,
-            foreign_servers: session.fetch(&queries::foreign_servers()).await?,
-            publications: session.fetch(&queries::publications(major)).await?,
+            databases: read(session, &queries::databases(major)).await?,
+            extensions: read(session, queries::EXTENSIONS).await?,
+            roles: read(session, &queries::roles(major)).await?,
+            foreign_servers: read(session, &queries::foreign_servers()).await?,
+            publications: read(session, &queries::publications(major)).await?,
         }),
         false => None,
     };
@@ -92,25 +98,25 @@ pub(super) async fn describe_table(
     let dialect = session.driver().dialect();
     let scope = Scope::table(table, session.server().major, dialect);
     session.fetch("set search_path = ''").await?;
-    let relations = session.fetch(&queries::relations(&scope)).await?;
+    let relations = read(session, &queries::relations(&scope)).await?;
     let Some(id) = relations.iter().next().and_then(|row| row.parse::<u32>(1)) else {
         return Ok(None);
     };
     let parts = build::TableParts {
         relations,
-        columns: session.fetch(&queries::columns(&scope)).await?,
-        constraints: session.fetch(&queries::constraints(&scope)).await?,
-        indexes: session.fetch(&queries::indexes(&scope)).await?,
-        keys: session.fetch(&queries::keys(id)).await?,
-        references: session.fetch(&queries::references(id, &scope)).await?,
-        column_details: session.fetch(&queries::column_details(id)).await?,
-        privileges: session.fetch(&queries::table_privileges(id)).await?,
+        columns: read(session, &queries::columns(&scope)).await?,
+        constraints: read(session, &queries::constraints(&scope)).await?,
+        indexes: read(session, &queries::indexes(&scope)).await?,
+        keys: read(session, &queries::keys(id)).await?,
+        references: read(session, &queries::references(id, &scope)).await?,
+        column_details: read(session, &queries::column_details(id)).await?,
+        privileges: read(session, &queries::table_privileges(id)).await?,
     };
     Ok(build::table(table, parts))
 }
 
 async fn contents(session: &Session, scope: &Scope) -> Result<Contents, QueryError> {
-    let fetch = async |sql: String| session.fetch(&sql).await;
+    let fetch = async |sql: String| read(session, &sql).await;
     Ok(Contents {
         relations: fetch(queries::relations(scope)).await?,
         parents: fetch(queries::parents(scope)).await?,
@@ -130,4 +136,42 @@ async fn contents(session: &Session, scope: &Scope) -> Result<Contents, QueryErr
             false => None,
         },
     })
+}
+
+/// Runs one of the queries here, again if an object went away meanwhile.
+/// Functions such as `pg_get_viewdef` look at the present, not at the rows the
+/// query has found, so they fail if somebody else drops a table at that moment.
+pub(super) async fn read(session: &Session, sql: &str) -> Result<Rows, QueryError> {
+    let mut attempts = 1;
+    loop {
+        match session.fetch(sql).await {
+            // After an error, an open transaction takes no more queries.
+            Err(error)
+                if attempts < MAX_ATTEMPTS
+                    && is_about_a_dropped_object(&error)
+                    && session.transaction() == TransactionState::None =>
+            {
+                tokio::time::sleep(PAUSE * attempts).await;
+                attempts += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+fn is_about_a_dropped_object(error: &QueryError) -> bool {
+    match error.code.as_deref() {
+        // Undefined tables, columns, objects, functions, and schemas
+        Some("42P01" | "42703" | "42704" | "42883" | "3F000") => true,
+        // "Internal error" is all that some functions say. These messages are
+        // never translated.
+        Some("XX000") => [
+            "could not open relation",
+            "cache lookup failed",
+            "could not find",
+        ]
+        .iter()
+        .any(|text| error.message.contains(text)),
+        _ => false,
+    }
 }
