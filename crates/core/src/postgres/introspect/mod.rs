@@ -3,11 +3,13 @@
 
 mod build;
 mod queries;
+mod scope;
 
 use crate::{
     QueryError, Rows, Session,
-    catalog::{Catalog, Introspect, Schemas},
+    catalog::{Catalog, Introspect},
 };
+use scope::Scope;
 
 /// The answers to [`queries`].
 struct Answers {
@@ -18,20 +20,27 @@ struct Answers {
 
 struct Contents {
     relations: Rows,
+    parents: Rows,
     columns: Rows,
     constraints: Rows,
     indexes: Rows,
     triggers: Rows,
     policies: Rows,
+    rules: Rows,
+    statistics: Rows,
     routines: Rows,
     sequences: Rows,
     types: Rows,
+    default_privileges: Rows,
+    dependencies: Option<Rows>,
 }
 
 struct Server {
     databases: Rows,
     extensions: Rows,
     roles: Rows,
+    foreign_servers: Rows,
+    publications: Rows,
 }
 
 pub(super) async fn introspect(
@@ -40,29 +49,23 @@ pub(super) async fn introspect(
 ) -> Result<Catalog, QueryError> {
     // The server leaves out the schema of names on the search path. Without
     // one, names read the same for every user and database.
-    session.fetch("set search_path = ''").await?;
-    let schemas = session.fetch(queries::SCHEMAS).await?;
-    let contents = match &what.schemas {
-        Schemas::None => None,
-        Schemas::Named(names) if names.is_empty() => None,
-        Schemas::Named(names) => {
-            let names: Vec<_> = names
-                .iter()
-                .map(|name| session.driver().dialect().quote_literal(name))
-                .collect();
-            let filter = format!("n.nspname in ({})", names.join(", "));
-            Some(contents(session, &filter, what.definitions).await?)
-        }
-        Schemas::User => {
-            let filter = format!("not {}", queries::IS_SYSTEM);
-            Some(contents(session, &filter, what.definitions).await?)
-        }
+    // Compiling these queries takes the server longer than running them.
+    session
+        .fetch("select set_config('search_path', '', false), set_config('jit', 'off', false)")
+        .await?;
+    let major = session.server().major;
+    let schemas = session.fetch(&queries::schemas()).await?;
+    let contents = match Scope::new(what, major, session.driver().dialect()) {
+        Some(scope) => Some(contents(session, &scope).await?),
+        None => None,
     };
     let server = match what.server_objects {
         true => Some(Server {
-            databases: session.fetch(queries::DATABASES).await?,
+            databases: session.fetch(&queries::databases(major)).await?,
             extensions: session.fetch(queries::EXTENSIONS).await?,
-            roles: session.fetch(queries::ROLES).await?,
+            roles: session.fetch(&queries::roles(major)).await?,
+            foreign_servers: session.fetch(&queries::foreign_servers()).await?,
+            publications: session.fetch(&queries::publications(major)).await?,
         }),
         false => None,
     };
@@ -77,21 +80,25 @@ pub(super) async fn introspect(
         .map_err(|_| QueryError::new("The catalog couldn't be read."))
 }
 
-async fn contents(
-    session: &Session,
-    filter: &str,
-    definitions: bool,
-) -> Result<Contents, QueryError> {
+async fn contents(session: &Session, scope: &Scope) -> Result<Contents, QueryError> {
     let fetch = async |sql: String| session.fetch(&sql).await;
     Ok(Contents {
-        relations: fetch(queries::relations(filter, definitions)).await?,
-        columns: fetch(queries::columns(filter)).await?,
-        constraints: fetch(queries::constraints(filter)).await?,
-        indexes: fetch(queries::indexes(filter)).await?,
-        triggers: fetch(queries::triggers(filter)).await?,
-        policies: fetch(queries::policies(filter)).await?,
-        routines: fetch(queries::routines(filter, definitions)).await?,
-        sequences: fetch(queries::sequences(filter)).await?,
-        types: fetch(queries::types(filter)).await?,
+        relations: fetch(queries::relations(scope)).await?,
+        parents: fetch(queries::parents(scope)).await?,
+        columns: fetch(queries::columns(scope)).await?,
+        constraints: fetch(queries::constraints(scope)).await?,
+        indexes: fetch(queries::indexes(scope)).await?,
+        triggers: fetch(queries::triggers(scope)).await?,
+        policies: fetch(queries::policies(scope)).await?,
+        rules: fetch(queries::rules(scope)).await?,
+        statistics: fetch(queries::statistics(scope)).await?,
+        routines: fetch(queries::routines(scope)).await?,
+        sequences: fetch(queries::sequences(scope)).await?,
+        types: fetch(queries::types(scope)).await?,
+        default_privileges: fetch(queries::default_privileges(scope)).await?,
+        dependencies: match scope.definitions {
+            true => Some(fetch(queries::dependencies(scope)).await?),
+            false => None,
+        },
     })
 }

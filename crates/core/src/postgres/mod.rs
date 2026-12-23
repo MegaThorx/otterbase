@@ -2,6 +2,7 @@
 
 mod columns;
 mod connect;
+mod ddl;
 mod dialect;
 mod introspect;
 mod keywords;

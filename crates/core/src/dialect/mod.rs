@@ -6,7 +6,7 @@ mod lexer;
 mod redact;
 mod split;
 
-use crate::TypeCategory;
+use crate::{TypeCategory, ddl::DdlWriter};
 
 pub use class::StatementClass;
 pub use lexer::{LexRules, Token, TokenKind, tokens};
@@ -44,17 +44,27 @@ pub trait Dialect: Send + Sync + 'static {
     /// what would switch that off, and gives a clearer answer.
     fn read_only_violation(&self, statement: &str) -> Option<String>;
 
+    /// Writes the statements that create things, if that is supported.
+    fn ddl(&self) -> Option<&'static dyn DdlWriter> {
+        None
+    }
+
     /// The name as it is if that is unambiguous, quoted otherwise.
     fn identifier(&self, name: &str) -> String {
         let plain = name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-            && self.keyword(name).is_none();
+            && !self.needs_quotes(name);
         match plain {
             true => name.to_owned(),
             false => self.quote_identifier(name),
         }
+    }
+
+    /// Whether this keyword doesn't work as a name everywhere.
+    fn needs_quotes(&self, word: &str) -> bool {
+        self.keyword(word).is_some()
     }
 
     /// `schema.name`, always quoted.

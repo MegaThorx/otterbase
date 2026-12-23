@@ -22,12 +22,26 @@ pub fn connect() -> Option<(Core, Session)> {
 
 /// A saved connection, after `change` has been applied to it.
 pub fn open(change: impl FnOnce(&mut ConnectionProfile)) -> Option<(Core, Connection)> {
+    Some(open_url(&url()?, change))
+}
+
+pub fn open_url(url: &str, change: impl FnOnce(&mut ConnectionProfile)) -> (Core, Connection) {
     let core = Core::new().unwrap();
-    let (params, credentials) = parse_url(&url()?).unwrap();
+    let (params, credentials) = parse_url(url).unwrap();
     let mut profile = ConnectionProfile::new(params);
     change(&mut profile);
     let connection = core.open(&profile, credentials);
-    Some((core, connection.recv_blocking().unwrap().unwrap()))
+    (core, connection.recv_blocking().unwrap().unwrap())
+}
+
+/// Servers on which a test may create roles and databases, which others on the
+/// same server would see. `scripts/test-servers up` prints them.
+pub fn own_servers() -> Vec<String> {
+    let urls = std::env::var("OTTERBASE_TEST_SERVERS").unwrap_or_default();
+    if urls.is_empty() {
+        eprintln!("SKIPPED: OTTERBASE_TEST_SERVERS is not set");
+    }
+    urls.split_whitespace().map(str::to_owned).collect()
 }
 
 pub fn events(query: &Query) -> Vec<QueryEvent> {

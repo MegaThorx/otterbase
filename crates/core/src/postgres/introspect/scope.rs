@@ -1,0 +1,101 @@
+//! Which objects to read, as conditions for the queries.
+
+use crate::{
+    Dialect,
+    catalog::{Introspect, ObjectKind, Schemas},
+};
+
+use super::queries::IS_SYSTEM;
+
+/// Conditions by the kind of object. They can use `n` for the schema, and `c`,
+/// `p`, or `t` for the object. Those of sequences also have `t`, the table a
+/// sequence belongs to.
+pub(super) struct Scope {
+    pub schemas: String,
+    pub relations: String,
+    pub routines: String,
+    pub sequences: String,
+    pub types: String,
+    pub definitions: bool,
+    /// The version of the server.
+    pub major: u32,
+}
+
+impl Scope {
+    /// `None` if nothing inside of schemas is wanted.
+    pub fn new(what: &Introspect, major: u32, dialect: &dyn Dialect) -> Option<Self> {
+        let schemas = match &what.schemas {
+            Schemas::None => return None,
+            Schemas::Named(names) if names.is_empty() => return None,
+            Schemas::Named(names) => {
+                let names: Vec<_> = names
+                    .iter()
+                    .map(|name| dialect.quote_literal(name))
+                    .collect();
+                format!("n.nspname in ({})", names.join(", "))
+            }
+            Schemas::User => format!("not {IS_SYSTEM}"),
+        };
+        let mut scope = Self {
+            relations: schemas.clone(),
+            routines: schemas.clone(),
+            sequences: schemas.clone(),
+            types: schemas.clone(),
+            schemas,
+            definitions: what.definitions,
+            major,
+        };
+        let Some(object) = &what.only else {
+            return Some(scope);
+        };
+        let nothing = || "false".to_owned();
+        let named = |column: &str| {
+            let schema = dialect.quote_literal(&object.name.schema);
+            let name = dialect.quote_literal(&object.name.name);
+            format!("n.nspname = {schema} and {column} = {name}")
+        };
+        // The table, what it takes its columns from, and its partitions.
+        let family = format!(
+            "(with recursive me as (
+               select me.oid from pg_catalog.pg_class me
+               join pg_catalog.pg_namespace mn on mn.oid = me.relnamespace
+               where mn.nspname = {} and me.relname = {}
+             ), partitions as (
+               select me.oid from me
+               union all select i.inhrelid from partitions p
+               join pg_catalog.pg_inherits i on i.inhparent = p.oid
+               join pg_catalog.pg_class k on k.oid = i.inhrelid and k.relispartition
+             )
+             select p.oid from partitions p
+             union all select i.inhparent from pg_catalog.pg_inherits i join me on me.oid = i.inhrelid)",
+            dialect.quote_literal(&object.name.schema),
+            dialect.quote_literal(&object.name.name),
+        );
+        scope.relations = nothing();
+        scope.routines = nothing();
+        scope.sequences = nothing();
+        scope.types = nothing();
+        match object.kind {
+            ObjectKind::Routine(_) => {
+                let signature = object.detail.as_deref().unwrap_or_default();
+                scope.routines = format!(
+                    "{} and oidvectortypes(p.proargtypes) = {}",
+                    named("p.proname"),
+                    dialect.quote_literal(signature)
+                );
+            }
+            ObjectKind::Sequence => scope.sequences = named("c.relname"),
+            ObjectKind::Type(_) => scope.types = named("t.typname"),
+            ObjectKind::Relation(_) => {
+                scope.relations = format!("c.oid in {family}");
+                scope.sequences = format!("t.oid in {family}");
+            }
+            kind if kind.is_part() => {
+                scope.relations = format!("c.oid in {family}");
+                scope.sequences = format!("t.oid in {family}");
+            }
+            _ => {}
+        }
+        Some(scope)
+    }
+}
