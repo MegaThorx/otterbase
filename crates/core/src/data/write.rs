@@ -17,6 +17,10 @@ pub enum Format {
     Json {
         names: bool,
     },
+    /// An object or array for each line, for programs that read one at a time.
+    JsonLines {
+        names: bool,
+    },
     Markdown {
         header: bool,
     },
@@ -126,7 +130,9 @@ pub struct RowWriter<'a> {
 impl<'a> RowWriter<'a> {
     pub fn new(format: Format, columns: &'a [OutputColumn], dialect: &'a dyn Dialect) -> Self {
         let names = match format {
-            Format::Json { names: true } => unique_names(columns),
+            Format::Json { names: true } | Format::JsonLines { names: true } => {
+                unique_names(columns)
+            }
             _ => Vec::new(),
         };
         let table = |target: &SqlTarget| {
@@ -220,6 +226,17 @@ impl<'a> RowWriter<'a> {
             Format::Json { .. } => {
                 out.push_str(if first { "\n  " } else { ",\n  " });
                 self.json_row(out, cells);
+            }
+            Format::JsonLines { .. } => {
+                let start = out.len();
+                self.json_row(out, cells);
+                // A `json` value keeps the line breaks it was written with.
+                // Within text they are escaped, so only those are found.
+                if out[start..].contains(['\n', '\r']) {
+                    let line = out.split_off(start).replace(['\n', '\r'], " ");
+                    out.push_str(&line);
+                }
+                out.push('\n');
             }
             Format::Markdown { .. } => {
                 out.push('|');
@@ -508,6 +525,17 @@ mod tests {
             ])
         );
         assert_eq!(write(Format::Json { names: false }, &[]), "[]\n");
+    }
+
+    #[test]
+    fn json_lines() {
+        let mut rows = ROWS;
+        rows[0][3] = Some("{\"a\":\n1}");
+        assert_eq!(
+            write(Format::JsonLines { names: false }, &rows),
+            "[1, \"it's, \\\"a|b\\\"\\nc\\\\\", true, {\"a\": 1}, [\"x\", null, \"y z\"]]\n\
+             [2, \"\", null, null, null]\n"
+        );
     }
 
     #[test]

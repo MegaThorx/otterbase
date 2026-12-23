@@ -19,6 +19,7 @@ mod result;
 mod runtime;
 mod session;
 pub mod sql;
+pub mod transfer;
 pub mod transport;
 
 pub use access::{Access, Prompt, Prompts, Question};

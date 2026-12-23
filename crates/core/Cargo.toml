@@ -10,11 +10,18 @@ async-channel.workspace = true
 async-trait.workspace = true
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 bytes = "1"
+calamine = "0.40"
+chardetng = "1"
+encoding_rs = "0.8"
 fallible-iterator = "0.2"
+flate2 = "1"
 futures-util = "0.3"
+jiff.workspace = true
 num-bigint = "0.4"
 pkcs8 = { version = "0.10", features = ["encryption", "3des", "pem", "std"] }
 postgres-protocol = "0.6"
+quick-xml = "0.42"
+regex-syntax = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }
 rustls-native-certs = "0.8"
 serde.workspace = true
@@ -27,6 +34,8 @@ tokio.workspace = true
 uuid.workspace = true
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std", "aws-lc-rs"] }
 x509-parser = "0.18"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+zstd = { version = "0.14", default-features = false }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
