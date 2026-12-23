@@ -50,6 +50,20 @@ pub struct Sequence {
     pub comment: Option<String>,
 }
 
+/// Statements that run at a certain time, or again and again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Event {
+    pub name: String,
+    pub owner: String,
+    /// As it would be written in SQL, such as `EVERY 1 DAY`.
+    pub schedule: String,
+    pub enabled: bool,
+    pub comment: Option<String>,
+    /// The whole `CREATE EVENT` statement.
+    pub definition: String,
+}
+
 /// A type somebody defined.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

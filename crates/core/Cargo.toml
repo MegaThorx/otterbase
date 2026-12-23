@@ -9,7 +9,11 @@ rust-version.workspace = true
 async-channel.workspace = true
 async-trait.workspace = true
 fallible-iterator = "0.2"
+# Only picks the backend written in Rust for `mysql_common`. Nothing is compressed.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = "0.3"
+mysql_common = { version = "0.38", default-features = false, features = ["client_ed25519"] }
+percent-encoding = "2"
 postgres-protocol = "0.6"
 serde.workspace = true
 tokio.workspace = true

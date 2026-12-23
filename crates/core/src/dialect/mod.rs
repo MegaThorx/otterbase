@@ -64,7 +64,12 @@ pub trait Dialect: Send + Sync + 'static {
         name.to_lowercase()
     }
 
-    /// The statement that starts a transaction.
+    /// Whether names that only differ in case are the same.
+    fn ignores_case(&self) -> bool {
+        false
+    }
+
+    /// Starts a transaction, with more than one statement if need be.
     fn begin(&self, isolation: Isolation) -> String {
         match isolation {
             Isolation::Default => "begin".to_owned(),

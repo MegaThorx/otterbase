@@ -13,6 +13,7 @@ use crate::{
     ColumnInfo, ConnectError, ConnectionParams, Credentials, Password, QueryError,
     catalog::{Catalog, Introspect},
     dialect::Dialect,
+    mysql::MySql,
     postgres::Postgres,
     session::{Output, Session, Status},
 };
@@ -21,7 +22,7 @@ pub use capabilities::Capabilities;
 
 /// Every driver in this build.
 pub const ALL: &[&dyn Driver] = &[
-    &Postgres,
+    &Postgres, &MySql,
     //
 ];
 

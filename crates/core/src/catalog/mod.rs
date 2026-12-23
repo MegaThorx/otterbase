@@ -64,6 +64,9 @@ impl Catalog {
     /// The relation a result column came from. See
     /// [`ColumnSource`](crate::ColumnSource).
     pub fn relation_by_id(&self, id: u32) -> Option<(&Schema, &Relation)> {
+        if id == 0 {
+            return None;
+        }
         self.schemas.iter().find_map(|schema| {
             let relation = schema.relations.iter().find(|other| other.id == id)?;
             Some((&**schema, relation))
@@ -103,6 +106,8 @@ pub struct Schema {
     pub routines: Vec<Routine>,
     pub sequences: Vec<Sequence>,
     pub types: Vec<DataType>,
+    /// What the server runs by the clock.
+    pub events: Vec<Event>,
 }
 
 impl Schema {

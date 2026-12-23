@@ -11,6 +11,7 @@ mod connection;
 pub mod dialect;
 pub mod driver;
 mod error;
+mod mysql;
 mod params;
 mod postgres;
 mod result;

@@ -1,0 +1,634 @@
+use std::{collections::HashMap, sync::Arc};
+
+use super::{Answers, Contents, Roles};
+use crate::{Dialect as _, Row, Rows, catalog::*, mysql::dialect::MySqlDialect};
+
+pub(super) fn catalog(answers: &Answers, wanted: &Schemas) -> Catalog {
+    let system = ["information_schema", "mysql", "performance_schema", "sys"];
+    let schemas = answers.schemas.iter().map(|row| {
+        let name = row.text(0).to_owned();
+        let system = system.contains(&name.to_ascii_lowercase().as_str());
+        Schema {
+            system,
+            loaded: match wanted {
+                Schemas::None => false,
+                Schemas::User => !system,
+                Schemas::Named(names) => names.contains(&name),
+            },
+            name,
+            ..Schema::default()
+        }
+    });
+    let mut schemas: Vec<_> = schemas.collect();
+    schemas.sort_by(|a, b| a.name.cmp(&b.name));
+    if let Some(contents) = &answers.contents {
+        fill(&mut schemas, contents, answers.is_maria);
+    }
+    Catalog {
+        schemas: schemas.into_iter().map(Arc::new).collect(),
+        server: answers.roles.as_ref().map(|rows| {
+            Arc::new(ServerObjects {
+                roles: roles(rows),
+                ..ServerObjects::default()
+            })
+        }),
+    }
+}
+
+/// Tables by schema and name, as nothing here has a number.
+type Tables<'a> = HashMap<(&'a str, &'a str), Relation>;
+
+/// A schema created since the list was read is left for the next time.
+fn find<'a>(schemas: &'a mut [Schema], name: &str) -> Option<&'a mut Schema> {
+    let ix = schemas.binary_search_by(|schema| schema.name.as_str().cmp(name));
+    schemas.get_mut(ix.ok()?)
+}
+
+fn fill(schemas: &mut [Schema], contents: &Contents, is_maria: bool) {
+    for ((name, _), relation) in tables(contents, is_maria) {
+        if let Some(schema) = find(schemas, name) {
+            schema.relations.push(relation);
+        }
+    }
+    let mut parameters: HashMap<_, Vec<Row<'_>>> = HashMap::new();
+    for row in contents.parameters.iter() {
+        let routine = (row.text(0), row.text(1), row.text(2));
+        parameters.entry(routine).or_default().push(row);
+    }
+    for row in contents.routines.iter() {
+        if let Some(schema) = find(schemas, row.text(0)) {
+            let key = (row.text(0), row.text(1), row.text(2));
+            let parameters = parameters.get(&key).map_or(&[][..], Vec::as_slice);
+            schema.routines.push(routine(row, parameters));
+        }
+    }
+    for row in contents.events.iter() {
+        if let Some(schema) = find(schemas, row.text(0)) {
+            schema.events.push(event(row));
+        }
+    }
+    let details: HashMap<_, _> = contents
+        .sequences
+        .iter()
+        .map(|row| ((row.text(0), row.text(1)), row))
+        .collect();
+    let sequences = contents
+        .tables
+        .iter()
+        .filter(|row| row.text(2) == "SEQUENCE");
+    for row in sequences {
+        if let Some(schema) = find(schemas, row.text(0)) {
+            let details = details.get(&(row.text(0), row.text(1)));
+            schema.sequences.push(sequence(row, details.copied()));
+        }
+    }
+    for schema in schemas {
+        schema.relations.sort_by(|a, b| a.name.cmp(&b.name));
+        schema
+            .routines
+            .sort_by(|a, b| (&a.name, &a.signature).cmp(&(&b.name, &b.signature)));
+        schema.sequences.sort_by(|a, b| a.name.cmp(&b.name));
+        schema.events.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+}
+
+/// Rows that follow each other and agree in their first cells.
+fn groups<'a>(rows: &'a Rows, cells: usize) -> impl Iterator<Item = Vec<Row<'a>>> {
+    let mut rows = rows.iter().peekable();
+    std::iter::from_fn(move || {
+        let first = rows.next()?;
+        let mut group = vec![first];
+        while let Some(next) =
+            rows.next_if(|next| (0..cells).all(|cell| next.text(cell) == first.text(cell)))
+        {
+            group.push(next);
+        }
+        Some(group)
+    })
+}
+
+/// Hands each row to the table its first two cells name.
+fn each<'a>(tables: &mut Tables<'a>, rows: &'a Rows, add: impl Fn(&mut Relation, Row<'a>)) {
+    for row in rows.iter() {
+        if let Some(table) = tables.get_mut(&(row.text(0), row.text(1))) {
+            add(table, row);
+        }
+    }
+}
+
+fn tables(contents: &Contents, is_maria: bool) -> Tables<'_> {
+    let mut tables = Tables::new();
+    let mut collations = HashMap::new();
+    for row in contents.tables.iter() {
+        let key = (row.text(0), row.text(1));
+        if row.text(2) != "SEQUENCE" {
+            collations.insert(key, row.text(7));
+            tables.insert(key, table(row));
+        }
+    }
+    each(&mut tables, &contents.views, |table, row| {
+        table.definition = row.string(2).filter(|text| !text.is_empty());
+    });
+    each(&mut tables, &contents.columns, |table, row| {
+        let collation = collations.get(&(row.text(0), row.text(1)));
+        let mut column = column(row, is_maria);
+        // Views and columns that follow their table say nothing new.
+        if table.kind == RelationKind::View || collation.copied() == column.collation.as_deref() {
+            column.collation = None;
+        }
+        table.columns.push(column);
+    });
+    each(&mut tables, &contents.checks, |table, row| {
+        // This is how MariaDB stores its JSON columns.
+        let (name, condition) = (row.text(2), row.text(3));
+        let column = table.columns.iter_mut().find(|column| column.name == name);
+        if let Some(column) = column
+            && is_maria
+            && column.type_name == "longtext"
+            && condition == format!("json_valid({})", quoted(name))
+        {
+            column.type_name = "json".into();
+            column.category = MySqlDialect.type_category("json");
+            return;
+        }
+        table.constraints.push(check(row, is_maria));
+    });
+    each(&mut tables, &contents.partitions, |table, row| {
+        table.kind = RelationKind::PartitionedTable;
+        let expression = row.text(3);
+        table.partition_key = Some(format!("{} ({expression})", row.text(2)));
+    });
+    each(&mut tables, &contents.triggers, |table, row| {
+        table.triggers.push(trigger(row));
+    });
+
+    for rows in groups(&contents.indexes, 3) {
+        if let Some(table) = tables.get_mut(&(rows[0].text(0), rows[0].text(1))) {
+            let index = index(&rows, is_maria);
+            if index.unique {
+                table.constraints.push(unique(&index, &rows, is_maria));
+            }
+            table.indexes.push(index);
+        }
+    }
+    let rules: HashMap<_, _> = contents
+        .key_rules
+        .iter()
+        .map(|row| ((row.text(0), row.text(1), row.text(2)), row))
+        .collect();
+    for rows in groups(&contents.key_columns, 3) {
+        let (schema, name) = (rows[0].text(0), rows[0].text(1));
+        if let Some(table) = tables.get_mut(&(schema, name)) {
+            let rules = rules.get(&(schema, name, rows[0].text(2)));
+            table.foreign_keys.push(foreign_key(&rows, rules.copied()));
+        }
+    }
+    for table in tables.values_mut() {
+        table.constraints.sort_by(|a, b| a.name.cmp(&b.name));
+        table.foreign_keys.sort_by(|a, b| a.name.cmp(&b.name));
+        table.indexes.sort_by(|a, b| a.name.cmp(&b.name));
+        table.triggers.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    tables
+}
+
+fn quoted(name: &str) -> String {
+    MySqlDialect.quote_identifier(name)
+}
+
+fn filled(row: Row<'_>, cell: usize) -> Option<String> {
+    row.string(cell).filter(|text| !text.is_empty())
+}
+
+/// MySQL returns expressions as they would stand inside a string.
+fn expression(text: &str, is_maria: bool) -> String {
+    if is_maria || !text.contains('\\') {
+        return text.to_owned();
+    }
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        plain.push(match c {
+            '\\' => match chars.next() {
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('0') => '\0',
+                Some(other) => other,
+                None => '\\',
+            },
+            c => c,
+        });
+    }
+    plain
+}
+
+fn table(row: Row<'_>) -> Relation {
+    let is_view = row.text(2).ends_with("VIEW");
+    Relation {
+        name: row.text(1).to_owned(),
+        kind: match is_view {
+            true => RelationKind::View,
+            false => RelationKind::Table,
+        },
+        // For a view it only says so.
+        comment: filled(row, 3).filter(|_| !is_view),
+        estimated_rows: row.parse(4),
+        data_bytes: row.parse(5),
+        index_bytes: row.parse(6),
+        ..Relation::default()
+    }
+}
+
+fn column(row: Row<'_>, is_maria: bool) -> Column {
+    let extra = row.text(7);
+    let has = |what: &str| extra.to_ascii_uppercase().contains(what);
+    let computed = expression(row.text(8), is_maria);
+    let type_name = row.text(4).to_owned();
+    Column {
+        name: row.text(2).to_owned(),
+        number: row.parse(3).unwrap_or_default(),
+        category: MySqlDialect.type_category(&type_name),
+        nullable: row.text(5) == "YES",
+        default: default(row, is_maria),
+        generated: match () {
+            () if has("AUTO_INCREMENT") => Generated::IdentityByDefault,
+            () if has("VIRTUAL GENERATED") => Generated::Virtual(computed),
+            () if has("STORED GENERATED") || has("PERSISTENT") => Generated::Stored(computed),
+            () => Generated::No,
+        },
+        collation: row.string(9),
+        comment: filled(row, 10),
+        type_name,
+        type_id: 0,
+    }
+}
+
+/// What follows `default` in a definition, which includes `on update`.
+fn default(row: Row<'_>, is_maria: bool) -> Option<String> {
+    let extra = row.text(7);
+    let on_update = extra
+        .to_ascii_lowercase()
+        .find("on update")
+        .map(|at| &extra[at..]);
+    let value = row.get(6).filter(|text| !is_maria || *text != "NULL");
+    let value = value.map(|text| {
+        // MariaDB writes it as SQL, but MySQL gives the bare text.
+        let is_expression = extra.contains("DEFAULT_GENERATED");
+        let category = MySqlDialect.type_category(row.text(4));
+        if is_maria || text.starts_with("b'") && row.text(11) == "bit" {
+            text.to_owned()
+        } else if is_expression {
+            let text = expression(text, is_maria);
+            match text.starts_with("CURRENT_TIMESTAMP") {
+                true => text,
+                false => format!("({text})"),
+            }
+        } else if category == crate::TypeCategory::Number {
+            text.to_owned()
+        } else {
+            MySqlDialect.quote_literal(text)
+        }
+    });
+    match (value, on_update) {
+        (value, None) => value,
+        (value, Some(on_update)) => Some(format!(
+            "{} {on_update}",
+            value.as_deref().unwrap_or("NULL")
+        )),
+    }
+}
+
+/// `` `a`(10) DESC ``, or an expression.
+fn index_part(row: Row<'_>, is_maria: bool) -> String {
+    let mut part = match row.get(4) {
+        Some(column) => quoted(column),
+        None => format!("({})", expression(row.text(8), is_maria)),
+    };
+    if let Some(length) = row.get(5) {
+        part.push_str(&format!("({length})"));
+    }
+    if row.text(6) == "D" {
+        part.push_str(" DESC");
+    }
+    part
+}
+
+fn index_parts(rows: &[Row<'_>], is_maria: bool) -> String {
+    let parts: Vec<_> = rows.iter().map(|row| index_part(*row, is_maria)).collect();
+    parts.join(", ")
+}
+
+fn index(rows: &[Row<'_>], is_maria: bool) -> Index {
+    let row = rows[0];
+    let (name, method) = (row.text(2), row.text(7));
+    let unique = !row.bool(3);
+    let parts = index_parts(rows, is_maria);
+    let table = MySqlDialect.qualified_name(row.text(0), row.text(1));
+    let definition = match (name, method) {
+        ("PRIMARY", _) => format!("ALTER TABLE {table} ADD PRIMARY KEY ({parts})"),
+        (_, "FULLTEXT" | "SPATIAL" | "VECTOR") => {
+            format!(
+                "CREATE {method} INDEX {} ON {table} ({parts})",
+                quoted(name)
+            )
+        }
+        _ => {
+            let kind = if unique { "UNIQUE " } else { "" };
+            let name = quoted(name);
+            format!("CREATE {kind}INDEX {name} ON {table} ({parts}) USING {method}")
+        }
+    };
+    Index {
+        id: 0,
+        name: name.to_owned(),
+        method: method.to_ascii_lowercase(),
+        unique,
+        primary: name == "PRIMARY",
+        // One that the server ignores is as good as none.
+        valid: row.bool(9),
+        columns: rows.iter().map(|row| row.string(4)).collect(),
+        included: Vec::new(),
+        definition,
+    }
+}
+
+/// In MySQL, a unique index and a unique constraint are the same thing.
+fn unique(index: &Index, rows: &[Row<'_>], is_maria: bool) -> Constraint {
+    let parts = index_parts(rows, is_maria);
+    Constraint {
+        name: index.name.clone(),
+        kind: match index.primary {
+            true => ConstraintKind::PrimaryKey,
+            false => ConstraintKind::Unique,
+        },
+        columns: index.columns.iter().flatten().cloned().collect(),
+        definition: match index.primary {
+            true => format!("PRIMARY KEY ({parts})"),
+            false => format!("UNIQUE KEY {} ({parts})", quoted(&index.name)),
+        },
+        validated: true,
+        ..Constraint::default()
+    }
+}
+
+fn check(row: Row<'_>, is_maria: bool) -> Constraint {
+    let condition = expression(row.text(3), is_maria);
+    Constraint {
+        name: row.text(2).to_owned(),
+        kind: ConstraintKind::Check,
+        definition: match condition.starts_with('(') && !is_maria {
+            true => format!("CHECK {condition}"),
+            false => format!("CHECK ({condition})"),
+        },
+        validated: row.text(4) == "YES",
+        ..Constraint::default()
+    }
+}
+
+fn action(rule: &str) -> ForeignKeyAction {
+    match rule {
+        "CASCADE" => ForeignKeyAction::Cascade,
+        "RESTRICT" => ForeignKeyAction::Restrict,
+        "SET NULL" => ForeignKeyAction::SetNull,
+        "SET DEFAULT" => ForeignKeyAction::SetDefault,
+        _ => ForeignKeyAction::NoAction,
+    }
+}
+
+fn foreign_key(rows: &[Row<'_>], rules: Option<Row<'_>>) -> ForeignKey {
+    let row = rows[0];
+    let list = |cell: usize| {
+        let names: Vec<_> = rows.iter().map(|row| quoted(row.text(cell))).collect();
+        names.join(", ")
+    };
+    let (update, delete) = rules.map_or(("", ""), |row| (row.text(3), row.text(4)));
+    let mut definition = format!(
+        "FOREIGN KEY ({}) REFERENCES {} ({})",
+        list(3),
+        MySqlDialect.qualified_name(row.text(4), row.text(5)),
+        list(6),
+    );
+    for (event, rule) in [("DELETE", delete), ("UPDATE", update)] {
+        if !matches!(rule, "" | "NO ACTION") {
+            definition.push_str(&format!(" ON {event} {rule}"));
+        }
+    }
+    ForeignKey {
+        name: row.text(2).to_owned(),
+        columns: rows.iter().map(|row| row.text(3).to_owned()).collect(),
+        references: ObjectName::new(row.text(4), row.text(5)),
+        referenced_columns: rows.iter().map(|row| row.text(6).to_owned()).collect(),
+        on_update: action(update),
+        on_delete: action(delete),
+        definition,
+        validated: true,
+        ..ForeignKey::default()
+    }
+}
+
+/// `` DEFINER=`root`@`%` ``
+fn definer(account: &str) -> String {
+    let (user, host) = account.rsplit_once('@').unwrap_or((account, "%"));
+    match user.is_empty() {
+        true => String::new(),
+        false => format!("DEFINER={}@{} ", quoted(user), quoted(host)),
+    }
+}
+
+fn trigger(row: Row<'_>) -> Trigger {
+    let name = row.text(2);
+    let definition = format!(
+        "CREATE {}TRIGGER {} {} {} ON {} FOR EACH ROW {}",
+        definer(row.text(6)),
+        quoted(name),
+        row.text(3),
+        row.text(4),
+        MySqlDialect.qualified_name(row.text(0), row.text(1)),
+        row.text(5),
+    );
+    Trigger {
+        name: name.to_owned(),
+        enabled: true,
+        function: ObjectName::default(),
+        definition,
+    }
+}
+
+fn routine(row: Row<'_>, parameters: &[Row<'_>]) -> Routine {
+    let kind = match row.text(2) {
+        "PROCEDURE" => RoutineKind::Procedure,
+        _ => RoutineKind::Function,
+    };
+    let arguments: Vec<_> = parameters
+        .iter()
+        .map(|parameter| {
+            let mode = match (kind, parameter.get(3)) {
+                (RoutineKind::Procedure, Some(mode)) => format!("{mode} "),
+                _ => String::new(),
+            };
+            let name = MySqlDialect.identifier(parameter.text(4));
+            format!("{mode}{name} {}", parameter.text(5))
+        })
+        .collect();
+    let types: Vec<_> = parameters.iter().map(|row| row.text(5)).collect();
+    let returns = filled(row, 3).filter(|_| kind == RoutineKind::Function);
+    let comment = filled(row, 5);
+    let name = row.text(1);
+    let definition = filled(row, 9).map(|body| {
+        let mut lines = vec![format!(
+            "CREATE {}{} {}({})",
+            definer(row.text(4)),
+            row.text(2),
+            MySqlDialect.qualified_name(row.text(0), name),
+            arguments.join(", "),
+        )];
+        lines.extend(returns.as_ref().map(|returns| format!("RETURNS {returns}")));
+        if row.text(6) == "YES" {
+            lines.push("DETERMINISTIC".into());
+        }
+        if !matches!(row.text(7), "" | "CONTAINS SQL") {
+            lines.push(row.text(7).to_owned());
+        }
+        if row.text(8) == "INVOKER" {
+            lines.push("SQL SECURITY INVOKER".into());
+        }
+        let comment = comment.as_deref();
+        lines.extend(comment.map(|text| format!("COMMENT {}", MySqlDialect.quote_literal(text))));
+        lines.push(body);
+        lines.join("\n")
+    });
+    Routine {
+        id: 0,
+        name: name.to_owned(),
+        kind,
+        owner: row.text(4).to_owned(),
+        arguments: arguments.join(", "),
+        signature: types.join(", "),
+        returns,
+        language: "SQL".into(),
+        comment,
+        definition,
+    }
+}
+
+fn event(row: Row<'_>) -> Event {
+    let literal = |cell: usize| row.get(cell).map(|text| MySqlDialect.quote_literal(text));
+    let schedule = match literal(4) {
+        Some(at) => format!("AT {at}"),
+        None => {
+            // `1`, or `'1:30'` for two units at once.
+            let amount = match row.text(5) {
+                number if number.bytes().all(|b| b.is_ascii_digit()) => number.to_owned(),
+                other => MySqlDialect.quote_literal(other.trim_matches('\'')),
+            };
+            let mut schedule = format!("EVERY {amount} {}", row.text(6));
+            for (word, cell) in [("STARTS", 7), ("ENDS", 8)] {
+                if let Some(moment) = literal(cell) {
+                    schedule.push_str(&format!(" {word} {moment}"));
+                }
+            }
+            schedule
+        }
+    };
+    let enabled = row.text(9) == "ENABLED";
+    let comment = filled(row, 11);
+    let mut definition = format!(
+        "CREATE {}EVENT {}\nON SCHEDULE {schedule}\nON COMPLETION {}",
+        definer(row.text(2)),
+        MySqlDialect.qualified_name(row.text(0), row.text(1)),
+        row.text(10),
+    );
+    if !enabled {
+        definition.push_str("\nDISABLE");
+    }
+    if let Some(comment) = &comment {
+        definition.push_str(&format!(
+            "\nCOMMENT {}",
+            MySqlDialect.quote_literal(comment)
+        ));
+    }
+    definition.push_str(&format!("\nDO {}", row.text(12)));
+    Event {
+        name: row.text(1).to_owned(),
+        owner: row.text(2).to_owned(),
+        schedule,
+        enabled,
+        comment,
+        definition,
+    }
+}
+
+fn sequence(table: Row<'_>, details: Option<Row<'_>>) -> Sequence {
+    let number = |cell: usize| {
+        let details = details?;
+        details.parse(cell)
+    };
+    Sequence {
+        name: table.text(1).to_owned(),
+        type_name: details.map_or("bigint", |row| row.text(2)).to_owned(),
+        start: number(3).unwrap_or(1),
+        min: number(4).unwrap_or(1),
+        max: number(5).unwrap_or(i64::MAX - 1),
+        increment: number(6).unwrap_or(1),
+        cycles: details.is_some_and(|row| row.bool(7)),
+        comment: filled(table, 3),
+        ..Sequence::default()
+    }
+}
+
+fn roles(rows: &Roles) -> Vec<Role> {
+    // A role of MariaDB has no host.
+    let full_name = |user: &str, host: &str| match host.is_empty() {
+        true => user.to_owned(),
+        false => format!("{user}@{host}"),
+    };
+    let mut members: HashMap<String, Vec<String>> = HashMap::new();
+    for row in rows.members.iter() {
+        members
+            .entry(full_name(row.text(0), row.text(1)))
+            .or_default()
+            .push(full_name(row.text(2), row.text(3)));
+    }
+    let mut roles: Vec<_> = rows
+        .users
+        .iter()
+        .map(|row| {
+            let name = full_name(row.text(0), row.text(1));
+            let mut member_of = members.remove(&name).unwrap_or_default();
+            member_of.sort();
+            Role {
+                can_login: row.bool(2),
+                superuser: row.bool(3),
+                create_databases: row.bool(4),
+                create_roles: row.bool(5),
+                inherits: true,
+                replication: row.bool(6),
+                connection_limit: row.parse(7).filter(|limit| *limit > 0),
+                member_of,
+                name,
+                ..Role::default()
+            }
+        })
+        .collect();
+    roles.sort_by(|a, b| a.name.cmp(&b.name));
+    roles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expressions_lose_one_level_of_escapes() {
+        let stored = r"concat(`b`,_utf8mb4\'x\\\'y\\\\n\')";
+        let plain = r"concat(`b`,_utf8mb4'x\'y\\n')";
+        assert_eq!(expression(stored, false), plain);
+        assert_eq!(expression(plain, true), plain);
+    }
+
+    #[test]
+    fn definers_are_split_at_the_last_sign() {
+        assert_eq!(definer("a@b@%"), "DEFINER=`a@b`@`%` ");
+        assert_eq!(definer(""), "");
+    }
+}

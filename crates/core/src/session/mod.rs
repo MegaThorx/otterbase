@@ -51,8 +51,7 @@ pub struct Request {
     /// After this many rows the server is made to wait for
     /// [`Query::fetch_more`].
     pub page: usize,
-    /// For committing by hand: the statement that starts a transaction, which
-    /// is sent ahead of each statement that would run outside of one.
+    /// For committing by hand: what starts a transaction, which is sent ahead of each statement that would run outside of one.
     pub begin: Option<String>,
 }
 
@@ -275,7 +274,13 @@ impl Inner {
         output: &mut Output,
     ) -> Result<(), QueryError> {
         let (started_at, started) = (SystemTime::now(), Instant::now());
-        let result = connection.run(sql, output).await;
+        let mut result = Ok(Outcome::default());
+        for statement in self.driver.dialect().split(sql) {
+            result = connection.run(&sql[statement.range], output).await;
+            if result.is_err() {
+                break;
+            }
+        }
         let request = Request {
             sql: sql.to_owned(),
             origin: Origin::App,

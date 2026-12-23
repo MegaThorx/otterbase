@@ -27,6 +27,10 @@ pub struct Relation {
     pub partition_of: Option<Partition>,
     /// The server's guess, which can be old. `None` if it never counted.
     pub estimated_rows: Option<u64>,
+    /// The space its rows take, and that of its indexes, if the server tells
+    /// along with the rest.
+    pub data_bytes: Option<u64>,
+    pub index_bytes: Option<u64>,
     /// The query of a view, if definitions were asked for.
     pub definition: Option<String>,
 }
