@@ -2,7 +2,12 @@ use std::time::Duration;
 
 use gpui_kit::{
     base::dock::{Panel as BasePanel, PanelEvent, PanelInfo, PanelState},
-    component::{ActiveTheme as _, Icon, Sizable as _, dock::Panel, h_flex},
+    component::{
+        ActiveTheme as _, Icon, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        dock::Panel,
+        h_flex,
+    },
     prelude::*,
     *,
 };
@@ -92,6 +97,12 @@ impl DocumentTab {
         self.content.as_ref()
     }
 
+    /// Whether nothing gets lost by closing.
+    fn may_close(&self, cx: &App) -> bool {
+        let content = self.content.as_ref();
+        content.is_none_or(|content| content.closing(cx).is_none())
+    }
+
     fn save_soon(&mut self, cx: &mut Context<Self>) {
         self.saving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
@@ -133,6 +144,10 @@ impl Focusable for DocumentTab {
 }
 
 impl BasePanel for DocumentTab {
+    fn closable(&self, cx: &App) -> bool {
+        self.may_close(cx)
+    }
+
     fn panel_name(&self) -> &'static str {
         PANEL
     }
@@ -182,6 +197,23 @@ impl Panel for DocumentTab {
             .child(Icon::new(icon).xsmall())
             .child(div().max_w(px(220.)).truncate().child(title))
             .children(color.map(|color| ui::color_dot(color, cx)))
+            // The dock's own button closes without asking.
+            .when(!self.may_close(cx), |this| {
+                this.child(
+                    Button::new("close-tab")
+                        .icon(assets::IconName::X)
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            cx.stop_propagation();
+                            let tab = cx.entity();
+                            // It is in use right now.
+                            window.defer(cx, move |window, cx| {
+                                documents::close(&tab, window, cx);
+                            });
+                        })),
+                )
+            })
     }
 
     fn inner_padding(&self, _: &App) -> bool {

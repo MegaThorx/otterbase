@@ -85,6 +85,10 @@ impl Workspace {
         })
         .detach();
 
+        window.on_window_should_close(cx, |window, cx| {
+            documents::may_quit(|_, cx| cx.quit(), window, cx)
+        });
+
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         Self {

@@ -5148,6 +5148,8 @@ dependencies = [
  "anyhow",
  "async-channel",
  "gpui-kit",
+ "jiff 1.1.1",
+ "lsp-types",
  "otterbase-core",
  "otterbase-store",
  "serde",

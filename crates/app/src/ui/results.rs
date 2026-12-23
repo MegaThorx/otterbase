@@ -41,6 +41,7 @@ impl Results {
         }
     }
 
+    #[allow(dead_code, reason = "for views with a single result")]
     pub fn is_running(&self) -> bool {
         self.query.is_some()
     }
@@ -75,6 +76,7 @@ impl Results {
     }
 
     /// Asks the server to stop. What has arrived stays.
+    #[allow(dead_code, reason = "for views with a single result")]
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(query) = &self.query {
             query.cancel();
@@ -83,6 +85,7 @@ impl Results {
     }
 
     /// Runs what the user wrote, in place of whatever ran before.
+    #[allow(dead_code, reason = "for views with a single result")]
     pub fn run(&mut self, session: &Session, sql: &str, page: usize, cx: &mut Context<Self>) {
         self.stop(cx);
         let query = Rc::new(session.execute(sql, page));
@@ -112,7 +115,14 @@ impl Results {
         });
     }
 
-    fn apply(&mut self, event: QueryEvent, cx: &mut Context<Self>) {
+    /// Shows one result of a query whose events somebody else reads and hands
+    /// to [`Results::apply`].
+    pub fn attach(&mut self, query: Rc<Query>, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.query = Some(query);
+    }
+
+    pub fn apply(&mut self, event: QueryEvent, cx: &mut Context<Self>) {
         let query = self.query.clone();
         let rows = self.table.update(cx, |table, cx| {
             cx.notify();
@@ -140,7 +150,19 @@ impl Results {
                 self.set_status(format!("First {rows} rows. Scroll down for more."), cx);
             }
             QueryEvent::StatementDone(done) => {
-                self.set_status(count(done.rows as usize, "row", "rows"), cx);
+                let status = match done.cut_off {
+                    // Counting them all isn't always possible.
+                    Some(cut) if cut == done.rows => {
+                        format!("First {}", count(rows, "row", "rows"))
+                    }
+                    Some(_) => format!(
+                        "First {} of {}",
+                        grouped(rows),
+                        count(done.rows as usize, "row", "rows")
+                    ),
+                    None => count(done.rows as usize, "row", "rows"),
+                };
+                self.set_status(status, cx);
             }
             QueryEvent::Finished { elapsed } => {
                 let ms = elapsed.as_secs_f64() * 1000.;

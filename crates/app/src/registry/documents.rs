@@ -26,6 +26,18 @@ pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> + Sized {
 
     fn icon(&self) -> IconName;
 
+    /// What gets lost if its tab is closed now, in a sentence. The user is
+    /// asked first.
+    fn closing(&self, _: &App) -> Option<SharedString> {
+        None
+    }
+
+    /// Whether all of it comes back after a restart. If not, quitting asks as
+    /// closing does.
+    fn is_kept(&self, _: &App) -> bool {
+        true
+    }
+
     /// The connection it works with, which becomes the active one.
     fn connection(&self) -> Option<Uuid> {
         None

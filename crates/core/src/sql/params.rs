@@ -218,6 +218,14 @@ pub fn fill(
 }
 
 impl Filled {
+    /// A text without parameters.
+    pub fn plain(sql: String) -> Self {
+        Self {
+            sql,
+            replaced: Vec::new(),
+        }
+    }
+
     /// Where a position stood in the text with the parameters. Anything inside
     /// a value leads to its parameter.
     pub fn original(&self, offset: usize) -> usize {

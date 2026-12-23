@@ -13,6 +13,8 @@ otterbase-core = { path = "crates/core" }
 otterbase-store = { path = "crates/store" }
 async-channel = "2"
 async-trait = "0.1"
+jiff = "1"
+lsp-types = "0.97"
 gpui-kit = { version = "1", features = ["tree-sitter-sql"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 tokio-postgres = "0.7"
