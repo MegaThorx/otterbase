@@ -164,8 +164,11 @@ pub fn bind(cx: &mut App) {
 }
 
 fn bind_ours(changed: &BTreeMap<String, String>, cx: &mut App) {
-    let commands = &Registry::global(cx).commands;
-    let bindings = commands.iter().filter_map(|command| {
+    let mut commands: Vec<_> = Registry::global(cx).commands.iter().collect();
+    // Later bindings win, so what only works in one place comes last. There it
+    // beats a command with the same keys that works everywhere.
+    commands.sort_by_key(|command| command.context.is_some());
+    let bindings = commands.into_iter().filter_map(|command| {
         let context = match command.context {
             Some(context) => Some(KeyBindingContextPredicate::parse(context).ok()?.into()),
             None => None,

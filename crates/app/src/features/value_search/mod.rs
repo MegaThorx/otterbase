@@ -28,7 +28,7 @@ pub fn register(registry: &mut Registry) {
             }
         })
         .menu(Menu::Connection, "4 search")
-        .shortcut("secondary-shift-f")
+        .shortcut("secondary-alt-v")
         .enabled(|cx| {
             let connections = State::global(cx).connections.read(cx);
             connections.active().is_some_and(|id| can_search(id, cx))

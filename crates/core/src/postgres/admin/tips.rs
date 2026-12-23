@@ -757,4 +757,37 @@ mod tests {
         plan.nodes[0].needed_memory = Some(5e9);
         assert_eq!(tips(&plan, &facts())[0].sql, None);
     }
+
+    #[test]
+    fn a_vacuum_for_scans_of_only_an_index() {
+        let mut plan = scan("", 50_000., 0.);
+        plan.nodes[0].kind = "Index Only Scan".into();
+        plan.nodes[0].filter = None;
+        plan.nodes[0].removed_rows = None;
+        plan.nodes[0].heap_fetches = Some(40_000.);
+        let found = tips(&plan, &facts());
+        assert_eq!(found[0].kind, TipKind::Vacuum);
+        assert_eq!(found[0].sql.as_deref(), Some(r#"vacuum "s"."t";"#));
+        plan.nodes[0].heap_fetches = Some(100.);
+        assert!(tips(&plan, &facts()).is_empty());
+    }
+
+    #[test]
+    fn compiling_that_does_not_pay() {
+        let mut plan = scan("", 10., 0.);
+        plan.execution_time = Some(300.);
+        plan.compile_time = Some(200.);
+        assert_eq!(tips(&plan, &facts())[0].kind, TipKind::Compilation);
+        plan.execution_time = Some(5_000.);
+        assert!(tips(&plan, &facts()).is_empty());
+    }
+
+    #[test]
+    fn workers_do_not_read_a_table_several_times() {
+        let mut plan = scan("(t.a = 1)", 0., 20_000.);
+        plan.nodes[0].actual.as_mut().unwrap().loops = 3.;
+        assert!(tips(&plan, &facts())[0].why.contains("read 3 times"));
+        plan.nodes[0].kind = "Parallel Seq Scan".into();
+        assert!(!tips(&plan, &facts())[0].why.contains("times"));
+    }
 }

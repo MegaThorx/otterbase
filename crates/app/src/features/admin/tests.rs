@@ -161,6 +161,33 @@ fn reads_only_while_somebody_looks(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn f5_reads_what_is_in_front(cx: &mut TestAppContext) {
+    let Some(mut setup) = Setup::start(cx) else {
+        return;
+    };
+    setup.open(Section::Maintenance);
+    let reads = |setup: &mut Setup| {
+        let log = setup.log();
+        let is_read = |entry: &&Arc<LogEntry>| entry.sql.contains("n_dead_tup");
+        log.iter().filter(is_read).count()
+    };
+    let wait_for_more = |setup: &mut Setup, than: usize| {
+        for _ in 0..200 {
+            if reads(setup) > than {
+                return;
+            }
+            setup.app.pass(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the tables were not read again");
+    };
+    wait_for_more(&mut setup, 0);
+    let before = reads(&mut setup);
+    setup.app.press("f5");
+    wait_for_more(&mut setup, before);
+}
+
+#[gpui_kit::test]
 fn statements_and_sessions_end_after_a_question(cx: &mut TestAppContext) {
     let Some(mut setup) = Setup::start(cx) else {
         return;
