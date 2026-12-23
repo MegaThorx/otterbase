@@ -1,6 +1,11 @@
 use std::collections::BTreeSet;
 
-use super::{ddl::MySqlDdl, keywords::KEYWORDS, split, vocabulary::VOCABULARY};
+use super::{
+    ddl::{MySqlDdl, account},
+    keywords::KEYWORDS,
+    split,
+    vocabulary::VOCABULARY,
+};
 use crate::{
     TypeCategory,
     ddl::DdlWriter,
@@ -339,6 +344,10 @@ impl Dialect for MySqlDialect {
 
     fn ddl(&self) -> Option<&'static dyn DdlWriter> {
         Some(&MySqlDdl)
+    }
+
+    fn role(&self, name: &str) -> String {
+        account(name)
     }
 
     fn identifier(&self, name: &str) -> String {

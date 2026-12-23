@@ -223,6 +223,8 @@ fn a_script_creates_the_same_again() {
             let script = writer.create(&source, account, Options::default());
             script.unwrap_or_else(|| panic!("{account:?}")).to_string()
         });
+        // The group first, since the others belong to it.
+        let roles: Vec<_> = roles.into_iter().rev().collect();
         let script = writer.create_all(&source, Options::default()).to_string();
         if let Ok(directory) = std::env::var("OTTERBASE_DDL_KEEP") {
             let name = if server.is_maria { "mariadb" } else { "mysql" };
@@ -231,8 +233,7 @@ fn a_script_creates_the_same_again() {
         }
 
         run(session, DROP);
-        // The group first, since the others belong to it.
-        roles.iter().rev().for_each(|sql| run(session, sql));
+        roles.iter().for_each(|sql| run(session, sql));
         let modes = "select concat(@@sql_mode, @@collation_connection, @@time_zone)";
         let modes_before = crate::cell(session, modes);
         run(session, &script);

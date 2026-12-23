@@ -179,10 +179,19 @@ fn schema(lines: &mut Lines, schema: &Schema) {
     lines.properties(vec![
         ("Owner", cell(&schema.owner)),
         ("Comment", optional(&schema.comment)),
+        ("Collation", optional(&schema.collation)),
         ("Tables and views", count(schema.relations.len())),
         ("Functions and procedures", count(schema.routines.len())),
         ("Sequences", count(schema.sequences.len())),
         ("Types", count(schema.types.len())),
+        (
+            "Events",
+            match schema.events.len() {
+                // Only some databases have them at all.
+                0 => Cell::default(),
+                number => count(number),
+            },
+        ),
     ]);
     lines.privileges(&schema.privileges);
 }
@@ -195,6 +204,7 @@ fn routine(lines: &mut Lines, routine: &Routine) {
         ("Language", cell(&routine.language)),
         ("Owner", cell(&routine.owner)),
         ("From extension", optional(&routine.extension)),
+        ("Settings", cell(routine.settings.join(", "))),
         ("Comment", optional(&routine.comment)),
     ]);
     lines.privileges(&routine.privileges);

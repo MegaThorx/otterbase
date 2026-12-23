@@ -1,5 +1,7 @@
 //! A tab about one object of a database: an overview, and its DDL.
 
+#[cfg(test)]
+mod mysql_tests;
 mod overview;
 
 use std::sync::Arc;
@@ -92,7 +94,7 @@ fn open_details(node: &TreeNode, window: &mut Window, cx: &mut App) {
             let table = ObjectRef::new(ObjectKind::Relation(kind), object.name.clone());
             (table, Page::Overview)
         }
-        kind if kind.is_part() || matches!(kind, ObjectKind::Routine(_)) => {
+        kind if kind.is_part() || matches!(kind, ObjectKind::Routine(_) | ObjectKind::Event) => {
             (object.clone(), Page::Ddl)
         }
         _ => (object.clone(), Page::Overview),
@@ -342,10 +344,12 @@ impl ObjectTab {
         let (catalog, options) = (catalog.clone(), self.options);
         let script = cx.background_spawn(async move {
             let script = writer.create(&catalog, &object, options);
-            script.as_ref().map(Script::to_string)
+            // The object is there, or its overview would be missing as well.
+            let hidden = || "-- The server doesn't show this user the definition.\n".to_owned();
+            script.as_ref().map_or_else(hidden, Script::to_string)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let script = script.await.unwrap_or_default();
+            let script = script.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if options != this.options {
                     return;

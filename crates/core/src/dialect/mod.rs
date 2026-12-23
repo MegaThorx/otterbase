@@ -211,6 +211,11 @@ pub trait Dialect: Send + Sync + 'static {
         }
     }
 
+    /// The name of a role or user, as the catalog has it, for SQL.
+    fn role(&self, name: &str) -> String {
+        self.identifier(name)
+    }
+
     /// Whether this keyword doesn't work as a name everywhere.
     fn needs_quotes(&self, word: &str) -> bool {
         self.keyword(word).is_some()

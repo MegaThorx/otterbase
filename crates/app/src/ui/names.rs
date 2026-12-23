@@ -1,5 +1,9 @@
 use gpui_kit::App;
-use otterbase_core::{Dialect, catalog::ObjectRef, driver};
+use otterbase_core::{
+    Dialect,
+    catalog::{ObjectKind, ObjectRef},
+    driver,
+};
 use uuid::Uuid;
 
 use crate::state::State;
@@ -14,7 +18,10 @@ pub fn dialect(connection: Uuid, cx: &App) -> Option<&'static dyn Dialect> {
 /// The name of an object as it has to be written in SQL, with its schema.
 /// Parts of a table go by their own name.
 pub fn sql_name(object: &ObjectRef, dialect: &dyn Dialect) -> String {
-    let own = dialect.identifier(object.short_name());
+    let own = match object.kind {
+        ObjectKind::Role => dialect.role(object.short_name()),
+        _ => dialect.identifier(object.short_name()),
+    };
     match object.kind.is_in_schema() && !object.kind.is_part() && !object.name.schema.is_empty() {
         true => format!("{}.{own}", dialect.identifier(&object.name.schema)),
         false => own,
@@ -23,7 +30,7 @@ pub fn sql_name(object: &ObjectRef, dialect: &dyn Dialect) -> String {
 
 #[cfg(test)]
 mod tests {
-    use otterbase_core::catalog::{ObjectKind, ObjectName, RelationKind};
+    use otterbase_core::catalog::{ObjectName, RelationKind};
 
     use super::*;
 
@@ -42,5 +49,9 @@ mod tests {
         let column = ObjectRef::new(ObjectKind::Column, table).with_detail("id");
         assert_eq!(name(column), "id");
         assert_eq!(name(ObjectRef::schema("Shop")), "\"Shop\"");
+        let role = ObjectRef::server(ObjectKind::Role, "me@%");
+        assert_eq!(name(role.clone()), "\"me@%\"");
+        let mysql = driver::by_id("mysql").unwrap().dialect();
+        assert_eq!(sql_name(&role, mysql), "`me`@`%`");
     }
 }

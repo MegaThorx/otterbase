@@ -775,7 +775,7 @@ fn is_user(name: &str) -> bool {
 }
 
 /// `` `root`@`%` `` for `root@%`.
-fn account(name: &str) -> String {
+pub(super) fn account(name: &str) -> String {
     match name.rsplit_once('@') {
         Some((user, host)) => format!("{}@{}", quoted(user), quoted(host)),
         None => quoted(name),
