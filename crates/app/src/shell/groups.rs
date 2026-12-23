@@ -51,15 +51,15 @@ pub fn register(registry: &mut Registry) {
                 }
             },
         )
-        .menu(Menu::View, "4 layout")
+        .menu(Menu::Window, "2 layout")
         .shortcut("shift-escape")
         .enabled(documents::has_active),
     );
     for command in commands {
-        registry.command(command.menu(Menu::View, "3 tabs"));
+        registry.command(command.menu(Menu::Window, "1 tabs"));
     }
     registry.command(
-        Command::new("layout.reset", "Reset the layout", reset).menu(Menu::View, "4 layout"),
+        Command::new("layout.reset", "Reset the layout", reset).menu(Menu::Window, "2 layout"),
     );
 }
 

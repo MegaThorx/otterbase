@@ -238,6 +238,15 @@ impl Document for QueryEditor {
         }
     }
 
+    /// Without a number it gets its own.
+    fn copy(&self, cx: &App) -> Saved {
+        let mut saved = self.save(cx);
+        if let Some(state) = saved.state.as_object_mut() {
+            state.remove("number");
+        }
+        saved
+    }
+
     fn title(&self, _: &App) -> SharedString {
         let mark = if self.unsaved { "• " } else { "" };
         format!("{mark}{}", self.plain_title()).into()

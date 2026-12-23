@@ -55,10 +55,11 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// Builds a tree with this schema open, only to see how long it takes.
-pub fn show_all(connection: Uuid, schema: &str, cx: &mut App) -> usize {
+pub fn show_all(connection: Uuid, schema: &str, filter: &str, cx: &mut App) -> usize {
     let (path, row) = memory::path(connection, connection, &ObjectRef::schema(schema), None);
     let view = View {
         toggled: path.into_iter().map(|(id, _)| id).chain([row]).collect(),
+        filter: filter.split_whitespace().map(str::to_owned).collect(),
         ..View::default()
     };
     rows::build(&sources(cx), &view).rows.len()

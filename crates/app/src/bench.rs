@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{component::input::Rope, *};
 use lsp_types::{CompletionContext, CompletionResponse, CompletionTriggerKind};
-use otterbase_core::catalog::{Catalog, Relation, Schema};
+use otterbase_core::catalog::{Catalog, Column, KindFilter, NameQuery, Relation, Schema};
 use uuid::Uuid;
 
 use crate::{
     features::{
+        finder::Names,
         object_tree,
         query::{PAGE_ROWS, QueryEditor},
     },
@@ -22,6 +23,7 @@ const SQL: &str = "select i, md5(i::text), i * 1.5, now(), i % 3 = 0, null, 'row
                    from generate_series(1, 1000000) i";
 const FRAMES: usize = 400;
 const TABLES: usize = 10_000;
+const COLUMNS: usize = 10;
 
 pub fn mark(started: Instant, name: &str) {
     println!("{name:<24} {:>8.1} ms", ms(started.elapsed()));
@@ -157,8 +159,10 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
 
     let connection = cx.update(|_, cx| view.read(cx).connection())?;
     let connection = connection.ok_or_else(|| anyhow::anyhow!("no connection"))?;
-    let time = cx.update(|_, cx| tree(connection, cx))?;
-    println!("tree of {TABLES} tables     {:>8.1} ms", ms(time));
+    let (all, filtered) = cx.update(|_, cx| tree(connection, cx))?;
+    println!("tree of {TABLES} tables     {:>8.1} ms", ms(all));
+    println!("the same, filtered       {:>8.1} ms", ms(filtered));
+    names(cx).await?;
     completion(&view, cx).await
 }
 
@@ -197,10 +201,48 @@ async fn completion(view: &Entity<QueryEditor>, cx: &mut AsyncWindowContext) -> 
     Ok(())
 }
 
+/// From typing until the names are found, in all tables and columns.
+async fn names(cx: &mut AsyncWindowContext) -> Result<()> {
+    let started = Instant::now();
+    let names = cx.update(|_, cx| {
+        let names = Names::global(cx);
+        names.update(cx, |names, cx| names.want_all(cx));
+        names
+    })?;
+    wait(cx, |cx| names.read(cx).len() > TABLES * COLUMNS).await?;
+    println!("names ready for search   {:>8.1} ms", ms(started.elapsed()));
+    let mut slowest = 0f64;
+    for text in [
+        "t",
+        "co",
+        "table_77",
+        "tbl99",
+        "clmn3of77",
+        "nothing at all",
+    ] {
+        let started = Instant::now();
+        let query = NameQuery::new(text);
+        let search = cx.update(|_, cx| {
+            let names = names.read(cx);
+            names.search(query, KindFilter::All, 100, cx)
+        })?;
+        search.await;
+        slowest = slowest.max(ms(started.elapsed()));
+    }
+    println!("search by name, slowest  {slowest:>8.1} ms");
+    Ok(())
+}
+
 /// How long the interface stands still when a large schema is shown.
-fn tree(connection: Uuid, cx: &mut App) -> Duration {
+fn tree(connection: Uuid, cx: &mut App) -> (Duration, Duration) {
     let relations = (0..TABLES).map(|ix| Relation {
         name: format!("table_{ix:05}"),
+        columns: (0..COLUMNS)
+            .map(|column| Column {
+                name: format!("column_{column}_of_{ix}"),
+                ..Column::default()
+            })
+            .collect(),
         ..Relation::default()
     });
     let schema = Schema {
@@ -215,7 +257,10 @@ fn tree(connection: Uuid, cx: &mut App) -> Duration {
     };
     let catalogs = State::global(cx).catalogs.clone();
     catalogs.update(cx, |catalogs, cx| catalogs.put(connection, catalog, cx));
-    let started = Instant::now();
-    object_tree::show_all(connection, "bench", cx);
-    started.elapsed()
+    let mut time = |filter| {
+        let started = Instant::now();
+        object_tree::show_all(connection, "bench", filter, cx);
+        started.elapsed()
+    };
+    (time(""), time("77"))
 }

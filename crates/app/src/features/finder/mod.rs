@@ -29,7 +29,8 @@ use crate::{
     state::State,
 };
 use commands::{Action, Entry};
-use names::{Hit, Names};
+use names::Hit;
+pub use names::Names;
 
 const LIMIT: usize = 100;
 

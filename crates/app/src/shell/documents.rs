@@ -92,7 +92,7 @@ pub(super) fn copy(
     let content = tab.read(cx).content()?.clone();
     let types = &Registry::global(cx).documents;
     let open = types.iter().find(|t| t.kind == content.kind())?.open;
-    let content = open(content.save(cx), window, cx);
+    let content = open(content.copy(cx), window, cx);
     let copy = cx.new(|cx| DocumentTab::new(content, window, cx));
     add(copy.clone(), window, cx);
     Some(copy)
