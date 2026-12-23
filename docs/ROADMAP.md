@@ -144,8 +144,8 @@ Each phase ends with something usable.
 ### Phase 5: MySQL, comparing, and moving data
 
 - [ ] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
-  (connecting, running, cancel, read-only, the catalog, and the editor work; the rest of
-  phases 1 to 4 is still to come)
+  (what is ticked in phases 1 to 3 works; what
+  isn't ticked there and in phase 4 has to be done for MySQL as well)
 - [ ] 6.3 Import Excel, JSON, and XML
 - [ ] 6.5 Compare two schemas and generate a migration
 - [ ] 6.6 Compare and sync data between databases

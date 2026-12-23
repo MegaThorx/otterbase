@@ -375,6 +375,13 @@ work differently from Postgres:
   doesn't know to only read.
 - `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES` are switched off for the session, because they
   change how SQL is read.
+- Without encryption, a password is only encrypted with the server's own key if that key can't
+  come from somebody else: on this machine, through a tunnel, or if the connection's settings
+  allow it. Otherwise connecting fails and says what to do.
+- `information_schema` isn't read in one snapshot, not even in a transaction. A read that finds
+  a table without the indexes its columns speak of is done again (`mysql/introspect`).
+- A function and a procedure can have the same name and arguments, so `Schema::routine` wants
+  the kind.
 
 ### Catalog
 
@@ -394,7 +401,12 @@ apart from the catalog because it is slow on large schemas.
 with everything that belongs to it, `create_all` the whole catalog in an order that works. `column`
 is a column as `CREATE TABLE` and `ADD COLUMN` want it. The result is a `Script` of single statements, so that a
 preview can show them and a migration can run them one by one. Whatever the writer needs has to be
-in the catalog: the tests write a database, run the DDL in an empty one, and compare both catalogs.
+in the catalog, never in the answer of `SHOW CREATE`: the tests write a database, run the DDL in an empty one, and compare both catalogs.
+
+MySQL and MariaDB keep the `sql_mode`, collation, and time zone of whoever creates a routine,
+trigger, event, or view. Their scripts set these for each object and restore them at the end. If a
+statement has a `;` in its body, `Script::delimiter` makes the text use `DELIMITER`, which both
+our editor and the `mysql` program understand. Users are written locked, as passwords can't be read.
 
 ## Understanding SQL
 
@@ -425,6 +437,8 @@ let resolver = Resolver { analysis: &analysis, catalog: &catalog, search_path: &
   without `OTTERBASE_TEST_URL`. Create objects in a schema of the test's own.
 - Encryption and SSH: `crates/core/tests/tls.rs` and `ssh.rs`, against the servers from
   `scripts/test-conn`. They are skipped, and say so, without `OTTERBASE_TEST_CONN`.
+- MySQL and MariaDB: `crates/core/tests/mysql`, where each test runs on both, and
+  `mysql_tests.rs` next to the features of the app.
 - Store: `crates/store/tests`, on a temporary folder or `Store::in_memory()`.
   The keychain is tested on a mock with a bus of its own, never on the user's.
 - The app: `TestApp` in `crates/app/src/tests` runs all of it in a window without a screen.
