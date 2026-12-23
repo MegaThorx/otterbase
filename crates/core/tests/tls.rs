@@ -178,7 +178,13 @@ fn an_old_self_signed_certificate_can_be_trusted_by_itself() {
     let own = "sslmode=verify-full&sslrootcert=$/old.crt";
     servers.fails("127.0.0.1", OLD, own, untrusted, "not for 127.0.0.1");
     let ca = "sslmode=verify-full&sslrootcert=$/ca.crt";
-    servers.fails("localhost", OLD, ca, untrusted, "certificate");
+    servers.fails(
+        "localhost",
+        OLD,
+        ca,
+        untrusted,
+        "trusted: it is in an outdated format",
+    );
 }
 
 #[test]

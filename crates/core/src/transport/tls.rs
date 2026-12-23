@@ -229,6 +229,8 @@ pub(crate) fn describe(error: &rustls::Error, host: &str) -> ConnectError {
             Bad::NotValidForName | Bad::NotValidForNameContext { .. } => {
                 format!("The server's certificate isn't for {host}.")
             }
+            // Shown by `rustls` for programmers only.
+            Bad::Other(error) => format!("The server's certificate can't be trusted: {}.", error.0),
             other => format!("The server's certificate can't be trusted: {other}."),
         }),
         Error::AlertReceived(alert) => {
