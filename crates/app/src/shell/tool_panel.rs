@@ -30,6 +30,11 @@ fn shown<T: Tool>(cx: &App) -> Option<Entity<ToolPanel<T>>> {
     cx.try_global::<Shown<T>>()?.0.upgrade()
 }
 
+/// The tool, if it is in the dock.
+pub fn tool<T: Tool>(cx: &App) -> Option<Entity<T>> {
+    Some(shown::<T>(cx)?.read(cx).tool.clone())
+}
+
 /// Lets saved layouts bring the tool back.
 pub fn register_tool<T: Tool>(cx: &mut App) {
     register_panel(cx, T::ID, |_, window, cx| build::<T>(window, cx));

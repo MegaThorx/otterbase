@@ -13,9 +13,9 @@ mod workspace;
 
 pub use commands::register;
 pub use content::Content;
-pub use documents::{Documents, active, open, show_single};
+pub use documents::{Documents, active, contents, find, open, show, show_content, show_single};
 pub use start::start;
-pub use tool_panel::{focus_tool, register_tool, show_tool};
+pub use tool_panel::{focus_tool, register_tool, show_tool, tool};
 pub use workspace::Workspace;
 
 use gpui_kit::{App, Entity, Global, base::dock::DockArea};

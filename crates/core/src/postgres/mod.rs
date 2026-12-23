@@ -72,8 +72,9 @@ impl Driver for Postgres {
         &self,
         session: &Session,
         schema: &str,
+        table: Option<&str>,
     ) -> Result<Vec<RelationSize>, QueryError> {
-        sizes::sizes(session, schema).await
+        sizes::sizes(session, schema, table).await
     }
 
     async fn usages(

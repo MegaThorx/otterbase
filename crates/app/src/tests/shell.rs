@@ -111,3 +111,55 @@ fn a_tab_never_changes_its_connection_by_itself(cx: &mut TestAppContext) {
         assert_eq!(editor.read(cx).connection(), Some(gone));
     });
 }
+
+#[gpui_kit::test]
+fn shortcuts_can_be_changed(cx: &mut TestAppContext) {
+    use crate::features::shortcuts::Shortcuts;
+
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.update(|window, cx| commands::run("shortcuts.show", window, cx));
+    let tabs = |app: &mut TestApp| app.update(|_, cx| shell::contents(cx).len());
+    let record = |app: &mut TestApp, keys: &str| {
+        app.update(|_, cx| {
+            let page = shell::find::<Shortcuts>(cx, |_| true).unwrap();
+            page.update(cx, |page, cx| page.record("query.new", cx));
+        });
+        app.press(keys);
+    };
+    let keys = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            commands::shortcut("query.new", cx).map(|keys| (keys.modifiers, keys.key))
+        })
+    };
+    let first = keys(&mut app);
+    // While recording, the keys do nothing else.
+    record(&mut app, "ctrl-alt-n");
+    assert_ne!(keys(&mut app), first);
+    assert_eq!(tabs(&mut app), 1);
+    app.press("ctrl-t");
+    assert_eq!(tabs(&mut app), 1);
+    app.press("ctrl-alt-n");
+    assert_eq!(tabs(&mut app), 2);
+
+    // Keys that are taken or needed for typing are refused.
+    let before = keys(&mut app);
+    record(&mut app, "ctrl-w");
+    assert_eq!(keys(&mut app), before);
+    app.press("x");
+    assert_eq!(keys(&mut app), before);
+    app.press("escape");
+    assert_eq!(tabs(&mut app), 2);
+
+    // They are there again after a restart, and the old ones aren't.
+    let store = app.quit();
+    let mut app = TestApp::start(store, &mut cx.new_app());
+    app.press("ctrl-t");
+    assert_eq!(tabs(&mut app), 2);
+    app.press("ctrl-alt-n");
+    assert_eq!(tabs(&mut app), 3);
+    app.update(|_, cx| commands::reset_shortcuts(None, cx));
+    app.press("ctrl-alt-n");
+    assert_eq!(tabs(&mut app), 3);
+    app.press("ctrl-t");
+    assert_eq!(tabs(&mut app), 4);
+}

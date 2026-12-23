@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
+
 use gpui_kit::{
-    Action, App, KeyBinding, KeyBindingContextPredicate, Menu as MenuItems, MenuItem, Window,
-    base::GlobalState,
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu as MenuItems,
+    MenuItem, Window, base::GlobalState,
 };
 
-use super::Registry;
+use super::{Registry, Setting};
+use crate::state::settings::SettingValues;
 
 /// Something the user can do from a menu, a shortcut, or a button.
 #[derive(Clone, Copy)]
@@ -35,7 +38,7 @@ pub enum Menu {
 impl Menu {
     const ALL: [Self; 4] = [Self::File, Self::View, Self::Connection, Self::Query];
 
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Self::File => "File",
             Self::View => "View",
@@ -76,7 +79,6 @@ impl Command {
     }
 
     /// Limits the shortcut to a key context.
-    #[allow(dead_code, reason = "for shortcuts that only make sense in one view")]
     pub const fn context(mut self, context: &'static str) -> Self {
         self.context = Some(context);
         self
@@ -106,19 +108,115 @@ pub fn run(id: &str, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Shortcuts that the user has changed, by the id of the command. An empty one
+/// means that the command has none any longer.
+static CHANGED: Setting<BTreeMap<String, String>> = Setting::new("shortcuts", BTreeMap::new());
+
+/// What is bound right now.
+struct Bound {
+    /// The keys of the toolkit, which come before ours.
+    toolkit: Vec<KeyBinding>,
+    changed: BTreeMap<String, String>,
+}
+
+impl Global for Bound {}
+
 /// Call this after the toolkit has bound its own keys: later bindings win.
+/// From then on, changed shortcuts take effect at once.
 pub fn bind(cx: &mut App) {
-    let commands = Registry::global(cx).commands.clone();
+    let toolkit = cx.key_bindings().borrow().bindings().cloned().collect();
+    // The settings are read later, which counts as a change.
+    let changed = BTreeMap::new();
+    bind_ours(&changed, cx);
+    cx.set_global(Bound { toolkit, changed });
+    cx.observe_global::<SettingValues>(|cx| {
+        let changed = CHANGED.get(cx);
+        if changed != cx.global::<Bound>().changed {
+            // A binding can't be taken away, so all start again.
+            cx.clear_key_bindings();
+            cx.bind_keys(cx.global::<Bound>().toolkit.clone());
+            bind_ours(&changed, cx);
+            cx.global_mut::<Bound>().changed = changed;
+        }
+    })
+    .detach();
+}
+
+fn bind_ours(changed: &BTreeMap<String, String>, cx: &mut App) {
+    let commands = &Registry::global(cx).commands;
     let bindings = commands.iter().filter_map(|command| {
         let context = match command.context {
             Some(context) => Some(KeyBindingContextPredicate::parse(context).ok()?.into()),
             None => None,
         };
         let action = Box::new(RunCommand { id: command.id });
-        KeyBinding::load(command.shortcut?, action, context, false, None, cx).ok()
+        let keys = keys(command, changed)?;
+        KeyBinding::load(keys, action, context, false, None, cx).ok()
     });
     let bindings: Vec<_> = bindings.collect();
     cx.bind_keys(bindings);
+}
+
+fn keys<'a>(command: &Command, changed: &'a BTreeMap<String, String>) -> Option<&'a str> {
+    match changed.get(command.id) {
+        Some(keys) => Some(keys.as_str()).filter(|keys| !keys.is_empty()),
+        None => command.shortcut,
+    }
+}
+
+/// The keys that run a command, for showing them.
+pub fn shortcut(id: &str, cx: &App) -> Option<Keystroke> {
+    let command = Registry::global(cx).commands.iter().find(|c| c.id == id)?;
+    let changed = CHANGED.get(cx);
+    parse(keys(command, &changed)?, cx)
+}
+
+fn parse(keys: &str, cx: &App) -> Option<Keystroke> {
+    // Whether `secondary` is Cmd or Ctrl depends on the platform.
+    let binding = KeyBinding::load(keys, Box::new(RunCommand { id: "" }), None, false, None, cx);
+    Some(binding.ok()?.keystrokes().first()?.inner().clone())
+}
+
+/// Whether the user gave this command another shortcut, or took it away.
+pub fn is_changed(id: &str, cx: &App) -> bool {
+    CHANGED.get(cx).contains_key(id)
+}
+
+/// Gives a command another shortcut, or none.
+pub fn set_shortcut(id: &str, keys: Option<&Keystroke>, cx: &mut App) {
+    let keys = keys.map(|keys| keys.unparse(cx.platform_info().os));
+    let mut changed = CHANGED.get(cx);
+    changed.insert(id.to_owned(), keys.unwrap_or_default());
+    CHANGED.set(changed, cx);
+}
+
+/// Back to the shortcut the command came with, or that of all commands.
+pub fn reset_shortcuts(id: Option<&str>, cx: &mut App) {
+    let mut changed = CHANGED.get(cx);
+    match id {
+        Some(id) => drop(changed.remove(id)),
+        None => changed.clear(),
+    }
+    CHANGED.set(changed, cx);
+}
+
+/// Other commands that these keys run already, in the same place.
+pub fn conflicts(id: &str, wanted: &Keystroke, cx: &App) -> Vec<Command> {
+    let commands = &Registry::global(cx).commands;
+    let Some(context) = commands.iter().find(|c| c.id == id).map(|c| c.context) else {
+        return Vec::new();
+    };
+    let changed = CHANGED.get(cx);
+    let same_place =
+        |other: &Command| context.is_none() || other.context.is_none() || context == other.context;
+    let others = commands.iter().filter(|other| {
+        other.id != id
+            && same_place(other)
+            && keys(other, &changed)
+                .and_then(|keys| parse(keys, cx))
+                .is_some_and(|keys| keys.key == wanted.key && keys.modifiers == wanted.modifiers)
+    });
+    others.copied().collect()
 }
 
 /// Which commands are enabled, in the order of the registry.

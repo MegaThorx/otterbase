@@ -69,8 +69,12 @@ pub trait Driver: Send + Sync + 'static {
     -> Result<Catalog, QueryError>;
 
     /// How much space the tables of a schema take up, sorted by name.
-    async fn sizes(&self, session: &Session, schema: &str)
-    -> Result<Vec<RelationSize>, QueryError>;
+    async fn sizes(
+        &self,
+        session: &Session,
+        schema: &str,
+        table: Option<&str>,
+    ) -> Result<Vec<RelationSize>, QueryError>;
 
     /// What in the database uses the object.
     async fn usages(&self, session: &Session, object: &ObjectRef)

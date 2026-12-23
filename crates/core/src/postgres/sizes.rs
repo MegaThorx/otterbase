@@ -9,8 +9,12 @@ use crate::{Dialect as _, QueryError, Session, catalog::*, postgres::PostgresDia
 pub(super) async fn sizes(
     session: &Session,
     schema: &str,
+    table: Option<&str>,
 ) -> Result<Vec<RelationSize>, QueryError> {
-    let schema = PostgresDialect.quote_literal(schema);
+    let mut only = format!("n.nspname = {}", PostgresDialect.quote_literal(schema));
+    if let Some(table) = table {
+        only += &format!(" and c.relname = {}", PostgresDialect.quote_literal(table));
+    }
     // Asking for a size waits for whoever has the table locked. Not for long.
     session
         .fetch("select set_config('lock_timeout', '3s', false)")
@@ -34,7 +38,7 @@ from (
     cross join lateral (
       select coalesce(pg_total_relation_size(nullif(l.reltoastrelid, 0)), 0) as size) t
   ) x
-  where n.nspname = {schema} and c.relkind in ('r', 'm', 'p')
+  where {only} and c.relkind in ('r', 'm', 'p')
 ) c
 order by c.relname collate \"C\""
     );
@@ -50,7 +54,7 @@ cross join lateral (
   union all
   select p.relid from pg_partition_tree(case x.relkind when 'I' then x.oid end) p
   where p.isleaf) l
-where n.nspname = {schema} and c.relkind in ('r', 'm', 'p')
+where {only} and c.relkind in ('r', 'm', 'p')
 group by 1, 2
 order by x.relname collate \"C\""
     );

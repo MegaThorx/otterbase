@@ -122,7 +122,11 @@ fn finds_usages_and_sizes() {
     );
     assert!(find(ObjectKind::Role, "postgres", None).is_empty());
 
-    let sizes = connection.sizes("usages").recv_blocking().unwrap().unwrap();
+    let sizes = connection
+        .sizes("usages", None)
+        .recv_blocking()
+        .unwrap()
+        .unwrap();
     let names: Vec<_> = sizes.iter().map(|size| size.name.as_str()).collect();
     assert_eq!(names, ["customers", "orders", "part_1", "part_2", "parts"]);
     let customers = &sizes[0];
@@ -138,5 +142,7 @@ fn finds_usages_and_sizes() {
     assert!(sizes[2].table > 100_000 && sizes[2].index_sizes.len() == 1);
     assert_eq!(sizes[4].total(), sizes[2].total() + sizes[3].total());
     assert_eq!(sizes[4].index_sizes[0].bytes, sizes[4].indexes);
+    let one = connection.sizes("usages", Some("parts"));
+    assert_eq!(one.recv_blocking().unwrap().unwrap(), sizes[4..]);
     run(connection.metadata(), "drop schema usages cascade");
 }

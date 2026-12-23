@@ -531,6 +531,8 @@ fn role(row: Row<'_>) -> Role {
         .collect();
     Role {
         name: row.text(0).to_owned(),
+        // The server keeps this prefix for itself.
+        system: row.text(0).starts_with("pg_"),
         can_login: row.bool(1),
         superuser: row.bool(2),
         create_databases: row.bool(3),

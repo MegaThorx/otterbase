@@ -57,11 +57,11 @@ pub fn open<T: Document>(saved: Saved, window: &mut Window, cx: &mut App) -> Ent
     let tab = cx.new(|cx| DocumentTab::new(content, window, cx));
     // Whoever calls this may be part of the dock, which can't change while
     // it is in use.
-    window.defer(cx, move |window, cx| show(tab, window, cx));
+    window.defer(cx, move |window, cx| add_and_show(tab, window, cx));
     document
 }
 
-fn show(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
+fn add_and_show(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
     let waits = super::documents(cx).update(cx, |documents, _| match &mut documents.early {
         Some(early) => {
             early.push(tab.clone());
@@ -176,19 +176,55 @@ pub(super) fn save_all(cx: &mut App) {
     }
 }
 
+/// The open documents of one type.
+pub fn all<T: Document>(cx: &App) -> Vec<Entity<T>> {
+    let documents = super::documents(cx);
+    let tabs = documents.read(cx).tabs.iter();
+    tabs.filter_map(|tab| tab.read(cx).content()?.downcast())
+        .collect()
+}
+
+/// The first open document of this type that `matches`.
+pub fn find<T: Document>(cx: &App, matches: impl Fn(&T) -> bool) -> Option<Entity<T>> {
+    all::<T>(cx)
+        .into_iter()
+        .find(|document| matches(document.read(cx)))
+}
+
+/// What is in the open tabs.
+pub fn contents(cx: &App) -> Vec<Content> {
+    let tabs = super::documents(cx).read(cx).tabs.iter();
+    tabs.filter_map(|tab| tab.read(cx).content().cloned())
+        .collect()
+}
+
+/// Brings the tab of an open document to the front, after the current event.
+pub fn show<T: Document>(document: &Entity<T>, window: &mut Window, cx: &mut App) {
+    show_content(&Content::new(document.clone()), window, cx);
+}
+
+pub fn show_content(content: &Content, window: &mut Window, cx: &mut App) {
+    let id = content.view().entity_id();
+    let tabs = super::documents(cx).read(cx).tabs.iter();
+    let mut tabs = tabs.filter(|tab| {
+        let content = tab.read(cx).content();
+        content.is_some_and(|content| content.view().entity_id() == id)
+    });
+    let Some(tab) = tabs.next().cloned() else {
+        return;
+    };
+    window.defer(cx, move |window, cx| {
+        super::dock(cx).update(cx, |dock, cx| {
+            dock.select_panel(tab.entity_id().into(), window, cx);
+        });
+    });
+}
+
 /// Shows the open document of this type, or opens one. For types of which
 /// there should be only one, such as the settings.
 pub fn show_single<T: Document>(window: &mut Window, cx: &mut App) {
-    let documents = super::documents(cx);
-    let tabs = documents.read(cx).tabs.iter();
-    let found = tabs.clone().find(|tab| {
-        let content = tab.read(cx).content();
-        content.is_some_and(|content| content.kind() == T::KIND)
-    });
-    match found.cloned() {
-        Some(tab) => super::dock(cx).update(cx, |dock, cx| {
-            dock.select_panel(tab.entity_id().into(), window, cx);
-        }),
+    match find::<T>(cx, |_| true) {
+        Some(document) => show(&document, window, cx),
         None => drop(open::<T>(Saved::default(), window, cx)),
     }
 }

@@ -21,6 +21,16 @@ pub struct Connections {
     profiles: Vec<ConnectionProfile>,
     status: HashMap<Uuid, Status>,
     active: Option<Uuid>,
+    /// Other databases on the server of a saved connection.
+    databases: HashMap<Uuid, OtherDatabase>,
+}
+
+/// A connection that is like another one except for the database, and uses
+/// its password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherDatabase {
+    pub parent: Uuid,
+    pub name: String,
 }
 
 /// What isn't in the map is closed.
@@ -70,6 +80,7 @@ impl Connections {
             profiles: Vec::new(),
             status: HashMap::new(),
             active: None,
+            databases: HashMap::new(),
         }
     }
 
@@ -84,6 +95,61 @@ impl Connections {
 
     pub fn profile(&self, id: Uuid) -> Option<&ConnectionProfile> {
         self.profiles().find(|profile| profile.id == id)
+    }
+
+    /// The connections to other databases of this one's server.
+    pub fn databases(&self, parent: Uuid) -> impl Iterator<Item = (&str, Uuid)> {
+        let databases = self.databases.iter();
+        databases
+            .filter(move |(_, database)| database.parent == parent)
+            .map(|(id, database)| (database.name.as_str(), *id))
+    }
+
+    pub fn other_databases(&self) -> &HashMap<Uuid, OtherDatabase> {
+        &self.databases
+    }
+
+    /// The saved connection behind this one, usually itself.
+    pub fn base(&self, id: Uuid) -> Uuid {
+        self.databases
+            .get(&id)
+            .map_or(id, |database| database.parent)
+    }
+
+    /// The connection to another database on the server of `parent`. It isn't
+    /// saved in the list of connections.
+    pub fn add_database(
+        &mut self,
+        parent: Uuid,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Uuid> {
+        let known = self.databases(parent).find(|(other, _)| *other == name);
+        if let Some((_, id)) = known {
+            return Some(id);
+        }
+        let database = OtherDatabase {
+            parent,
+            name: name.to_owned(),
+        };
+        let id = Uuid::new_v4();
+        self.restore_database(id, database, cx).then_some(id)
+    }
+
+    /// Brings back one from an earlier run. False if its connection is gone.
+    pub fn restore_database(
+        &mut self,
+        id: Uuid,
+        database: OtherDatabase,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(parent) = self.profile(database.parent) else {
+            return false;
+        };
+        let profile = for_database(parent, id, &database.name);
+        self.databases.insert(id, database);
+        self.put(profile, cx);
+        true
     }
 
     pub fn state(&self, id: Uuid) -> ConnectionState {
@@ -125,7 +191,9 @@ impl Connections {
     /// Adds a connection, or changes one. An open connection keeps its old
     /// settings until it is opened again.
     pub fn save(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
-        notices::report(self.store.connections().save(&profile), cx);
+        if !self.databases.contains_key(&profile.id) {
+            notices::report(self.store.connections().save(&profile), cx);
+        }
         self.put(profile, cx);
     }
 
@@ -136,6 +204,12 @@ impl Connections {
     }
 
     fn put(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        for other in &mut self.profiles {
+            let database = self.databases.get(&other.id);
+            if let Some(database) = database.filter(|database| database.parent == profile.id) {
+                *other = for_database(&profile, other.id, &database.name);
+            }
+        }
         match self.profiles.iter_mut().find(|old| old.id == profile.id) {
             Some(old) => *old = profile,
             None => self.profiles.push(profile),
@@ -145,9 +219,13 @@ impl Connections {
 
     /// Forgets a connection and its passwords.
     pub fn remove(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.close(id, cx);
-        self.profiles.retain(|profile| profile.id != id);
-        if self.active == Some(id) {
+        let others: Vec<_> = self.databases(id).map(|(_, id)| id).collect();
+        for id in others.into_iter().chain([id]) {
+            self.close(id, cx);
+            self.databases.remove(&id);
+            self.profiles.retain(|profile| profile.id != id);
+        }
+        if self.active.is_some_and(|id| self.profile(id).is_none()) {
             self.active = self.first();
         }
         notices::report(self.store.connections().delete(id), cx);
@@ -180,7 +258,7 @@ impl Connections {
     pub fn open_with_password(&mut self, id: Uuid, password: Password, cx: &mut Context<Self>) {
         let secrets = self.secrets.clone();
         let key = SecretKey {
-            connection: id,
+            connection: self.base(id),
             kind: SecretKind::Password,
         };
         let stored = cx.background_spawn(async move { secrets.set(key, &password) });
@@ -215,7 +293,8 @@ impl Connections {
             return rx;
         };
         let secrets = self.secrets.clone();
-        let credentials = cx.background_spawn(async move { credentials(&*secrets, id) });
+        let base = self.base(id);
+        let credentials = cx.background_spawn(async move { credentials(&*secrets, base) });
         let core = self.core.clone();
         let work = cx.spawn(async move |this, cx| {
             let result = match credentials.await {
@@ -277,6 +356,14 @@ impl Connections {
             cx.emit(ConnectionsEvent::Changed);
         }
     }
+}
+
+fn for_database(parent: &ConnectionProfile, id: Uuid, database: &str) -> ConnectionProfile {
+    let mut profile = parent.clone();
+    profile.id = id;
+    profile.name = format!("{} / {database}", parent.name);
+    profile.params.database = database.to_owned();
+    profile
 }
 
 fn server_error(message: &str) -> ConnectError {

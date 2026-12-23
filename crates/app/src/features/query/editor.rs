@@ -4,7 +4,7 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Editor, EditorState, InputEvent},
+        input::{Editor, EditorState, InputEvent, RopeExt as _},
         menu::{DropdownMenu as _, PopupMenuItem},
         resizable::{resizable_panel, v_resizable},
         v_flex,
@@ -20,7 +20,7 @@ use super::PAGE_ROWS;
 use crate::{
     registry::{Document, DocumentEvent, Saved, commands},
     state::{State, connections::ConnectionsEvent},
-    ui::{self, Results},
+    ui::{self, DraggedObject, Results},
 };
 
 pub struct QueryEditor {
@@ -235,6 +235,16 @@ impl QueryEditor {
         cx.notify();
     }
 
+    /// Puts the name of a dropped object where the pointer is.
+    fn take_name(&mut self, dragged: &DraggedObject, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            let (offset, _) = editor.index_for_mouse_position(window.mouse_position());
+            let position = editor.text().offset_to_position(offset);
+            editor.set_cursor_position(position, window, cx);
+            editor.insert(dragged.text.clone(), window, cx);
+        });
+    }
+
     fn connection_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let connections = State::global(cx).connections.read(cx);
         let profile = self.connection.and_then(|id| connections.profile(id));
@@ -312,14 +322,14 @@ impl Render for QueryEditor {
             )
             .child(div().flex_1())
             .child(self.connection_picker(cx));
+        let editor = div()
+            .size_full()
+            .on_drop(cx.listener(Self::take_name))
+            .child(Editor::new(&self.editor).h(relative(1.)).bordered(false));
         v_flex().size_full().child(toolbar).child(
             div().flex_1().min_h_0().child(
                 v_resizable("panels")
-                    .child(
-                        resizable_panel()
-                            .size(px(280.))
-                            .child(Editor::new(&self.editor).h(relative(1.)).bordered(false)),
-                    )
+                    .child(resizable_panel().size(px(280.)).child(editor))
                     .child(resizable_panel().child(self.results.clone())),
             ),
         )

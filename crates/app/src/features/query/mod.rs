@@ -2,8 +2,8 @@
 
 mod editor;
 
-use gpui_kit::{App, ClipboardItem, Entity, Window, component::setting::NumberFieldOptions};
-use otterbase_core::catalog::{ObjectKind, ObjectRef};
+use gpui_kit::{App, Entity, Window, component::setting::NumberFieldOptions};
+use otterbase_core::catalog::ObjectKind;
 use uuid::Uuid;
 
 pub use editor::QueryEditor;
@@ -12,6 +12,7 @@ use crate::{
     registry::{Command, Menu, Registry, Saved, Setting, SettingRow, TreeAction, TreeNode, number},
     shell,
     state::State,
+    ui,
 };
 
 /// Rows fetched at first and each time the end of the grid comes near.
@@ -55,12 +56,6 @@ pub fn register(registry: &mut Registry) {
         |node, _| matches!(node, TreeNode::Connection(_)),
         |node, window, cx| drop(open("", Some(node.connection()), window, cx)),
     ));
-    registry.tree_action(TreeAction::new(
-        "Copy name",
-        "3 copy",
-        |node, _| matches!(node, TreeNode::Object { .. }),
-        copy_name,
-    ));
     registry.setting(SettingRow::new("Queries", |_| {
         number(
             &PAGE_ROWS,
@@ -100,20 +95,11 @@ fn is_relation(node: &TreeNode, _: &App) -> bool {
     matches!(node, TreeNode::Object { object, .. } if matches!(object.kind, ObjectKind::Relation(_)))
 }
 
-/// The name as it has to be written in SQL.
-fn quoted(connection: Uuid, object: &ObjectRef, cx: &App) -> Option<String> {
-    let connections = State::global(cx).connections.read(cx);
-    let dialect = connections.connection(connection)?.dialect();
-    Some(match object.kind {
-        ObjectKind::Schema => dialect.identifier(&object.name.schema),
-        _ => dialect.qualified_name(&object.name.schema, &object.name.name),
-    })
-}
-
 fn open_data(node: &TreeNode, window: &mut Window, cx: &mut App) {
     if let TreeNode::Object { connection, object } = node
-        && let Some(name) = quoted(*connection, object, cx)
+        && let Some(dialect) = ui::dialect(*connection, cx)
     {
+        let name = ui::sql_name(object, dialect);
         let editor = open(
             &format!("select * from {name};\n"),
             Some(*connection),
@@ -121,13 +107,5 @@ fn open_data(node: &TreeNode, window: &mut Window, cx: &mut App) {
             cx,
         );
         editor.update(cx, QueryEditor::run);
-    }
-}
-
-fn copy_name(node: &TreeNode, _: &mut Window, cx: &mut App) {
-    if let TreeNode::Object { connection, object } = node
-        && let Some(name) = quoted(*connection, object, cx)
-    {
-        cx.write_to_clipboard(ClipboardItem::new_string(name));
     }
 }

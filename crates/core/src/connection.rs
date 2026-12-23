@@ -101,13 +101,21 @@ impl Connection {
         })
     }
 
-    /// How much space the tables of a schema take up, sorted by name. The
-    /// server has to look at every file for this.
-    pub fn sizes(&self, schema: &str) -> Pending<Result<Vec<RelationSize>, QueryError>> {
+    /// How much space the tables of a schema take up, or only one of them,
+    /// sorted by name. The server has to look at every file for this.
+    pub fn sizes(
+        &self,
+        schema: &str,
+        table: Option<&str>,
+    ) -> Pending<Result<Vec<RelationSize>, QueryError>> {
         let (inner, schema) = (self.inner.clone(), schema.to_owned());
+        let table = table.map(str::to_owned);
         Pending::spawn(&self.inner.handle, async move {
             let session = &inner.metadata;
-            session.driver().sizes(session, &schema).await
+            session
+                .driver()
+                .sizes(session, &schema, table.as_deref())
+                .await
         })
     }
 

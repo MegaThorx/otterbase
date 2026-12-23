@@ -12,9 +12,7 @@ use gpui_kit::{App, Global, Window};
 
 pub use commands::{Command, Menu, RunCommand};
 pub use documents::{Document, DocumentEvent, DocumentType, Saved};
-#[allow(unused_imports, reason = "no setting is a plain on or off yet")]
-pub use settings::switch;
-pub use settings::{Setting, SettingRow, choice, number};
+pub use settings::{Setting, SettingRow, choice, number, switch};
 pub use status::{Side, StatusItem};
 pub use tools::{Tool, ToolType};
 pub use tree_actions::{TreeAction, TreeNode};
@@ -28,6 +26,7 @@ pub struct Registry {
     pub documents: Vec<DocumentType>,
     pub tools: Vec<ToolType>,
     pub tree_actions: Vec<TreeAction>,
+    pub tree_defaults: Vec<TreeAction>,
     pub settings: Vec<SettingRow>,
     pub status: Vec<StatusItem>,
     pub starts: Vec<Start>,
@@ -58,6 +57,12 @@ impl Registry {
     /// An entry in the context menu of the object tree.
     pub fn tree_action(&mut self, action: TreeAction) {
         self.tree_actions.push(action);
+    }
+
+    /// What a double click or Enter does on rows of the object tree that have
+    /// no better action. It isn't in the menu.
+    pub fn default_tree_action(&mut self, action: TreeAction) {
+        self.tree_defaults.push(action);
     }
 
     /// A row in the settings.

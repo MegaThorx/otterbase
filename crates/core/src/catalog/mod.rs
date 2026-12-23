@@ -7,6 +7,7 @@
 
 mod objects;
 mod relation;
+mod search;
 mod sizes;
 mod usages;
 
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 pub use objects::*;
 pub use relation::*;
+pub use search::*;
 pub use sizes::*;
 pub use usages::*;
 
@@ -90,6 +92,31 @@ impl Catalog {
             let relation = schema.relations.iter().find(|other| other.id == id)?;
             Some((&**schema, relation))
         })
+    }
+
+    /// Whether an object, or the one it is a part of, came with the server or
+    /// with an extension.
+    pub fn is_system(&self, object: &ObjectRef) -> bool {
+        let name = &object.name.name;
+        if object.kind == ObjectKind::Role {
+            let mut roles = self.server.iter().flat_map(|server| &server.roles);
+            return roles.any(|role| role.system && role.name == *name);
+        }
+        let Some(schema) = self.schema(&object.name.schema) else {
+            return false;
+        };
+        let extension = match object.kind {
+            ObjectKind::Schema => None,
+            ObjectKind::Routine(_) => {
+                let signature = object.detail.as_deref().unwrap_or_default();
+                let routine = schema.routine(name, signature);
+                routine.and_then(|routine| routine.extension.as_ref())
+            }
+            ObjectKind::Sequence => schema.sequence(name).and_then(|s| s.extension.as_ref()),
+            ObjectKind::Type(_) => schema.data_type(name).and_then(|t| t.extension.as_ref()),
+            _ => schema.relation(name).and_then(|r| r.extension.as_ref()),
+        };
+        schema.system || extension.is_some()
     }
 
     /// This snapshot, brought up to date with a newer and possibly partial

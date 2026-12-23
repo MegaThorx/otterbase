@@ -158,6 +158,8 @@ pub struct Extension {
 #[serde(default)]
 pub struct Role {
     pub name: String,
+    /// Came with the server, such as `pg_monitor`.
+    pub system: bool,
     pub can_login: bool,
     pub superuser: bool,
     pub create_databases: bool,

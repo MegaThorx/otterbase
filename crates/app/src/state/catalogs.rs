@@ -34,6 +34,7 @@ struct Reading {
 
 pub enum CatalogEvent {
     /// There is a new snapshot, or reading one started or stopped.
+    #[allow(dead_code, reason = "so far, everyone looks at all connections")]
     Changed(Uuid),
 }
 
@@ -79,6 +80,52 @@ impl Catalogs {
                 Schemas::User => true,
                 Schemas::None => false,
             })
+    }
+
+    /// Whether databases, roles, and the like are being read right now.
+    pub fn is_reading_server(&self, connection: Uuid) -> bool {
+        let known = self.known.get(&connection);
+        known.is_some_and(|known| known.reading.iter().any(|r| r.what.server_objects))
+    }
+
+    /// Reads databases, roles, and the like unless that has been done.
+    pub fn want_server(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        let known = self.known.get(&connection);
+        if known.is_some_and(|known| known.catalog.server.is_none())
+            && !self.is_reading_server(connection)
+        {
+            let what = Introspect {
+                server_objects: true,
+                ..Introspect::default()
+            };
+            self.read(connection, what, cx);
+        }
+    }
+
+    /// Reads all schemas of the user's that haven't been read yet, to search
+    /// in them.
+    pub fn want_all(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        let Some(known) = self.known.get(&connection) else {
+            return;
+        };
+        let missing = known.catalog.schemas.iter();
+        let missing = missing.filter(|schema| {
+            !schema.system && !schema.loaded && !self.is_reading_schema(connection, &schema.name)
+        });
+        let missing: Vec<_> = missing.map(|schema| schema.name.clone()).collect();
+        if !missing.is_empty() {
+            let what = Introspect {
+                schemas: Schemas::Named(missing),
+                ..Introspect::default()
+            };
+            self.read(connection, what, cx);
+        }
+    }
+
+    /// Whether anything about this connection is being read.
+    pub fn is_reading(&self, connection: Uuid) -> bool {
+        let known = self.known.get(&connection);
+        known.is_some_and(|known| !known.reading.is_empty())
     }
 
     /// Reads a schema unless that has been done or is being done.
