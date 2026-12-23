@@ -1,0 +1,224 @@
+use std::sync::Arc;
+
+use gpui_kit::{
+    App, Context, Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _,
+};
+use otterbase_core::{ConnectionProfile, Credentials, Environment, Password, Remember, parse_url};
+use otterbase_store::{
+    Folder, HistoryFilter, MemorySecrets, SecretKey, SecretKind, Secrets as _, Store,
+};
+use uuid::Uuid;
+
+use super::TestApp;
+use crate::{
+    features::query::{self, QueryEditor},
+    state::{
+        State,
+        connections::{ConnectionState, Connections},
+    },
+};
+
+fn profile(name: &str) -> ConnectionProfile {
+    let mut profile = ConnectionProfile::new(parse_url("postgres://a@localhost/b").unwrap().0);
+    profile.name = name.into();
+    profile
+}
+
+impl TestApp {
+    fn connections<T>(
+        &mut self,
+        act: impl FnOnce(&mut Connections, &mut Context<Connections>) -> T,
+    ) -> T {
+        self.update(|_, cx| State::global(cx).connections.clone().update(cx, act))
+    }
+
+    fn state(&mut self, id: Uuid) -> ConnectionState {
+        self.connections(|connections, _| connections.state(id))
+    }
+
+    fn has_dialog(&mut self) -> bool {
+        self.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    fn run(&mut self, sql: &str, on: Uuid) -> Entity<QueryEditor> {
+        self.update(|window, cx| {
+            let editor = query::open(sql, Some(on), window, cx);
+            editor.update(cx, QueryEditor::run);
+            editor
+        })
+    }
+
+    /// What ran on a connection, the newest first.
+    fn history(&mut self, id: Uuid) -> Vec<String> {
+        let filter = HistoryFilter {
+            connection_id: Some(id),
+            ..HistoryFilter::default()
+        };
+        let entries = self.store.history().list(filter).recv_blocking().unwrap();
+        entries.into_iter().map(|entry| entry.sql).collect()
+    }
+
+    #[track_caller]
+    fn wait_for_history(&mut self, id: Uuid, count: usize) {
+        for _ in 0..500 {
+            self.wait(|_, _| true);
+            if self.history(id).len() == count {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("{:?}", self.history(id));
+    }
+}
+
+#[gpui_kit::test]
+fn folders_hold_connections_and_folders(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let folder = |name: &str, parent| Folder {
+        id: Uuid::new_v4(),
+        parent,
+        name: name.into(),
+    };
+    let work = folder("Work", None);
+    let shop = folder("Shop", Some(work.id));
+    let old = folder("Old", None);
+    let (first, second) = (profile("First"), profile("Second"));
+    let (work_id, shop_id, old_id) = (work.id, shop.id, old.id);
+    let (first_id, second_id) = (first.id, second.id);
+    app.connections(|connections, cx| {
+        for folder in [work, shop, old] {
+            connections.save_folder(folder, cx);
+        }
+        for profile in [first, second] {
+            connections.save(profile, cx);
+        }
+        connections.move_connection(first_id, Some(shop_id), None, cx);
+        connections.move_connection(second_id, Some(shop_id), Some(first_id), cx);
+        connections.move_folder(old_id, None, Some(work_id), cx);
+        // Neither into itself nor into what it holds.
+        connections.move_folder(work_id, Some(shop_id), None, cx);
+        connections.move_folder(work_id, Some(work_id), None, cx);
+        assert!(connections.is_inside(shop_id, work_id));
+        assert!(!connections.is_inside(work_id, shop_id));
+    });
+
+    let look = |connections: &Connections| {
+        let folders: Vec<_> = connections.folders().map(|f| (f.id, f.parent)).collect();
+        let profiles: Vec<_> = connections.profiles().map(|p| (p.id, p.folder)).collect();
+        (folders, profiles)
+    };
+    let (folders, profiles) = app.connections(|connections, _| look(connections));
+    let order: Vec<_> = folders.iter().map(|(id, _)| *id).collect();
+    assert_eq!(order, [old_id, work_id, shop_id]);
+    assert_eq!(folders[1].1, None);
+    assert_eq!(
+        profiles,
+        [(second_id, Some(shop_id)), (first_id, Some(shop_id))]
+    );
+
+    // All of it is still there after a restart.
+    let mut app = TestApp::start(app.quit(), &mut cx.new_app());
+    app.connections(|connections, cx| {
+        assert_eq!(look(connections), (folders, profiles));
+        connections.remove_folder(shop_id, cx);
+        assert!(connections.profiles().all(|p| p.folder == Some(work_id)));
+        connections.remove_folder(work_id, cx);
+        assert!(connections.profiles().all(|p| p.folder.is_none()));
+        assert_eq!(connections.folders().count(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn passwords_are_where_the_user_wants_them(cx: &mut TestAppContext) {
+    let keychain = Arc::new(MemorySecrets::default());
+    let mut app = TestApp::start_with(Store::in_memory(), keychain.clone(), cx);
+    let mut profile = profile("a");
+    profile.remember = Remember::Keychain;
+    let id = profile.id;
+    let key = SecretKey {
+        connection: id,
+        kind: SecretKind::Password,
+    };
+    let given = Credentials::password(Some(Password::new("secret")));
+    let is_kept = || keychain.get(key).unwrap().is_some();
+
+    app.connections(|connections, cx| connections.save_with(profile, given, cx));
+    app.wait(|_, _| is_kept());
+    app.connections(|connections, cx| connections.set_remember(id, Remember::Session, cx));
+    app.wait(|_, _| !is_kept());
+    // It was still known, so it can go back.
+    app.connections(|connections, cx| connections.set_remember(id, Remember::Keychain, cx));
+    app.wait(|_, _| is_kept());
+    app.connections(|connections, cx| connections.remove(id, cx));
+    app.wait(|_, _| !is_kept());
+}
+
+/// The server asks for a password, the app for a confirmation, and a lost
+/// connection comes back.
+#[gpui_kit::test]
+fn on_production(cx: &mut TestAppContext) {
+    if std::env::var_os("OTTERBASE_TEST_CONN").is_none() {
+        eprintln!("SKIPPED: OTTERBASE_TEST_CONN is not set");
+        return;
+    }
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let url = "postgres://scram_user@127.0.0.1:55441/postgres?sslmode=require";
+    let mut profile = ConnectionProfile::new(parse_url(url).unwrap().0);
+    profile.name = "Live".into();
+    profile.environment = Environment::Production;
+    let id = profile.id;
+    app.connections(|connections, cx| {
+        connections.save(profile, cx);
+        drop(connections.open(id, cx));
+    });
+
+    // Not answering means not connecting.
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.press("escape");
+    app.wait(|window, cx| !window.has_active_dialog(cx));
+    assert_eq!(app.state(id), ConnectionState::Closed);
+
+    app.connections(|connections, cx| drop(connections.open(id, cx)));
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.input("otter");
+    app.press("enter");
+    let is_open = |cx: &App| {
+        let connections = &State::global(cx).connections;
+        connections.read(cx).state(id) == ConnectionState::Open
+    };
+    app.wait(|_, cx| is_open(cx));
+
+    let reads = "select 1";
+    app.run(reads, id);
+    assert!(!app.has_dialog());
+    app.wait_for_history(id, 1);
+
+    // An ordinary change needs a yes.
+    let writes = "create temp table guarded ()";
+    app.run(writes, id);
+    assert!(app.has_dialog());
+    app.press("escape");
+    app.wait(|window, cx| !window.has_active_dialog(cx));
+    app.run(writes, id);
+    app.update(|window, cx| window.click("run-anyway", cx));
+    app.wait_for_history(id, 2);
+    assert_eq!(app.history(id), [writes, reads]);
+
+    // One that destroys something needs the name.
+    let destroys = "drop table if exists guarded";
+    app.run(destroys, id);
+    app.press("enter");
+    assert!(app.has_dialog());
+    app.input("Live");
+    app.press("enter");
+    app.wait_for_history(id, 3);
+    assert!(!app.has_dialog());
+
+    let ends = "select pg_terminate_backend(pid) from pg_stat_activity \
+                where usename = current_user";
+    app.run(ends, id);
+    app.wait(|_, cx| State::global(cx).connections.read(cx).is_reconnecting(id));
+    // Without asking for the password again.
+    app.wait(|_, cx| is_open(cx));
+    assert!(!app.has_dialog());
+}

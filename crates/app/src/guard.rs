@@ -198,7 +198,7 @@ impl Request {
                         .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                         .child(
                             DialogAction::new()
-                                .child(Button::new("ok").label("Run anyway").danger()),
+                                .child(Button::new("run-anyway").label("Run anyway").danger()),
                         ),
                 )
                 .on_ok(move |_, _, cx| {
