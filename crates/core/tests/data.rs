@@ -3,7 +3,7 @@
 mod common;
 
 use common::{block_on, fetch, open, run};
-use otterbase_core::{Connection, Core, Session, catalog::ObjectName, data::*};
+use otterbase_core::{Connection, Core, Session, TransactionState, catalog::ObjectName, data::*};
 
 struct Table {
     _core: Core,
@@ -81,7 +81,14 @@ impl Table {
 
     fn save_on(&self, session: &Session, changes: Vec<Change>) -> Result<Vec<SavedRow>, SaveError> {
         let expressions = self.query().expressions(self.connection.dialect());
-        block_on(save(session, &self.target(), changes, expressions, None))
+        block_on(save(
+            session,
+            &self.target(),
+            changes,
+            expressions,
+            None,
+            None,
+        ))
     }
 
     fn text(&self, sql: &str) -> String {
@@ -655,6 +662,37 @@ fn saving_inside_an_open_transaction_joins_it() {
 }
 
 #[test]
+fn saving_can_start_a_transaction_that_stays_open() {
+    let Some(table) = table(
+        "data begin",
+        "create table t (id int primary key, a text); insert into t values (1, 'x')",
+    ) else {
+        return;
+    };
+    let save_by_hand = |from, to| {
+        let change = update(&[("id", Some("1"))], &[("a", Some(from))], &[("a", to)]);
+        let (target, begin) = (table.target(), Some("begin".to_owned()));
+        let expressions = table.query().expressions(table.connection.dialect());
+        block_on(save(
+            &table.session,
+            &target,
+            vec![change],
+            expressions,
+            None,
+            begin,
+        ))
+    };
+    // If nothing is saved, nothing is left open.
+    assert!(save_by_hand("other", "y").is_err());
+    assert_eq!(table.session.transaction(), TransactionState::None);
+    save_by_hand("x", "y").unwrap();
+    save_by_hand("y", "z").unwrap();
+    assert_eq!(table.session.transaction(), TransactionState::Open);
+    run(&table.session, "rollback");
+    assert_eq!(table.text("select a from t"), "x");
+}
+
+#[test]
 fn deferred_constraints_fail_at_the_end_and_undo_everything() {
     let Some(table) = table(
         "data deferred",
@@ -751,6 +789,7 @@ fn a_held_lock_does_not_block_forever_and_text_settings_are_checked() {
         vec![change],
         expressions,
         Some(settings),
+        None,
     ));
     assert!(error.unwrap_err().to_string().contains("settings"));
 }

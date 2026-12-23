@@ -19,6 +19,8 @@ mod selection;
 mod source;
 mod summary;
 #[cfg(test)]
+mod tab_tests;
+#[cfg(test)]
 mod tests;
 mod values;
 mod view;
@@ -26,5 +28,5 @@ mod view;
 pub use copying::{COPY_NAMES, CopyAs};
 pub use delegate::ResultGrid;
 pub use keys::{CONTEXT as GRID, ROWS, bind};
-pub use source::{Source, Worker};
-pub use view::{GridEvent, GridView, SavedLayout, current};
+pub use source::{Source, TabSession, Worker};
+pub use view::{GridEvent, GridView, SavedLayout, current, hand_over};

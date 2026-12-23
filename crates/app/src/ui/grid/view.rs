@@ -50,6 +50,10 @@ pub struct GridView {
     /// What is being done right now, such as saving. Dropping it stops it.
     pub(super) work: Option<(SharedString, Task<()>)>,
     is_loading: bool,
+    /// For rows of a query: how the session wrote their values. Unknown as long
+    /// as `settling` is open.
+    pub(super) settings: Option<Vec<String>>,
+    pub(super) settling: Option<async_channel::Receiver<()>>,
     /// The filter bar shows another filter than the one there is.
     is_bar_stale: bool,
     /// Something went wrong that the user has to know, above the rows.
@@ -72,6 +76,8 @@ pub enum GridEvent {
     Follow { table: ObjectName, filter: Filter },
     /// The rows behind the current group.
     DrillDown,
+    /// The session the rows come from has to be free, for saving or reading.
+    NeedsSession,
 }
 
 impl EventEmitter<GridEvent> for GridView {}
@@ -86,6 +92,17 @@ impl Global for Current {}
 pub fn current(cx: &App) -> Option<Entity<GridView>> {
     let (view, tab) = cx.try_global::<Current>()?.0.as_ref()?;
     (*tab == shell::active_tab(cx)).then(|| view.upgrade())?
+}
+
+/// Another grid takes the place of `gone`, or none does.
+pub fn hand_over(gone: &[Entity<GridView>], to: Option<&Entity<GridView>>, cx: &mut App) {
+    let Some(Current(Some((view, tab)))) = cx.try_global::<Current>() else {
+        return;
+    };
+    if gone.iter().any(|gone| view == gone) {
+        let next = to.map(|to| (to.downgrade(), *tab));
+        cx.set_global(Current(next));
+    }
 }
 
 /// How the columns are arranged, kept with a tab.
@@ -152,6 +169,8 @@ impl GridView {
             summing: Task::ready(()),
             work: None,
             is_loading: false,
+            settings: None,
+            settling: None,
             is_bar_stale: false,
             problem: None,
             conflicts: Vec::new(),
@@ -162,7 +181,7 @@ impl GridView {
         }
     }
 
-    fn become_current(&self, cx: &mut Context<Self>) {
+    pub fn become_current(&self, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
         // The tab it is in may only become the active one now.
         cx.defer(move |cx| {
@@ -350,16 +369,29 @@ impl GridView {
         cx.notify();
     }
 
-    /// See [`Source::settings`].
+    /// The settings of the session follow, once this is closed.
+    pub fn wait_for_settings(&mut self, settling: async_channel::Receiver<()>) {
+        self.settings = None;
+        self.settling = Some(settling);
+    }
+
     pub fn set_settings(&mut self, settings: Option<Vec<String>>) {
-        if let Some(source) = &mut self.source {
-            source.settings = settings;
-        }
+        self.settings = settings;
+    }
+
+    /// Closed once it is known how the session wrote the values.
+    pub fn settling(&self) -> Option<async_channel::Receiver<()>> {
+        self.settling.clone()
+    }
+
+    /// Whether the session is needed for something, such as saving.
+    pub fn is_working(&self) -> bool {
+        self.work.is_some() && !self.is_loading
     }
 
     /// Whether other rows would throw something away.
     pub fn is_unsaved(&self, cx: &App) -> bool {
-        self.has_changes(cx) || (self.work.is_some() && !self.is_loading)
+        self.has_changes(cx) || self.is_working()
     }
 
     pub fn set_status(
@@ -401,6 +433,11 @@ impl GridView {
             Err(why) => self.fixed = Some(why),
         }
         cx.notify();
+    }
+
+    /// Whether the table is known, or why there is none.
+    pub fn is_resolved(&self) -> bool {
+        self.source.is_some() || self.fixed.is_some()
     }
 
     pub fn filter(&self) -> &Filter {

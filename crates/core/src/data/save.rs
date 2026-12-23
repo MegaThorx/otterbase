@@ -73,6 +73,9 @@ const FAILED: &str = "The open transaction has failed. Roll it back, then save a
 /// `settings` is what [`text_settings`] said when the rows were read. If the
 /// session writes values differently now, nothing is sent.
 ///
+/// `begin` is for committing by hand: it starts a transaction if none is open,
+/// which stays open if all goes well.
+///
 /// Once started, this runs to its end even if nobody waits for it, so that a
 /// transaction is never left open.
 pub async fn save(
@@ -81,6 +84,7 @@ pub async fn save(
     changes: Vec<Change>,
     expressions: Vec<String>,
     settings: Option<Vec<String>>,
+    begin: Option<String>,
 ) -> Result<Vec<SavedRow>, SaveError> {
     let (tx, rx) = async_channel::bounded(1);
     let target = target.clone();
@@ -92,7 +96,7 @@ pub async fn save(
             target,
             expressions,
         };
-        let _ = tx.send(work.save(&changes, settings).await).await;
+        let _ = tx.send(work.save(&changes, settings, begin).await).await;
     });
     let lost = || failed(None, QueryError::new("The connection was closed."));
     rx.recv().await.unwrap_or_else(|_| Err(lost()))
@@ -129,11 +133,13 @@ impl Work {
         &mut self,
         changes: &[Change],
         settings: Option<Vec<String>>,
+        begin: Option<String>,
     ) -> Result<Vec<SavedRow>, SaveError> {
         let dialect = self.session.dialect();
-        let own_transaction = match self.session.transaction() {
-            TransactionState::None => true,
-            TransactionState::Open => false,
+        // `begin` is only left if it is needed.
+        let (own_transaction, begin) = match self.session.transaction() {
+            TransactionState::None => (begin.is_none(), begin),
+            TransactionState::Open => (false, None),
             TransactionState::Failed => return Err(failed(None, QueryError::new(FAILED))),
         };
         if let (Some(before), Some(sql)) = (settings, dialect.text_settings()) {
@@ -155,6 +161,13 @@ impl Work {
                 "release savepoint otterbase_save",
                 "rollback to savepoint otterbase_save; release savepoint otterbase_save",
             ),
+        };
+        let undo = match &begin {
+            Some(begin) => {
+                self.run(None, begin).await?;
+                "rollback"
+            }
+            None => undo,
         };
         self.run(None, start).await?;
         // Inside the user's own transaction this would outlast the saving.

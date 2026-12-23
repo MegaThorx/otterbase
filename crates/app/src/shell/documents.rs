@@ -201,7 +201,7 @@ fn remove(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
 }
 
 /// What quitting would lose, a sentence for each tab.
-fn unkept(cx: &App) -> Vec<SharedString> {
+pub fn unkept(cx: &App) -> Vec<SharedString> {
     let tabs = super::documents(cx).read(cx).tabs.iter();
     let contents = tabs.filter_map(|tab| tab.read(cx).content());
     contents

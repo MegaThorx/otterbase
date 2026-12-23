@@ -19,7 +19,10 @@ use otterbase_core::{
     sql::params::Filled,
 };
 
-use crate::ui::{self, Results};
+use crate::ui::{
+    self, Results,
+    grid::{self, GridEvent, GridView, TabSession},
+};
 
 /// Older ones are dropped. A loop in a script can raise any number of them.
 const MAX_MESSAGES: usize = 5_000;
@@ -42,6 +45,8 @@ pub struct Outcome {
     list: ListState,
     /// The newest comes last. Those before it only wait for their end.
     runs: Vec<Run>,
+    /// What the results are saved with.
+    session: Option<Rc<TabSession>>,
     next_id: u64,
     /// Shown while there are neither results nor messages.
     hint: SharedString,
@@ -69,8 +74,17 @@ struct ResultSet {
 }
 
 impl ResultSet {
+    /// Whether it outlives the next run.
+    fn stays(&self, cx: &App) -> bool {
+        self.pinned || self.is_unsaved(cx)
+    }
+
     fn is_unsaved(&self, cx: &App) -> bool {
-        self.view.read(cx).grid.read(cx).is_unsaved(cx)
+        self.grid(cx).read(cx).is_unsaved(cx)
+    }
+
+    fn grid<'a>(&self, cx: &'a App) -> &'a Entity<GridView> {
+        &self.view.read(cx).grid
     }
 }
 
@@ -118,11 +132,13 @@ pub struct PreparedStatement {
     /// In what is sent.
     pub range: Range<usize>,
     pub title: SharedString,
+    /// Values may be written differently after it.
+    pub changes_text: bool,
 }
 
 struct Run {
     id: u64,
-    session: Session,
+    session: Rc<TabSession>,
     query: Rc<Query>,
     prepared: Prepared,
     /// Statements that are over.
@@ -160,6 +176,7 @@ impl Outcome {
             dropped: 0,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             runs: Vec::new(),
+            session: None,
             next_id: 1,
             hint: hint.to_owned().into(),
             tabs: ScrollHandle::new(),
@@ -189,6 +206,12 @@ impl Outcome {
     /// Whether rows of any result have changes that aren't saved.
     pub fn is_unsaved(&self, cx: &App) -> bool {
         self.sets.iter().any(|set| set.is_unsaved(cx))
+    }
+
+    /// Whether changed rows are being saved, or values read again.
+    pub fn is_saving(&self, cx: &App) -> bool {
+        let mut sets = self.sets.iter();
+        sets.any(|set| set.grid(cx).read(cx).is_working())
     }
 
     /// Lets go of rows that would only arrive if somebody scrolled down, so
@@ -237,13 +260,39 @@ impl Outcome {
             }
             self.fail("The connection was closed.", cx);
         }
+        if let Some(session) = self.session.take() {
+            session.let_go();
+        }
+        for set in &self.sets {
+            set.view.update(cx, |view, cx| view.disconnect(cx));
+        }
+    }
+
+    /// For committing by hand: what starts a transaction. Changed rows of
+    /// results then wait for the commit, too.
+    pub fn set_begin(&self, begin: Option<String>) {
+        if let Some(session) = &self.session {
+            session.set_begin(begin);
+        }
+    }
+
+    /// Frees the session for a run that begins. What this gives is closed once
+    /// the results that stay know how their values were written, which the run
+    /// may change.
+    pub fn settle(&mut self, cx: &mut Context<Self>) -> Vec<async_channel::Receiver<()>> {
+        self.release(cx);
+        let stay = self.sets.iter().filter(|set| set.stays(cx));
+        stay.filter_map(|set| set.grid(cx).read(cx).settling())
+            .collect()
     }
 
     /// Clears the results for a run that begins, except those that are pinned
     /// or have changes that aren't saved.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.release(cx);
-        self.sets.retain(|set| set.pinned || set.is_unsaved(cx));
+        let gone = self.sets.extract_if(.., |set| !set.stays(cx));
+        let gone: Vec<_> = gone.map(|set| set.grid(cx).clone()).collect();
+        grid::hand_over(&gone, None, cx);
         self.shown = Shown::Nothing;
         cx.notify();
     }
@@ -259,6 +308,12 @@ impl Outcome {
     ) {
         self.clear(cx);
         let id = self.id();
+        // The tab has another session only after the last one was closed.
+        let known = self.session.take();
+        let shared = known.filter(|shared| shared.get().is_some());
+        let shared = shared.unwrap_or_else(|| Rc::new(TabSession::new(session.clone())));
+        shared.set_begin(begin.clone());
+        self.session = Some(shared.clone());
         let query = Rc::new(session.run(Request {
             sql: prepared.filled.sql.clone(),
             origin: Origin::User,
@@ -284,14 +339,20 @@ impl Outcome {
                 }
             }
             let _ = this.update(cx, |this, cx| {
-                this.runs.retain(|run| run.id != id);
+                // Normally it is gone by now.
+                for run in this.runs.extract_if(.., |run| run.id == id) {
+                    let open = this.sets.iter().find(|set| Some(set.id) == run.open);
+                    if let Some(set) = open {
+                        set.view.update(cx, |view, cx| view.disconnect(cx));
+                    }
+                }
                 cx.emit(OutcomeEvent::Progress);
                 cx.notify();
             });
         });
         self.runs.push(Run {
             id,
-            session: session.clone(),
+            session: shared,
             query,
             prepared,
             done: 0,
@@ -330,7 +391,8 @@ impl Outcome {
                     let rows = set.view.read(cx).table.read(cx).delegate().rows();
                     set.detail = format!("{}+ rows", ui::grouped(rows)).into();
                 }
-                if self.runs[ix].released {
+                // Somebody may have started to save meanwhile.
+                if self.runs[ix].released || self.is_saving(cx) {
                     self.release(cx);
                 }
                 cx.emit(OutcomeEvent::Progress);
@@ -372,12 +434,30 @@ impl Outcome {
             .unwrap_or_default();
         let shown = short(sql, 2_000).into();
         let title = statement.map_or("Result".into(), |statement| statement.title.clone());
+        // The settings are only known at the end of the run.
+        let statements = &run.prepared.statements;
+        let is_last = run.done + 1 >= statements.len();
+        let lock = (!is_last && statements.iter().any(|other| other.changes_text)).then_some(
+            "Rows can't be changed because the script changes how the session writes values. \
+             Run the query on its own.",
+        );
         let query = run.query.clone();
         let view = cx.new(|cx| {
             let mut view = Results::new("", window, cx);
-            view.attach(&run.session, sql.to_owned(), query, cx);
+            view.attach(run.session.clone(), sql.to_owned(), query, lock, cx);
             view
         });
+        let grid = view.read(cx).grid.clone();
+        cx.subscribe(&grid, |this, _, event, cx| match event {
+            GridEvent::NeedsSession => this.release(cx),
+            // It may have become part of a transaction, or have started one.
+            GridEvent::Changed => {
+                cx.emit(OutcomeEvent::Progress);
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
         self.sets.push(ResultSet {
             id,
             view,
@@ -510,12 +590,49 @@ impl Outcome {
 
     fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
         self.shown = shown;
+        let on_show = |set: &&ResultSet| Shown::Set(set.id) == shown;
+        let next = self.sets.iter().find(on_show);
+        let next = next.map(|set| set.grid(cx).clone());
+        let others = self.sets.iter().filter(|set| !on_show(set));
+        let others: Vec<_> = others.map(|set| set.grid(cx).clone()).collect();
+        // Commands from the menu must not reach rows that nobody sees.
+        grid::hand_over(&others, next.as_ref(), cx);
         if let Shown::Set(id) = shown
             && let Some(set) = self.sets.iter().find(|set| set.id == id)
         {
             cx.emit(OutcomeEvent::Shown(set.view.clone()));
         }
         cx.notify();
+    }
+
+    /// Closes one result, after asking if changes would get lost.
+    fn ask_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::{WindowExt as _, button::ButtonVariant};
+        let mut sets = self.sets.iter();
+        if !sets.any(|set| set.id == id && set.is_unsaved(cx)) {
+            return self.close(|set| set.id != id, cx);
+        }
+        let this = cx.weak_entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title("Close this result?")
+                .description("It has changed rows that aren't saved.")
+                .ok_text("Close")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.close(|set| set.id != id, cx));
+                    true
+                })
+        });
+    }
+
+    /// Closes many, but none with changes that aren't saved.
+    fn close_saved(&mut self, keep: impl Fn(&ResultSet) -> bool, cx: &mut Context<Self>) {
+        let unsaved = self.sets.iter().filter(|set| set.is_unsaved(cx));
+        let unsaved: Vec<_> = unsaved.map(|set| set.id).collect();
+        self.close(|set| keep(set) || unsaved.contains(&set.id), cx);
     }
 
     fn close(&mut self, keep: impl Fn(&ResultSet) -> bool, cx: &mut Context<Self>) {
@@ -596,17 +713,30 @@ impl Outcome {
                 .label(label)
                 .when_some(pin, |tab, pin| tab.prefix(div().pl_2().child(pin)))
                 .suffix(
-                    div().pr_1().child(
-                        Button::new(("close-result", id))
-                            .icon(IconName::X)
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Close this result")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.close(|set| set.id != id, cx);
-                            })),
-                    ),
+                    h_flex()
+                        .pr_1()
+                        .gap_1()
+                        .when(set.is_unsaved(cx), |line| {
+                            line.child(
+                                div()
+                                    .id(("unsaved-result", id))
+                                    .size_1p5()
+                                    .rounded_full()
+                                    .bg(cx.theme().warning)
+                                    .aria_label("Not saved"),
+                            )
+                        })
+                        .child(
+                            Button::new(("close-result", id))
+                                .icon(IconName::X)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Close this result")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.ask_close(id, window, cx);
+                                })),
+                        ),
                 )
         });
         let ids: Vec<u64> = self.sets.iter().map(|set| set.id).collect();
@@ -626,6 +756,10 @@ impl Outcome {
             .on_click(cx.listener(move |this, ix: &usize, _, cx| {
                 let set = ix.checked_sub(1).and_then(|ix| clicked.get(ix));
                 this.show(set.map_or(Shown::Messages, |id| Shown::Set(*id)), cx);
+                if let Some(set) = this.sets.iter().find(|shown| Some(&shown.id) == set) {
+                    let grid = set.grid(cx).clone();
+                    grid.update(cx, |grid, cx| grid.become_current(cx));
+                }
             }))
             .context_menu(move |ix, menu, _, cx| {
                 let set = ix.checked_sub(1).and_then(|ix| ids.get(ix).copied());
@@ -787,7 +921,7 @@ fn tab_menu(
                 cx.notify();
             }))
             .item(item("Close all results", |this, _, _, cx| {
-                this.close(|set| set.pinned, cx);
+                this.close_saved(|set| set.pinned, cx);
             }));
     };
     let pinned = this.read_with(cx, |this, _| {
@@ -807,11 +941,11 @@ fn tab_menu(
             }
         }))
         .separator()
-        .item(item("Close", |this, id, _, cx| {
-            this.close(|set| set.id != id, cx);
+        .item(item("Close", |this, id, window, cx| {
+            this.ask_close(id, window, cx);
         }))
         .item(item("Close others", |this, id, _, cx| {
-            this.close(|set| set.id == id || set.pinned, cx);
+            this.close_saved(|set| set.id == id || set.pinned, cx);
         }))
 }
 

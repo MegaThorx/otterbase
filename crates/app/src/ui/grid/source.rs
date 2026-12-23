@@ -36,9 +36,40 @@ pub struct Source {
 #[derive(Clone)]
 pub enum Worker {
     /// The one the rows came from, with its transaction and its settings.
-    Same(Session),
+    Same(Rc<TabSession>),
     /// One of its own, opened when it is first needed.
     Own(Rc<OwnWorker>),
+}
+
+/// The session of a query tab. All results of the tab share this, so that none
+/// of them keeps the session, and with it a transaction, once the tab has let
+/// go of it.
+pub struct TabSession {
+    session: RefCell<Option<Session>>,
+    /// For committing by hand: what starts a transaction.
+    begin: RefCell<Option<String>>,
+}
+
+impl TabSession {
+    pub fn new(session: Session) -> Self {
+        Self {
+            session: RefCell::new(Some(session)),
+            begin: RefCell::new(None),
+        }
+    }
+
+    pub fn get(&self) -> Option<Session> {
+        let session = self.session.borrow().clone();
+        session.filter(|session| !session.is_closed())
+    }
+
+    pub fn let_go(&self) {
+        self.session.replace(None);
+    }
+
+    pub fn set_begin(&self, begin: Option<String>) {
+        self.begin.replace(begin);
+    }
 }
 
 pub struct OwnWorker {
@@ -56,10 +87,13 @@ impl Worker {
 
     pub async fn session(&self) -> Result<Session, String> {
         let own = match self {
-            Self::Same(session) if session.is_closed() => {
-                return Err("The connection was closed.".into());
+            Self::Same(tab) => {
+                return tab.get().ok_or_else(|| {
+                    "The session of these rows is closed. Run the query again, then make your \
+                     changes."
+                        .into()
+                });
             }
-            Self::Same(session) => return Ok(session.clone()),
             Self::Own(own) => own,
         };
         let open = own.session.borrow().clone();
@@ -79,20 +113,33 @@ impl Worker {
     /// Whether what it saves waits for a commit by the user.
     pub fn is_in_transaction(&self) -> bool {
         match self {
-            Self::Same(session) => session.transaction() != TransactionState::None,
+            Self::Same(tab) => tab
+                .get()
+                .is_some_and(|session| session.transaction() != TransactionState::None),
             Self::Own(_) => false,
+        }
+    }
+
+    /// See [`save`](otterbase_core::data::save).
+    pub fn begin(&self) -> Option<String> {
+        match self {
+            Self::Same(tab) => tab.begin.borrow().clone(),
+            Self::Own(_) => None,
         }
     }
 }
 
 const READ_ONLY: &str = "This connection is read-only.";
 
+/// Longer queries aren't searched for their table.
+const MAX_SQL: usize = 100_000;
+
 impl Source {
     /// The table behind the result of a query. The error says why there is
     /// none, or none whose rows could be told apart.
     pub async fn of_query(
         connection: &Connection,
-        session: &Session,
+        tab: &Rc<TabSession>,
         columns: Vec<ColumnInfo>,
         sql: &str,
     ) -> Result<(Self, Vec<ColumnInfo>), (SharedString, Vec<ColumnInfo>)> {
@@ -103,6 +150,11 @@ impl Source {
             Err(_) => return Err(("The connection was closed.".into(), unresolved)),
         };
         let fail = |why: &str| (SharedString::from(why.to_owned()), columns.clone());
+        if sql.len() > MAX_SQL {
+            return Err(fail(
+                "Rows can't be changed because the query is very long.",
+            ));
+        }
         let mut tables = columns
             .iter()
             .filter_map(|column| column.source.as_ref()?.table.as_ref());
@@ -137,9 +189,9 @@ impl Source {
                 None => "null".into(),
             })
             .collect();
-        let worker = Worker::Same(session.clone());
+        let worker = Worker::Same(tab.clone());
         let mut source = Self::new(dialect, details, names, expressions, None, worker);
-        if session.is_read_only() {
+        if tab.get().is_some_and(|session| session.is_read_only()) {
             source.target = Err(READ_ONLY.into());
         }
         Ok((source, columns))
@@ -191,7 +243,12 @@ impl Source {
     }
 
     pub fn refuse(&mut self) {
-        self.target = Err(READ_ONLY.into());
+        self.lock(READ_ONLY);
+    }
+
+    /// Rows can still be found and read, but not changed.
+    pub fn lock(&mut self, why: &'static str) {
+        self.target = Err(why.into());
     }
 
     pub fn table(&self) -> &ObjectName {

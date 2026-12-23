@@ -302,7 +302,11 @@ impl QueryEditor {
     /// Whether the server or the app is working for this tab. A result that
     /// waits for somebody to scroll down doesn't count.
     pub fn is_busy(&self, cx: &App) -> bool {
-        self.preparing.is_some() || self.ending.is_some() || self.outcome.read(cx).is_busy()
+        let outcome = self.outcome.read(cx);
+        self.preparing.is_some()
+            || self.ending.is_some()
+            || outcome.is_busy()
+            || outcome.is_saving(cx)
     }
 
     /// Whether the tab has its session.
@@ -965,12 +969,16 @@ impl QueryEditor {
         }
 
         let session = Self::session(this, cx).await?;
+        let settled = this.update(cx, |this, cx| {
+            this.outcome.update(cx, |outcome, cx| outcome.settle(cx))
+        });
+        for settled in settled.ok()? {
+            let _ = settled.recv().await;
+        }
         let started = window.update(cx, |_, window, cx| {
             this.update(cx, |this, cx| {
                 let page = PAGE_ROWS.get(cx) as usize;
-                let begin = this
-                    .manual_commit
-                    .then(|| session.driver().dialect().begin(this.isolation));
+                let begin = this.begin(cx);
                 this.outcome.update(cx, |outcome, cx| {
                     outcome.start(&session, prepared, page, begin, window, cx);
                 });
@@ -980,6 +988,12 @@ impl QueryEditor {
             })
         });
         started.ok()?.ok()
+    }
+
+    /// What starts a transaction, if the user commits by hand.
+    pub(super) fn begin(&self, cx: &App) -> Option<String> {
+        self.manual_commit
+            .then(|| self.dialect(cx).begin(self.isolation))
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {

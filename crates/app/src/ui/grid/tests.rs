@@ -20,22 +20,22 @@ use crate::{
     tests::TestApp,
 };
 
-struct Tester {
-    app: TestApp,
-    connection: Uuid,
+pub(super) struct Tester {
+    pub app: TestApp,
+    pub connection: Uuid,
     schema: &'static str,
-    view: Entity<GridView>,
+    pub view: Entity<GridView>,
 }
 
 /// Creates a schema with this name, which no other test uses, runs `sql` in
 /// it, and opens its table `t`.
-fn table(schema: &'static str, sql: &str, cx: &mut TestAppContext) -> Option<Tester> {
+pub(super) fn table(schema: &'static str, sql: &str, cx: &mut TestAppContext) -> Option<Tester> {
     let mut tester = start(schema, sql, cx)?;
     tester.open_table("t");
     Some(tester)
 }
 
-fn start(schema: &'static str, sql: &str, cx: &mut TestAppContext) -> Option<Tester> {
+pub(super) fn start(schema: &'static str, sql: &str, cx: &mut TestAppContext) -> Option<Tester> {
     let Ok(url) = std::env::var("OTTERBASE_TEST_URL") else {
         eprintln!("skipped: OTTERBASE_TEST_URL is not set");
         return None;
@@ -70,7 +70,7 @@ fn start(schema: &'static str, sql: &str, cx: &mut TestAppContext) -> Option<Tes
 
 impl Tester {
     /// Runs SQL as somebody else, and returns the first column.
-    fn sql(&mut self, sql: &str) -> Vec<Option<String>> {
+    pub fn sql(&mut self, sql: &str) -> Vec<Option<String>> {
         let id = self.connection;
         let connection = self.app.update(|_, cx| {
             let connections = State::global(cx).connections.read(cx);
@@ -95,7 +95,7 @@ impl Tester {
         }
     }
 
-    fn open_table(&mut self, name: &str) {
+    pub fn open_table(&mut self, name: &str) {
         let (id, name) = (self.connection, ObjectName::new(self.schema, name));
         self.app.update(|window, cx| {
             table_data::open(id, name, Filter::default(), window, cx);
@@ -104,7 +104,7 @@ impl Tester {
     }
 
     /// Waits for the rows of the active tab.
-    fn follow_table(&mut self) {
+    pub fn follow_table(&mut self) {
         self.app.wait(|_, cx| {
             shell::active::<TableData>(cx).is_some_and(|table| {
                 let table = table.read(cx);
@@ -119,7 +119,7 @@ impl Tester {
         self.idle();
     }
 
-    fn query(&mut self, sql: &str) {
+    pub fn query(&mut self, sql: &str) {
         let id = self.connection;
         let sql = sql.replace("$", self.schema);
         let editor = self.app.update(|window, cx| {
@@ -138,26 +138,26 @@ impl Tester {
         self.idle();
     }
 
-    fn editor(&mut self) -> Entity<QueryEditor> {
+    pub fn editor(&mut self) -> Entity<QueryEditor> {
         let editor = self.app.update(|_, cx| shell::active::<QueryEditor>(cx));
         editor.expect("a query tab")
     }
 
-    fn titles(&mut self) -> Vec<String> {
+    pub fn titles(&mut self) -> Vec<String> {
         let editor = self.editor();
         self.app
             .update(|_, cx| editor.read(cx).outcome.read(cx).titles())
     }
 
     /// Waits until nothing is being saved, loaded, or sorted.
-    fn idle(&mut self) {
+    pub fn idle(&mut self) {
         let view = self.view.clone();
         self.app.wait(|_, cx| view.read(cx).work.is_none());
         self.app.update(|_, _| {});
         self.app.update(|_, _| {});
     }
 
-    fn act<T>(
+    pub fn act<T>(
         &mut self,
         act: impl FnOnce(&mut GridView, &mut Window, &mut Context<GridView>) -> T,
     ) -> T {
@@ -166,17 +166,17 @@ impl Tester {
             .update(|window, cx| view.update(cx, |view, cx| act(view, window, cx)))
     }
 
-    fn click(&mut self, row: usize, column: usize) {
+    pub fn click(&mut self, row: usize, column: usize) {
         self.app
             .update(|window, cx| window.click(cell(row, column), cx));
     }
 
-    fn select(&mut self, row: usize, column: usize) {
+    pub fn select(&mut self, row: usize, column: usize) {
         self.act(|view, _, cx| view.select_cell(row, column, cx));
     }
 
     /// The cells on the screen, `∅` for NULL and `…` for a default.
-    fn cells(&mut self) -> Vec<String> {
+    pub fn cells(&mut self) -> Vec<String> {
         self.act(|view, _, cx| {
             let model = view.model(cx);
             let rows = (0..model.rows()).map(|row| {
@@ -195,20 +195,20 @@ impl Tester {
         })
     }
 
-    fn status(&mut self) -> String {
+    pub fn status(&mut self) -> String {
         self.act(|view, _, _| view.status.to_string())
     }
 
-    fn problem(&mut self) -> String {
+    pub fn problem(&mut self) -> String {
         self.act(|view, _, _| view.problem.clone().unwrap_or_default().to_string())
     }
 
-    fn save(&mut self) {
+    pub fn save(&mut self) {
         self.act(|view, window, cx| view.save(window, cx));
         self.idle();
     }
 
-    fn set(&mut self, row: usize, column: usize, text: &str) {
+    pub fn set(&mut self, row: usize, column: usize, text: &str) {
         self.act(|view, _, cx| {
             let id = view.model(cx).row_id(row).unwrap();
             let value = super::editing::entered(view.model(cx).category(column), text.into());
@@ -216,7 +216,7 @@ impl Tester {
         });
     }
 
-    fn clipboard(&mut self) -> String {
+    pub fn clipboard(&mut self) -> String {
         for _ in 0..200 {
             self.app.update(|_, _| {});
             let text = self
@@ -230,14 +230,14 @@ impl Tester {
         panic!("nothing was copied");
     }
 
-    fn copy_as(&mut self, how: CopyAs, names: bool) -> String {
+    pub fn copy_as(&mut self, how: CopyAs, names: bool) -> String {
         self.app
             .update(|_, cx| cx.write_to_clipboard(ClipboardItem { entries: vec![] }));
         self.act(|view, window, cx| view.copy_as(how, names, window, cx));
         self.clipboard()
     }
 
-    fn paste(&mut self, text: &str) {
+    pub fn paste(&mut self, text: &str) {
         let item = ClipboardItem::new_string(text.to_owned());
         self.app.update(|_, cx| cx.write_to_clipboard(item));
         self.act(|view, window, cx| view.paste(false, window, cx));
@@ -252,7 +252,7 @@ fn cell(row: usize, column: usize) -> ElementId {
     ElementId::from(("table-cell", ((row as u64) << 32) | (column as u64 + 1)))
 }
 
-const PEOPLE: &str = "create table t (id int primary key, name text, born date, ok boolean);
+pub(super) const PEOPLE: &str = "create table t (id int primary key, name text, born date, ok boolean);
     insert into t values (1, 'Ada', '1815-12-10', true), (2, 'Bob', null, false), (3, null, null, null);";
 
 #[gpui_kit::test]

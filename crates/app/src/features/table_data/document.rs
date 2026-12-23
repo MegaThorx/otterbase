@@ -140,7 +140,7 @@ impl Document for TableData {
                         this.forward.clear();
                     });
                 }
-                GridEvent::DrillDown => {}
+                GridEvent::DrillDown | GridEvent::NeedsSession => {}
             }),
             cx.subscribe(&connections, |this, _, event, cx| match event {
                 ConnectionsEvent::Closed { id, .. } if this.connection == Some(*id) => {

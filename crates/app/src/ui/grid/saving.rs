@@ -14,11 +14,12 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::data::{
-    self, Change, ConflictKind, EditTarget, Known, NewValue, SaveError, SavedRow,
+use otterbase_core::{
+    QueryError,
+    data::{self, Change, ConflictKind, EditTarget, Known, NewValue, SaveError, SavedRow},
 };
 
-use super::{GridEvent, GridView, Source, delegate::preview, edits::RowId, model::Model};
+use super::{GridEvent, GridView, Source, Worker, delegate::preview, edits::RowId, model::Model};
 use crate::ui;
 
 /// More statements than anybody reads.
@@ -115,17 +116,25 @@ impl GridView {
     }
 
     /// Why nothing can be sent right now.
-    fn why_not_now(&self, cx: &App) -> Option<SharedString> {
-        if self.work.is_some() {
-            return Some("Wait until this is done.".into());
-        }
-        let same = matches!(
-            self.source.as_ref().map(|source| &source.worker),
-            Some(super::Worker::Same(_))
-        );
-        (same && self.grid(cx).is_waiting_for_more()).then(|| {
-            "The query has more rows waiting. Load all of them or cancel it, then save.".into()
-        })
+    fn why_not_now(&self) -> Option<SharedString> {
+        self.work
+            .is_some()
+            .then(|| "Wait until this is done.".into())
+    }
+
+    /// Does work on the session of the rows, which has to be free for it.
+    fn work_on_session(&mut self, what: &'static str, work: Task<()>, cx: &mut Context<Self>) {
+        // Rows that would come later hold it up. They are given up, but the
+        // server may take a while to get through them.
+        let what = match (&self.source, self.grid(cx).is_waiting_for_more()) {
+            (Some(source), true) if matches!(source.worker, Worker::Same(_)) => {
+                format!("{what} Waiting for the query to end.").into()
+            }
+            _ => what.into(),
+        };
+        self.work = Some((what, work));
+        cx.emit(GridEvent::NeedsSession);
+        cx.notify();
     }
 
     /// Shows the SQL that saving would run.
@@ -201,7 +210,7 @@ impl GridView {
         if !self.has_changes(cx) {
             return;
         }
-        if let Some(why) = self.why_not_now(cx) {
+        if let Some(why) = self.why_not_now() {
             return self.refuse(why, cx);
         }
         // An address is no proof by itself, so nothing may be left out of the
@@ -236,12 +245,25 @@ impl GridView {
                 changes,
                 rows,
             } = plan;
-            let (expressions, settings) = (source.expressions.clone(), source.settings.clone());
-            let result = match source.worker.session().await {
-                Ok(session) => data::save(&session, &target, changes, expressions, settings).await,
+            let ready: Result<_, String> = async {
+                let settings = match &source.worker {
+                    Worker::Own(_) => source.settings.clone(),
+                    Worker::Same(_) => Some(Self::settings(&this, cx).await?),
+                };
+                // Only now, as the tab may let go of it meanwhile.
+                let session = source.worker.session().await?;
+                Ok((session, settings))
+            }
+            .await;
+            let result = match ready {
+                Ok((session, settings)) => {
+                    let expressions = source.expressions.clone();
+                    let begin = source.worker.begin();
+                    data::save(&session, &target, changes, expressions, settings, begin).await
+                }
                 Err(message) => Err(SaveError::Failed {
                     change: None,
-                    error: otterbase_core::QueryError::new(message),
+                    error: QueryError::new(message),
                 }),
             };
             let _ = this.update(cx, |this, cx| {
@@ -253,8 +275,21 @@ impl GridView {
                 cx.notify();
             });
         });
-        self.work = Some(("Saving…".into(), work));
-        cx.notify();
+        self.work_on_session("Saving…", work, cx);
+    }
+
+    /// How the session wrote the values of a query.
+    async fn settings(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> Result<Vec<String>, String> {
+        let settling = this.read_with(cx, |this, _| this.settling.clone());
+        if let Ok(Some(settling)) = settling {
+            let _ = settling.recv().await;
+        }
+        let settings = this.read_with(cx, |this, _| this.settings.clone());
+        settings.ok().flatten().ok_or_else(|| {
+            "It isn't known how the session wrote these values. Run the query again, then make \
+             your changes."
+                .into()
+        })
     }
 
     /// Shows the rows as the server has them now.
@@ -333,6 +368,7 @@ impl GridView {
             }
         }
         self.set_status("Nothing was saved.", true, cx);
+        cx.emit(GridEvent::Changed);
     }
 
     fn mark_failed(&mut self, rows: Vec<RowId>, cx: &mut Context<Self>) {
@@ -568,8 +604,7 @@ impl GridView {
                 }
             });
         });
-        self.work = Some(("Loading long values…".into(), work));
-        cx.notify();
+        self.work_on_session("Loading long values…", work, cx);
     }
 }
 

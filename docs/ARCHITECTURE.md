@@ -192,6 +192,10 @@ and sorts. `ui::grid::current(cx)` is the grid the user worked in last, for comm
   changed.
 - `GridView::write` in `saving.rs` is the only place that saves. A question before writing
   to a production server belongs in front of it.
+- Results of a query tab share its `TabSession`, so that none of them keeps the session, and
+  its transaction, when the tab lets go of it. They save on that session.
+  `GridEvent::NeedsSession` makes the tab end a query that waits.
+- A result with changed rows stays when the next run begins, as if it was pinned.
 - Commands call `GridView::settle` first, which takes over what is still being typed.
 - Table tabs read only the start of values over 5,000 bytes. Anything that needs all of
   them, like copying and saving, goes through `with_whole_values`.

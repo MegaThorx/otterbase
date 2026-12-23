@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{
     ResultGrid, count,
-    grid::{GridEvent, GridView, SavedLayout, Source},
+    grid::{GridEvent, GridView, SavedLayout, Source, TabSession},
     grouped,
 };
 use crate::{features::table_data, state::State};
@@ -21,8 +21,11 @@ pub struct Results {
     reader: Task<()>,
     /// Finds out which table the rows are from.
     resolving: Task<()>,
-    session: Option<Session>,
-    /// Stays known when the session is gone.
+    tab: Option<Rc<TabSession>>,
+    /// Dropped once the settings of the session are known.
+    settling: Option<async_channel::Sender<()>>,
+    /// Why the rows can't be changed, whatever table they are from.
+    lock: Option<&'static str>,
     connection: Option<Uuid>,
     sql: String,
     load: Option<TableLoad>,
@@ -69,7 +72,9 @@ impl Results {
             query: None,
             reader: Task::ready(()),
             resolving: Task::ready(()),
-            session: None,
+            tab: None,
+            settling: None,
+            lock: None,
             connection: None,
             sql: String::new(),
             load: None,
@@ -196,10 +201,11 @@ impl Results {
         cx: &mut Context<Self>,
     ) {
         self.stop(cx);
-        self.resolving = Task::ready(());
-        self.connection = session.profile();
-        self.session = Some(session.clone());
-        self.sql = request.sql.clone();
+        self.belong_to(
+            Rc::new(TabSession::new(session.clone())),
+            request.sql.clone(),
+            cx,
+        );
         let query = Rc::new(session.run(request));
         let events = query.events();
         self.query = Some(query);
@@ -225,18 +231,40 @@ impl Results {
     /// to [`Results::apply`]. `sql` is the statement it comes from.
     pub fn attach(
         &mut self,
-        session: &Session,
+        tab: Rc<TabSession>,
         sql: String,
         query: Rc<Query>,
+        lock: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
         self.stop(cx);
-        self.resolving = Task::ready(());
         self.load = None;
-        self.connection = session.profile();
-        self.session = Some(session.clone());
-        self.sql = sql;
+        self.belong_to(tab, sql, cx);
+        self.lock = lock;
         self.query = Some(query);
+    }
+
+    fn belong_to(&mut self, tab: Rc<TabSession>, sql: String, cx: &mut Context<Self>) {
+        self.resolving = Task::ready(());
+        self.connection = tab.get().and_then(|session| session.profile());
+        self.tab = Some(tab);
+        self.sql = sql;
+        self.lock = None;
+        let (settling, settled) = async_channel::bounded(1);
+        self.settling = Some(settling);
+        self.grid
+            .update(cx, |grid, _| grid.wait_for_settings(settled));
+    }
+
+    /// The tab gave up its session. The rows stay as they are.
+    pub fn disconnect(&mut self, cx: &mut Context<Self>) {
+        self.resolving = Task::ready(());
+        self.settling = None;
+        self.grid.update(cx, |grid, cx| {
+            if !grid.is_resolved() {
+                grid.set_source(Err("The connection was closed.".into()), None, cx);
+            }
+        });
     }
 
     pub fn apply(&mut self, event: QueryEvent, cx: &mut Context<Self>) {
@@ -327,23 +355,22 @@ impl Results {
 
     /// Finds out whether the rows can be changed.
     fn resolve(&mut self, columns: Vec<otterbase_core::ColumnInfo>, cx: &mut Context<Self>) {
-        let Some(session) = self.session.clone() else {
-            return;
-        };
         let connections = State::global(cx).connections.read(cx);
-        let connection = session
-            .profile()
-            .and_then(|id| connections.connection(id))
-            .cloned();
-        let Some(connection) = connection else {
+        let connection = self.connection.and_then(|id| connections.connection(id));
+        let (Some(connection), Some(tab)) = (connection.cloned(), self.tab.clone()) else {
             return;
         };
-        let sql = self.sql.clone();
+        let (sql, lock) = (self.sql.clone(), self.lock);
         let grid = self.grid.downgrade();
         self.resolving = cx.spawn(async move |_, cx| {
-            let found = Source::of_query(&connection, &session, columns, &sql).await;
+            let found = Source::of_query(&connection, &tab, columns, &sql).await;
             let _ = grid.update(cx, |grid, cx| match found {
-                Ok((source, columns)) => grid.set_source(Ok(source), Some(columns), cx),
+                Ok((mut source, columns)) => {
+                    if let (Some(why), Ok(_)) = (lock, &source.target) {
+                        source.lock(why);
+                    }
+                    grid.set_source(Ok(source), Some(columns), cx);
+                }
                 Err((why, columns)) => grid.set_source(Err(why), Some(columns), cx),
             });
         });
@@ -352,16 +379,17 @@ impl Results {
     /// Takes down how the session writes values. If that is different when
     /// they are saved, they could mean something else.
     fn remember_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.session.clone() else {
+        let settling = self.settling.take();
+        let Some(session) = self.tab.as_ref().and_then(|tab| tab.get()) else {
             return;
         };
-        let resolving = std::mem::replace(&mut self.resolving, Task::ready(()));
         let grid = self.grid.downgrade();
-        self.resolving = cx.spawn(async move |_, cx| {
+        cx.spawn(async move |_, cx| {
             let settings = data::text_settings(&session).await.ok();
-            resolving.await;
             let _ = grid.update(cx, |grid, _| grid.set_settings(settings));
-        });
+            drop(settling);
+        })
+        .detach();
     }
 }
 

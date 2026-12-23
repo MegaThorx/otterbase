@@ -147,6 +147,7 @@ impl QueryEditor {
     fn set_commit(&mut self, manual: bool, isolation: Isolation, cx: &mut Context<Self>) {
         self.manual_commit = manual;
         self.isolation = isolation;
+        self.outcome.read(cx).set_begin(self.begin(cx));
         cx.emit(crate::registry::DocumentEvent::Changed);
         cx.notify();
     }
@@ -279,16 +280,30 @@ impl QueryEditor {
     /// Changes the connection, after asking if that ends a transaction.
     fn choose_connection(&mut self, id: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::{WindowExt as _, button::ButtonVariant};
-        if self.transaction == TransactionState::None || self.connection == Some(id) {
+        let is_open = self.transaction != TransactionState::None;
+        let has_changes = self.outcome.read(cx).is_unsaved(cx);
+        if !(is_open || has_changes) || self.connection == Some(id) {
             return self.set_connection(id, cx);
         }
+        let mut lost = Vec::new();
+        if is_open {
+            lost.push("The open transaction of this tab is rolled back.");
+        }
+        if has_changes {
+            lost.push("Changed rows in its results can't be saved any more.");
+        }
+        let lost = lost.join(" ");
+        let answer = match is_open {
+            true => "Roll back and change",
+            false => "Change",
+        };
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
                 .title("Change the connection?")
-                .description("The open transaction of this tab is rolled back.")
-                .ok_text("Roll back and change")
+                .description(lost.clone())
+                .ok_text(answer)
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
@@ -296,5 +311,21 @@ impl QueryEditor {
                     true
                 })
         });
+    }
+}
+
+/// What the toolbar does, for tests of other modules.
+#[cfg(test)]
+impl QueryEditor {
+    pub fn open_transaction(&self) -> TransactionState {
+        self.transaction
+    }
+
+    pub fn commit_by_hand(&mut self, by_hand: bool, cx: &mut Context<Self>) {
+        self.set_commit(by_hand, self.isolation, cx);
+    }
+
+    pub fn change_connection(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) {
+        self.set_connection(id, cx);
     }
 }
