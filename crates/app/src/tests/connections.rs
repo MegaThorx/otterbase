@@ -6,10 +6,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use futures_lite::future::block_on;
 use gpui_kit::{
     App, Context, Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _,
 };
-use otterbase_core::{ConnectionProfile, Credentials, Environment, Password, Remember, parse_url};
+use otterbase_core::{
+    ConnectionProfile, Core, Credentials, Environment, Password, Remember, parse_url,
+};
 use otterbase_store::{
     Folder, HistoryFilter, MemorySecrets, SecretKey, SecretKind, Secrets as _, Store,
 };
@@ -373,13 +376,95 @@ fn on_production(cx: &mut TestAppContext) {
         eprintln!("SKIPPED: OTTERBASE_TEST_CONN is not set");
         return;
     }
-    let mut app = TestApp::start(Store::in_memory(), cx);
     // The name tells its sessions from those of other test runs.
     let name = Uuid::new_v4();
     let url = format!(
         "postgres://scram_user@127.0.0.1:55441/postgres?sslmode=require&application_name={name}"
     );
-    let mut profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+    let ends = format!(
+        "select pg_terminate_backend(pid) from pg_stat_activity \
+         where application_name = '{name}' and pid <> pg_backend_pid()"
+    );
+    let end = move |app: &mut TestApp, id| drop(app.run(&ends, id));
+    asks_on_production(&url, "create temp table guarded ()", end, cx);
+}
+
+const MYSQL: &str = "mysql://password_user@127.0.0.1:55341/?ssl-mode=required";
+const MARIADB: &str = "mysql://password_user@127.0.0.1:55342/?ssl-mode=required";
+
+#[gpui_kit::test]
+fn on_production_with_mysql(cx: &mut TestAppContext) {
+    if std::env::var_os("OTTERBASE_TEST_CONN_MYSQL").is_none() {
+        eprintln!("SKIPPED: OTTERBASE_TEST_CONN_MYSQL is not set");
+        return;
+    }
+    let end = |_: &mut TestApp, _| {
+        let core = Core::new().unwrap();
+        let session = core.connect(&MYSQL.replace("password_user", "root"));
+        let session = session.recv_blocking().unwrap().unwrap();
+        let sessions = "select group_concat('kill ', id separator ';') \
+                        from information_schema.processlist where user = 'password_user'";
+        let kills = block_on(session.fetch(sessions)).unwrap();
+        let kills = kills.iter().next().unwrap().text(0).to_owned();
+        // Some may be gone already.
+        for kill in kills.split(';') {
+            let _ = block_on(session.fetch(kill));
+        }
+    };
+    asks_on_production(MYSQL, "do sleep(0)", end, cx);
+}
+
+/// Both servers have the same user with the same password, so a password that
+/// went to the wrong one would let us in without a question.
+#[gpui_kit::test]
+fn a_mysql_password_stays_with_its_server(cx: &mut TestAppContext) {
+    if std::env::var_os("OTTERBASE_TEST_CONN_MYSQL").is_none() {
+        eprintln!("SKIPPED: OTTERBASE_TEST_CONN_MYSQL is not set");
+        return;
+    }
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let mut profile = ConnectionProfile::new(parse_url(MYSQL).unwrap().0);
+    profile.remember = Remember::Keychain;
+    let id = profile.id;
+    let given = Credentials::password(Some(Password::new("otter")));
+    let saved = profile.clone();
+    app.connections(|connections, cx| {
+        connections.save_with(saved, given, cx);
+        drop(connections.open(id, cx));
+    });
+    app.wait(|_, cx| {
+        let connections = State::global(cx).connections.read(cx);
+        connections.state(id) == ConnectionState::Open
+    });
+    app.connections(|connections, cx| connections.close(id, cx));
+    app.connections(|connections, cx| drop(connections.open(id, cx)));
+    app.wait(|_, cx| {
+        let connections = State::global(cx).connections.read(cx);
+        connections.state(id) == ConnectionState::Open
+    });
+    assert!(!app.has_dialog());
+
+    profile.params = parse_url(MARIADB).unwrap().0;
+    app.connections(|connections, cx| {
+        connections.close(id, cx);
+        connections.save(profile, cx);
+        drop(connections.open(id, cx));
+    });
+    assert!(app.is_asked_again());
+    app.decline();
+    assert_ne!(app.state(id), ConnectionState::Open);
+}
+
+/// `writes` is something harmless that isn't known to be. `end` ends all
+/// sessions of the connection.
+fn asks_on_production(
+    url: &str,
+    writes: &str,
+    end: impl Fn(&mut TestApp, Uuid),
+    cx: &mut TestAppContext,
+) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let mut profile = ConnectionProfile::new(parse_url(url).unwrap().0);
     profile.name = "Live".into();
     profile.environment = Environment::Production;
     let id = profile.id;
@@ -416,7 +501,6 @@ fn on_production(cx: &mut TestAppContext) {
     assert!(!app.has_dialog());
 
     // An ordinary change needs a yes.
-    let writes = "create temp table guarded ()";
     app.run(writes, id);
     app.wait(|window, cx| window.has_active_dialog(cx));
     app.press("escape");
@@ -438,10 +522,6 @@ fn on_production(cx: &mut TestAppContext) {
     app.wait_for_history(id, 3);
     assert!(!app.has_dialog());
 
-    let ends = format!(
-        "select pg_terminate_backend(pid) from pg_stat_activity \
-         where application_name = '{name}' and pid <> pg_backend_pid()"
-    );
     // Events, as it can be back before anyone looks.
     let seen = Rc::new(RefCell::new(Vec::new()));
     let events = seen.clone();
@@ -454,7 +534,7 @@ fn on_production(cx: &mut TestAppContext) {
         })
         .detach();
     });
-    app.run(&ends, id);
+    end(&mut app, id);
     // Without asking for the password again.
     app.wait(|_, _| *seen.borrow() == ["lost", "opened"]);
     assert!(!app.has_dialog());
