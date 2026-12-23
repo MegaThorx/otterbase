@@ -78,7 +78,7 @@ fn find(
     cx: &mut App,
 ) -> Option<Task<(Vec<CompletionItem>, Vec<Follow>)>> {
     let (connection, search_path) = editor
-        .read_with(cx, |editor, _| editor.completion_scope())
+        .read_with(cx, |editor, cx| editor.completion_scope(cx))
         .ok()?;
     let state = State::global(cx);
     let catalog = connection.and_then(|id| state.catalogs.read(cx).catalog(id));

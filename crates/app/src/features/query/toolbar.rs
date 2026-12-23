@@ -34,12 +34,14 @@ impl QueryEditor {
                     .icon(IconName::Play)
                     .primary()
                     .small()
-                    .tooltip(match super::RUN.get(cx) {
-                        What::Statement => {
-                            "Run the selection or the statement at the cursor (Ctrl+Enter)"
-                        }
-                        _ => "Run the selection or everything (Ctrl+Enter)",
-                    })
+                    .tooltip(commands::with_shortcut(
+                        match super::RUN.get(cx) {
+                            What::Statement => "Run the selection or the statement at the cursor",
+                            _ => "Run the selection or everything",
+                        },
+                        "query.run",
+                        cx,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
             )
             .child(
@@ -64,7 +66,11 @@ impl QueryEditor {
                     .label("Cancel")
                     .small()
                     .disabled(!running)
-                    .tooltip("Stop the running query (Ctrl+F2)")
+                    .tooltip(commands::with_shortcut(
+                        "Stop the running query",
+                        "query.cancel",
+                        cx,
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
             .child(
@@ -72,7 +78,11 @@ impl QueryEditor {
                     .icon(IconName::TextAlignStart)
                     .ghost()
                     .small()
-                    .tooltip("Format the selection or everything (Alt+Shift+F)")
+                    .tooltip(commands::with_shortcut(
+                        "Format the selection or everything",
+                        "query.format",
+                        cx,
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| this.format(window, cx))),
             )
             .child(

@@ -31,11 +31,21 @@ pub struct Connections {
     temporary: Vec<Uuid>,
     status: HashMap<Uuid, Status>,
     active: Option<Uuid>,
+    /// Other databases on the server of a saved connection.
+    databases: HashMap<Uuid, OtherDatabase>,
     prompts: Prompts,
     /// Taken by whoever shows them to the user.
     asked: Option<Receiver<Prompt>>,
     /// Closes when the last work on the passwords of a connection is done.
     vault_work: HashMap<Uuid, Receiver<()>>,
+}
+
+/// A connection that is like another one except for the database, and uses
+/// its password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherDatabase {
+    pub parent: Uuid,
+    pub name: String,
 }
 
 /// What isn't in the map is closed.
@@ -103,6 +113,7 @@ impl Connections {
             temporary: Vec::new(),
             status: HashMap::new(),
             active: None,
+            databases: HashMap::new(),
             prompts,
             asked: Some(asked),
             vault_work: HashMap::new(),
@@ -121,7 +132,8 @@ impl Connections {
     }
 
     fn first(&self) -> Option<Uuid> {
-        self.profiles().next().map(|profile| profile.id)
+        let mut ids = self.profiles().map(|profile| profile.id);
+        ids.find(|id| self.base(*id) == *id)
     }
 
     /// In the order the user gave them.
@@ -131,6 +143,63 @@ impl Connections {
 
     pub fn profile(&self, id: Uuid) -> Option<&ConnectionProfile> {
         self.profiles().find(|profile| profile.id == id)
+    }
+
+    /// The connections to other databases of this one's server.
+    pub fn databases(&self, parent: Uuid) -> impl Iterator<Item = (&str, Uuid)> {
+        let databases = self.databases.iter();
+        databases
+            .filter(move |(_, database)| database.parent == parent)
+            .map(|(id, database)| (database.name.as_str(), *id))
+    }
+
+    pub fn other_databases(&self) -> &HashMap<Uuid, OtherDatabase> {
+        &self.databases
+    }
+
+    /// The saved connection behind this one, usually itself.
+    pub fn base(&self, id: Uuid) -> Uuid {
+        self.databases
+            .get(&id)
+            .map_or(id, |database| database.parent)
+    }
+
+    /// The connection to another database on the server of `parent`. It isn't
+    /// saved in the list of connections. Everything but the database is as in
+    /// `parent`, also after that changes, and it uses the same passwords.
+    pub fn add_database(
+        &mut self,
+        parent: Uuid,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Uuid> {
+        let parent = self.base(parent);
+        let known = self.databases(parent).find(|(other, _)| *other == name);
+        if let Some((_, id)) = known {
+            return Some(id);
+        }
+        let database = OtherDatabase {
+            parent,
+            name: name.to_owned(),
+        };
+        let id = Uuid::new_v4();
+        self.restore_database(id, database, cx).then_some(id)
+    }
+
+    /// Brings back one from an earlier run. False if its connection is gone.
+    pub fn restore_database(
+        &mut self,
+        id: Uuid,
+        database: OtherDatabase,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(parent) = self.profile(database.parent) else {
+            return false;
+        };
+        let profile = for_database(parent, id, &database.name);
+        self.databases.insert(id, database);
+        self.put(profile, cx);
+        true
     }
 
     pub fn state(&self, id: Uuid) -> ConnectionState {
@@ -202,6 +271,10 @@ impl Connections {
         given: Credentials,
         cx: &mut Context<Self>,
     ) {
+        // Those are always like the connection they belong to.
+        if self.databases.contains_key(&profile.id) {
+            return;
+        }
         notices::report(self.store.connections().save(&profile), cx);
         self.temporary.retain(|id| *id != profile.id);
         let (id, name, remember) = (profile.id, profile.name.clone(), profile.remember);
@@ -213,7 +286,7 @@ impl Connections {
         }
         let open = self.connection(id);
         let open = open.and_then(|open| open_credentials(open, &params));
-        let moved = self.with_vault(id, cx, move |vault| {
+        let moved = self.with_vault(id, cx, move |vault, id| {
             let moved = match before.filter(|before| *before != remember) {
                 Some(before) => vault.move_to(id, &name, before, remember),
                 None => Ok(()),
@@ -226,9 +299,9 @@ impl Connections {
         self.report_vault(moved, cx);
     }
 
-    /// Changes only how long passwords are kept.
+    /// Changes only how long passwords are kept, for all databases of the server.
     pub fn set_remember(&mut self, id: Uuid, remember: Remember, cx: &mut Context<Self>) {
-        let profile = self.profile(id).cloned();
+        let profile = self.profile(self.base(id)).cloned();
         if let Some(profile) = profile.filter(|profile| profile.remember != remember) {
             self.save(
                 ConnectionProfile {
@@ -242,13 +315,16 @@ impl Connections {
 
     /// Works with the passwords of one connection on another thread, as a
     /// keychain can wait for the user. For each connection this happens in
-    /// order, so that an old password never overwrites a new one.
+    /// order, so that an old password never overwrites a new one. Other
+    /// databases of a server have those of the connection they belong to,
+    /// whose id `work` gets.
     fn with_vault<T: Send + 'static>(
         &mut self,
         id: Uuid,
         cx: &mut Context<Self>,
-        work: impl FnOnce(&Vault) -> T + Send + 'static,
+        work: impl FnOnce(&Vault, Uuid) -> T + Send + 'static,
     ) -> Task<T> {
+        let id = self.base(id);
         let (done, next) = bounded::<()>(1);
         let before = self.vault_work.insert(id, next);
         let vault = self.vault.clone();
@@ -256,7 +332,7 @@ impl Connections {
             if let Some(before) = before {
                 let _ = before.recv().await;
             }
-            let result = work(&vault);
+            let result = work(&vault, id);
             drop(done);
             result
         })
@@ -265,12 +341,12 @@ impl Connections {
     /// Tells the user if passwords couldn't be kept. Whoever has no keychain
     /// knows that already.
     fn report_vault(&self, work: Task<Result<(), SecretError>>, cx: &mut Context<Self>) {
-        cx.spawn(async move |_, cx| match work.await {
+        cx.spawn(async move |this, cx| match work.await {
             Ok(()) | Err(SecretError::Unavailable) => {}
             Err(error) => {
                 let title = "The password isn't saved";
                 let message = format!("{error} It is kept until Otterbase quits.");
-                cx.update(|cx| notices::error(title, message, cx));
+                let _ = this.update(cx, |_, cx| notices::error(title, message, cx));
             }
         })
         .detach();
@@ -284,10 +360,11 @@ impl Connections {
     }
 
     pub fn is_temporary(&self, id: Uuid) -> bool {
-        self.temporary.contains(&id)
+        self.temporary.contains(&self.base(id))
     }
 
     fn put(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        self.update_databases(&profile);
         match self.profiles.iter_mut().find(|old| old.id == profile.id) {
             Some(old) => *old = profile,
             None => self.profiles.push(profile),
@@ -295,12 +372,41 @@ impl Connections {
         cx.emit(ConnectionsEvent::Changed);
     }
 
+    /// Other databases of its server are always like the connection itself.
+    fn update_databases(&mut self, base: &ConnectionProfile) {
+        for other in &mut self.profiles {
+            let database = self.databases.get(&other.id);
+            if let Some(database) = database.filter(|database| database.parent == base.id) {
+                *other = for_database(base, other.id, &database.name);
+            }
+        }
+    }
+
+    /// What opened another database of the same server, so that nobody is
+    /// asked twice, even if passwords are never kept.
+    fn credentials_of_server(&self, id: Uuid, params: &ConnectionParams) -> Credentials {
+        let base = self.base(id);
+        let others = self.databases(base).map(|(_, id)| id);
+        let mut others = [base]
+            .into_iter()
+            .chain(others)
+            .filter(|other| *other != id);
+        others
+            .find_map(|other| open_credentials(self.connection(other)?, params))
+            .unwrap_or_default()
+    }
+
     /// Forgets a connection and its passwords.
     pub fn remove(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.close(id, cx);
+        let others: Vec<_> = self.databases(id).map(|(_, id)| id).collect();
+        for id in others.iter().copied().chain([id]) {
+            self.close(id, cx);
+        }
         self.forget_passwords(id, cx);
-        self.profiles.retain(|profile| profile.id != id);
-        if self.active == Some(id) {
+        self.databases.retain(|_, database| database.parent != id);
+        self.profiles
+            .retain(|profile| profile.id != id && !others.contains(&profile.id));
+        if self.active.is_some_and(|id| self.profile(id).is_none()) {
             self.active = self.first();
         }
         notices::report(self.store.connections().delete(id), cx);
@@ -312,11 +418,11 @@ impl Connections {
         let Some(remember) = self.profile(id).map(|profile| profile.remember) else {
             return;
         };
-        let removed = self.with_vault(id, cx, move |vault| vault.forget(id, remember));
-        cx.spawn(async move |_, cx| {
+        let removed = self.with_vault(id, cx, move |vault, id| vault.forget(id, remember));
+        cx.spawn(async move |this, cx| {
             if let Err(error) = removed.await {
                 let title = "The password is still stored";
-                cx.update(|cx| notices::error(title, error.to_string(), cx));
+                let _ = this.update(cx, |_, cx| notices::error(title, error.to_string(), cx));
             }
         })
         .detach();
@@ -374,7 +480,8 @@ impl Connections {
         }
         for profile in self.profiles.iter_mut().filter(|p| p.folder == Some(id)) {
             profile.folder = parent;
-            if !self.temporary.contains(&profile.id) {
+            let is_saved = !self.temporary.contains(&profile.id);
+            if is_saved && !self.databases.contains_key(&profile.id) {
                 notices::report(connections.save(profile), cx);
             }
         }
@@ -395,18 +502,20 @@ impl Connections {
         let Some(at) = self.profiles.iter().position(|p| p.id == id) else {
             return;
         };
-        if before == Some(id) {
+        if before == Some(id) || self.databases.contains_key(&id) {
             return;
         }
         let mut profile = self.profiles.remove(at);
         profile.folder = folder;
+        self.update_databases(&profile);
         if !self.is_temporary(id) {
             notices::report(self.store.connections().save(&profile), cx);
         }
         let at = before.and_then(|before| self.profiles.iter().position(|p| p.id == before));
         self.profiles
             .insert(at.unwrap_or(self.profiles.len()), profile);
-        let order = self.profiles.iter().map(|profile| profile.id).collect();
+        let order = self.profiles.iter().map(|profile| profile.id);
+        let order = order.filter(|id| self.base(*id) == *id).collect();
         notices::report(self.store.connections().reorder(order), cx);
         cx.emit(ConnectionsEvent::Changed);
     }
@@ -482,8 +591,9 @@ impl Connections {
         if let Some((credentials, params)) = had {
             given = merge(given, credentials.moved(&params, &profile.params));
         }
+        given = merge(given, self.credentials_of_server(id, &profile.params));
         let (remember, params) = (profile.remember, profile.params.clone());
-        let known = self.with_vault(id, cx, move |vault| {
+        let known = self.with_vault(id, cx, move |vault, id| {
             vault.credentials(id, remember, &params)
         });
         let (core, prompts) = (self.core.clone(), self.prompts.clone());
@@ -492,7 +602,7 @@ impl Connections {
             // Whoever has no keychain knows that already.
             if let Some(problem) = known.problem.filter(|p| *p != SecretError::Unavailable) {
                 let title = "Saved passwords can't be read";
-                cx.update(|cx| notices::error(title, problem.to_string(), cx));
+                let _ = this.update(cx, |_, cx| notices::error(title, problem.to_string(), cx));
             }
             let prompts = prompts.explaining(known.outdated);
             let given = merge(given, known.credentials);
@@ -543,8 +653,10 @@ impl Connections {
         let Some(credentials) = open_credentials(connection, &params) else {
             return;
         };
-        let (name, remember) = (profile.name.clone(), profile.remember);
-        let kept = self.with_vault(id, cx, move |vault| {
+        // The keychain shows the name, and it is for the whole server.
+        let name = self.profile(self.base(id)).unwrap_or(profile).name.clone();
+        let remember = profile.remember;
+        let kept = self.with_vault(id, cx, move |vault, id| {
             vault.keep(id, &name, remember, &params, &credentials)
         });
         self.report_vault(kept, cx);
@@ -568,7 +680,9 @@ impl Connections {
             }),
             (None, Some(before)) => {
                 let params = profile.params.clone();
-                self.with_vault(id, cx, move |vault| vault.credentials(id, before, &params))
+                self.with_vault(id, cx, move |vault, id| {
+                    vault.credentials(id, before, &params)
+                })
             }
             (None, None) => Task::ready(Known::default()),
         };
@@ -621,6 +735,14 @@ impl Connections {
             cx.emit(ConnectionsEvent::Changed);
         }
     }
+}
+
+fn for_database(parent: &ConnectionProfile, id: Uuid, database: &str) -> ConnectionProfile {
+    let mut profile = parent.clone();
+    profile.id = id;
+    profile.name = format!("{} / {database}", parent.name);
+    profile.params.database = database.to_owned();
+    profile
 }
 
 /// What opened a connection, if `params` lead to the same server.

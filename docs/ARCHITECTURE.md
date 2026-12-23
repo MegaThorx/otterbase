@@ -20,8 +20,9 @@ crates/core/src
   driver/      Driver, DriverConnection, Capabilities, and the list of drivers
   dialect/     Dialect: quoting, splitting, keywords, type categories, redaction
   session/     Session: the only way to run a statement; paging, cancel, log
-  catalog/     the model of what a database contains
+  catalog/     the model of what a database contains, and the search for names in it
   data/        rows as text, files, and SQL; filters; saving changed rows
+  ddl/         DDL written from the catalog
   sql/         understanding SQL without a server: analysis, completion, format, parameters
   transport/   byte streams: direct, through SSH, encrypted with TLS
   postgres/    the first driver, including introspection
@@ -140,12 +141,16 @@ The id never changes. `secondary` is Ctrl, or Cmd on macOS. `context` limits the
 a key context, for example an editor. In a menu, entries of one group stand together and
 groups are sorted by name, hence the number. `enabled` runs often, so keep it cheap.
 
+The command also appears in the command palette and in the list of shortcuts, where the user can
+change its keys. Never
+write keys into a text; `commands::with_shortcut(text, id, cx)` adds them to a tooltip.
+
 ### Tab
 
 Implement `Document` for a view and call `registry.document::<MyView>()`. Open one with
 `shell::open::<MyView>(Saved { .. }, window, cx)`. Get the one in front with
 `shell::active::<MyView>(cx)`. Use `shell::show_single` for tabs that exist once, like the
-settings.
+settings. New tabs open in the group of tabs the user works in.
 
 Return a sentence from `closing()` if closing the tab would lose something; the user is asked
 first. If that also gets lost by quitting, return `false` from `is_kept()`: the tab gets a dot,
@@ -156,10 +161,15 @@ shell then writes it to disk after a short pause, and on quitting. `open` must a
 `Saved::default()` and state from older versions. A tab of an unknown kind isn't shown, but
 stays saved.
 
+If the only tab of a group is split, a second one opens from `copy()`, which is `save()` unless
+the document says otherwise.
+
 ### Panel at the side
 
 Implement `Tool` and call `registry.tool::<MyPanel>()`. The command that shows it, with its
-menu entry, comes for free.
+menu entry, comes for free. Tools stay at the sides and documents in
+the middle, wherever they are dropped. The user may move a tool to another side, so use `shell::show_tool`
+and `shell::tool` instead of assuming a place.
 
 ### Entry in the object tree's context menu
 
@@ -168,7 +178,7 @@ registry.tree_action(TreeAction::new("Copy name", "3 copy", applies, run));
 ```
 
 `applies` and `run` get a `TreeNode`: a connection, an object of its catalog, or a folder of
-connections, which has no connection.
+connections, which has no connection. The command palette offers it for the selected object, too.
 `.on_double_click()` also runs it on a double click; the first that applies wins.
 
 ### Setting
@@ -372,6 +382,19 @@ work differently from Postgres:
 `#[serde(default)]` rather than keeping a separate model in a feature. Read in few large
 queries, not one per table: `cargo run --release -p otterbase-core --example catalog`
 measures it with 10,000 tables.
+
+An `ObjectRef` names any object, and `Introspect::object` reads all that its DDL needs. `NameIndex` finds names that are
+only half typed. `Connection::usages` asks the server what depends on an object and searches the
+bodies of views and functions; `Evidence` tells which of the two it was. `Connection::sizes` is
+apart from the catalog because it is slow on large schemas.
+
+### DDL
+
+`dialect.ddl()` gives a `DdlWriter`, if there is one for the database. `create` writes one object
+with everything that belongs to it, `create_all` the whole catalog in an order that works. `column`
+is a column as `CREATE TABLE` and `ADD COLUMN` want it. The result is a `Script` of single statements, so that a
+preview can show them and a migration can run them one by one. Whatever the writer needs has to be
+in the catalog: the tests write a database, run the DDL in an empty one, and compare both catalogs.
 
 ## Understanding SQL
 

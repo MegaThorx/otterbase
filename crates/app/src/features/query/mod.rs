@@ -16,13 +16,9 @@ mod toolbar;
 use std::path::PathBuf;
 
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Entity, PathPromptOptions, Window,
-    component::setting::NumberFieldOptions,
+    App, AppContext as _, Entity, PathPromptOptions, Window, component::setting::NumberFieldOptions,
 };
-use otterbase_core::{
-    catalog::{ObjectKind, ObjectRef},
-    sql::format::KeywordCase,
-};
+use otterbase_core::sql::format::KeywordCase;
 use uuid::Uuid;
 
 pub use editor::QueryEditor;
@@ -101,12 +97,6 @@ pub fn register(registry: &mut Registry) {
         "1 open",
         |node, _| matches!(node, TreeNode::Connection(_)),
         |node, window, cx| drop(open("", Some(node.connection()), window, cx)),
-    ));
-    registry.tree_action(TreeAction::new(
-        "Copy name",
-        "3 copy",
-        |node, _| matches!(node, TreeNode::Object { .. }),
-        copy_name,
     ));
 }
 
@@ -191,7 +181,7 @@ fn register_settings(registry: &mut Registry) {
         choice(
             &RUN,
             "Without a selection, run",
-            "What Ctrl+Enter does when no text is selected.",
+            "What Run does when no text is selected.",
             &[
                 (What::Statement, "The statement at the cursor"),
                 (What::Selection, "Everything"),
@@ -221,7 +211,7 @@ fn register_settings(registry: &mut Registry) {
         switch(
             &SUGGEST,
             "Suggest while typing",
-            "Without it, press Ctrl+Space to see suggestions.",
+            "Without it, they only come when you ask for them.",
         )
     });
     row(|_| {
@@ -336,23 +326,5 @@ fn with_active(cx: &mut App, act: fn(&mut QueryEditor, &mut gpui_kit::Context<Qu
 fn in_active(window: &mut Window, cx: &mut App, act: Act) {
     if let Some(editor) = shell::active::<QueryEditor>(cx) {
         editor.update(cx, |editor, cx| act(editor, window, cx));
-    }
-}
-
-/// The name as it has to be written in SQL.
-fn quoted(connection: Uuid, object: &ObjectRef, cx: &App) -> Option<String> {
-    let connections = State::global(cx).connections.read(cx);
-    let dialect = connections.connection(connection)?.dialect();
-    Some(match object.kind {
-        ObjectKind::Schema => dialect.identifier(&object.name.schema),
-        _ => dialect.qualified_name(&object.name.schema, &object.name.name),
-    })
-}
-
-fn copy_name(node: &TreeNode, _: &mut Window, cx: &mut App) {
-    if let TreeNode::Object { connection, object } = node
-        && let Some(name) = quoted(*connection, object, cx)
-    {
-        cx.write_to_clipboard(ClipboardItem::new_string(name));
     }
 }

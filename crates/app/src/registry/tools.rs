@@ -20,6 +20,9 @@ pub trait Tool: Render + Focusable + Sized {
 
 #[derive(Clone, Copy)]
 pub struct ToolType {
+    pub id: &'static str,
+    pub placement: DockPlacement,
+    pub size: Pixels,
     pub open: bool,
     pub register: fn(&mut App),
     pub show: fn(&mut Window, &mut App),
@@ -28,6 +31,9 @@ pub struct ToolType {
 impl ToolType {
     pub(super) fn of<T: Tool>() -> Self {
         Self {
+            id: T::ID,
+            placement: T::PLACEMENT,
+            size: T::SIZE,
             open: T::OPEN,
             register: shell::register_tool::<T>,
             show: shell::show_tool::<T>,

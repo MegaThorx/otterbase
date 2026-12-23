@@ -11,7 +11,7 @@ use gpui_kit::{
     App, Context, Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _,
 };
 use otterbase_core::{
-    ConnectionProfile, Core, Credentials, Environment, Password, Remember, parse_url,
+    ConnectionProfile, Core, Credentials, Environment, Password, Remember, SshSettings, parse_url,
 };
 use otterbase_store::{
     Folder, HistoryFilter, MemorySecrets, SecretKey, SecretKind, Secrets as _, Store,
@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::TestApp;
 use crate::{
     features::query::{self, QueryEditor},
+    guard,
     state::{
         State,
         connections::{ConnectionState, Connections, ConnectionsEvent},
@@ -300,6 +301,148 @@ fn a_saved_password_never_reaches_another_server(cx: &mut TestAppContext) {
     // Whatever is still kept says which server it is for.
     if let Some(kept) = keychain.get(key).unwrap() {
         assert!(kept.reveal().contains(&first.port.to_string()));
+    }
+}
+
+/// Otherwise a warning or a protection would be missing there.
+#[gpui_kit::test]
+fn other_databases_are_like_their_connection(cx: &mut TestAppContext) {
+    let keychain = Arc::new(MemorySecrets::default());
+    let mut app = TestApp::start_with(Store::in_memory(), keychain.clone(), cx);
+    let (first, second) = (Curious::start(), Curious::start());
+    let at = |server: &Curious, more: &str| {
+        let url = format!("postgres://me@127.0.0.1:{}/b?{more}", server.port);
+        parse_url(&url).unwrap().0
+    };
+    let mut base = profile("Live");
+    base.remember = Remember::Keychain;
+    base.environment = Environment::Production;
+    base.params = at(&first, "sslmode=disable");
+    let id = base.id;
+    let given = Credentials::password(Some(Password::new("old-secret")));
+    let saved = base.clone();
+    let other = app.connections(|connections, cx| {
+        connections.save_with(saved, given, cx);
+        let other = connections.add_database(id, "other", cx).unwrap();
+        assert_eq!(connections.add_database(other, "other", cx), Some(other));
+        other
+    });
+
+    // It uses the password of its connection, and asks with its own name.
+    app.connections(|connections, cx| drop(connections.open(other, cx)));
+    assert!(!app.is_asked_again());
+    assert!(first.heard("old-secret"));
+    app.decline();
+    // Production is production in every database.
+    let answer = app.update(|_, cx| guard::allows(other, "drop table a", cx));
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.press("enter");
+    assert!(app.has_dialog());
+    app.press("escape");
+    app.wait(|window, cx| !window.has_active_dialog(cx));
+    drop(answer);
+
+    // The password doesn't follow to another server, whichever is opened.
+    base.params = at(&second, "sslmode=disable");
+    let saved = base.clone();
+    app.connections(|connections, cx| {
+        connections.save(saved, cx);
+        drop(connections.open(other, cx));
+    });
+    assert!(app.is_asked_again());
+    app.decline();
+    assert!(second.heard("user"));
+    assert!(!second.heard("old-secret"));
+
+    // Whatever changes about the connection changes there, too.
+    base.params = at(&second, "sslmode=verify-full&sslrootcert=/a/ca.crt");
+    base.params.read_only = true;
+    base.params.ssh = Some(SshSettings {
+        host: "jump".into(),
+        ..SshSettings::default()
+    });
+    base.environment = Environment::Staging;
+    app.connections(|connections, cx| {
+        connections.save(base.clone(), cx);
+        connections.set_remember(other, Remember::Session, cx);
+        base.remember = Remember::Session;
+        assert_eq!(connections.profile(id), Some(&base));
+        let mut expected = base.clone();
+        expected.id = other;
+        expected.name = "Live / other".into();
+        expected.params.database = "other".into();
+        assert_eq!(connections.profile(other), Some(&expected));
+        // It can't be changed by itself.
+        expected.params.read_only = false;
+        connections.save(expected, cx);
+        assert!(connections.profile(other).unwrap().params.read_only);
+        connections.move_connection(other, None, Some(id), cx);
+        assert_eq!(connections.profiles().next().unwrap().id, id);
+    });
+    let kept = |connection| {
+        let key = SecretKey {
+            connection,
+            kind: SecretKind::Password,
+        };
+        keychain.get(key).unwrap().is_some()
+    };
+    app.wait(|_, _| !kept(id));
+    assert!(!kept(other));
+
+    // It isn't in the list of connections after a restart.
+    let mut app = TestApp::start(app.quit(), &mut cx.new_app());
+    app.connections(|connections, cx| {
+        assert!(connections.profile(id).is_some());
+        let other = connections.add_database(id, "other", cx).unwrap();
+        connections.set_active(other, cx);
+        connections.remove(id, cx);
+        assert_eq!(connections.profiles().count(), 0);
+        assert_eq!(connections.active(), None);
+    });
+}
+
+/// Typed in for one database, a password is good for all of the server.
+#[gpui_kit::test]
+fn databases_of_a_server_share_the_password(cx: &mut TestAppContext) {
+    if std::env::var_os("OTTERBASE_TEST_CONN").is_none() {
+        eprintln!("SKIPPED: OTTERBASE_TEST_CONN is not set");
+        return;
+    }
+    for remember in [Remember::Keychain, Remember::Never] {
+        let keychain = Arc::new(MemorySecrets::default());
+        let mut app = TestApp::start_with(Store::in_memory(), keychain.clone(), &mut cx.new_app());
+        let url = "postgres://scram_user@127.0.0.1:55441/postgres?sslmode=require";
+        let mut base = ConnectionProfile::new(parse_url(url).unwrap().0);
+        base.remember = remember;
+        let id = base.id;
+        let other = app.connections(|connections, cx| {
+            connections.save(base, cx);
+            let other = connections.add_database(id, "template1", cx).unwrap();
+            drop(connections.open(other, cx));
+            other
+        });
+        app.wait(|window, cx| window.has_active_dialog(cx));
+        app.input("otter");
+        app.press("enter");
+        let is_open = |cx: &App, id| {
+            State::global(cx).connections.read(cx).state(id) == ConnectionState::Open
+        };
+        app.wait(|_, cx| is_open(cx, other));
+        let kept = |connection| {
+            let key = SecretKey {
+                connection,
+                kind: SecretKind::Password,
+            };
+            keychain.get(key).unwrap().is_some()
+        };
+        if remember == Remember::Keychain {
+            app.wait(|_, _| kept(id));
+        }
+        app.connections(|connections, cx| drop(connections.open(id, cx)));
+        app.wait(|_, cx| is_open(cx, id));
+        assert!(!app.has_dialog());
+        assert!(!kept(other));
+        assert_eq!(kept(id), remember == Remember::Keychain);
     }
 }
 

@@ -42,7 +42,7 @@ use crate::{
     guard,
     registry::{Document, DocumentEvent, Saved},
     state::{State, connections::ConnectionsEvent, notices},
-    ui::{self, Results},
+    ui::{self, DraggedObject, Results},
 };
 
 /// How long typing has to pause before the statement at the cursor is looked
@@ -155,7 +155,7 @@ impl Document for QueryEditor {
         });
         let hint = match came_back && end_of(&editor, cx) > 0 {
             true => "Results aren't kept when Otterbase quits. Run the query again to see them.",
-            false => "Press Ctrl+Enter to run the statement at the cursor.",
+            false => "Run a statement to see its result here.",
         };
         let outcome = cx.new(|_| Outcome::new(hint));
         let results = cx.new(|cx| Results::new("", window, cx));
@@ -175,8 +175,9 @@ impl Document for QueryEditor {
                 ConnectionsEvent::Closed { id, lost } if this.connection == Some(*id) => {
                     this.disconnect(*lost, cx);
                 }
-                // To save rows that were changed before the connection was lost.
-                ConnectionsEvent::Opened(id) if this.connection == Some(*id) => {
+                ConnectionsEvent::Opened(id) if this.next_connection(cx) == Some(*id) => {
+                    this.want_names(cx);
+                    // To save rows that were changed before the connection was lost.
                     let has_changes = this.outcome.read(cx).is_unsaved(cx);
                     if has_changes && this.session.is_none() && this.preparing.is_none() {
                         this.connect(None, cx);
@@ -218,6 +219,7 @@ impl Document for QueryEditor {
             _subscriptions: subscriptions,
         };
         this.look(cx);
+        this.want_names(cx);
         this
     }
 
@@ -245,6 +247,15 @@ impl Document for QueryEditor {
             }),
             text: editor.value().to_string(),
         }
+    }
+
+    /// Without a number it gets its own.
+    fn copy(&self, cx: &App) -> Saved {
+        let mut saved = self.save(cx);
+        if let Some(state) = saved.state.as_object_mut() {
+            state.remove("number");
+        }
+        saved
     }
 
     fn title(&self, _: &App) -> SharedString {
@@ -338,8 +349,15 @@ impl QueryEditor {
     }
 
     /// The connection and the schemas whose names completion offers.
-    pub(super) fn completion_scope(&self) -> (Option<Uuid>, Arc<[String]>) {
-        (self.connection, self.search_path.clone())
+    pub(super) fn completion_scope(&self, cx: &App) -> (Option<Uuid>, Arc<[String]>) {
+        (self.next_connection(cx), self.search_path.clone())
+    }
+
+    /// Where the text would run. A tab without a connection takes the active
+    /// one, but not if its own is gone.
+    fn next_connection(&self, cx: &App) -> Option<Uuid> {
+        let connections = &State::global(cx).connections;
+        self.connection.or_else(|| connections.read(cx).active())
     }
 
     /// Something that is saved with the tab is different now.
@@ -719,6 +737,7 @@ impl QueryEditor {
             let connections = State::global(cx).connections.clone();
             connections.update(cx, |connections, cx| connections.set_active(id, cx));
             self.changed(cx);
+            self.want_names(cx);
         }
     }
 
@@ -836,7 +855,6 @@ impl QueryEditor {
     fn connected(&mut self, session: Session, cx: &mut Context<Self>) {
         self.session = Some(session.clone());
         self.transaction = TransactionState::None;
-        let built_in = session.driver().dialect().vocabulary().built_in;
         self.read_search_path(cx);
         self.watch = cx.spawn(async move |this, cx| {
             session.closed().await;
@@ -851,8 +869,17 @@ impl QueryEditor {
                 cx.notify();
             });
         });
-        // Completion wants to know everything there is.
-        if let Some(id) = self.connection {
+        self.want_names(cx);
+        cx.notify();
+    }
+
+    /// Reads the names completion offers, unless they are known. There has to be
+    /// an open connection, but not a session yet: names are needed most while
+    /// the first query is written.
+    fn want_names(&self, cx: &mut Context<Self>) {
+        if let Some(id) = self.next_connection(cx) {
+            let dialect = State::global(cx).connections.read(cx).dialect(id);
+            let built_in = dialect.and_then(|dialect| dialect.vocabulary().built_in);
             let catalogs = State::global(cx).catalogs.clone();
             catalogs.update(cx, |catalogs, cx| {
                 let unread = catalogs.catalog(id).is_some_and(|catalog| {
@@ -871,7 +898,6 @@ impl QueryEditor {
                 }
             });
         }
-        cx.notify();
     }
 
     /// Asks where names without a schema are looked for.
@@ -1042,6 +1068,16 @@ impl QueryEditor {
         cx.notify();
     }
 
+    /// Puts the name of a dropped object where the pointer is.
+    fn take_name(&mut self, dragged: &DraggedObject, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            let (offset, _) = editor.index_for_mouse_position(window.mouse_position());
+            let position = editor.text().offset_to_position(offset);
+            editor.set_cursor_position(position, window, cx);
+            editor.insert(dragged.text.clone(), window, cx);
+        });
+    }
+
     fn on_outcome(
         &mut self,
         _: &Entity<Outcome>,
@@ -1153,6 +1189,7 @@ impl Render for QueryEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = div()
             .size_full()
+            .on_drop(cx.listener(Self::take_name))
             .capture_action(cx.listener(|this, _: &IndentInline, _, cx| {
                 let editor = this.editor.clone();
                 if !this.placeholders.is_empty() && this.placeholders.next(&editor, cx) {

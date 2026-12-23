@@ -25,7 +25,7 @@ use async_trait::async_trait;
 use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver,
     DriverConnection, QueryError, Session,
-    catalog::{Catalog, Introspect, ObjectName},
+    catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     data::TableDetails,
     transport::{Target, Transport},
 };
@@ -93,6 +93,19 @@ impl Driver for MySql {
     /// it knows the database that names belong to.
     async fn only_reads(&self, _: &Session, _: &str) -> bool {
         true
+    }
+
+    async fn sizes(
+        &self,
+        _: &Session,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<Vec<RelationSize>, QueryError> {
+        Ok(Vec::new())
+    }
+
+    async fn usages(&self, _: &Session, _: &ObjectRef) -> Result<Vec<Usage>, QueryError> {
+        Ok(Vec::new())
     }
 
     async fn describe_table(

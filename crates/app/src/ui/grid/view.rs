@@ -668,8 +668,12 @@ impl Render for GridView {
         if let Some(groups) = &self.groups {
             return div().size_full().child(groups.clone()).into_any_element();
         }
-        // It may have had the focus before it was first drawn.
-        if current(cx).is_none() {
+        // It may have had the focus before it was first drawn. Next to another
+        // group of tabs, only the focus tells whether it is in the active tab:
+        // commands must never reach the rows of the other one.
+        let is_here =
+            !shell::is_split(cx) || self.table.focus_handle(cx).contains_focused(window, cx);
+        if is_here && current(cx).is_none() {
             self.become_current(cx);
         }
         if self.is_bar_stale && !self.is_loading {

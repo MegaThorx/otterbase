@@ -48,7 +48,7 @@ fn works_like_postgres(variable: &str, cx: &mut TestAppContext) {
         assert_eq!(shown.transaction, TransactionState::Open);
     });
     // `use` changes where completion looks.
-    app.wait(|_, cx| editor.read(cx).completion_scope().1.as_ref() == ["otter_app"]);
+    app.wait(|_, cx| editor.read(cx).completion_scope(cx).1.as_ref() == ["otter_app"]);
 
     let name = ObjectName::new("otter_app", "things");
     app.update(|_, cx| {

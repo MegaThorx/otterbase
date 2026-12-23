@@ -2,13 +2,16 @@
 
 mod columns;
 mod connect;
+mod ddl;
 mod dialect;
 mod effects;
 mod introspect;
 mod keywords;
 mod run;
+mod sizes;
 mod tap;
 mod url;
+mod usages;
 mod vocabulary;
 
 use std::sync::Arc;
@@ -18,7 +21,7 @@ use async_trait::async_trait;
 use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver,
     DriverConnection, QueryError, Session,
-    catalog::{Catalog, Introspect, ObjectName},
+    catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     data::TableDetails,
     transport::{Target, Transport},
 };
@@ -79,6 +82,23 @@ impl Driver for Postgres {
         what: &Introspect,
     ) -> Result<Catalog, QueryError> {
         introspect::introspect(session, what).await
+    }
+
+    async fn sizes(
+        &self,
+        session: &Session,
+        schema: &str,
+        table: Option<&str>,
+    ) -> Result<Vec<RelationSize>, QueryError> {
+        sizes::sizes(session, schema, table).await
+    }
+
+    async fn usages(
+        &self,
+        session: &Session,
+        object: &ObjectRef,
+    ) -> Result<Vec<Usage>, QueryError> {
+        usages::usages(session, object).await
     }
 
     async fn resolve_columns(

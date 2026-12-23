@@ -83,6 +83,7 @@ fn reads_every_kind_of_object() {
                 schemas: Schemas::Named(vec!["otter_catalog".into()]),
                 server_objects: true,
                 definitions: true,
+                only: None,
             },
         );
         let shop = catalog.schema("otter_catalog").unwrap();

@@ -18,6 +18,7 @@ trait AnyDocument {
     fn kind(&self) -> &'static str;
     fn view(&self) -> AnyView;
     fn save(&self, cx: &App) -> Saved;
+    fn copy(&self, cx: &App) -> Saved;
     fn title(&self, cx: &App) -> SharedString;
     fn icon(&self, cx: &App) -> IconName;
     fn closing(&self, cx: &App) -> Option<SharedString>;
@@ -38,6 +39,10 @@ impl<T: Document> AnyDocument for Entity<T> {
 
     fn save(&self, cx: &App) -> Saved {
         self.read(cx).save(cx)
+    }
+
+    fn copy(&self, cx: &App) -> Saved {
+        self.read(cx).copy(cx)
     }
 
     fn title(&self, cx: &App) -> SharedString {
@@ -90,6 +95,10 @@ impl Content {
 
     pub fn save(&self, cx: &App) -> Saved {
         self.0.save(cx)
+    }
+
+    pub fn copy(&self, cx: &App) -> Saved {
+        self.0.copy(cx)
     }
 
     pub fn title(&self, cx: &App) -> SharedString {

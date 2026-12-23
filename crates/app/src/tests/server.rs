@@ -87,3 +87,57 @@ fn from_connecting_to_disconnecting(cx: &mut TestAppContext) {
         !entries.is_empty() && entries.iter().all(|entry| entry.sql == sql)
     });
 }
+
+#[gpui_kit::test]
+fn usages_lead_to_open_tabs(cx: &mut TestAppContext) {
+    use otterbase_core::catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind};
+
+    use crate::features::{
+        object::{self, Page},
+        object_tree,
+        query::QueryEditor,
+        usages::Usages,
+    };
+
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let Some(id) = super::connect(&mut app) else {
+        return;
+    };
+    let table = ObjectRef::new(
+        ObjectKind::Relation(RelationKind::View),
+        ObjectName::new("information_schema", "applicable_roles"),
+    );
+    app.update(|window, cx| {
+        let sql = "-- applicable_roles\nselect 1;\nselect * from applicable_roles";
+        crate::features::query::open(sql, Some(id), window, cx);
+    });
+    app.update(|window, cx| drop(object::open(id, table.clone(), Page::Ddl, window, cx)));
+    assert!(app.update(|_, cx| crate::shell::active::<QueryEditor>(cx).is_none()));
+    app.press("alt-f7");
+    // Another view depends on it.
+    app.wait(|_, cx| {
+        let tool = crate::shell::tool::<Usages>(cx);
+        tool.is_some_and(|tool| {
+            tool.read(cx)
+                .found()
+                .iter()
+                .any(|name| name == "administrable_role_authorizations")
+        })
+    });
+    // The last one is in the tab, on the line that isn't a comment.
+    for _ in 0..200 {
+        app.press("down");
+    }
+    app.press("enter");
+    app.wait(|_, cx| crate::shell::active::<QueryEditor>(cx).is_some());
+    let line = app.update(|_, cx| {
+        let editor = crate::shell::active::<QueryEditor>(cx).unwrap();
+        editor.read(cx).editor.read(cx).cursor_position().line
+    });
+    assert_eq!(line, 2);
+    // Opening the same object again shows the tab that is there.
+    let before = app.update(|_, cx| crate::shell::contents(cx).len());
+    app.update(|window, cx| drop(object::open(id, table.clone(), Page::Overview, window, cx)));
+    assert_eq!(app.update(|_, cx| crate::shell::contents(cx).len()), before);
+    app.update(|window, cx| object_tree::reveal(id, table, window, cx));
+}

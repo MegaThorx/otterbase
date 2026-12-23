@@ -325,7 +325,7 @@ fn column(row: Row<'_>, is_maria: bool) -> Column {
         collation: row.string(9),
         comment: filled(row, 10),
         type_name,
-        type_id: 0,
+        ..Column::default()
     }
 }
 
@@ -405,7 +405,6 @@ fn index(rows: &[Row<'_>], is_maria: bool) -> Index {
         }
     };
     Index {
-        id: 0,
         name: name.to_owned(),
         method: method.to_ascii_lowercase(),
         unique,
@@ -413,8 +412,8 @@ fn index(rows: &[Row<'_>], is_maria: bool) -> Index {
         // One that the server ignores is as good as none.
         valid: row.bool(9),
         columns: rows.iter().map(|row| row.string(4)).collect(),
-        included: Vec::new(),
         definition,
+        ..Index::default()
     }
 }
 
@@ -515,8 +514,8 @@ fn trigger(row: Row<'_>) -> Trigger {
     Trigger {
         name: name.to_owned(),
         enabled: true,
-        function: ObjectName::default(),
         definition,
+        ..Trigger::default()
     }
 }
 
@@ -564,7 +563,6 @@ fn routine(row: Row<'_>, parameters: &[Row<'_>]) -> Routine {
         lines.join("\n")
     });
     Routine {
-        id: 0,
         name: name.to_owned(),
         kind,
         owner: row.text(4).to_owned(),
@@ -574,6 +572,7 @@ fn routine(row: Row<'_>, parameters: &[Row<'_>]) -> Routine {
         language: "SQL".into(),
         comment,
         definition,
+        ..Routine::default()
     }
 }
 

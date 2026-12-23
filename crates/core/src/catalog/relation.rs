@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::ObjectName;
+use super::{ObjectName, ObjectRef, Privileges};
 use crate::TypeCategory;
 
 /// Anything with columns that can be selected from.
@@ -33,6 +33,73 @@ pub struct Relation {
     pub index_bytes: Option<u64>,
     /// The query of a view, if definitions were asked for.
     pub definition: Option<String>,
+    /// Its rows don't survive a crash.
+    pub unlogged: bool,
+    /// Policies apply to the owner as well.
+    pub force_row_security: bool,
+    pub replica_identity: ReplicaIdentity,
+    /// The tables it takes columns from, in their order. The table a
+    /// partition belongs to is in `partition_of` instead.
+    pub inherits: Vec<ObjectName>,
+    /// Storage parameters, such as `fillfactor=70`.
+    pub options: Vec<String>,
+    /// Only set if it isn't the default one of the database.
+    pub tablespace: Option<String>,
+    /// Only set if it isn't the usual one.
+    pub access_method: Option<String>,
+    /// The type a typed table is made of.
+    pub of_type: Option<String>,
+    /// A materialized view that was never filled.
+    pub unpopulated: bool,
+    /// Where the rows of a foreign table are.
+    pub foreign: Option<Foreign>,
+    pub rules: Vec<Rule>,
+    pub statistics: Vec<Statistics>,
+    pub privileges: Privileges,
+    /// The extension it came with.
+    pub extension: Option<String>,
+    /// What has to exist before it, if definitions were asked for.
+    pub depends_on: Vec<ObjectRef>,
+}
+
+/// How replication tells rows apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReplicaIdentity {
+    /// By the primary key.
+    #[default]
+    Default,
+    Nothing,
+    Full,
+    Index(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Foreign {
+    pub server: String,
+    /// Such as `table_name=orders`.
+    pub options: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rule {
+    pub name: String,
+    pub mode: Firing,
+    /// The whole `CREATE RULE` statement.
+    pub definition: String,
+    pub comment: Option<String>,
+}
+
+/// Statistics about several columns together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Statistics {
+    pub name: ObjectName,
+    /// The whole `CREATE STATISTICS` statement.
+    pub definition: String,
+    pub comment: Option<String>,
 }
 
 impl Relation {
@@ -78,6 +145,34 @@ pub struct Column {
     /// Only set if it differs from the default of the type.
     pub collation: Option<String>,
     pub comment: Option<String>,
+    /// Comes from a parent table and isn't declared here.
+    pub inherited: bool,
+    /// How the database keeps the rule that it can't be null, if the server
+    /// says.
+    pub not_null: Option<NotNull>,
+    /// Only set if it differs from what is usual for the type.
+    pub storage: Option<String>,
+    pub compression: Option<String>,
+    /// How closely the server looks at the values, if somebody set it.
+    pub statistics: Option<i32>,
+    /// Such as `n_distinct=-1`.
+    pub options: Vec<String>,
+    /// What a foreign table passes on, such as `column_name=id`.
+    pub foreign_options: Vec<String>,
+    pub privileges: Privileges,
+}
+
+/// A constraint that a column isn't null.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotNull {
+    pub name: String,
+    /// Tables that inherit from this one don't get it.
+    pub no_inherit: bool,
+    /// Some rows may still hold a null.
+    pub not_validated: bool,
+    /// Comes from a parent table and isn't declared here.
+    pub inherited: bool,
 }
 
 /// Whether the database fills in a column itself.
@@ -109,6 +204,9 @@ pub struct Constraint {
     pub initially_deferred: bool,
     /// False if existing rows were never checked.
     pub validated: bool,
+    /// Comes from a parent table and isn't declared here.
+    pub inherited: bool,
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -135,6 +233,9 @@ pub struct ForeignKey {
     pub deferrable: bool,
     pub initially_deferred: bool,
     pub validated: bool,
+    /// Comes from a parent table and isn't declared here.
+    pub inherited: bool,
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -166,6 +267,30 @@ pub struct Index {
     pub included: Vec<String>,
     /// The whole `CREATE INDEX` statement.
     pub definition: String,
+    /// Belongs to the constraint of the same name.
+    pub constraint: bool,
+    /// Part of an index of the parent table.
+    pub inherited: bool,
+    /// The table was last sorted by it.
+    pub clustered: bool,
+    /// Storage parameters, such as `fillfactor=70`.
+    pub options: Vec<String>,
+    /// Only set if it isn't the default one of the database.
+    pub tablespace: Option<String>,
+    pub comment: Option<String>,
+}
+
+/// When a trigger or rule applies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Firing {
+    /// Unless the session applies replicated changes.
+    #[default]
+    Origin,
+    Never,
+    /// Only while the session applies replicated changes.
+    Replica,
+    Always,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -176,6 +301,10 @@ pub struct Trigger {
     pub function: ObjectName,
     /// The whole `CREATE TRIGGER` statement.
     pub definition: String,
+    pub mode: Firing,
+    /// Comes from a parent table and isn't declared here.
+    pub inherited: bool,
+    pub comment: Option<String>,
 }
 
 /// A rule about which rows a role may see or change.
@@ -191,6 +320,7 @@ pub struct Policy {
     pub using: Option<String>,
     /// Which new rows it accepts.
     pub check: Option<String>,
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

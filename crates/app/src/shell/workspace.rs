@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    base::dock::DockEvent,
+    base::dock::{DockEvent, DockPlacement, DragPanel},
     component::{
         ActiveTheme as _, WindowExt as _,
         button::Button,
@@ -15,7 +15,9 @@ use gpui_kit::{
     *,
 };
 
-use super::{Documents, Shell, document_tab, documents, layout, status_bar::status_bar};
+use super::{
+    Documents, Shell, document_tab, documents, layout, status_bar::status_bar, tool_panel,
+};
 use crate::{
     registry::{Registry, RunCommand, commands},
     state::{
@@ -57,9 +59,10 @@ impl Workspace {
         }
         commands::set_menus(cx);
 
-        cx.subscribe(&dock, |this, _, event, cx| {
+        cx.subscribe_in(&dock, window, |this, _, event, window, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
                 this.save_layout_soon(cx);
+                window.defer(cx, tool_panel::tidy);
             }
         })
         .detach();
@@ -190,10 +193,33 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .child(super::dock(cx))
+                    .children(tool_panel::SIDES.map(|side| edge(side, cx)))
                     .when(empty, |this| this.child(no_tabs(cx))),
             )
             .child(status_bar(window, cx))
     }
+}
+
+/// Where a tool can be dropped to move it to that side of the window.
+fn edge(side: DockPlacement, cx: &App) -> impl IntoElement + use<> {
+    const WIDTH: Pixels = px(28.);
+    let color = cx.theme().drop_target;
+    let edge = div().absolute();
+    let edge = match side {
+        DockPlacement::Left => edge.left_0().top_0().bottom_0().w(WIDTH),
+        DockPlacement::Right => edge.right_0().top_0().bottom_0().w(WIDTH),
+        _ => edge.bottom_0().left(WIDTH).right(WIDTH).h(WIDTH),
+    };
+    edge.can_drop(|drag, _, cx| {
+        let id = drag.downcast_ref::<DragPanel>().map(DragPanel::panel);
+        let dock = super::dock(cx).read(cx);
+        let panel = id.and_then(|id| dock.panel(id));
+        panel.is_some_and(|panel| panel.panel_name(cx) != document_tab::PANEL)
+    })
+    .drag_over::<DragPanel>(move |this, _, _, _| this.bg(color))
+    .on_drop(move |drag: &DragPanel, window, cx| {
+        tool_panel::move_to(drag.panel(), side, None, window, cx);
+    })
 }
 
 /// Shown over the empty middle of the dock.

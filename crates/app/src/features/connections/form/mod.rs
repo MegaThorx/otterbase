@@ -121,6 +121,8 @@ pub fn add_to(folder: Option<Uuid>, window: &mut Window, cx: &mut App) {
 
 pub fn edit(id: Uuid, window: &mut Window, cx: &mut App) {
     let connections = State::global(cx).connections.read(cx);
+    // Another database of the same server is as the connection itself is.
+    let id = connections.base(id);
     let Some(profile) = connections.profile(id).cloned() else {
         return;
     };

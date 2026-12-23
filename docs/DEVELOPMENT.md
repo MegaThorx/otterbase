@@ -34,6 +34,15 @@ scripts/limit cargo test --workspace
 Tests of a server whose variable isn't set are skipped. The containers are shared by
 everybody on the machine, so only stop those that you started (`scripts/test-db down mysql`).
 
+After a change to the catalog or to DDL, also run the tests that create roles and databases,
+against each supported version of PostgreSQL. They are skipped otherwise:
+
+```bash
+export OTTERBASE_TEST_SERVERS=$(scripts/test-servers up)
+scripts/limit cargo test -p otterbase-core
+scripts/test-servers down
+```
+
 `scripts/test-conn` starts servers with encryption and SSH, with certificates and keys made for
 the occasion. `scripts/test-conn down` removes them.
 
