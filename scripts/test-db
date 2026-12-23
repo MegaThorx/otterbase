@@ -1,0 +1,15 @@
+#!/bin/sh
+# scripts/test-db up|down: throwaway databases for tests, limited to CPU cores 0-3.
+set -eu
+case "${1:-}" in
+up)
+    docker inspect otterbase-test >/dev/null 2>&1 || docker run -d --rm --name otterbase-test \
+        --cpuset-cpus 0-3 -p 127.0.0.1:55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
+        --tmpfs /var/lib/postgresql postgres:18.1-bookworm \
+        -c shared_preload_libraries=pg_stat_statements >/dev/null
+    until docker exec otterbase-test pg_isready -h 127.0.0.1 -q; do sleep 0.3; done
+    echo "postgres://postgres@127.0.0.1:55432/postgres"
+    ;;
+down) docker stop otterbase-test >/dev/null ;;
+*) echo "usage: scripts/test-db up|down" >&2; exit 2 ;;
+esac

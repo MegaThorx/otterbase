@@ -1,0 +1,178 @@
+# Otterbase roadmap
+
+A fast, native desktop client for SQL databases.
+PostgreSQL on Linux first, then MySQL and others. Windows and macOS later.
+
+Status: features and stack are decided. The phase order is a proposal. A first slice of
+phase 1 works: connect by URL, edit and run SQL, stream results into the grid, and cancel.
+
+## Stack
+
+Decided: a Rust core and a native interface, using only open source parts under permissive
+licenses. No Electron, Tauri, or any other webview, including for single panels.
+
+| Part | Choice | License | Why |
+| --- | --- | --- | --- |
+| Interface | GPUI | Apache-2.0 | The GPU-drawn toolkit behind the Zed editor; Linux, Windows, and macOS |
+| Components | GPUI Kit | Apache-2.0 | Virtual data table, SQL editor with completion and diagnostics, docking, charts, themes |
+| Core | Rust library without any interface code | | Shared by the app and the command line mode |
+| Postgres driver | tokio-postgres | MIT or Apache-2.0 | Streaming, COPY, and cancel, on connections we open ourselves |
+
+Planned, not added yet:
+
+| Part | Choice | Why |
+| --- | --- | --- |
+| Encryption | rustls | TLS in Rust |
+| SSH tunnels | The system's OpenSSH | Respects `~/.ssh/config`, agents, hardware keys, and jump hosts |
+| SQL parsing | libpg_query for exact parsing, tree-sitter for half-typed SQL | Autocomplete has to work on incomplete SQL |
+| Local storage | SQLite | History, saved queries, tabs, and cached schema; never passwords |
+| Passwords | System keychain | KWallet or GNOME Keyring, and the Windows and macOS equivalents |
+
+Alternatives considered: Slint is GPL or its own license; Iced and egui are permissive but
+don't come with an SQL-grade editor and data table; Qt means C++ or a bridge to it.
+
+Main risk: GPUI is below version 1.0 and changes its API between releases, and it needs a
+recent Rust. Versions are pinned in `Cargo.lock` and `rust-toolchain.toml`, and upgrades are
+done on purpose, one at a time.
+
+## Speed targets
+
+Measured in release builds with `otterbase --bench`. First results, from a hidden 60 Hz
+display on the development machine, 2026-12-23:
+
+| Action | Target | Measured |
+| --- | --- | --- |
+| Start to usable window | under 300 ms | about 95 ms; 497 ms on the very first launch |
+| Drawing a frame while typing | under 16 ms | 0.6 ms busy on average, no dropped frames |
+| Drawing a frame while scrolling 1 million rows | under 16 ms | 1.6 to 2.1 ms busy on average, no dropped frames |
+| Memory when idle with one connection | under 150 MB | 119 to 129 MB |
+| First rows on screen after the server sends them | under 50 ms | not measured on its own yet |
+| Autocomplete list, with 10,000 tables cached | under 50 ms | not built yet |
+
+Loading 1 million rows of 8 columns takes about 0.8 s and brings memory to about 260 MB.
+
+## Design rules from the start
+
+- The interface thread never waits for the network, the disk, or a query. That work runs on
+  worker threads and can always be cancelled.
+- The window opens before any connection does. A slow or dead server never blocks it.
+- Unsaved work is written to disk continuously, so a crash doesn't lose it.
+- Everything specific to one database sits behind a driver interface that reports what
+  it supports. The interface shows or hides features based on that, not on the database name.
+- The core has no knowledge of the window, so the command line mode can reuse it.
+- Results are streamed in pages. A full result set is never loaded by default.
+- Every statement the app sends goes through one place, which feeds the statement log (3.13)
+  and enforces read-only mode (1.5).
+- Integration tests run against real PostgreSQL versions in Docker.
+
+## Phases
+
+Each phase ends with something usable.
+
+### Phase 1: connect and query
+
+- [ ] 1.1 Saved connections with folders and colors
+- [ ] 1.2 SSL/TLS certificates
+- [ ] 1.3 SSH tunnel and jump hosts
+- [ ] 1.4 Passwords stored in the system keychain
+- [ ] 1.5 Read-only mode and production warnings
+- [ ] 1.9 Open a connection from a pasted database URL
+- [ ] 2.1 Tree of schemas, tables, views, functions, and more
+- [ ] 3.1 Tabs, syntax highlighting, and formatting
+- [ ] 3.2 Schema-aware autocomplete
+- [ ] 3.3 Run selection or current statement, and cancel it
+- [ ] 3.4 Several result sets, with pinning
+- [ ] 3.5 Query history
+- [ ] 3.8 Manual or automatic commit, with rollback
+- [ ] 3.13 Log of every statement the app runs
+- [ ] 4.1 Fast scrolling through large tables
+- [ ] 9.1 Light and dark themes
+- [ ] 9.4 Restore tabs and unsaved work after restart
+
+### Phase 2: work with data
+
+- [ ] 2.2 Search for any object by name
+- [ ] 2.3 View the DDL of any object
+- [ ] 2.7 Table and index sizes at a glance
+- [ ] 3.6 Saved queries and snippets
+- [ ] 3.7 Query parameters
+- [ ] 4.2 Edit, add, and delete rows inline
+- [ ] 4.3 Preview the generated SQL before saving
+- [ ] 4.4 Filter and sort
+- [ ] 4.5 Follow foreign keys to related rows
+- [ ] 4.6 Form view for a single row
+- [ ] 4.7 JSON, array, image, and binary cell viewers
+- [ ] 4.8 Copy rows as INSERT, CSV, JSON, or Markdown
+- [ ] 4.9 Sum, average, and count of selected cells
+- [ ] 4.10 Group and count result rows without writing SQL
+- [ ] 6.1 Export to CSV, JSON, SQL, and Excel
+- [ ] 6.2 Import CSV with column mapping
+- [ ] 9.2 Command palette
+- [ ] 9.3 Customizable keyboard shortcuts
+
+### Phase 3: design schemas and smarter editing
+
+- [ ] 2.4 Find where an object is used
+- [ ] 3.9 Live error checks and quick fixes
+- [ ] 3.10 Go to definition and rename refactoring
+- [ ] 3.14 Built-in psql terminal
+- [ ] 4.12 Virtual foreign keys for databases without them
+- [ ] 5.1 Visual table designer: columns, keys, indexes, checks
+- [ ] 5.2 Editors for views, functions, triggers, and sequences
+- [ ] 5.3 Postgres extras: enums, partitions, extensions, RLS
+- [ ] 5.4 ER diagram generated from a database
+- [ ] 9.5 Split editors and movable panels
+
+### Phase 4: performance and administration
+
+- [ ] 2.5 Search for a value across all tables
+- [ ] 6.4 Backup and restore using pg_dump and pg_restore
+- [ ] 7.1 Visual EXPLAIN plan
+- [ ] 7.2 View active sessions and end them
+- [ ] 7.3 Server monitoring dashboard
+- [ ] 7.4 Manage users, roles, and privileges
+- [ ] 7.5 Maintenance: vacuum, analyze, reindex
+- [ ] 7.7 Lock viewer showing who blocks whom
+- [ ] 7.8 Slowest queries from pg_stat_statements
+- [ ] 7.9 Plan tips, such as missing indexes
+- [ ] 8.3 Charts from query results
+
+### Phase 5: MySQL, comparing, and moving data
+
+- [ ] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
+- [ ] 6.3 Import Excel, JSON, and XML
+- [ ] 6.5 Compare two schemas and generate a migration
+- [ ] 6.6 Compare and sync data between databases
+- [ ] 6.7 Copy tables between different database types
+- [ ] 6.8 Generate test data
+- [ ] 9.7 Command line mode for scripted exports
+
+### Phase 6: specialist tools
+
+- [ ] 4.11 Map view for PostGIS data
+- [ ] 5.5 Visual data modeling, with SQL generated from the model
+- [ ] 7.6 PL/pgSQL debugger
+- [ ] 8.1 Scheduled jobs for queries, backups, and exports
+- [ ] 8.2 Email notifications for jobs
+
+### Later
+
+- [ ] Windows and macOS builds
+- [ ] More databases
+
+## Known constraints
+
+- 7.6 needs the `pldbgapi` extension installed and preloaded on the server, so it won't
+  work on every hosted database.
+- 7.8 needs `pg_stat_statements` preloaded and enabled on the server.
+- 6.7 needs a second database type, so it can't come before MySQL.
+- 8.1 has to run while the app is closed. The plan is systemd user timers that call the
+  command line mode, so 9.7 comes first.
+- 6.5 builds on the schema model and DDL generation from phase 3.
+
+## Not selected
+
+1.6 Import connections, 1.7 Sync across devices, 1.8 Cloud sign-in, 2.6 Offline schema browsing,
+3.11 Local file history and Git, 3.12 Visual query builder, 3.15 SQL notebooks,
+6.9 Query CSV files as tables, 8.4 BI dashboards,
+8.5 AI assistance, 9.6 Plugin system.

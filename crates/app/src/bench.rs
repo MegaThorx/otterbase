@@ -1,0 +1,143 @@
+//! `otterbase --bench` measures the real window against the speed targets in
+//! docs/ROADMAP.md, prints the results, and quits. It needs OTTERBASE_URL.
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::*;
+
+use crate::workspace::Workspace;
+
+const SQL: &str = "select i, md5(i::text), i * 1.5, now(), i % 3 = 0, null, 'row ' || i, i / 7 \
+                   from generate_series(1, 1000000) i";
+const FRAMES: usize = 400;
+
+pub fn mark(started: Instant, name: &str) {
+    println!("{name:<24} {:>8.1} ms", ms(started.elapsed()));
+}
+
+pub fn start(started: Instant, view: Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    window
+        .spawn(cx, async move |cx| {
+            next_frame(cx).await;
+            mark(started, "window usable after");
+            if let Err(error) = measure(&view, cx).await {
+                println!("bench stopped: {error}");
+            }
+            let _ = cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.
+}
+
+/// Resolves once the frame being prepared has been drawn.
+async fn next_frame(cx: &mut AsyncWindowContext) {
+    let (tx, rx) = async_channel::bounded(1);
+    let _ = cx.update(|window, _| {
+        window.refresh();
+        window.on_next_frame(move |_, _| {
+            let _ = tx.try_send(());
+        });
+    });
+    let _ = rx.recv().await;
+}
+
+async fn wait(
+    cx: &mut AsyncWindowContext,
+    view: &Entity<Workspace>,
+    done: fn(&Workspace) -> bool,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !cx.update(|_, cx| done(view.read(cx)))? {
+        if Instant::now() > deadline {
+            return Err(anyhow::anyhow!("timed out"));
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(5))
+            .await;
+    }
+    Ok(())
+}
+
+async fn frames(
+    name: &str,
+    cx: &mut AsyncWindowContext,
+    mut step: impl FnMut(usize, &mut Window, &mut App),
+) -> Result<()> {
+    next_frame(cx).await;
+    let mut times = Vec::with_capacity(FRAMES);
+    let busy = busy_ms();
+    for ix in 0..FRAMES {
+        let started = Instant::now();
+        cx.update(|window, cx| step(ix, window, cx))?;
+        next_frame(cx).await;
+        times.push(ms(started.elapsed()));
+    }
+    let busy = (busy_ms() - busy) / FRAMES as f64;
+    times.sort_by(f64::total_cmp);
+    println!(
+        "{name:<24} median {:>5.1} ms, 99% {:>5.1} ms, worst {:>5.1} ms, busy {busy:.1} ms per frame",
+        times[FRAMES / 2],
+        times[FRAMES * 99 / 100],
+        times[FRAMES - 1]
+    );
+    Ok(())
+}
+
+/// Processor time used by the interface thread. Unlike the time between
+/// frames, it isn't rounded up to the display's refresh rate.
+fn busy_ms() -> f64 {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+    let ns = stat
+        .split_whitespace()
+        .next()
+        .and_then(|ns| ns.parse::<f64>().ok());
+    ns.unwrap_or_default() / 1e6
+}
+
+fn memory_mb() -> f64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status.lines().find(|line| line.starts_with("VmRSS"));
+    let kb = line.and_then(|line| line.split_whitespace().nth(1)?.parse::<f64>().ok());
+    kb.unwrap_or_default() / 1024.
+}
+
+async fn measure(view: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Result<()> {
+    wait(cx, view, Workspace::is_connected).await?;
+    println!("memory, connected idle   {:>8.0} MB", memory_mb());
+
+    let editor = cx.update(|_, cx| view.read(cx).editor.clone())?;
+    frames("typing", cx, |ix, window, cx| {
+        let text = if ix % 40 == 39 { "\n" } else { "x" };
+        editor.update(cx, |editor, cx| editor.insert(text, window, cx));
+    })
+    .await?;
+
+    let started = Instant::now();
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.page = usize::MAX;
+            view.editor
+                .update(cx, |editor, cx| editor.set_value(SQL, window, cx));
+            view.run(cx);
+        })
+    })?;
+    wait(cx, view, |view| !view.is_running()).await?;
+    let table = cx.update(|_, cx| view.read(cx).table.clone())?;
+    let rows = cx.update(|_, cx| table.read(cx).delegate().rows())?;
+    println!("{rows} rows loaded in {:>8.0} ms", ms(started.elapsed()));
+    println!("memory, rows loaded      {:>8.0} MB", memory_mb());
+
+    frames("scrolling by lines", cx, |ix, _, cx| {
+        table.update(cx, |table, cx| table.scroll_to_row(ix * 3, cx));
+    })
+    .await?;
+    frames("jumping anywhere", cx, |ix, _, cx| {
+        table.update(cx, |table, cx| {
+            table.scroll_to_row(ix * 7919 * 131 % rows, cx)
+        });
+    })
+    .await
+}

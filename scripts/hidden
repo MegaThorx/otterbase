@@ -1,0 +1,21 @@
+#!/bin/sh
+# scripts/hidden COMMAND...: runs a command in its own invisible display, on CPU
+# cores 0-3. Windows it opens never appear on the desktop. Inside it, `shot FILE`
+# saves a screenshot of the display as a PNG.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+if [ "${OTTERBASE_HIDDEN:-}" = inner ]; then
+    unset DISPLAY
+    export OTTERBASE_HIDDEN=yes PATH="$here/hidden-bin:$PATH"
+    exec sh -c "$OTTERBASE_COMMAND"
+fi
+[ $# -gt 0 ] || { echo "usage: scripts/hidden 'shell command'" >&2; exit 2; }
+# Its own settings folders, so neither KDE nor Otterbase touches the real ones.
+home=$(mktemp -d "${TMPDIR:-/tmp}/otterbase-hidden.XXXXXX")
+trap 'rm -rf "$home"' EXIT INT TERM
+mkdir -p "$home/config" "$home/data" "$home/state"
+export XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_STATE_HOME="$home/state"
+export OTTERBASE_COMMAND="$*" OTTERBASE_HIDDEN=inner KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
+unset WAYLAND_DISPLAY DISPLAY
+"$here/limit" timeout "${HIDDEN_TIMEOUT:-90}" dbus-run-session kwin_wayland --virtual \
+    --width 1400 --height 900 --socket "otterbase-$$" --exit-with-session "$here/hidden"

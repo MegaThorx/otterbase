@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs a command on CPU cores 0-3 only, together with everything it starts.
+# All limited commands share the same four cores.
+export CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4
+exec nice -n 5 taskset -c 0-3 "$@"
