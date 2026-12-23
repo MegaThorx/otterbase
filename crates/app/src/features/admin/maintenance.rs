@@ -40,7 +40,7 @@ pub struct Maintenance {
     is_standby: bool,
     tables: RecordTable<TableHealth>,
     indexes: RecordTable<IndexHealth>,
-    search: Entity<InputState>,
+    pub(super) search: Entity<InputState>,
 }
 
 fn size(bytes: Option<f64>) -> String {

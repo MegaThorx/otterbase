@@ -165,7 +165,7 @@ fn f5_reads_what_is_in_front(cx: &mut TestAppContext) {
     let Some(mut setup) = Setup::start(cx) else {
         return;
     };
-    setup.open(Section::Maintenance);
+    let tab = setup.open(Section::Maintenance);
     let reads = |setup: &mut Setup| {
         let log = setup.log();
         let is_read = |entry: &&Arc<LogEntry>| entry.sql.contains("n_dead_tup");
@@ -182,6 +182,14 @@ fn f5_reads_what_is_in_front(cx: &mut TestAppContext) {
         panic!("the tables were not read again");
     };
     wait_for_more(&mut setup, 0);
+    let before = reads(&mut setup);
+    setup.app.press("f5");
+    wait_for_more(&mut setup, before);
+    // Also while typing in a field, which has a context of its own.
+    setup.app.update(|window, cx| {
+        let search = tab.read(cx).maintenance.read(cx).search.clone();
+        search.update(cx, |search, cx| search.focus(window, cx));
+    });
     let before = reads(&mut setup);
     setup.app.press("f5");
     wait_for_more(&mut setup, before);

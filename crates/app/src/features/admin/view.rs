@@ -35,7 +35,7 @@ pub struct Administration {
     pub(super) dashboard: Entity<Dashboard>,
     pub(super) activity: Entity<ActivityView>,
     statements: Entity<StatementsView>,
-    maintenance: Entity<Maintenance>,
+    pub(super) maintenance: Entity<Maintenance>,
     pub(super) roles: Entity<RolesView>,
     focus: FocusHandle,
 }
