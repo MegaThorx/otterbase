@@ -205,7 +205,7 @@ fn never_sends_the_password_in_plain_text() {
             let length = u8::try_from(body.len()).unwrap();
             [&[length, 0, 0, sequence], body].concat()
         };
-        let mut greeting = b"\x0a8.4.0\0\x01\0\0\012345678\0".to_vec();
+        let mut greeting = b"\x0a8.4.0\0\x01\0\0\x0012345678\0".to_vec();
         // Every capability except encryption and compression.
         greeting.extend(0xf7df_u16.to_le_bytes());
         greeting.extend([45, 2, 0]);
