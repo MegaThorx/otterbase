@@ -2,7 +2,12 @@ use std::time::Duration;
 
 use gpui_kit::{
     base::dock::{Panel as BasePanel, PanelEvent, PanelInfo, PanelState},
-    component::{ActiveTheme as _, Icon, Sizable as _, dock::Panel, h_flex},
+    component::{
+        ActiveTheme as _, Icon, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        dock::Panel,
+        h_flex,
+    },
     prelude::*,
     *,
 };
@@ -92,12 +97,23 @@ impl DocumentTab {
         self.content.as_ref()
     }
 
-    pub fn is_unsaved(&self, cx: &App) -> bool {
+    /// Whether nothing gets lost by closing.
+    fn may_close(&self, cx: &App) -> bool {
         let content = self.content.as_ref();
-        content.is_some_and(|content| content.is_unsaved(cx))
+        content.is_none_or(|content| content.closing(cx).is_none())
+    }
+
+    /// Whether all of it would be there again after a restart.
+    fn is_kept(&self, cx: &App) -> bool {
+        let content = self.content.as_ref();
+        content.is_none_or(|content| content.is_kept(cx))
     }
 
     fn save_soon(&mut self, cx: &mut Context<Self>) {
+        // Waiting anew each time would never save while somebody types on.
+        if self.saving.is_some() {
+            return;
+        }
         self.saving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let _ = this.update(cx, |this, cx| this.save_now(cx));
@@ -138,14 +154,12 @@ impl Focusable for DocumentTab {
 }
 
 impl BasePanel for DocumentTab {
-    fn panel_name(&self) -> &'static str {
-        PANEL
+    fn closable(&self, cx: &App) -> bool {
+        self.may_close(cx)
     }
 
-    /// The cross on the tab can't ask, so it is gone until everything is
-    /// saved. The command to close a tab does ask.
-    fn closable(&self, cx: &App) -> bool {
-        !self.is_unsaved(cx)
+    fn panel_name(&self) -> &'static str {
+        PANEL
     }
 
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
@@ -192,8 +206,8 @@ impl Panel for DocumentTab {
             .gap_1p5()
             .child(Icon::new(icon).xsmall())
             .child(div().max_w(px(220.)).truncate().child(title))
-            .when(self.is_unsaved(cx), |line| {
-                line.child(
+            .when(!self.is_kept(cx), |this| {
+                this.child(
                     div()
                         .size_1p5()
                         .rounded_full()
@@ -203,6 +217,23 @@ impl Panel for DocumentTab {
                 )
             })
             .children(color.map(|color| ui::color_dot(color, cx)))
+            // The dock's own button closes without asking.
+            .when(!self.may_close(cx), |this| {
+                this.child(
+                    Button::new("close-tab")
+                        .icon(assets::IconName::X)
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            cx.stop_propagation();
+                            let tab = cx.entity();
+                            // It is in use right now.
+                            window.defer(cx, move |window, cx| {
+                                documents::close(&tab, window, cx);
+                            });
+                        })),
+                )
+            })
     }
 
     fn inner_padding(&self, _: &App) -> bool {

@@ -20,8 +20,9 @@ trait AnyDocument {
     fn save(&self, cx: &App) -> Saved;
     fn title(&self, cx: &App) -> SharedString;
     fn icon(&self, cx: &App) -> IconName;
+    fn closing(&self, cx: &App) -> Option<SharedString>;
+    fn is_kept(&self, cx: &App) -> bool;
     fn connection(&self, cx: &App) -> Option<Uuid>;
-    fn is_unsaved(&self, cx: &App) -> bool;
     fn focus_handle(&self, cx: &App) -> FocusHandle;
     fn on_change(&self, cx: &mut App, changed: OnChange) -> Subscription;
 }
@@ -47,12 +48,16 @@ impl<T: Document> AnyDocument for Entity<T> {
         self.read(cx).icon()
     }
 
-    fn connection(&self, cx: &App) -> Option<Uuid> {
-        self.read(cx).connection()
+    fn closing(&self, cx: &App) -> Option<SharedString> {
+        self.read(cx).closing(cx)
     }
 
-    fn is_unsaved(&self, cx: &App) -> bool {
-        self.read(cx).is_unsaved(cx)
+    fn is_kept(&self, cx: &App) -> bool {
+        self.read(cx).is_kept(cx)
+    }
+
+    fn connection(&self, cx: &App) -> Option<Uuid> {
+        self.read(cx).connection()
     }
 
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -95,12 +100,16 @@ impl Content {
         self.0.icon(cx)
     }
 
-    pub fn connection(&self, cx: &App) -> Option<Uuid> {
-        self.0.connection(cx)
+    pub fn closing(&self, cx: &App) -> Option<SharedString> {
+        self.0.closing(cx)
     }
 
-    pub fn is_unsaved(&self, cx: &App) -> bool {
-        self.0.is_unsaved(cx)
+    pub fn is_kept(&self, cx: &App) -> bool {
+        self.0.is_kept(cx)
+    }
+
+    pub fn connection(&self, cx: &App) -> Option<Uuid> {
+        self.0.connection(cx)
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {

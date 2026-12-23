@@ -1,11 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
 use gpui_kit::{
-    App, AppContext as _, Entity, EntityId, EventEmitter, Window,
+    App, AppContext as _, Entity, EntityId, EventEmitter, SharedString, Window,
     base::dock::{DockPlacement, PanelView},
-    component::{
-        WindowExt as _, button::ButtonVariant, dialog::DialogButtonProps, dock::panel_handle,
-    },
+    component::{WindowExt as _, button::ButtonVariant, dock::panel_handle},
 };
 use otterbase_store::StoredDocument;
 use uuid::Uuid;
@@ -168,33 +166,71 @@ pub fn active_tab(cx: &App) -> Option<EntityId> {
 
 pub(super) fn close_active(window: &mut Window, cx: &mut App) {
     let active = super::documents(cx).read(cx).active.clone();
-    let Some(tab) = active else {
-        return;
-    };
-    let close = |tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App| {
-        super::dock(cx).update(cx, |dock, cx| dock.remove_panel(tab, window, cx));
-    };
-    if !tab.read(cx).is_unsaved(cx) {
-        return close(tab, window, cx);
+    if let Some(tab) = active {
+        close(&tab, window, cx);
     }
-    window.open_alert_dialog(cx, move |dialog, _, _| {
+}
+
+/// Closes a tab, after asking if something would get lost.
+pub(super) fn close(tab: &Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
+    let lost = tab
+        .read(cx)
+        .content()
+        .and_then(|content| content.closing(cx));
+    let Some(lost) = lost else {
+        return remove(tab.clone(), window, cx);
+    };
+    let tab = tab.clone();
+    window.open_alert_dialog(cx, move |alert, _, _| {
         let tab = tab.clone();
-        dialog
-            .title("Close without saving?")
-            .description("Changes to rows that aren't saved are lost.")
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text("Close")
-                    .ok_variant(ButtonVariant::Danger)
-                    .cancel_text("Keep open")
-                    .show_cancel(true),
-            )
+        alert
+            .title("Close this tab?")
+            .description(lost.clone())
+            .ok_text("Close")
+            .ok_variant(ButtonVariant::Danger)
+            .show_cancel(true)
             .on_ok(move |_, window, cx| {
-                let tab = tab.clone();
-                window.defer(cx, move |window, cx| close(tab, window, cx));
+                remove(tab.clone(), window, cx);
                 true
             })
     });
+}
+
+fn remove(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
+    super::dock(cx).update(cx, |dock, cx| dock.remove_panel(tab, window, cx));
+}
+
+/// What quitting would lose, a sentence for each tab.
+fn unkept(cx: &App) -> Vec<SharedString> {
+    let tabs = super::documents(cx).read(cx).tabs.iter();
+    let contents = tabs.filter_map(|tab| tab.read(cx).content());
+    contents
+        .filter(|content| !content.is_kept(cx))
+        .filter_map(|content| content.closing(cx))
+        .collect()
+}
+
+/// Whether the app may quit right now. If not, the user is asked, and `quit`
+/// runs once they agree.
+pub(super) fn may_quit(quit: fn(&mut Window, &mut App), window: &mut Window, cx: &mut App) -> bool {
+    let lost = unkept(cx);
+    if lost.is_empty() {
+        return true;
+    }
+    let text: SharedString = lost.join("\n").into();
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        alert
+            .title("Quit Otterbase?")
+            .description(text.clone())
+            .ok_text("Quit")
+            .ok_variant(ButtonVariant::Danger)
+            .show_cancel(true)
+            .on_ok(move |_, window, cx| {
+                quit(window, cx);
+                true
+            })
+    });
+    false
 }
 
 pub(super) fn has_active(cx: &App) -> bool {

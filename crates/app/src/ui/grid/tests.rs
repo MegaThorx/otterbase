@@ -130,12 +130,23 @@ impl Tester {
         self.app.wait(|_, cx| {
             let results = editor.read(cx).results.read(cx);
             let grid = results.grid.read(cx);
-            !editor.read(cx).is_running(cx) && (grid.source.is_some() || grid.fixed.is_some())
+            !editor.read(cx).is_busy(cx) && (grid.source.is_some() || grid.fixed.is_some())
         });
         self.view = self
             .app
             .update(|_, cx| editor.read(cx).results.read(cx).grid.clone());
         self.idle();
+    }
+
+    fn editor(&mut self) -> Entity<QueryEditor> {
+        let editor = self.app.update(|_, cx| shell::active::<QueryEditor>(cx));
+        editor.expect("a query tab")
+    }
+
+    fn titles(&mut self) -> Vec<String> {
+        let editor = self.editor();
+        self.app
+            .update(|_, cx| editor.read(cx).outcome.read(cx).titles())
     }
 
     /// Waits until nothing is being saved, loaded, or sorted.
@@ -444,9 +455,19 @@ fn results_of_queries_can_be_changed(cx: &mut TestAppContext) {
 
     // Running again never drops changes.
     t.set(0, 1, "lost?");
-    t.app.press("ctrl-enter");
-    assert!(t.status().contains("Save or discard"), "{}", t.status());
+    let editor = t.editor();
+    t.app
+        .update(|_, cx| editor.update(cx, |editor, cx| editor.run_sql("select 1".into(), cx)));
+    t.app.wait(|_, cx| !editor.read(cx).is_running(cx));
+    assert_eq!(t.titles(), ["t", "select 1"]);
     assert_eq!(t.cells()[0], "ADA|lost?|1");
+    // Once they are saved, the next run may take the place of the rows.
+    t.save();
+    assert_eq!(t.cells()[0], "ADA|lost?|1");
+    t.app
+        .update(|_, cx| editor.update(cx, |editor, cx| editor.run_sql("select 2".into(), cx)));
+    t.app.wait(|_, cx| !editor.read(cx).is_running(cx));
+    assert_eq!(t.titles(), ["select 2"]);
 
     let why = |t: &mut Tester| t.act(|view, _, cx| view.why_fixed(cx).unwrap_or_default());
     t.query("select name from $.t");

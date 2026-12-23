@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::{component::table::TableState, prelude::*, *};
 use otterbase_core::{Origin, Query, QueryEvent, Request, Session, data};
+use uuid::Uuid;
 
 use super::{
     ResultGrid, count,
@@ -21,9 +22,9 @@ pub struct Results {
     /// Finds out which table the rows are from.
     resolving: Task<()>,
     session: Option<Session>,
+    /// Stays known when the session is gone.
+    connection: Option<Uuid>,
     sql: String,
-    /// Which statement of the text is running.
-    statement: usize,
     load: Option<TableLoad>,
     is_table: bool,
 }
@@ -69,8 +70,8 @@ impl Results {
             reader: Task::ready(()),
             resolving: Task::ready(()),
             session: None,
+            connection: None,
             sql: String::new(),
-            statement: 0,
             load: None,
             is_table: on_server,
         }
@@ -84,8 +85,7 @@ impl Results {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let connection = self.session.as_ref().and_then(Session::profile);
-        if let (GridEvent::Follow { table, filter }, Some(connection)) = (event, connection) {
+        if let (GridEvent::Follow { table, filter }, Some(connection)) = (event, self.connection) {
             let (table, filter) = (table.clone(), filter.clone());
             window.defer(cx, move |window, cx| {
                 table_data::open(connection, table, filter, window, cx);
@@ -93,6 +93,7 @@ impl Results {
         }
     }
 
+    #[allow(dead_code, reason = "for views with a single result")]
     pub fn is_running(&self) -> bool {
         self.query.is_some()
     }
@@ -143,6 +144,7 @@ impl Results {
     }
 
     /// Asks the server to stop. What has arrived stays.
+    #[allow(dead_code, reason = "for views with a single result")]
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(query) = &self.query {
             query.cancel();
@@ -152,6 +154,7 @@ impl Results {
 
     /// Runs what the user wrote, in place of whatever ran before. Changes that
     /// aren't saved are never thrown away for that.
+    #[allow(dead_code, reason = "for views with a single result")]
     pub fn run(&mut self, session: &Session, sql: &str, page: usize, cx: &mut Context<Self>) {
         if self.grid.read(cx).is_unsaved(cx) {
             return self.say(
@@ -165,6 +168,7 @@ impl Results {
             sql: sql.to_owned(),
             origin: Origin::User,
             page,
+            begin: None,
         };
         self.begin(session, request, "Running…", cx);
         self.grid.update(cx, |grid, cx| grid.show_message("", cx));
@@ -177,6 +181,7 @@ impl Results {
             sql: load.sql.clone(),
             origin: Origin::App,
             page: load.page,
+            begin: None,
         };
         self.begin(session, request, "Loading…", cx);
         self.load = Some(load);
@@ -192,9 +197,9 @@ impl Results {
     ) {
         self.stop(cx);
         self.resolving = Task::ready(());
+        self.connection = session.profile();
         self.session = Some(session.clone());
         self.sql = request.sql.clone();
-        self.statement = 0;
         let query = Rc::new(session.run(request));
         let events = query.events();
         self.query = Some(query);
@@ -216,7 +221,25 @@ impl Results {
         });
     }
 
-    fn apply(&mut self, event: QueryEvent, cx: &mut Context<Self>) {
+    /// Shows one result of a query whose events somebody else reads and hands
+    /// to [`Results::apply`]. `sql` is the statement it comes from.
+    pub fn attach(
+        &mut self,
+        session: &Session,
+        sql: String,
+        query: Rc<Query>,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop(cx);
+        self.resolving = Task::ready(());
+        self.load = None;
+        self.connection = session.profile();
+        self.session = Some(session.clone());
+        self.sql = sql;
+        self.query = Some(query);
+    }
+
+    pub fn apply(&mut self, event: QueryEvent, cx: &mut Context<Self>) {
         match event {
             QueryEvent::Columns(columns) => {
                 if let Some(load) = self.load.take() {
@@ -261,8 +284,20 @@ impl Results {
                 self.grid.update(cx, |grid, cx| grid.arrived(cx));
             }
             QueryEvent::StatementDone(done) => {
-                self.statement += 1;
-                self.set_status(count(done.rows as usize, "row", "rows"), cx);
+                let rows = self.table.read(cx).delegate().rows();
+                let status = match done.cut_off {
+                    // Counting them all isn't always possible.
+                    Some(cut) if cut == done.rows => {
+                        format!("First {}", count(rows, "row", "rows"))
+                    }
+                    Some(_) => format!(
+                        "First {} of {}",
+                        grouped(rows),
+                        count(done.rows as usize, "row", "rows")
+                    ),
+                    None => count(done.rows as usize, "row", "rows"),
+                };
+                self.set_status(status, cx);
                 self.table
                     .update(cx, |table, _| table.delegate_mut().set_more(None));
                 self.grid.update(cx, |grid, cx| grid.arrived(cx));
@@ -303,11 +338,7 @@ impl Results {
         let Some(connection) = connection else {
             return;
         };
-        let statements = session.driver().dialect().split(&self.sql);
-        let sql = match statements.get(self.statement) {
-            Some(statement) => self.sql[statement.range.clone()].to_owned(),
-            None => self.sql.clone(),
-        };
+        let sql = self.sql.clone();
         let grid = self.grid.downgrade();
         self.resolving = cx.spawn(async move |_, cx| {
             let found = Source::of_query(&connection, &session, columns, &sql).await;

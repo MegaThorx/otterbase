@@ -61,6 +61,11 @@ impl TestApp {
         self.update(|window, cx| window.input(text, cx));
     }
 
+    /// Lets the timers of the app go on.
+    pub fn pass(&mut self, time: Duration) {
+        self.cx.executor().advance_clock(time);
+    }
+
     /// Waits for work on other threads.
     #[track_caller]
     pub fn wait(&mut self, mut done: impl FnMut(&mut Window, &mut App) -> bool) {

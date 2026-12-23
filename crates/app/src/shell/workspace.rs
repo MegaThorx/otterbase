@@ -25,6 +25,8 @@ use crate::{
 };
 
 const SAVE_LAYOUT_AFTER: Duration = Duration::from_millis(500);
+/// A little longer than the kit takes.
+const DIALOG_CLOSES_IN: Duration = Duration::from_millis(400);
 
 /// The root view of the main window.
 pub struct Workspace {
@@ -75,7 +77,21 @@ impl Workspace {
         .detach();
         // Shortcuts only reach the window's handler from inside it.
         cx.on_focus_lost(window, |this, window, cx| {
-            this.focus_handle.focus(window, cx);
+            let near = window.focus_lost_restore_target(cx);
+            if near.is_some_and(|near| this.focus_handle.contains(&near, window)) {
+                return this.focus_handle.focus(window, cx);
+            }
+            // A dialog closes. Once it is gone, it gives the focus back to
+            // where it was, but only if nobody else took it.
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(DIALOG_CLOSES_IN).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if window.focused(cx).is_none() {
+                        this.focus_handle.focus(window, cx);
+                    }
+                });
+            })
+            .detach();
         })
         .detach();
         // Closing the window drops this view before the app quits.
@@ -84,6 +100,10 @@ impl Workspace {
             async {}
         })
         .detach();
+
+        window.on_window_should_close(cx, |window, cx| {
+            documents::may_quit(|_, cx| cx.quit(), window, cx)
+        });
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);

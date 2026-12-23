@@ -48,7 +48,7 @@ display on the development machine, 2026-12-23:
 | Drawing a frame while scrolling 1 million rows | under 16 ms | 1.6 to 2.1 ms busy on average, no dropped frames |
 | Memory when idle with one connection | under 150 MB | about 127 MB |
 | First rows on screen after the server sends them | under 50 ms | not measured on its own yet |
-| Autocomplete list, with 10,000 tables cached | under 50 ms | not built yet |
+| Autocomplete list, with 10,000 tables cached | under 50 ms | 1 to 5 ms; 11 ms with other builds running |
 
 Loading 1 million rows of 8 columns takes about 0.8 s and brings memory to about 260 MB.
 Building the object tree's rows for 10,000 tables takes 2.7 ms, without reading or drawing them.
@@ -80,24 +80,24 @@ Each phase ends with something usable.
 - [ ] 1.5 Read-only mode and production warnings
 - [ ] 1.9 Open a connection from a pasted database URL
 - [ ] 2.1 Tree of schemas, tables, views, functions, and more
-- [ ] 3.1 Tabs, syntax highlighting, and formatting
-- [ ] 3.2 Schema-aware autocomplete
-- [ ] 3.3 Run selection or current statement, and cancel it
-- [ ] 3.4 Several result sets, with pinning
-- [ ] 3.5 Query history
-- [ ] 3.8 Manual or automatic commit, with rollback
-- [ ] 3.13 Log of every statement the app runs
+- [x] 3.1 Tabs, syntax highlighting, and formatting
+- [x] 3.2 Schema-aware autocomplete
+- [x] 3.3 Run selection or current statement, and cancel it
+- [x] 3.4 Several result sets, with pinning
+- [x] 3.5 Query history
+- [x] 3.8 Manual or automatic commit, with rollback
+- [x] 3.13 Log of every statement the app runs
 - [x] 4.1 Fast scrolling through large tables
 - [ ] 9.1 Light and dark themes
-- [ ] 9.4 Restore tabs and unsaved work after restart
+- [x] 9.4 Restore tabs and unsaved work after restart
 
 ### Phase 2: work with data
 
 - [ ] 2.2 Search for any object by name
 - [ ] 2.3 View the DDL of any object
 - [ ] 2.7 Table and index sizes at a glance
-- [ ] 3.6 Saved queries and snippets
-- [ ] 3.7 Query parameters
+- [x] 3.6 Saved queries and snippets
+- [x] 3.7 Query parameters
 - [x] 4.2 Edit, add, and delete rows inline
 - [x] 4.3 Preview the generated SQL before saving
 - [x] 4.4 Filter and sort

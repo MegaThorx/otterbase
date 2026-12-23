@@ -189,8 +189,13 @@ impl Document for TableData {
         self.connection
     }
 
-    fn is_unsaved(&self, cx: &App) -> bool {
-        self.results.read(cx).grid.read(cx).is_unsaved(cx)
+    fn closing(&self, cx: &App) -> Option<SharedString> {
+        let table = &self.place.table.name;
+        (!self.is_kept(cx)).then(|| format!("“{table}” has changed rows that aren't saved.").into())
+    }
+
+    fn is_kept(&self, cx: &App) -> bool {
+        !self.results.read(cx).grid.read(cx).is_unsaved(cx)
     }
 }
 
