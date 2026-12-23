@@ -186,7 +186,8 @@ impl Document for SearchView {
     }
 }
 
-fn open_row(connection: Uuid, hit: &SearchHit, window: &mut Window, cx: &mut App) {
+/// Opens the table with only this row.
+pub fn open_row(connection: Uuid, hit: &SearchHit, window: &mut Window, cx: &mut App) {
     let connections = State::global(cx).connections.read(cx);
     let Some(open) = connections.connection(connection) else {
         return;

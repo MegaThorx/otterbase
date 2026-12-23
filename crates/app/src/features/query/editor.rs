@@ -1069,7 +1069,7 @@ impl QueryEditor {
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.preparing.take().is_some() {
-            self.fail("Cancelled before it started.", cx);
+            self.fail("Cancelled.", cx);
         }
         self.outcome.update(cx, |outcome, cx| outcome.cancel(cx));
         cx.notify();

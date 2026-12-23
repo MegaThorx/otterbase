@@ -15,7 +15,7 @@ use otterbase_core::{
 use serde_json::json;
 use uuid::Uuid;
 
-use self::view::PlanView;
+pub use self::view::PlanView;
 use crate::{
     registry::{Registry, Saved},
     shell,
@@ -36,8 +36,8 @@ pub struct Explained {
     driver: &'static str,
     /// Without passwords.
     statement: String,
-    plan: Plan,
-    tips: Vec<Tip>,
+    pub plan: Plan,
+    pub tips: Vec<Tip>,
 }
 
 impl Explained {

@@ -73,3 +73,42 @@ fn open(window: &mut Window, cx: &mut App) {
         });
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use otterbase_store::Store;
+
+    use super::ChartDocument;
+    use crate::{
+        features::query::{self, QueryEditor},
+        registry::commands,
+        shell,
+        tests::{TestApp, connect},
+    };
+
+    #[gpui_kit::test]
+    fn a_result_becomes_a_chart(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let Some(id) = connect(&mut app) else {
+            return;
+        };
+        let sql = "select date '2026-01-01' + n as day, n % 3 as kind, n * 1.5 as amount
+            from generate_series(0, 29) n";
+        let editor = app.update(|window, cx| {
+            let editor = query::open(sql, Some(id), window, cx);
+            editor.update(cx, QueryEditor::run);
+            editor
+        });
+        app.wait(move |_, cx| {
+            let editor = editor.read(cx);
+            let grid = editor.results.read(cx).grid.read(cx);
+            !editor.is_busy(cx) && grid.snapshot(cx).rows() == 30
+        });
+        app.update(|window, cx| commands::run("chart.open", window, cx));
+        app.wait(|_, cx| {
+            let chart = shell::active::<ChartDocument>(cx);
+            chart.is_some_and(|chart| chart.read(cx).is_drawn(cx))
+        });
+    }
+}

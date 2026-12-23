@@ -127,6 +127,11 @@ impl Document for PlanView {
 }
 
 impl PlanView {
+    #[cfg(test)]
+    pub fn explained(&self) -> Option<&Explained> {
+        self.explained.as_deref()
+    }
+
     pub(super) fn plan(&self) -> Option<&Plan> {
         self.explained.as_ref().map(|explained| &explained.plan)
     }

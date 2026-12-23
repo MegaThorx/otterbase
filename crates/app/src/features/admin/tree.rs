@@ -7,10 +7,9 @@ use otterbase_core::{
     catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind},
 };
 
-use super::{Section, can_show, maintenance, open, view::Administration};
+use super::{Section, can_show, maintenance, open};
 use crate::{
     registry::{Registry, TreeAction, TreeNode},
-    shell,
     state::State,
 };
 
@@ -19,7 +18,9 @@ pub fn register(registry: &mut Registry) {
         "Administration",
         "5 admin",
         |node, cx| matches!(node, TreeNode::Connection(id) if can_show(Some(*id), Section::Dashboard, cx)),
-        |node, window, cx| open(node.connection(), Section::Dashboard, window, cx),
+        |node, window, cx| {
+            open(node.connection(), Section::Dashboard, window, cx);
+        },
     ));
     registry.tree_action(TreeAction::new(
         "Refresh its rows…",
@@ -69,10 +70,7 @@ pub fn register(registry: &mut Registry) {
             let TreeNode::Object { connection, object } = node else {
                 return;
             };
-            open(*connection, Section::Roles, window, cx);
-            let Some(tab) = shell::active::<Administration>(cx) else {
-                return;
-            };
+            let tab = open(*connection, Section::Roles, window, cx);
             tab.update(cx, |tab, cx| match grant_object(object) {
                 Some(object) => tab.show_object(object, window, cx),
                 None => tab.show_role(Grantee::Role(object.name.name.clone()), window, cx),

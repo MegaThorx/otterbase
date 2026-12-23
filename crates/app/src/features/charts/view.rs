@@ -111,6 +111,11 @@ impl Document for ChartDocument {
 }
 
 impl ChartDocument {
+    #[cfg(test)]
+    pub fn is_drawn(&self, cx: &App) -> bool {
+        self.work.is_none() && !self.chart.read(cx).chart().series.is_empty()
+    }
+
     /// Gets rows from a slow function and draws them.
     pub fn read(
         &mut self,

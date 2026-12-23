@@ -30,13 +30,13 @@ use crate::{state::notices, ui};
 pub struct RolesView {
     server: Entity<Server>,
     poll: Poll,
-    roles: Rc<Roles>,
+    pub roles: Rc<Roles>,
     /// The names in the list that fit the search.
     shown: Vec<Grantee>,
     selected: Option<Grantee>,
     search: Entity<InputState>,
     shows_system: bool,
-    privileges: Entity<Privileges>,
+    pub privileges: Entity<Privileges>,
     /// Kept here, as the shell asks for it while others are being updated.
     privileges_changed: bool,
     /// Reads what keeps a role from being dropped.
@@ -161,7 +161,7 @@ impl RolesView {
         question.ask(self.server.read(cx).id, go, window, cx);
     }
 
-    fn edit(&self, is_new: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn edit(&self, is_new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let role = if is_new { None } else { self.role().cloned() };
         let view = cx.weak_entity();
         let done = move |name: String, cx: &mut App| {

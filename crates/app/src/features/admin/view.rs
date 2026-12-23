@@ -30,13 +30,13 @@ use crate::{
 /// The tab of a server.
 pub struct Administration {
     connection: Option<Uuid>,
-    server: Entity<Server>,
-    section: Section,
-    dashboard: Entity<Dashboard>,
-    activity: Entity<ActivityView>,
+    pub(super) server: Entity<Server>,
+    pub(super) section: Section,
+    pub(super) dashboard: Entity<Dashboard>,
+    pub(super) activity: Entity<ActivityView>,
     statements: Entity<StatementsView>,
     maintenance: Entity<Maintenance>,
-    roles: Entity<RolesView>,
+    pub(super) roles: Entity<RolesView>,
     focus: FocusHandle,
 }
 

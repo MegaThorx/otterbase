@@ -557,7 +557,7 @@ fn open_statement(
     query::open(&session.statement.unwrap_or_default(), Some(id), window, cx);
 }
 
-fn cancel(server: &Entity<Server>, session: ServerSession, window: &mut Window, cx: &mut App) {
+pub fn cancel(server: &Entity<Server>, session: ServerSession, window: &mut Window, cx: &mut App) {
     let question = Question {
         title: format!("Cancel the statement of session {}?", session.id).into(),
         text: "It ends with an error, and its changes are undone. The session stays.".into(),
@@ -568,7 +568,7 @@ fn cancel(server: &Entity<Server>, session: ServerSession, window: &mut Window, 
     signal(server, session, question, sql, window, cx);
 }
 
-fn end(server: &Entity<Server>, session: ServerSession, window: &mut Window, cx: &mut App) {
+pub fn end(server: &Entity<Server>, session: ServerSession, window: &mut Window, cx: &mut App) {
     let place = match session.application.as_str() {
         "" => session.user.clone(),
         application => format!("{} in {application}", session.user),

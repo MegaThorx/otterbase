@@ -14,7 +14,7 @@ mod tests;
 mod tree;
 mod view;
 
-use gpui_kit::{App, Window, assets::IconName};
+use gpui_kit::{App, Entity, Window, assets::IconName};
 use otterbase_core::Capabilities;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -167,12 +167,17 @@ fn show_active(section: Section, window: &mut Window, cx: &mut App) {
 
 /// Shows a part of a server's tab. If the one in front belongs to this server,
 /// it is used.
-pub fn open(connection: Uuid, section: Section, window: &mut Window, cx: &mut App) {
+pub fn open(
+    connection: Uuid,
+    section: Section,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Administration> {
     if let Some(tab) = shell::active::<Administration>(cx)
         && tab.read(cx).connection_id(cx) == connection
     {
         tab.update(cx, |tab, cx| tab.show(section, cx));
-        return;
+        return tab;
     }
     let saved = Saved {
         connection: Some(connection),
@@ -181,4 +186,5 @@ pub fn open(connection: Uuid, section: Section, window: &mut Window, cx: &mut Ap
     };
     let tab = shell::open::<Administration>(saved, window, cx);
     tab.update(cx, |tab, cx| tab.connect(cx));
+    tab
 }

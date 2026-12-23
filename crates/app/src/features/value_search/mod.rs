@@ -7,7 +7,9 @@ use gpui_kit::{App, Window, component::setting::NumberFieldOptions};
 use otterbase_core::catalog::{ObjectKind, ObjectName};
 use uuid::Uuid;
 
-use self::view::SearchView;
+pub use self::view::SearchView;
+#[cfg(test)]
+pub use self::view::open_row;
 use crate::{
     registry::{Command, Menu, Registry, Saved, Setting, SettingRow, TreeAction, TreeNode, number},
     shell,

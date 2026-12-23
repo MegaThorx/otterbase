@@ -499,6 +499,7 @@ pub fn confirm_drop(
                 true
             })
     });
+    ui::hold_focus(window, cx);
 }
 
 impl DropForm {

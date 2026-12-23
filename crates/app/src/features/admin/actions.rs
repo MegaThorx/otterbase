@@ -111,6 +111,7 @@ impl Question {
                     true
                 })
         });
+        ui::hold_focus(window, cx);
     }
 }
 
@@ -120,9 +121,9 @@ pub fn age(seconds: f64) -> String {
     let whole = seconds.max(0.) as u64;
     match whole {
         0 => format!("{:.0} ms", seconds.max(0.) * 1000.),
-        ..60 => format!("{whole} s"),
-        ..3600 => format!("{} min {} s", whole / 60, whole % 60),
-        ..86400 => format!("{} h {} min", whole / 3600, whole % 3600 / 60),
+        1..60 => format!("{whole} s"),
+        60..3600 => format!("{} min {} s", whole / 60, whole % 60),
+        3600..86400 => format!("{} h {} min", whole / 3600, whole % 3600 / 60),
         _ => format!("{} d {} h", whole / 86400, whole % 86400 / 3600),
     }
 }

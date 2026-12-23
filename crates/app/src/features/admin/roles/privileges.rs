@@ -157,6 +157,17 @@ impl Privileges {
         self.arrange(cx);
     }
 
+    #[cfg(test)]
+    pub fn grantee(&self) -> Option<&Grantee> {
+        self.grantee.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn first(&self) -> Option<&GrantObject> {
+        let line = self.lines.get(*self.shown.first()?)?;
+        Some(&line.object)
+    }
+
     pub fn has_changes(&self) -> bool {
         self.lines.iter().any(Line::is_changed)
     }
@@ -236,7 +247,7 @@ impl Privileges {
         link.admin.change_grants(grantee, &changes)
     }
 
-    fn apply(&mut self, cx: &mut Context<Self>) {
+    pub fn apply(&mut self, cx: &mut Context<Self>) {
         let statements = self.statements(cx);
         let Some(link) = self.server.read(cx).link().cloned() else {
             return;
@@ -260,7 +271,7 @@ impl Privileges {
         .detach();
     }
 
-    fn toggle(
+    pub fn toggle(
         &mut self,
         ix: usize,
         privilege: &'static str,

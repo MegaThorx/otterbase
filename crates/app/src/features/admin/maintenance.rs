@@ -406,6 +406,7 @@ pub fn ask(
                 true
             })
     });
+    ui::hold_focus(window, cx);
 }
 
 struct Options {
