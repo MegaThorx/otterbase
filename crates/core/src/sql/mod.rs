@@ -9,3 +9,4 @@ pub mod comment;
 pub mod complete;
 pub mod format;
 pub mod fuzzy;
+pub mod params;
