@@ -121,13 +121,13 @@ pub fn register(registry: &mut Registry) {
             }
         })
         .menu(Menu::Data, "8 transfer")
-        .shortcut("secondary-shift-i")
+        .shortcut("secondary-alt-i")
         .enabled(|cx| front_connection(cx).is_some()),
     );
     registry.command(
         Command::new("transfer.export", "Export…", export_current)
             .menu(Menu::Data, "8 transfer")
-            .shortcut("secondary-shift-e")
+            .shortcut("secondary-alt-x")
             .enabled(|cx| {
                 has_rows(cx) || object::any_current(cx).is_some_and(|node| can_export(&node, cx))
             }),
