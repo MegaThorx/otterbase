@@ -1,8 +1,9 @@
 use std::{
     pin::pin,
-    sync::Arc,
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     task::{Context, Poll, Wake, Waker},
     thread::{self, Thread},
+    time::Duration,
 };
 
 use async_channel::{Receiver, RecvError, Sender, bounded, unbounded};
@@ -65,6 +66,46 @@ impl Control {
     }
 }
 
+/// The jobs of this process whose threads haven't ended.
+static ALIVE: Mutex<Vec<(u64, watch::Sender<bool>)>> = Mutex::new(Vec::new());
+static ENDED: Condvar = Condvar::new();
+
+fn alive() -> MutexGuard<'static, Vec<(u64, watch::Sender<bool>)>> {
+    ALIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// On the list for as long as it exists.
+struct Alive(u64);
+
+impl Alive {
+    fn new(cancel: &watch::Sender<bool>) -> Self {
+        let mut jobs = alive();
+        let id = jobs.last().map_or(0, |(id, _)| id + 1);
+        jobs.push((id, cancel.clone()));
+        Self(id)
+    }
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        alive().retain(|(id, _)| *id != self.0);
+        ENDED.notify_all();
+    }
+}
+
+/// Cancels every job of this process, and waits until they have cleaned up,
+/// but not longer than `limit`. For the moment before the process ends, which
+/// would leave behind files that are half written.
+pub fn stop_all(limit: Duration) -> bool {
+    let jobs = alive();
+    for (_, cancel) in jobs.iter() {
+        cancel.send_replace(true);
+    }
+    let ended = ENDED.wait_timeout_while(jobs, limit, |jobs| !jobs.is_empty());
+    let (jobs, _) = ended.unwrap_or_else(PoisonError::into_inner);
+    jobs.is_empty()
+}
+
 /// A job that is running. Dropping it cancels the job.
 pub struct Running<T> {
     cancel: watch::Sender<bool>,
@@ -85,9 +126,11 @@ impl<T: Send + 'static> Running<T> {
             progress: Arc::new(progress_tx),
             lines: lines_tx,
         };
+        let alive = Alive::new(&cancel);
         let spawned = thread::Builder::new()
             .name("otterbase-job".into())
             .spawn(move || {
+                let _alive = alive;
                 let done = work(&control);
                 let _ = tx.try_send(done);
             });

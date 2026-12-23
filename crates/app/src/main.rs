@@ -9,10 +9,14 @@ mod state;
 mod tests;
 mod ui;
 
-use std::{process::ExitCode, sync::Arc, time::Instant};
+use std::{
+    process::ExitCode,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{component::Theme, *};
-use otterbase_core::Core;
+use otterbase_core::{Core, transfer};
 use otterbase_store::{NoSecrets, Store, Vault};
 use registry::{Registry, commands};
 use shell::Workspace;
@@ -58,6 +62,12 @@ fn main() -> ExitCode {
                 false => otterbase_store::keychain(),
             };
             init(core, store, Vault::new(keychain), cx);
+            App::on_app_quit(cx, |_| {
+                // They need their connections to stop, so they go first.
+                transfer::stop_all(Duration::from_secs(3));
+                async {}
+            })
+            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

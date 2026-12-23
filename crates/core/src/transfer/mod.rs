@@ -25,7 +25,7 @@ pub use backup::{
     Archive, ArchiveItem, Backup, BackupFormat, BackupTools, Content, Program, Restore,
     RestoreErrors, is_archive,
 };
-pub use control::{Control, Progress, Running};
+pub use control::{Control, Progress, Running, stop_all};
 pub use error::{ErrorKind, JobError};
 pub use export::{
     CsvOptions, ExcelOptions, Export, ExportFormat, Exported, IfExists, InsertOptions, JsonOptions,
