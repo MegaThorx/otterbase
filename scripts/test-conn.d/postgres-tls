@@ -1,0 +1,25 @@
+#!/bin/sh
+# Starts Postgres with the certificate named in CERTIFICATE, inside a container.
+set -eu
+mkdir -p /tls && cp /conn/ca.crt /tls/
+cp "/conn/$CERTIFICATE.crt" /tls/server.crt
+cp "/conn/$CERTIFICATE.key" /tls/server.key
+chown -R postgres /tls && chmod 600 /tls/server.key
+cat >/docker-entrypoint-initdb.d/users.sql <<'SQL'
+create role scram_user login password 'otter';
+create role cert_user login;
+create role encrypted_only login;
+create role plain_only login;
+SQL
+cat >/docker-entrypoint-initdb.d/rules.sh <<'SH'
+cat >"$PGDATA/pg_hba.conf" <<'RULES'
+local     all postgres                 trust
+host      all postgres       all       trust
+host      all scram_user     all       scram-sha-256
+hostssl   all cert_user      all       cert
+hostssl   all encrypted_only all       trust
+hostnossl all plain_only     all       trust
+RULES
+SH
+exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/server.crt \
+    -c ssl_key_file=/tls/server.key -c ssl_ca_file=/tls/ca.crt

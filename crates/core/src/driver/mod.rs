@@ -10,11 +10,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::{
-    ColumnInfo, ConnectError, ConnectionParams, Credentials, Password, QueryError,
+    Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, QueryError,
     catalog::{Catalog, Introspect},
     dialect::Dialect,
     postgres::Postgres,
     session::{Output, Session, Status},
+    transport::{Target, Transport},
 };
 
 pub use capabilities::Capabilities;
@@ -30,12 +31,9 @@ pub fn by_id(id: &str) -> Option<&'static dyn Driver> {
     ALL.iter().copied().find(|driver| driver.id() == id)
 }
 
-/// The driver for a database URL, judged by its scheme.
+/// The driver for a database URL, or whatever else describes a connection.
 pub fn by_url(url: &str) -> Option<&'static dyn Driver> {
-    let (scheme, _) = url.trim().split_once("://")?;
-    ALL.iter()
-        .copied()
-        .find(|driver| driver.url_schemes().contains(&scheme))
+    ALL.iter().copied().find(|driver| driver.recognizes(url))
 }
 
 #[async_trait]
@@ -47,20 +45,32 @@ pub trait Driver: Send + Sync + 'static {
 
     fn url_schemes(&self) -> &'static [&'static str];
 
+    /// Whether [`Driver::parse_url`] is meant for this text.
+    fn recognizes(&self, url: &str) -> bool {
+        let scheme = url.trim().split_once("://").map(|(scheme, _)| scheme);
+        scheme.is_some_and(|scheme| self.url_schemes().contains(&scheme))
+    }
+
     fn default_port(&self) -> u16;
 
     fn dialect(&self) -> &'static dyn Dialect;
 
     /// Splits a URL into what may be saved and what may not. An error must not
     /// quote the URL, which can hold a password.
-    fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Option<Password>), ConnectError>;
+    fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Credentials), ConnectError>;
 
-    /// Opens a connection through [`transport`](crate::transport). If
-    /// `params.read_only` is set, the server must refuse to write on it.
+    /// Every server that [`Driver::connect`] may open with its transport.
+    fn targets(&self, params: &ConnectionParams) -> Vec<Target>;
+
+    /// Opens a connection through `transport`, and asks through `access` for
+    /// what is missing. Each host gets `params.connect_timeout`, measured with
+    /// [`Access::within`]. If `params.read_only` is set, the server must refuse
+    /// to write on it.
     async fn connect(
         &self,
         params: &ConnectionParams,
-        credentials: &Credentials,
+        access: &Access,
+        transport: Arc<dyn Transport>,
     ) -> Result<Box<dyn DriverConnection>, ConnectError>;
 
     /// Reads the parts of the catalog that are asked for, in few and large
@@ -108,4 +118,25 @@ pub struct ServerInfo {
     pub major: u32,
     /// What this server can do, which may be less than its driver can.
     pub capabilities: Capabilities,
+    /// `None` if anyone on the way can read along.
+    pub encryption: Option<Encryption>,
+}
+
+/// How a connection to a server is encrypted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Encryption {
+    /// Such as `TLS 1.3`.
+    pub version: String,
+    pub identity: Identity,
+}
+
+/// What is known about who answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Identity {
+    /// Nobody checked, so it could be anyone.
+    Unchecked,
+    /// Someone with a certificate from a trusted authority.
+    Authority,
+    /// As above, and the certificate is for this host.
+    Host,
 }

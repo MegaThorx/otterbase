@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::watch};
 
 use crate::{
-    Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionProfile, Credentials,
-    Dialect, Driver, QueryError, ServerInfo, Session, StatementLog,
+    Access, Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionProfile,
+    Credentials, Dialect, Driver, QueryError, ServerInfo, Session, StatementLog,
     catalog::{Catalog, Introspect},
     driver,
-    runtime::{CONNECT_TIMEOUT, Pending},
+    runtime::Pending,
     session::Context,
+    transport::{self, Transport},
 };
 
 /// A saved connection that is open.
@@ -22,34 +23,100 @@ pub struct Connection {
 }
 
 struct Inner {
-    profile: ConnectionProfile,
-    credentials: Credentials,
+    way: Way,
     metadata: Session,
+}
+
+/// Everything needed to open another session.
+pub(crate) struct Way {
+    profile: ConnectionProfile,
+    driver: &'static dyn Driver,
+    access: Arc<Access>,
+    /// Shared by all sessions, so that there is only one tunnel.
+    transport: Arc<dyn Transport>,
     log: StatementLog,
     handle: Handle,
+}
+
+impl Way {
+    pub fn new(
+        profile: ConnectionProfile,
+        access: Access,
+        log: StatementLog,
+        handle: Handle,
+        stop: watch::Sender<bool>,
+    ) -> Result<Self, ConnectError> {
+        let id = &profile.params.driver;
+        let driver = driver::by_id(id).ok_or_else(|| {
+            ConnectError::unsupported(format!("This version has no driver for “{id}”."))
+        })?;
+        let access = Arc::new(access);
+        let targets = driver.targets(&profile.params);
+        let transport = transport::for_params(&profile.params, targets, access.clone(), stop)?;
+        Ok(Self {
+            profile,
+            driver,
+            access,
+            transport,
+            log,
+            handle,
+        })
+    }
+
+    pub async fn open_session(&self) -> Result<Session, ConnectError> {
+        match self.try_session().await {
+            // The tunnel broke since the last session, and nobody noticed yet.
+            Err(error)
+                if error.kind == ConnectErrorKind::Unreachable
+                    && self.transport.is_broken().await =>
+            {
+                self.try_session().await
+            }
+            result => result,
+        }
+    }
+
+    async fn try_session(&self) -> Result<Session, ConnectError> {
+        self.transport.prepare().await?;
+        let params = &self.profile.params;
+        let connection = self
+            .driver
+            .connect(params, &self.access, self.transport.clone())
+            .await?;
+        let context = Context {
+            profile: Some(self.profile.id),
+            label: params.label(),
+            read_only: params.read_only,
+            log: self.log.clone(),
+            handle: self.handle.clone(),
+        };
+        Ok(Session::new(self.driver, connection, context))
+    }
 }
 
 impl Connection {
     pub(crate) async fn open(
         profile: ConnectionProfile,
-        credentials: Credentials,
+        access: Access,
         log: StatementLog,
         handle: Handle,
+        stop: watch::Sender<bool>,
     ) -> Result<Self, ConnectError> {
-        let metadata = open_session(&profile, &credentials, &log, &handle).await?;
+        let way = Way::new(profile, access, log, handle, stop)?;
+        let metadata = way.open_session().await?;
         Ok(Self {
-            inner: Arc::new(Inner {
-                profile,
-                credentials,
-                metadata,
-                log,
-                handle,
-            }),
+            inner: Arc::new(Inner { way, metadata }),
         })
     }
 
     pub fn profile(&self) -> &ConnectionProfile {
-        &self.inner.profile
+        &self.inner.way.profile
+    }
+
+    /// What opened it, including what the user was asked for. Another
+    /// connection with the same settings can be opened with these.
+    pub fn credentials(&self) -> Credentials {
+        self.inner.way.access.credentials().clone()
     }
 
     /// `user@host/database`.
@@ -81,21 +148,15 @@ impl Connection {
     /// Opens another session, for an editor tab or a long job.
     pub fn open_session(&self) -> Pending<Result<Session, ConnectError>> {
         let inner = self.inner.clone();
-        Pending::spawn(&self.inner.handle, async move {
-            open_session(
-                &inner.profile,
-                &inner.credentials,
-                &inner.log,
-                &inner.handle,
-            )
-            .await
+        Pending::spawn(&self.inner.way.handle, async move {
+            inner.way.open_session().await
         })
     }
 
     /// Reads parts of the catalog. Dropping the result cancels the queries.
     pub fn introspect(&self, what: Introspect) -> Pending<Result<Catalog, QueryError>> {
         let inner = self.inner.clone();
-        Pending::spawn(&self.inner.handle, async move {
+        Pending::spawn(&self.inner.way.handle, async move {
             let session = &inner.metadata;
             session.driver().introspect(session, &what).await
         })
@@ -108,7 +169,7 @@ impl Connection {
         mut columns: Vec<ColumnInfo>,
     ) -> Pending<Result<Vec<ColumnInfo>, QueryError>> {
         let inner = self.inner.clone();
-        Pending::spawn(&self.inner.handle, async move {
+        Pending::spawn(&self.inner.way.handle, async move {
             let session = &inner.metadata;
             session
                 .driver()
@@ -117,34 +178,4 @@ impl Connection {
             Ok(columns)
         })
     }
-}
-
-pub(crate) async fn open_session(
-    profile: &ConnectionProfile,
-    credentials: &Credentials,
-    log: &StatementLog,
-    handle: &Handle,
-) -> Result<Session, ConnectError> {
-    let id = &profile.params.driver;
-    let driver = driver::by_id(id).ok_or_else(|| {
-        ConnectError::unsupported(format!("This version has no driver for “{id}”."))
-    })?;
-    let label = profile.params.label();
-    let connecting = driver.connect(&profile.params, credentials);
-    let connection = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
-        .await
-        .map_err(|_| {
-            ConnectError::new(
-                ConnectErrorKind::Unreachable,
-                format!("{label} didn't answer within 10 seconds."),
-            )
-        })??;
-    let context = Context {
-        profile: Some(profile.id),
-        label,
-        read_only: profile.params.read_only,
-        log: log.clone(),
-        handle: handle.clone(),
-    };
-    Ok(Session::new(driver, connection, context))
 }

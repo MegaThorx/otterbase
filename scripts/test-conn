@@ -1,0 +1,85 @@
+#!/bin/sh
+# scripts/test-conn up|down: throwaway servers to test encryption and SSH with,
+# limited to CPU cores 0-3. `up` prints the folder with their certificates and
+# keys, which tests expect in OTTERBASE_TEST_CONN.
+#
+#   55441  Postgres with a certificate for the name localhost, from our own CA
+#   55442  Postgres with an old self-signed certificate for localhost
+#   55422  sshd; behind it a Postgres without encryption at localhost:5432 and
+#          a second sshd at localhost:2222
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+dir=${CARGO_TARGET_DIR:-$here/../target}/test-conn
+image=postgres:18.1-bookworm
+# With an init process, or the server takes a dead sshd for one of its own.
+run="docker run -d --rm --init --cpuset-cpus 0-3 --tmpfs /var/lib/postgresql"
+
+certificates() {
+    rm -rf "$dir" && mkdir -p "$dir" && chmod 700 "$dir" && cd "$dir"
+    key="-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes"
+    for ca in ca other-ca; do
+        openssl req -x509 $key -keyout $ca.key -out $ca.crt -days 30 -subj "/CN=Otterbase test $ca"
+    done
+    # sign NAME SUBJECT EXTENSION
+    sign() {
+        openssl req $key -keyout "$1.key" -out "$1.csr" -subj "$2"
+        echo "$3" >"$1.ext"
+        openssl x509 -req -in "$1.csr" -CA ca.crt -CAkey ca.key -days 30 -extfile "$1.ext" -out "$1.crt"
+        rm "$1.csr" "$1.ext"
+    }
+    sign server "/CN=ignored" "subjectAltName=DNS:localhost"
+    sign client "/CN=cert_user" "extendedKeyUsage=clientAuth"
+    openssl pkcs8 -topk8 -in client.key -out client-encrypted.key -v2 aes-256-cbc -passout pass:otter
+    openssl rsa -aes128 -traditional -passout pass:otter -out client-legacy.key \
+        -in "$(openssl genrsa -out rsa.key 2048 && echo rsa.key)"
+    # Version 1, without alternative names, signed by itself.
+    openssl req -x509 -x509v1 $key -keyout old.key -out old.crt -days 30 -subj "/CN=localhost"
+    # Takes the server's certificate back.
+    touch index.txt && echo 01 >crlnumber
+    printf '[ca]\ndefault_ca=d\n[d]\ndatabase=index.txt\ncrlnumber=crlnumber\ndefault_md=sha256\ndefault_crl_days=30\n' >ca.cnf
+    openssl ca -config ca.cnf -keyfile ca.key -cert ca.crt -gencrl -out empty.crl
+    openssl ca -config ca.cnf -keyfile ca.key -cert ca.crt -revoke server.crt
+    openssl ca -config ca.cnf -keyfile ca.key -cert ca.crt -gencrl -out revoked.crl
+    ssh-keygen -q -t ed25519 -N "" -C test -f id
+    ssh-keygen -q -t ed25519 -N otter -C test -f id-encrypted
+    chmod 600 ./*.key
+}
+
+case "${1:-}" in
+up)
+    if ! docker inspect otterbase-conn-tls otterbase-conn-old otterbase-conn-ssh >/dev/null 2>&1; then
+        "$0" down
+        (certificates) >"${TMPDIR:-/tmp}/otterbase-conn.log" 2>&1 || {
+            cat "${TMPDIR:-/tmp}/otterbase-conn.log" >&2
+            exit 1
+        }
+        start="$here/test-conn.d"
+        for name in tls old; do
+            port=55441 && cert=server
+            [ $name = old ] && port=55442 && cert=old
+            $run --name otterbase-conn-$name -p 127.0.0.1:$port:5432 -e POSTGRES_PASSWORD=postgres \
+                -v "$dir:/conn:ro" -v "$start:/start:ro" -e CERTIFICATE=$cert \
+                --entrypoint /start/postgres-tls $image >/dev/null
+        done
+        docker build -q --cpuset-cpus 0-3 -t otterbase-conn-ssh "$start" >/dev/null
+        $run --name otterbase-conn-ssh -p 127.0.0.1:55422:22 -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -v "$dir:/conn:ro" -v "$start:/start:ro" \
+            --entrypoint /start/sshd otterbase-conn-ssh >/dev/null
+    fi
+    for name in tls old ssh; do
+        tries=0
+        until docker exec otterbase-conn-$name pg_isready -h 127.0.0.1 -q; do
+            tries=$((tries + 1))
+            [ $tries -lt 200 ] || { docker logs otterbase-conn-$name >&2; exit 1; }
+            sleep 0.3
+        done
+    done
+    cd "$dir" && pwd
+    ;;
+down)
+    for name in tls old ssh; do docker stop otterbase-conn-$name >/dev/null 2>&1 || true; done
+    # `--rm` finishes a moment after `stop` returns.
+    while docker ps -a --format '{{.Names}}' | grep -q '^otterbase-conn-'; do sleep 0.2; done
+    ;;
+*) echo "usage: scripts/test-conn up|down" >&2; exit 2 ;;
+esac

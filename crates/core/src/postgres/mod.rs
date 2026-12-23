@@ -9,12 +9,15 @@ mod run;
 mod tap;
 mod url;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 
 use crate::{
-    ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver, DriverConnection,
-    Password, QueryError, Session,
+    Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver,
+    DriverConnection, QueryError, Session,
     catalog::{Catalog, Introspect},
+    transport::{Target, Transport},
 };
 
 pub use dialect::PostgresDialect;
@@ -37,6 +40,10 @@ impl Driver for Postgres {
         &["postgres", "postgresql"]
     }
 
+    fn recognizes(&self, url: &str) -> bool {
+        url::recognizes(url)
+    }
+
     fn default_port(&self) -> u16 {
         5432
     }
@@ -45,16 +52,22 @@ impl Driver for Postgres {
         &PostgresDialect
     }
 
-    fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Option<Password>), ConnectError> {
+    fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Credentials), ConnectError> {
         url::parse(url)
+    }
+
+    fn targets(&self, params: &ConnectionParams) -> Vec<Target> {
+        connect::targets(params)
     }
 
     async fn connect(
         &self,
         params: &ConnectionParams,
-        credentials: &Credentials,
+        access: &Access,
+        transport: Arc<dyn Transport>,
     ) -> Result<Box<dyn DriverConnection>, ConnectError> {
-        Ok(Box::new(connect::connect(params, credentials).await?))
+        let connection = connect::connect(params, access, transport).await?;
+        Ok(Box::new(connection))
     }
 
     async fn introspect(
