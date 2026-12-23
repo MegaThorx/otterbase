@@ -1,0 +1,28 @@
+//! What Otterbase remembers between runs, in one SQLite file.
+//!
+//! [`Store`] owns a thread that does all the reading and writing. Every method
+//! returns at once with a [`Reply`], so the interface thread never waits for
+//! the disk. Passwords never go in here; they belong to [`Secrets`].
+
+mod connections;
+mod documents;
+mod error;
+mod history;
+mod layouts;
+mod migrate;
+mod paths;
+mod secrets;
+mod settings;
+mod snippets;
+mod store;
+
+pub use connections::{Connections, Folder};
+pub use documents::{Documents, StoredDocument};
+pub use error::StoreError;
+pub use history::{History, HistoryEntry, HistoryFilter};
+pub use layouts::Layouts;
+pub use paths::data_dir;
+pub use secrets::{MemorySecrets, SecretError, SecretKey, SecretKind, Secrets, credentials};
+pub use settings::Settings;
+pub use snippets::{Snippet, Snippets};
+pub use store::{Reply, Store};

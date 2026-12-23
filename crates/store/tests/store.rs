@@ -1,0 +1,229 @@
+use std::{
+    fs,
+    time::{Duration, SystemTime},
+};
+
+use otterbase_core::{ConnectionProfile, LogEntry, Origin, Password, parse_url};
+use otterbase_store::*;
+use serde_json::json;
+use uuid::Uuid;
+
+fn profile(name: &str) -> ConnectionProfile {
+    let (params, _) = parse_url("postgres://me:hunter2@localhost/shop").unwrap();
+    let mut profile = ConnectionProfile::new(params);
+    profile.name = name.to_owned();
+    profile
+}
+
+fn entry(sql: &str) -> LogEntry {
+    LogEntry {
+        session: 1,
+        profile: None,
+        connection: "me@localhost/shop".into(),
+        origin: Origin::User,
+        sql: sql.into(),
+        started: SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_123),
+        elapsed: Duration::from_micros(1_500),
+        rows: Some(3),
+        error: None,
+    }
+}
+
+#[test]
+fn everything_is_there_after_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    // The folder is made if it is missing.
+    let path = folder.path().join("a/b");
+    let (store, opened) = Store::open(Some(path.clone()));
+    opened.recv_blocking().unwrap();
+
+    let group = Folder {
+        id: Uuid::new_v4(),
+        parent: None,
+        name: "Work".into(),
+    };
+    store
+        .connections()
+        .save_folder(&group)
+        .recv_blocking()
+        .unwrap();
+    let (mut first, second) = (profile("first"), profile("second"));
+    first.folder = Some(group.id);
+    // Replies don't have to be waited for.
+    drop(store.connections().save(&first));
+    drop(store.connections().save(&second));
+    first.name = "renamed".into();
+    drop(store.connections().save(&first));
+    let document = StoredDocument {
+        id: Uuid::new_v4(),
+        kind: "query".into(),
+        connection_id: Some(first.id),
+        state: json!({ "cursor": 3 }),
+        text: "select '🦦'".into(),
+    };
+    drop(store.documents().save(document.clone()));
+    drop(store.settings().set("grid.page", &json!(500)));
+    drop(store.layouts().set("main", json!({ "left": 200 })));
+    store.flush().recv_blocking().unwrap();
+    drop(store);
+
+    let (store, opened) = Store::open(Some(path.clone()));
+    opened.recv_blocking().unwrap();
+    let list = || store.connections().list().recv_blocking().unwrap();
+    assert_eq!(list(), [first.clone(), second.clone()]);
+    drop(store.connections().reorder(vec![second.id, first.id]));
+    assert_eq!(list()[0].name, "second");
+    assert_eq!(
+        store.connections().folders().recv_blocking().unwrap(),
+        std::slice::from_ref(&group)
+    );
+    drop(store.connections().delete_folder(group.id));
+    assert_eq!(list()[1].folder, None);
+    drop(store.connections().delete(first.id));
+    assert_eq!(list().len(), 1);
+
+    assert_eq!(
+        store.documents().list().recv_blocking().unwrap(),
+        std::slice::from_ref(&document)
+    );
+    drop(store.documents().delete(document.id));
+    assert!(store.documents().list().recv_blocking().unwrap().is_empty());
+    let settings = store.settings().all().recv_blocking().unwrap();
+    assert_eq!(settings["grid.page"], 500);
+    drop(store.settings().reset("grid.page"));
+    assert!(store.settings().all().recv_blocking().unwrap().is_empty());
+    let layout = store.layouts().get("main").recv_blocking().unwrap();
+    assert_eq!(layout, Some(json!({ "left": 200 })));
+    assert_eq!(store.layouts().get("other").recv_blocking().unwrap(), None);
+    drop(store);
+
+    for file in fs::read_dir(&path).unwrap() {
+        // SQLite may still be removing its temporary files.
+        let Ok(bytes) = fs::read(file.unwrap().path()) else {
+            continue;
+        };
+        assert!(!bytes.windows(7).any(|window| window == b"hunter2"));
+    }
+}
+
+#[test]
+fn history_can_be_searched_and_read_in_steps() {
+    let store = Store::in_memory();
+    for ix in 0..10 {
+        drop(store.history().add(&entry(&format!("select {ix}"))));
+    }
+    drop(store.history().add(&entry("DELETE from a")));
+    let list = |filter| store.history().list(filter).recv_blocking().unwrap();
+    let newest = list(HistoryFilter {
+        limit: 3,
+        ..HistoryFilter::default()
+    });
+    assert_eq!(newest[0].sql, "DELETE from a");
+    assert_eq!(newest[0].elapsed, Duration::from_micros(1_500));
+    assert_eq!(newest[0].started, entry("").started);
+    let older = list(HistoryFilter {
+        before: Some(newest[2].id),
+        ..HistoryFilter::default()
+    });
+    assert_eq!((older.len(), older[0].sql.as_str()), (8, "select 7"));
+    let found = list(HistoryFilter {
+        text: "delete".into(),
+        ..HistoryFilter::default()
+    });
+    assert_eq!(found.len(), 1);
+    let other = list(HistoryFilter {
+        connection_id: Some(Uuid::new_v4()),
+        ..HistoryFilter::default()
+    });
+    assert!(other.is_empty());
+    drop(store.history().clear());
+    assert!(list(HistoryFilter::default()).is_empty());
+}
+
+#[test]
+fn snippets() {
+    let store = Store::in_memory();
+    let mut snippet = Snippet {
+        id: Uuid::new_v4(),
+        name: "Counting".into(),
+        folder: String::new(),
+        abbreviation: Some("cnt".into()),
+        sql: "select count(*) from ".into(),
+        connection_id: None,
+    };
+    drop(store.snippets().save(&snippet));
+    snippet.name = "Count".into();
+    drop(store.snippets().save(&snippet));
+    assert_eq!(
+        store.snippets().list().recv_blocking().unwrap(),
+        [snippet.clone()]
+    );
+    drop(store.snippets().delete(snippet.id));
+    assert!(store.snippets().list().recv_blocking().unwrap().is_empty());
+}
+
+#[test]
+fn a_file_that_cannot_be_used_is_reported_and_replaced_by_memory() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("otterbase.db"), "this is no database").unwrap();
+    for path in [
+        Some(folder.path().to_owned()),
+        Some("/dev/null/x".into()),
+        None,
+    ] {
+        let (store, opened) = Store::open(path);
+        assert!(opened.recv_blocking().is_err());
+        store
+            .connections()
+            .save(&profile("a"))
+            .recv_blocking()
+            .unwrap();
+        assert_eq!(store.connections().list().recv_blocking().unwrap().len(), 1);
+    }
+    // The broken file is left for the user to look at.
+    let left = fs::read(folder.path().join("otterbase.db")).unwrap();
+    assert_eq!(left, b"this is no database");
+}
+
+#[test]
+fn a_connection_from_a_newer_version_is_kept() {
+    let store = Store::in_memory();
+    drop(store.run(|db| {
+        db.execute(
+            "insert into connections (id, profile) values ('x', '{\"new\": 1}')",
+            [],
+        )?;
+        Ok(())
+    }));
+    assert!(
+        store
+            .connections()
+            .list()
+            .recv_blocking()
+            .unwrap()
+            .is_empty()
+    );
+    let kept = store.run(|db| {
+        Ok(db.query_row("select count(*) from connections", [], |r| {
+            r.get::<_, i64>(0)
+        })?)
+    });
+    assert_eq!(kept.recv_blocking().unwrap(), 1);
+}
+
+#[test]
+fn secrets_in_memory() {
+    let secrets = MemorySecrets::default();
+    let connection = Uuid::new_v4();
+    let key = SecretKey {
+        connection,
+        kind: SecretKind::Password,
+    };
+    assert_eq!(secrets.get(key).unwrap(), None);
+    secrets.set(key, &Password::new("x")).unwrap();
+    let found = credentials(&secrets, connection).unwrap();
+    assert_eq!(found.password, Some(Password::new("x")));
+    assert_eq!(found.ssh_passphrase, None);
+    secrets.remove(key).unwrap();
+    assert_eq!(secrets.get(key).unwrap(), None);
+}
