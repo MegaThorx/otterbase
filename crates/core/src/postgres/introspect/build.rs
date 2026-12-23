@@ -363,7 +363,28 @@ fn index(row: Row<'_>, relation: &Relation) -> Index {
         .collect();
     let keys = row.parse::<usize>(8).unwrap_or(columns.len());
     let included = columns.split_off(keys.min(columns.len()));
+    let filled = |text: &String| Some(text.clone()).filter(|text| !text.is_empty());
+    let (collations, classes) = (array(row.text(17)), array(row.text(18)));
+    let options: Vec<u8> = row
+        .text(19)
+        .split_whitespace()
+        .filter_map(|bits| bits.parse().ok())
+        .collect();
+    let keys = array(row.text(16)).into_iter().enumerate();
+    let keys = keys.map(|(ix, expression)| {
+        let bits = options.get(ix).copied().unwrap_or_default();
+        IndexKey {
+            expression,
+            collation: collations.get(ix).and_then(filled),
+            operator_class: classes.get(ix).and_then(filled),
+            descending: bits & 1 != 0,
+            nulls_first: bits & 2 != 0,
+        }
+    });
     Index {
+        keys: keys.collect(),
+        predicate: row.string(20),
+        nulls_not_distinct: row.bool(21),
         id: row.parse(1).unwrap_or_default(),
         name: row.text(2).to_owned(),
         method: row.text(3).to_owned(),

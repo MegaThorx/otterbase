@@ -283,6 +283,33 @@ where o.contype in ('p', 'u', 'c', 'x', 'f') and po.conrelid is distinct from o.
 
 pub(super) fn indexes(scope: &Scope) -> String {
     let filter = &scope.relations;
+    let distinct = if scope.major < 15 {
+        "false"
+    } else {
+        "i.indnullsnotdistinct"
+    };
+    // An operator class with parameters is left as it stands.
+    let keys = format!(
+        "array(select pg_get_indexdef(x.oid, k.place::int, false)
+            from unnest(i.indkey::int2[]) with ordinality k (number, place)
+            where k.place <= i.indnkeyatts order by k.place),
+       array(select case when co.oid is null or co.oid = coalesce(ca.attcollation, kt.typcollation)
+                    then '' else {COLLATION} end
+            from unnest(i.indcollation::oid[]) with ordinality o (id, place)
+            join pg_catalog.pg_attribute ka on ka.attrelid = x.oid and ka.attnum = o.place
+            join pg_catalog.pg_type kt on kt.oid = ka.atttypid
+            left join pg_catalog.pg_collation co on co.oid = o.id
+            left join pg_catalog.pg_attribute ca on ca.attrelid = i.indrelid and ca.attnum > 0
+                  and ca.attnum = i.indkey[o.place - 1]
+            order by o.place),
+       array(select case when oc.opcdefault then '' else
+                    case oc.opcnamespace when 'pg_catalog'::regnamespace then ''
+                         else quote_ident(oc.opcnamespace::regnamespace::name) || '.' end
+                    || quote_ident(oc.opcname) end
+            from unnest(i.indclass::oid[]) with ordinality o (id, place)
+            join pg_catalog.pg_opclass oc on oc.oid = o.id order by o.place),
+       i.indoption, pg_get_expr(i.indpred, i.indrelid), {distinct}"
+    );
     // The definition of a partitioned index says ONLY, which would leave out
     // the partitions.
     format!(
@@ -294,7 +321,7 @@ select i.indrelid, x.oid, x.relname, am.amname, i.indisunique, i.indisprimary, i
                  'INDEX ' || quote_ident(x.relname) || ' ON ')
        else pg_get_indexdef(x.oid) end,
        o.oid is not null, x.relispartition, i.indisclustered, x.reloptions, ts.spcname,
-       d.description
+       d.description, {keys}
 from pg_catalog.pg_index i
 join pg_catalog.pg_class x on x.oid = i.indexrelid
 join pg_catalog.pg_am am on am.oid = x.relam

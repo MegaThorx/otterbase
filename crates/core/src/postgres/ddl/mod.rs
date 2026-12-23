@@ -5,9 +5,11 @@
 //! here. The goal is that running a script in an empty database gives the same
 //! catalog again; `tests/ddl.rs` checks that.
 
+mod alter;
 mod names;
 mod objects;
 mod order;
+mod parts;
 mod relation;
 mod server;
 
@@ -17,7 +19,7 @@ use super::PostgresDialect;
 use crate::{
     Dialect as _,
     catalog::*,
-    ddl::{DdlWriter, Options, Script, Step},
+    ddl::{Change, DdlWriter, Options, Part, Plan, PlanStep, RoutineHeader, Script, Step, Warning},
     dialect::{TokenKind, tokens},
 };
 
@@ -103,14 +105,43 @@ impl DdlWriter for PostgresDdl {
     fn column(&self, column: &Column) -> String {
         relation::column(column, None)
     }
+
+    fn alter(&self, change: Change<'_>) -> Option<Plan> {
+        Some(alter::alter(change))
+    }
+
+    fn define(&self, part: Part<'_>) -> String {
+        match part {
+            Part::ForeignKey(key) => parts::foreign_key(key),
+            Part::Constraint(constraint) => parts::constraint(constraint),
+            Part::Index(table, index) => parts::index(table, index),
+            Part::Policy(table, policy) => relation::policy(policy, &qualified(table)),
+        }
+    }
+
+    fn canonical_type(&self, name: &str) -> String {
+        parts::canonical_type(name)
+    }
+
+    fn routine_header(&self, sql: &str) -> Option<RoutineHeader> {
+        parts::routine_header(sql)
+    }
 }
 
 /// When a statement runs. Within a stage, statements stay in the order in
 /// which they were written.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Stage {
+    /// What has to be final before the rest can start.
+    First,
+    /// What has to go before anything else can change. Everything still has
+    /// its old name.
+    Drop,
+    RenameSchemas,
     /// Schemas, extensions, and foreign servers.
     Before,
+    Rename,
+    /// Also changes to what exists.
     Create,
     /// What had to wait for all objects to exist.
     Complete,
@@ -125,12 +156,25 @@ enum Stage {
     Comments,
     /// Default privileges, which would otherwise change the objects here.
     Last,
+    /// What was needed until now.
+    Cleanup,
+    /// Whatever can't be in a transaction and can wait until the end.
+    Concurrent,
+}
+
+/// An object inside of a schema.
+#[derive(Clone, Copy)]
+enum Node<'a> {
+    Type(&'a Schema, &'a DataType),
+    Sequence(&'a Schema, &'a Sequence),
+    Routine(&'a Schema, &'a Routine),
+    Relation(&'a Schema, &'a Relation),
 }
 
 struct Writer<'a> {
     catalog: &'a Catalog,
     options: Options,
-    steps: Vec<(Stage, Step)>,
+    steps: Vec<(Stage, PlanStep)>,
     /// The object that is being written.
     object: ObjectRef,
     /// Keys go into `CREATE TABLE`, and foreign keys as well, because the
@@ -141,6 +185,10 @@ struct Writer<'a> {
     by_hand: HashSet<ObjectName>,
     /// Tables whose defaults and checks need something that needs the table.
     deferred: HashSet<ObjectName>,
+    /// Tables whose foreign keys can be part of `CREATE TABLE`.
+    inline_keys: HashSet<ObjectName>,
+    /// Statements to create objects with instead of writing them.
+    texts: HashMap<ObjectRef, String>,
 }
 
 impl<'a> Writer<'a> {
@@ -153,21 +201,44 @@ impl<'a> Writer<'a> {
             single: false,
             by_hand: HashSet::new(),
             deferred: HashSet::new(),
+            inline_keys: HashSet::new(),
+            texts: HashMap::new(),
         }
     }
 
-    fn finish(mut self) -> Script {
+    fn finish(self) -> Script {
+        self.plan().script()
+    }
+
+    fn plan(mut self) -> Plan {
         // The sort keeps the order within a stage.
         self.steps.sort_by_key(|(stage, _)| *stage);
-        Script {
+        Plan {
             steps: self.steps.into_iter().map(|(_, step)| step).collect(),
         }
     }
 
     fn write(&mut self, stage: Stage, sql: impl Into<String>) {
-        let object = self.object.clone();
-        let sql = sql.into();
-        self.steps.push((stage, Step { object, sql }));
+        self.write_with(stage, sql, Vec::new());
+    }
+
+    fn write_with(&mut self, stage: Stage, sql: impl Into<String>, warnings: Vec<Warning>) {
+        let step = Step {
+            object: self.object.clone(),
+            sql: sql.into(),
+        };
+        let step = PlanStep {
+            step,
+            warnings,
+            alone: false,
+        };
+        self.steps.push((stage, step));
+    }
+
+    /// The statement that creates the current object.
+    fn create_object(&mut self, stage: Stage, sql: String) {
+        let sql = self.texts.get(&self.object).cloned().unwrap_or(sql);
+        self.write(stage, sql);
     }
 
     /// `target` is what stands after `ON`, such as `TABLE shop.orders`.
@@ -252,90 +323,29 @@ impl<'a> Writer<'a> {
     }
 
     fn contents(&mut self, schemas: &[&'a Schema]) {
-        #[derive(Clone, Copy)]
-        enum Node<'a> {
-            Type(&'a Schema, &'a DataType),
-            Sequence(&'a Schema, &'a Sequence),
-            Routine(&'a Schema, &'a Routine),
-            Relation(&'a Schema, &'a Relation),
-        }
-        let mut nodes = Vec::new();
-        for schema in schemas {
-            let own = |extension: &Option<String>| extension.is_none();
-            let types = schema.types.iter().filter(|t| own(&t.extension));
-            nodes.extend(types.map(|t| Node::Type(schema, t)));
-            let sequences = schema.sequences.iter();
-            let sequences = sequences.filter(|s| own(&s.extension) && !s.identity);
-            nodes.extend(sequences.map(|s| Node::Sequence(schema, s)));
-            let routines = schema.routines.iter().filter(|r| own(&r.extension));
-            nodes.extend(routines.map(|r| Node::Routine(schema, r)));
-            let relations = schema.relations.iter().filter(|r| own(&r.extension));
-            nodes.extend(relations.map(|r| Node::Relation(schema, r)));
-        }
-        // Kinds are left out of the keys, since names are unique without them.
-        let key = |node: &Node<'a>| match *node {
-            Node::Type(schema, t) => ('t', &schema.name, &t.name, ""),
-            Node::Sequence(schema, s) => ('r', &schema.name, &s.name, ""),
-            Node::Routine(schema, r) => ('f', &schema.name, &r.name, r.signature.as_str()),
-            Node::Relation(schema, r) => ('r', &schema.name, &r.name, ""),
-        };
-        let places: HashMap<_, _> = nodes
-            .iter()
-            .enumerate()
-            .map(|(ix, n)| (key(n), ix))
-            .collect();
-        let place = |object: &'a ObjectRef| {
-            let class = match object.kind {
-                ObjectKind::Type(_) => 't',
-                ObjectKind::Routine(_) => 'f',
-                _ => 'r',
-            };
-            let detail = object.detail.as_deref().unwrap_or_default();
-            places
-                .get(&(class, &object.name.schema, &object.name.name, detail))
-                .copied()
-        };
-        let needs: Vec<Vec<usize>> = nodes
-            .iter()
-            .map(|node| match *node {
-                Node::Type(_, t) => t.depends_on.iter().filter_map(place).collect(),
-                Node::Sequence(..) => Vec::new(),
-                Node::Routine(_, r) => r.depends_on.iter().filter_map(place).collect(),
-                Node::Relation(_, r) => {
-                    let parents = r.inherits.iter();
-                    let parents = parents.chain(r.partition_of.iter().map(|p| &p.parent));
-                    let parents = parents
-                        .filter_map(|name| places.get(&('r', &name.schema, &name.name, "")))
-                        .copied();
-                    let others = r.depends_on.iter().filter_map(place);
-                    parents.chain(others).collect()
-                }
-            })
-            .collect();
-        let order = order::order(&needs, |node, need| {
-            matches!(nodes[node], Node::Relation(..)) && matches!(nodes[need], Node::Routine(..))
-        });
-        for ix in order.deferred {
-            if let Node::Relation(schema, relation) = nodes[ix] {
-                self.deferred.insert(name_of(schema, relation));
-            }
-        }
+        let (nodes, deferred) = sorted(schemas);
+        self.deferred = deferred;
         let mut relations = Vec::new();
-        for ix in order.nodes {
-            match nodes[ix] {
-                Node::Type(schema, t) => self.data_type(schema, t),
-                Node::Sequence(schema, s) => {
-                    self.sequence(schema, s);
-                    self.sequence_owner(schema, s);
-                }
-                Node::Routine(schema, r) => self.routine(schema, r),
-                Node::Relation(schema, relation) => {
-                    self.relation(schema, relation);
-                    relations.push((schema, relation));
-                }
+        for node in nodes {
+            self.node(node);
+            if let Node::Relation(schema, relation) = node {
+                relations.push((schema, relation));
             }
         }
         self.all_indexes(relations);
+    }
+
+    /// Creates an object, without its indexes.
+    fn node(&mut self, node: Node<'a>) {
+        match node {
+            Node::Type(schema, t) => self.data_type(schema, t),
+            Node::Sequence(schema, s) => {
+                self.sequence(schema, s);
+                self.sequence_owner(schema, s);
+            }
+            Node::Routine(schema, r) => self.routine(schema, r),
+            Node::Relation(schema, relation) => self.relation(schema, relation),
+        }
     }
 
     /// The indexes of partitions have to be there when those of the whole
@@ -353,6 +363,74 @@ impl<'a> Writer<'a> {
             self.indexes(schema, relation);
         }
     }
+}
+
+/// The contents of schemas, each after what it needs, and the tables whose
+/// defaults and checks have to come later than that.
+fn sorted<'a>(schemas: &[&'a Schema]) -> (Vec<Node<'a>>, HashSet<ObjectName>) {
+    let mut nodes = Vec::new();
+    for schema in schemas {
+        let own = |extension: &Option<String>| extension.is_none();
+        let types = schema.types.iter().filter(|t| own(&t.extension));
+        nodes.extend(types.map(|t| Node::Type(schema, t)));
+        let sequences = schema.sequences.iter();
+        let sequences = sequences.filter(|s| own(&s.extension) && !s.identity);
+        nodes.extend(sequences.map(|s| Node::Sequence(schema, s)));
+        let routines = schema.routines.iter().filter(|r| own(&r.extension));
+        nodes.extend(routines.map(|r| Node::Routine(schema, r)));
+        let relations = schema.relations.iter().filter(|r| own(&r.extension));
+        nodes.extend(relations.map(|r| Node::Relation(schema, r)));
+    }
+    // Kinds are left out of the keys, since names are unique without them.
+    let key = |node: &Node<'a>| match *node {
+        Node::Type(schema, t) => ('t', &schema.name, &t.name, ""),
+        Node::Sequence(schema, s) => ('r', &schema.name, &s.name, ""),
+        Node::Routine(schema, r) => ('f', &schema.name, &r.name, r.signature.as_str()),
+        Node::Relation(schema, r) => ('r', &schema.name, &r.name, ""),
+    };
+    let places: HashMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .map(|(ix, n)| (key(n), ix))
+        .collect();
+    let place = |object: &'a ObjectRef| {
+        let class = match object.kind {
+            ObjectKind::Type(_) => 't',
+            ObjectKind::Routine(_) => 'f',
+            _ => 'r',
+        };
+        let detail = object.detail.as_deref().unwrap_or_default();
+        places
+            .get(&(class, &object.name.schema, &object.name.name, detail))
+            .copied()
+    };
+    let needs: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|node| match *node {
+            Node::Type(_, t) => t.depends_on.iter().filter_map(place).collect(),
+            Node::Sequence(..) => Vec::new(),
+            Node::Routine(_, r) => r.depends_on.iter().filter_map(place).collect(),
+            Node::Relation(_, r) => {
+                let parents = r.inherits.iter();
+                let parents = parents.chain(r.partition_of.iter().map(|p| &p.parent));
+                let parents = parents
+                    .filter_map(|name| places.get(&('r', &name.schema, &name.name, "")))
+                    .copied();
+                let others = r.depends_on.iter().filter_map(place);
+                parents.chain(others).collect()
+            }
+        })
+        .collect();
+    let order = order::order(&needs, |node, need| {
+        matches!(nodes[node], Node::Relation(..)) && matches!(nodes[need], Node::Routine(..))
+    });
+    let deferred = order.deferred.into_iter().filter_map(|ix| match nodes[ix] {
+        Node::Relation(schema, relation) => Some(name_of(schema, relation)),
+        _ => None,
+    });
+    let deferred = deferred.collect();
+    let nodes = order.nodes.into_iter().map(|ix| nodes[ix]).collect();
+    (nodes, deferred)
 }
 
 /// The name for SQL, with quotes where they are needed.

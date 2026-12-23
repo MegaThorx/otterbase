@@ -274,6 +274,26 @@ pub struct Index {
     /// Only set if it isn't the default one of the database.
     pub tablespace: Option<String>,
     pub comment: Option<String>,
+    /// What `columns` leaves out, in the same order.
+    pub keys: Vec<IndexKey>,
+    /// Only rows that fulfill it are in the index.
+    pub predicate: Option<String>,
+    /// Two NULLs count as the same.
+    pub nulls_not_distinct: bool,
+}
+
+/// One of the things an index is sorted by.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IndexKey {
+    /// The name of a column as SQL, or an expression.
+    pub expression: String,
+    /// Only set if it differs from that of the column.
+    pub collation: Option<String>,
+    /// Only set if it isn't the default one of the type.
+    pub operator_class: Option<String>,
+    pub descending: bool,
+    pub nulls_first: bool,
 }
 
 /// When a trigger or rule applies.

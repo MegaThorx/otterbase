@@ -8,9 +8,15 @@
 //! [`Introspect::definitions`]: crate::catalog::Introspect::definitions
 //! [`Introspect::object`]: crate::catalog::Introspect::object
 
+mod plan;
+
 use std::fmt;
 
-use crate::catalog::{Catalog, Column, ObjectRef};
+use crate::catalog::{
+    Catalog, Column, Constraint, ForeignKey, Index, ObjectName, ObjectRef, Policy,
+};
+
+pub use plan::{Change, ChangeOptions, Plan, PlanStep, Renames, Warning};
 
 /// Writes DDL for one kind of database. Get it from
 /// [`Dialect::ddl`](crate::Dialect::ddl).
@@ -31,6 +37,76 @@ pub trait DdlWriter: Send + Sync + 'static {
 
     /// A column as it is written in `CREATE TABLE` or `ADD COLUMN`.
     fn column(&self, column: &Column) -> String;
+
+    /// Turns one state into the other, with as little as possible. `None` if
+    /// this isn't supported.
+    fn alter(&self, _change: Change<'_>) -> Option<Plan> {
+        None
+    }
+
+    /// Writes the definition of a part of a table from its other fields, for
+    /// parts that were made or changed here. What a server has written stays
+    /// better as it is.
+    fn define(&self, _part: Part<'_>) -> String {
+        String::new()
+    }
+
+    /// The name the database itself keeps for a type, such as `integer` for
+    /// `int`, so that two of them can be compared.
+    fn canonical_type(&self, name: &str) -> String {
+        name.trim().to_owned()
+    }
+
+    /// Splits a statement that creates a routine. `None` if it isn't one.
+    fn routine_header(&self, _sql: &str) -> Option<RoutineHeader> {
+        None
+    }
+}
+
+/// See [`DdlWriter::define`].
+#[derive(Debug, Clone, Copy)]
+pub enum Part<'a> {
+    /// `FOREIGN KEY …`, as it stands behind the name of the constraint.
+    ForeignKey(&'a ForeignKey),
+    /// `PRIMARY KEY …` or `UNIQUE …`. Of a check and an exclusion constraint,
+    /// the definition is all there is.
+    Constraint(&'a Constraint),
+    /// `CREATE INDEX …`
+    Index(&'a ObjectName, &'a Index),
+    /// `CREATE POLICY …`
+    Policy(&'a ObjectName, &'a Policy),
+}
+
+/// What stands before the body of a routine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoutineHeader {
+    /// The schema is empty if it isn't written.
+    pub name: ObjectName,
+    /// Where the name stands, with its schema.
+    pub name_range: std::ops::Range<usize>,
+    pub is_procedure: bool,
+    pub or_replace: bool,
+    pub arguments: Vec<Argument>,
+}
+
+/// An argument of a routine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Argument {
+    pub mode: ArgumentMode,
+    pub name: Option<String>,
+    pub type_name: String,
+    pub default: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ArgumentMode {
+    #[default]
+    In,
+    Out,
+    InOut,
+    Variadic,
+    /// A column of `RETURNS TABLE`.
+    Table,
 }
 
 /// What to write besides the objects themselves.

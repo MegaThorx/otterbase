@@ -74,7 +74,7 @@ impl<'a> Writer<'a> {
         );
     }
 
-    fn belongs_to_serial(&self, schema: &Schema, sequence: &Sequence) -> bool {
+    pub(super) fn belongs_to_serial(&self, schema: &Schema, sequence: &Sequence) -> bool {
         let serial = sequence.owned_by.as_ref().and_then(|(table, column)| {
             let relation = schema.relation(&table.name)?;
             self.serial(schema, relation, relation.column(column)?)
@@ -139,7 +139,7 @@ impl<'a> Writer<'a> {
             // Its functions need the name, and it needs its functions.
             self.write(Stage::Before, format!("CREATE TYPE {name}"));
         }
-        self.write(Stage::Create, sql);
+        self.create_object(Stage::Create, sql);
         let target = match data_type.kind {
             DataTypeKind::Domain => format!("DOMAIN {name}"),
             _ => format!("TYPE {name}"),
@@ -163,7 +163,7 @@ impl<'a> Writer<'a> {
         self.object = object.with_detail(routine.signature.clone());
         let definition = routine.definition.as_deref().unwrap_or_default();
         if !definition.is_empty() {
-            self.write(Stage::Create, definition.trim_end());
+            self.create_object(Stage::Create, definition.trim_end().to_owned());
         }
         let word = routine_word(routine.kind);
         let target = format!("{word} {}({})", qualified(&name), routine.signature);

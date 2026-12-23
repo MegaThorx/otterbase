@@ -19,20 +19,7 @@ pub(super) fn column(column: &Column, sequence: Option<(&ObjectName, &Sequence)>
         sql += &format!(" COLLATE {collation}");
     }
     sql += &foreign_options(&column.foreign_options);
-    let identity = |word: &str| {
-        let options = sequence.map(|(table, sequence)| {
-            let mut options = Vec::new();
-            if sequence.name != names::automatic(&table.name, &column.name, "seq") {
-                let name = ObjectName::new(table.schema.clone(), sequence.name.clone());
-                options.push(format!("SEQUENCE NAME {}", qualified(&name)));
-            }
-            options.extend(objects::sequence_options(sequence));
-            options.join(" ")
-        });
-        let options = options.filter(|options| !options.is_empty());
-        let options = options.map_or_else(String::new, |options| format!(" ({options})"));
-        format!(" GENERATED {word} AS IDENTITY{options}")
-    };
+    let identity = |word: &str| format!(" {}", identity(word, &column.name, sequence));
     match &column.generated {
         Generated::IdentityAlways => sql += &identity("ALWAYS"),
         Generated::IdentityByDefault => sql += &identity("BY DEFAULT"),
@@ -51,8 +38,51 @@ pub(super) fn column(column: &Column, sequence: Option<(&ObjectName, &Sequence)>
     sql + &not_null(column, sequence.map_or("", |(table, _)| &table.name))
 }
 
+/// A column as its table declares it. Its default says `serial` already if it
+/// can.
+pub(super) fn own_column(
+    column: &Column,
+    sequence: Option<(&ObjectName, &Sequence)>,
+    table: &str,
+) -> String {
+    let Some(sequence) = sequence else {
+        let not_null = not_null(column, table);
+        let bare = Column {
+            nullable: true,
+            ..column.clone()
+        };
+        return self::column(&bare, None) + &not_null;
+    };
+    let mut line = self::column(column, Some(sequence));
+    // Identity columns can't be null anyway.
+    if line.ends_with(") NOT NULL") || line.ends_with("IDENTITY NOT NULL") {
+        line.truncate(line.len() - " NOT NULL".len());
+    }
+    line
+}
+
+/// `GENERATED … AS IDENTITY`, where `word` is `ALWAYS` or `BY DEFAULT`.
+pub(super) fn identity(
+    word: &str,
+    column: &str,
+    sequence: Option<(&ObjectName, &Sequence)>,
+) -> String {
+    let options = sequence.map(|(table, sequence)| {
+        let mut options = Vec::new();
+        if sequence.name != names::automatic(&table.name, column, "seq") {
+            let name = ObjectName::new(table.schema.clone(), sequence.name.clone());
+            options.push(format!("SEQUENCE NAME {}", qualified(&name)));
+        }
+        options.extend(objects::sequence_options(sequence));
+        options.join(" ")
+    });
+    let options = options.filter(|options| !options.is_empty());
+    let options = options.map_or_else(String::new, |options| format!(" ({options})"));
+    format!("GENERATED {word} AS IDENTITY{options}")
+}
+
 /// ` NOT NULL`, with a name if somebody chose one.
-fn not_null(column: &Column, table: &str) -> String {
+pub(super) fn not_null(column: &Column, table: &str) -> String {
     let rule = column.not_null.as_ref();
     if column.nullable || rule.is_some_and(|rule| rule.not_validated) {
         return String::new();
@@ -160,7 +190,7 @@ impl<'a> Writer<'a> {
             true => String::new(),
             false => format!(" WITH ({})", parameters(&relation.options)),
         };
-        self.write(
+        self.create_object(
             Stage::Create,
             format!("CREATE {target}{options} AS\n{query}"),
         );
@@ -182,7 +212,7 @@ impl<'a> Writer<'a> {
             false => "WITH DATA",
         };
         let storage = storage(relation);
-        self.write(
+        self.create_object(
             Stage::Create,
             format!("CREATE {target}{storage} AS\n{query}\n{data}"),
         );
@@ -222,21 +252,8 @@ impl<'a> Writer<'a> {
                 }
             }
             let sequence = sequences.iter().find(|(owner, ..)| **owner == column.name);
-            let mut line = match sequence {
-                Some((_, table, sequence)) => self::column(&column, Some((table, sequence))),
-                None => {
-                    let not_null = not_null(&column, &relation.name);
-                    column.nullable = true;
-                    self::column(&column, None) + &not_null
-                }
-            };
-            // Identity columns can't be null anyway.
-            if sequence.is_some() && line.ends_with(") NOT NULL")
-                || line.ends_with("IDENTITY NOT NULL")
-            {
-                line.truncate(line.len() - " NOT NULL".len());
-            }
-            lines.push(line);
+            let sequence = sequence.map(|(_, table, sequence)| (*table, *sequence));
+            lines.push(own_column(&column, sequence, &relation.name));
         }
 
         let by_hand = self.by_hand.contains(name);
@@ -265,7 +282,7 @@ impl<'a> Writer<'a> {
         }
         for key in relation.foreign_keys.iter().filter(|key| !key.inherited) {
             let line = format!("CONSTRAINT {} {}", id(&key.name), key.definition);
-            match self.single && key.validated {
+            match (self.single || self.inline_keys.contains(name)) && key.validated {
                 true => lines.push(line),
                 false => later.push((Stage::ForeignKeys, line)),
             }
@@ -402,7 +419,7 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn parents(&self, relation: &Relation) -> Vec<&'a Relation> {
+    pub(super) fn parents(&self, relation: &Relation) -> Vec<&'a Relation> {
         let parents = relation.inherits.iter();
         let parents = parents.chain(relation.partition_of.iter().map(|p| &p.parent));
         parents
@@ -441,7 +458,7 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn column_settings(&mut self, relation: &Relation, target: &str) {
+    pub(super) fn column_settings(&mut self, relation: &Relation, target: &str) {
         for column in &relation.columns {
             let mut changes = Vec::new();
             if let Some(storage) = &column.storage {
@@ -590,7 +607,7 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn trigger(&mut self, relation: &Relation, trigger: &Trigger, table: &str) {
+    pub(super) fn trigger(&mut self, relation: &Relation, trigger: &Trigger, table: &str) {
         let mut before = Firing::Origin;
         if trigger.inherited {
             let parents = self.parents(relation);
@@ -612,7 +629,7 @@ impl<'a> Writer<'a> {
         self.comment(Stage::Comments, &target, trigger.comment.as_deref());
     }
 
-    fn rule(&mut self, rule: &Rule, table: &str) {
+    pub(super) fn rule(&mut self, rule: &Rule, table: &str) {
         self.write(Stage::Reactions, rule.definition.clone());
         let name = id(&rule.name);
         if rule.mode != Firing::Origin {
@@ -626,26 +643,9 @@ impl<'a> Writer<'a> {
         self.comment(Stage::Comments, &target, rule.comment.as_deref());
     }
 
-    fn policy(&mut self, policy: &Policy, table: &str) {
-        let name = id(&policy.name);
-        let mut sql = format!("CREATE POLICY {name} ON {table}");
-        if !policy.permissive {
-            sql += " AS RESTRICTIVE";
-        }
-        if policy.command != "ALL" {
-            sql += &format!(" FOR {}", policy.command);
-        }
-        if policy.roles != ["public"] {
-            sql += &format!(" TO {}", ids(&policy.roles));
-        }
-        if let Some(using) = &policy.using {
-            sql += &format!("\n    USING {}", wrapped(using));
-        }
-        if let Some(check) = &policy.check {
-            sql += &format!("\n    WITH CHECK {}", wrapped(check));
-        }
-        self.write(Stage::Reactions, sql);
-        let target = format!("POLICY {name} ON {table}");
+    pub(super) fn policy(&mut self, policy: &Policy, table: &str) {
+        self.write(Stage::Reactions, self::policy(policy, table));
+        let target = format!("POLICY {} ON {table}", id(&policy.name));
         self.comment(Stage::Comments, &target, policy.comment.as_deref());
     }
 
@@ -761,7 +761,7 @@ impl<'a> Writer<'a> {
 }
 
 /// The parts of a name such as `shop."Order"`.
-fn unquoted(name: &str) -> Vec<String> {
+pub(super) fn unquoted(name: &str) -> Vec<String> {
     let rules = PostgresDialect.lex_rules();
     let names = tokens(name, rules).filter_map(|token| {
         let text = &name[token.range];
@@ -777,12 +777,12 @@ fn unquoted(name: &str) -> Vec<String> {
     names.collect()
 }
 
-fn query(relation: &Relation) -> String {
+pub(super) fn query(relation: &Relation) -> String {
     let query = relation.definition.as_deref().unwrap_or_default();
     query.trim().trim_end_matches(';').to_owned()
 }
 
-fn storage(relation: &Relation) -> String {
+pub(super) fn storage(relation: &Relation) -> String {
     let mut sql = String::new();
     if let Some(method) = &relation.access_method {
         sql += &format!(" USING {}", id(method));
@@ -796,7 +796,7 @@ fn storage(relation: &Relation) -> String {
     sql
 }
 
-fn firing(mode: Firing) -> &'static str {
+pub(super) fn firing(mode: Firing) -> &'static str {
     match mode {
         Firing::Origin => "ENABLE",
         Firing::Never => "DISABLE",
@@ -805,7 +805,7 @@ fn firing(mode: Firing) -> &'static str {
     }
 }
 
-fn parent_column<'a>(parents: &[&'a Relation], name: &str) -> Option<&'a Column> {
+pub(super) fn parent_column<'a>(parents: &[&'a Relation], name: &str) -> Option<&'a Column> {
     parents.iter().find_map(|parent| parent.column(name))
 }
 
@@ -891,4 +891,25 @@ fn override_column(column: &Column, parent: Option<&Column>, table: &str) -> Opt
 /// Used by [`objects`] for text in lists.
 pub(super) fn literals(texts: &[String]) -> Vec<String> {
     texts.iter().map(|text| literal(text)).collect()
+}
+
+/// `CREATE POLICY …`
+pub(super) fn policy(policy: &Policy, table: &str) -> String {
+    let mut sql = format!("CREATE POLICY {} ON {table}", id(&policy.name));
+    if !policy.permissive {
+        sql += " AS RESTRICTIVE";
+    }
+    if policy.command != "ALL" {
+        sql += &format!(" FOR {}", policy.command);
+    }
+    if policy.roles != ["public"] {
+        sql += &format!(" TO {}", ids(&policy.roles));
+    }
+    if let Some(using) = &policy.using {
+        sql += &format!("\n    USING {}", wrapped(using));
+    }
+    if let Some(check) = &policy.check {
+        sql += &format!("\n    WITH CHECK {}", wrapped(check));
+    }
+    sql
 }
