@@ -7,6 +7,7 @@ use async_channel::Sender;
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use tokio::sync::{Semaphore, watch};
 
+use super::query::Wish;
 use crate::{ColumnInfo, Notice, QueryEvent, RowBatch};
 
 /// How long rows may wait for a batch to fill before they are sent anyway.
@@ -20,11 +21,26 @@ pub struct Output {
     page_left: usize,
     paused: Duration,
     demand: Arc<Semaphore>,
-    cancelled: watch::Receiver<bool>,
+    wish: watch::Receiver<Wish>,
     cancel_reported: bool,
+    /// Rows of the current statement are thrown away from now on.
+    skipping: bool,
+    /// What to do with a statement whose rows aren't needed any more.
+    ending: Ending,
+    /// Rows of the current statement that were passed on.
+    delivered: u64,
     batch: RowBatch,
     batch_started: Instant,
     tx: Sender<QueryEvent>,
+}
+
+/// How a statement may end after its first page.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Ending {
+    /// Another statement waits, so there is no pause for more rows.
+    pub more_statements: bool,
+    /// Stopping the server changes nothing but the time it takes.
+    pub can_stop: bool,
 }
 
 /// What a driver should do next. See [`Output::next`].
@@ -38,7 +54,7 @@ impl Output {
     pub(super) fn new(
         page: usize,
         demand: Arc<Semaphore>,
-        cancelled: watch::Receiver<bool>,
+        wish: watch::Receiver<Wish>,
         tx: Sender<QueryEvent>,
     ) -> Self {
         Self {
@@ -46,8 +62,11 @@ impl Output {
             page_left: 0,
             paused: Duration::ZERO,
             demand,
-            cancelled,
+            wish,
             cancel_reported: false,
+            skipping: false,
+            ending: Ending::default(),
+            delivered: 0,
             batch: RowBatch::new(0),
             batch_started: Instant::now(),
             tx,
@@ -58,7 +77,9 @@ impl Output {
     /// which is reported once. Rows already received are passed on meanwhile.
     pub async fn next<S: Stream + Unpin>(&mut self, messages: &mut S) -> Step<Option<S::Item>> {
         loop {
-            if !self.cancel_reported && self.is_cancelled() {
+            if !self.cancel_reported
+                && (self.is_cancelled() || (self.skipping && self.ending.can_stop))
+            {
                 self.cancel_reported = true;
                 return Step::Cancel;
             }
@@ -69,7 +90,7 @@ impl Output {
             let flush_at = self.batch_started + FLUSH_AFTER;
             let rows_wait = tokio::select! {
                 message = messages.next() => return Step::Message(message),
-                _ = self.cancelled.wait_for(|c| *c), if !self.cancel_reported => false,
+                _ = self.wish.wait_for(|wish| *wish == Wish::Cancel), if !self.cancel_reported => false,
                 // While rows are waiting, a slow server must not hold them back.
                 _ = tokio::time::sleep_until(flush_at.into()), if self.batch.rows() > 0 => true,
             };
@@ -91,7 +112,7 @@ impl Output {
     where
         I: Iterator<Item = Option<&'a str>>,
     {
-        if self.is_cancelled() {
+        if self.is_cancelled() || self.skipping {
             // Rows already on their way are dropped, not delivered.
             return;
         }
@@ -99,6 +120,7 @@ impl Output {
             return;
         }
         self.page_left -= 1;
+        self.delivered += 1;
         if self.batch.rows() == 0 {
             self.batch_started = Instant::now();
         }
@@ -119,11 +141,35 @@ impl Output {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        *self.cancelled.borrow()
+        *self.wish.borrow() == Wish::Cancel
     }
 
-    /// Returns `false` if the query was cancelled instead.
+    /// Gets ready for the next statement of the same query.
+    pub(super) fn start_statement(&mut self, ending: Ending) {
+        self.ending = ending;
+        self.skipping = false;
+        self.cancel_reported = false;
+        self.delivered = 0;
+        // Every statement can deliver its first page.
+        self.page_left = self.page;
+    }
+
+    /// How many rows were passed on if there were more that weren't.
+    pub(super) fn cut_off(&self) -> Option<u64> {
+        self.skipping.then_some(self.delivered)
+    }
+
+    /// Whether an error only says that the server was stopped as intended.
+    pub(super) fn was_stopped(&self) -> bool {
+        self.skipping && self.cancel_reported && !self.is_cancelled()
+    }
+
+    /// Returns `false` if no more rows are wanted.
     async fn wait_for_demand(&mut self) -> bool {
+        if self.ending.more_statements || *self.wish.borrow() == Wish::Finish {
+            self.skipping = true;
+            return false;
+        }
         if self.demand.available_permits() == 0 {
             self.flush().await;
             self.emit(QueryEvent::Paused).await;
@@ -136,7 +182,11 @@ impl Output {
                     permit.forget();
                 }
             }
-            _ = self.cancelled.wait_for(|c| *c) => return false,
+            wish = self.wish.wait_for(|wish| *wish != Wish::Run) => {
+                self.paused += waiting.elapsed();
+                self.skipping = wish.is_ok_and(|wish| *wish == Wish::Finish);
+                return false;
+            }
         }
         self.paused += waiting.elapsed();
         self.page_left = self.page;

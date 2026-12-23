@@ -71,6 +71,13 @@ impl Dialect for PostgresDialect {
         }
     }
 
+    fn search_path_query(&self) -> Option<&'static str> {
+        Some(
+            "select path.name from unnest(pg_catalog.current_schemas(true)) \
+             with ordinality as path (name, place) order by path.place",
+        )
+    }
+
     fn classify(&self, statement: &str) -> StatementClass {
         let words = Words::of(statement);
         match words.at(0) {

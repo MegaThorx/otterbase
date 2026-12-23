@@ -12,9 +12,12 @@ pub enum QueryEvent {
     /// More rows of the current result set.
     Rows(RowBatch),
     /// The requested number of rows has arrived and the server has more.
-    /// Nothing else follows until [`Query::fetch_more`] or [`Query::cancel`].
+    /// Nothing else follows until [`Query::fetch_more`], [`Query::finish`], or
+    /// [`Query::cancel`]. Only the last statement of a query pauses. Those
+    /// before it are cut off, so that the next one can start.
     ///
     /// [`Query::fetch_more`]: crate::Query::fetch_more
+    /// [`Query::finish`]: crate::Query::finish
     /// [`Query::cancel`]: crate::Query::cancel
     Paused,
     /// The server said something that isn't an error, such as `RAISE NOTICE`.
@@ -35,6 +38,9 @@ pub struct StatementSummary {
     pub range: Range<usize>,
     /// Rows returned or changed.
     pub rows: u64,
+    /// The rows that arrived, if the statement had more that were left out.
+    /// `rows` then counts all of them, if the server got that far.
+    pub cut_off: Option<u64>,
     /// What the server says it did, such as `CREATE TABLE`, if it says so.
     pub tag: Option<String>,
     pub elapsed: Duration,
