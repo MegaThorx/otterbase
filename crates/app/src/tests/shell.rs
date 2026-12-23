@@ -125,13 +125,14 @@ fn shortcuts_can_be_changed(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     app.update(|window, cx| commands::run("shortcuts.show", window, cx));
     let tabs = |app: &mut TestApp| app.update(|_, cx| shell::contents(cx).len());
-    let record = |app: &mut TestApp, keys: &str| {
+    let record_for = |app: &mut TestApp, id: &'static str, keys: &str| {
         app.update(|_, cx| {
             let page = shell::find::<Shortcuts>(cx, |_| true).unwrap();
-            page.update(cx, |page, cx| page.record("query.new", cx));
+            page.update(cx, |page, cx| page.record(id, cx));
         });
         app.press(keys);
     };
+    let record = |app: &mut TestApp, keys: &str| record_for(app, "query.new", keys);
     let keys = |app: &mut TestApp| {
         app.update(|_, cx| {
             commands::shortcut("query.new", cx).map(|keys| (keys.modifiers, keys.key))
@@ -139,12 +140,12 @@ fn shortcuts_can_be_changed(cx: &mut TestAppContext) {
     };
     let first = keys(&mut app);
     // While recording, the keys do nothing else.
-    record(&mut app, "ctrl-alt-n");
+    record(&mut app, "ctrl-alt-y");
     assert_ne!(keys(&mut app), first);
     assert_eq!(tabs(&mut app), 1);
     app.press("ctrl-t");
     assert_eq!(tabs(&mut app), 1);
-    app.press("ctrl-alt-n");
+    app.press("ctrl-alt-y");
     assert_eq!(tabs(&mut app), 2);
 
     // Keys that are taken or needed for typing are refused.
@@ -155,16 +156,20 @@ fn shortcuts_can_be_changed(cx: &mut TestAppContext) {
     assert_eq!(keys(&mut app), before);
     app.press("escape");
     assert_eq!(tabs(&mut app), 2);
+    // So are those that rows need.
+    record_for(&mut app, "grid.copy", "ctrl-a");
+    app.press("escape");
+    app.update(|_, cx| assert!(!commands::is_changed("grid.copy", cx)));
 
     // They are there again after a restart, and the old ones aren't.
     let store = app.quit();
     let mut app = TestApp::start(store, &mut cx.new_app());
     app.press("ctrl-t");
     assert_eq!(tabs(&mut app), 2);
-    app.press("ctrl-alt-n");
+    app.press("ctrl-alt-y");
     assert_eq!(tabs(&mut app), 3);
     app.update(|_, cx| commands::reset_shortcuts(None, cx));
-    app.press("ctrl-alt-n");
+    app.press("ctrl-alt-y");
     assert_eq!(tabs(&mut app), 3);
     app.press("ctrl-t");
     assert_eq!(tabs(&mut app), 4);

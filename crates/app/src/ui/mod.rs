@@ -3,7 +3,7 @@
 mod dialog;
 mod dragged;
 mod environment;
-mod grid;
+pub mod grid;
 mod names;
 mod results;
 mod statements;
@@ -17,7 +17,7 @@ pub use dragged::{DragPreview, DraggedObject};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
 pub use grid::ResultGrid;
 pub use names::{dialect, sql_name};
-pub use results::Results;
+pub use results::{Results, TableLoad};
 pub use statements::{StatementRow, statement_details, statement_row};
 pub use time::{clock, duration, moment};
 

@@ -11,7 +11,8 @@ use async_trait::async_trait;
 
 use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, QueryError,
-    catalog::{Catalog, Introspect, ObjectRef, RelationSize, Usage},
+    catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
+    data::TableDetails,
     dialect::Dialect,
     postgres::Postgres,
     session::{Output, Session, Status},
@@ -96,6 +97,14 @@ pub trait Driver: Send + Sync + 'static {
         session: &Session,
         columns: &mut [ColumnInfo],
     ) -> Result<(), QueryError>;
+
+    /// Reads what is needed to show and change the rows of one table. `None`
+    /// if there is no such table.
+    async fn describe_table(
+        &self,
+        session: &Session,
+        table: &ObjectName,
+    ) -> Result<Option<TableDetails>, QueryError>;
 }
 
 /// An open connection. Only [`Session`] uses it, and only for one statement at

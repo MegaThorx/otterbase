@@ -9,7 +9,8 @@ pub(super) use build::{relation_kind, routine_kind, type_kind};
 
 use crate::{
     QueryError, Rows, Session,
-    catalog::{Catalog, Introspect},
+    catalog::{Catalog, Introspect, ObjectName},
+    data::TableDetails,
 };
 use scope::Scope;
 
@@ -20,6 +21,7 @@ struct Answers {
     server: Option<Server>,
 }
 
+#[derive(Default)]
 struct Contents {
     relations: Rows,
     parents: Rows,
@@ -80,6 +82,31 @@ pub(super) async fn introspect(
     tokio::task::spawn_blocking(move || build::catalog(&answers, &wanted))
         .await
         .map_err(|_| QueryError::new("The catalog couldn't be read."))
+}
+
+/// Reads one table with everything that matters for its rows.
+pub(super) async fn describe_table(
+    session: &Session,
+    table: &ObjectName,
+) -> Result<Option<TableDetails>, QueryError> {
+    let dialect = session.driver().dialect();
+    let scope = Scope::table(table, session.server().major, dialect);
+    session.fetch("set search_path = ''").await?;
+    let relations = session.fetch(&queries::relations(&scope)).await?;
+    let Some(id) = relations.iter().next().and_then(|row| row.parse::<u32>(1)) else {
+        return Ok(None);
+    };
+    let parts = build::TableParts {
+        relations,
+        columns: session.fetch(&queries::columns(&scope)).await?,
+        constraints: session.fetch(&queries::constraints(&scope)).await?,
+        indexes: session.fetch(&queries::indexes(&scope)).await?,
+        keys: session.fetch(&queries::keys(id)).await?,
+        references: session.fetch(&queries::references(id, &scope)).await?,
+        column_details: session.fetch(&queries::column_details(id)).await?,
+        privileges: session.fetch(&queries::table_privileges(id)).await?,
+    };
+    Ok(build::table(table, parts))
 }
 
 async fn contents(session: &Session, scope: &Scope) -> Result<Contents, QueryError> {

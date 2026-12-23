@@ -25,8 +25,7 @@ pub fn register(registry: &mut Registry) {
         })
         .shortcut("secondary-shift-\\")
         .enabled(documents::has_active),
-        Command::new("tab.join", "Put all tabs into one group", join)
-            .enabled(|cx| groups(cx).len() > 1),
+        Command::new("tab.join", "Put all tabs into one group", join).enabled(is_split),
         Command::new("tab.next", "Next tab", |window, cx| {
             step(true, window, cx);
         })
@@ -39,7 +38,7 @@ pub fn register(registry: &mut Registry) {
         .enabled(documents::has_active),
         Command::new("group.next", "Go to the next group of tabs", next_group)
             .shortcut("ctrl-alt-pagedown")
-            .enabled(|cx| groups(cx).len() > 1),
+            .enabled(is_split),
     ];
     registry.command(
         Command::new(
@@ -83,6 +82,11 @@ fn groups_of(dock: &DockArea) -> Vec<Group> {
         });
     }
     groups
+}
+
+/// Whether several groups of tabs, and so several documents, are on show.
+pub fn is_split(cx: &App) -> bool {
+    groups(cx).len() > 1
 }
 
 fn active(cx: &App) -> Option<Entity<DocumentTab>> {

@@ -10,7 +10,7 @@ mod tree_actions;
 
 use gpui_kit::{App, Global, Window};
 
-pub use commands::{Command, Menu, RunCommand};
+pub use commands::{Command, FixedKeys, Menu, RunCommand};
 pub use documents::{Document, DocumentEvent, DocumentType, Saved};
 pub use settings::{Setting, SettingRow, choice, number, switch};
 pub use status::{Side, StatusItem};
@@ -23,6 +23,7 @@ type Start = fn(&mut Window, &mut App);
 #[derive(Default)]
 pub struct Registry {
     pub commands: Vec<Command>,
+    pub fixed_keys: Vec<FixedKeys>,
     pub documents: Vec<DocumentType>,
     pub tools: Vec<ToolType>,
     pub tree_actions: Vec<TreeAction>,
@@ -41,6 +42,11 @@ impl Registry {
 
     pub fn command(&mut self, command: Command) {
         self.commands.push(command);
+    }
+
+    /// Keys that a view binds by itself, so that the user learns of them.
+    pub fn fixed_keys(&mut self, keys: FixedKeys) {
+        self.fixed_keys.push(keys);
     }
 
     /// A type of tab. It comes back after a restart.

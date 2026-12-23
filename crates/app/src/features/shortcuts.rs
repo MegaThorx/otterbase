@@ -17,7 +17,7 @@ use gpui_kit::{
 use otterbase_core::catalog::fuzzy;
 
 use crate::{
-    registry::{Command, Document, DocumentEvent, Menu, Registry, Saved, commands},
+    registry::{Command, Document, DocumentEvent, FixedKeys, Menu, Registry, Saved, commands},
     shell,
     state::settings::SettingValues,
 };
@@ -58,6 +58,8 @@ enum Reason {
     Taken(Vec<Command>),
     /// They are needed for typing.
     Typing,
+    /// They always do this where the command would run.
+    Fixed(FixedKeys),
 }
 
 impl EventEmitter<DocumentEvent> for Shortcuts {}
@@ -139,6 +141,8 @@ impl Shortcuts {
         let taken = commands::conflicts(recording.id, &keys, cx);
         let reason = if is_for_typing(&keys) {
             Reason::Typing
+        } else if let Some(fixed) = commands::fixed(recording.id, &keys, cx) {
+            Reason::Fixed(fixed)
         } else if taken.is_empty() {
             commands::set_shortcut(recording.id, Some(&keys), cx);
             return self.stop(cx);
@@ -173,26 +177,46 @@ impl Shortcuts {
         self.stop(cx);
     }
 
-    /// Commands by menu and name, only those that match the filter.
-    fn commands(&self, cx: &App) -> Vec<Command> {
+    /// Whether the filter finds this title, or one of the keys.
+    fn matches(&self, cx: &App) -> impl Fn(&str, &[Keystroke]) -> bool + use<> {
         let filter = self.filter.read(cx).value().to_lowercase();
         let words: Vec<Vec<char>> = filter
             .split_whitespace()
             .map(|word| word.chars().collect())
             .collect();
-        let matches = |command: &&Command| {
-            let keys = commands::shortcut(command.id, cx);
-            let keys = keys.map(|keys| Kbd::format(&keys).to_lowercase());
+        move |title, keys| {
+            let keys: Vec<_> = keys.iter().map(|k| Kbd::format(k).to_lowercase()).collect();
             words.iter().all(|word| {
                 let text: String = word.iter().collect();
-                fuzzy(command.title, word).is_some()
-                    || keys.as_ref().is_some_and(|keys| keys.contains(&text))
+                fuzzy(title, word).is_some() || keys.iter().any(|keys| keys.contains(&text))
             })
+        }
+    }
+
+    /// Commands by menu and name, only those that match the filter.
+    fn commands(&self, cx: &App) -> Vec<Command> {
+        let matches = self.matches(cx);
+        let matches = |command: &&Command| {
+            let keys = commands::shortcut(command.id, cx);
+            matches(command.title, keys.as_slice())
         };
         let all = Registry::global(cx).commands.iter();
         let mut found: Vec<Command> = all.filter(matches).copied().collect();
         found.sort_by_key(|command| (place(command).0, command.title));
         found
+    }
+
+    /// What can't be changed, only those that match the filter.
+    fn fixed(&self, cx: &App) -> Vec<(&'static str, Vec<Keystroke>)> {
+        let matches = self.matches(cx);
+        let all = Registry::global(cx).fixed_keys.iter().map(|fixed| {
+            let keys = fixed
+                .keys
+                .iter()
+                .filter_map(|keys| commands::parse(keys, cx));
+            (fixed.title, keys.collect::<Vec<_>>())
+        });
+        all.filter(|(title, keys)| matches(title, keys)).collect()
     }
 
     fn row(&self, command: &Command, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -226,6 +250,7 @@ impl Shortcuts {
                         .text_color(theme.muted_foreground)
                         .child(match context {
                             "Tree" => "In lists of objects",
+                            _ if context.starts_with("Grid") => "In rows",
                             _ => "Only in its own view",
                         })
                 }))
@@ -290,6 +315,9 @@ impl Shortcuts {
                         "is needed for typing. Try it with Ctrl or Alt.".into(),
                         false,
                     ),
+                    Reason::Fixed(fixed) => {
+                        (format!("always means “{}” in rows.", fixed.title), false)
+                    }
                     Reason::Taken(others) => {
                         let titles = others.iter().map(|c| c.title.trim_end_matches('…'));
                         let titles: Vec<_> = titles.collect();
@@ -326,6 +354,39 @@ fn place(command: &Command) -> (usize, &'static str) {
     }
 }
 
+fn heading(title: &'static str) -> AnyElement {
+    h_flex()
+        .flex_shrink_0()
+        .h(px(40.))
+        .px_4()
+        .pb_1()
+        .items_end()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
+        .into_any_element()
+}
+
+/// Its keys start where those of the commands do.
+fn fixed_row(title: &'static str, keys: Vec<Keystroke>, cx: &App) -> AnyElement {
+    h_flex()
+        .flex_shrink_0()
+        .h(px(34.))
+        .px_4()
+        .gap_2()
+        .text_sm()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(div().flex_1().min_w_0().truncate().child(title))
+        .child(
+            h_flex()
+                .w(px(368.))
+                .gap_1()
+                .children(keys.into_iter().map(Kbd::new)),
+        )
+        .into_any_element()
+}
+
 impl Focusable for Shortcuts {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -345,19 +406,19 @@ impl Render for Shortcuts {
         for command in &commands {
             let (_, title) = place(command);
             if last.replace(title) != Some(title) {
-                let heading = h_flex()
-                    .flex_shrink_0()
-                    .h(px(40.))
-                    .px_4()
-                    .pb_1()
-                    .items_end()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title);
-                rows.push(heading.into_any_element());
+                rows.push(heading(title));
             }
             rows.push(self.row(command, cx).into_any_element());
         }
+        let fixed = self.fixed(cx);
+        if !fixed.is_empty() {
+            rows.push(heading("In rows, always the same"));
+        }
+        rows.extend(
+            fixed
+                .into_iter()
+                .map(|(title, keys)| fixed_row(title, keys, cx)),
+        );
         if rows.is_empty() {
             let nothing = div().p_4().text_sm().text_color(muted);
             rows.push(

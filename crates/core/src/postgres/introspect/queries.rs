@@ -651,3 +651,59 @@ join pg_catalog.pg_namespace n on n.oid = r.typnamespace
 left join pg_catalog.pg_class c on c.oid = r.typrelid"
     )
 }
+
+/// Keys that find at most one row at any moment and are never NULL, the
+/// primary key first. A key on only some rows, or on expressions, doesn't.
+pub(super) fn keys(table: u32) -> String {
+    format!(
+        "\
+select array(select a.attname
+             from unnest(i.indkey::int2[]) with ordinality k (number, place)
+             join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.number
+             where k.place <= i.indnkeyatts order by k.place)
+from pg_catalog.pg_index i
+where i.indrelid = {table} and i.indisunique and i.indisvalid and i.indpred is null
+  and not exists (
+    select from unnest(i.indkey::int2[]) with ordinality k (number, place)
+    left join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.number
+    where k.place <= i.indnkeyatts and (a.attnotnull is not true))
+order by not i.indisprimary, i.indnkeyatts, i.indexrelid"
+    )
+}
+
+/// Foreign keys that point at a table, as [`constraints`] gives them, with
+/// their own table at the end. Those that partitions inherit are left out.
+pub(super) fn references(table: u32, scope: &Scope) -> String {
+    let own = constraints(&Scope {
+        relations: format!("o.confrelid = {table} and o.contype = 'f' and o.conparentid = 0"),
+        ..scope.clone()
+    });
+    own.replacen(
+        "o.confupdtype, o.confdeltype",
+        "o.confupdtype, o.confdeltype, n.nspname, c.relname",
+        1,
+    )
+}
+
+/// For each column its number, whether this user may change it, and the labels
+/// if it is an enum or a domain over one.
+pub(super) fn column_details(table: u32) -> String {
+    format!(
+        "\
+select a.attname, has_column_privilege(a.attrelid, a.attnum, 'update'),
+       case when 'e' in (t.typtype, b.typtype) then
+         array(select e.enumlabel from pg_catalog.pg_enum e
+               where e.enumtypid in (t.oid, b.oid) order by e.enumsortorder) end
+from pg_catalog.pg_attribute a
+join pg_catalog.pg_type t on t.oid = a.atttypid
+left join pg_catalog.pg_type b on b.oid = t.typbasetype
+where a.attrelid = {table} and a.attnum > 0 and not a.attisdropped"
+    )
+}
+
+pub(super) fn table_privileges(table: u32) -> String {
+    format!(
+        "select has_table_privilege({table}, 'insert') or has_any_column_privilege({table}, 'insert'), \
+         has_table_privilege({table}, 'delete')"
+    )
+}

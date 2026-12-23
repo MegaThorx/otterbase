@@ -27,6 +27,15 @@ pub struct Command {
     pub run: fn(&mut Window, &mut App),
 }
 
+/// Keys that always do the same in one place, and can't be given to a command
+/// there.
+#[derive(Clone, Copy)]
+pub struct FixedKeys {
+    pub title: &'static str,
+    pub keys: &'static [&'static str],
+    pub context: &'static str,
+}
+
 /// The menus, in the order they appear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
@@ -34,15 +43,17 @@ pub enum Menu {
     View,
     Connection,
     Query,
+    Data,
     Window,
 }
 
 impl Menu {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::File,
         Self::View,
         Self::Connection,
         Self::Query,
+        Self::Data,
         Self::Window,
     ];
 
@@ -52,6 +63,7 @@ impl Menu {
             Self::View => "View",
             Self::Connection => "Connection",
             Self::Query => "Query",
+            Self::Data => "Data",
             Self::Window => "Window",
         }
     }
@@ -188,7 +200,8 @@ pub fn with_shortcut(text: &str, id: &str, cx: &App) -> SharedString {
     }
 }
 
-fn parse(keys: &str, cx: &App) -> Option<Keystroke> {
+/// Reads keys such as `secondary-shift-p`.
+pub fn parse(keys: &str, cx: &App) -> Option<Keystroke> {
     // Whether `secondary` is Cmd or Ctrl depends on the platform.
     let binding = KeyBinding::load(keys, Box::new(RunCommand { id: "" }), None, false, None, cx);
     Some(binding.ok()?.keystrokes().first()?.inner().clone())
@@ -234,6 +247,24 @@ pub fn conflicts(id: &str, wanted: &Keystroke, cx: &App) -> Vec<Command> {
                 .is_some_and(|keys| keys.key == wanted.key && keys.modifiers == wanted.modifiers)
     });
     others.copied().collect()
+}
+
+/// What these keys always do where the command would run.
+pub fn fixed(id: &str, wanted: &Keystroke, cx: &App) -> Option<FixedKeys> {
+    let registry = Registry::global(cx);
+    let context = registry.commands.iter().find(|c| c.id == id)?.context;
+    let same_place = |fixed: &FixedKeys| {
+        // `Grid > DataTable` is a part of `Grid`.
+        let is_around = |context: &str| fixed.context.starts_with(context);
+        context.is_none_or(is_around)
+    };
+    let mut all = registry.fixed_keys.iter().filter(|f| same_place(f));
+    let is_wanted = |keys: &Keystroke| keys.key == wanted.key && keys.modifiers == wanted.modifiers;
+    all.find(|fixed| {
+        let mut keys = fixed.keys.iter().filter_map(|keys| parse(keys, cx));
+        keys.any(|keys| is_wanted(&keys))
+    })
+    .copied()
 }
 
 /// Which commands are enabled, in the order of the registry.

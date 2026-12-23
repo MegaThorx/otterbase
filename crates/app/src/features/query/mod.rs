@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use gpui_kit::{
     App, AppContext as _, Entity, PathPromptOptions, Window, component::setting::NumberFieldOptions,
 };
-use otterbase_core::{catalog::ObjectKind, sql::format::KeywordCase};
+use otterbase_core::sql::format::KeywordCase;
 use uuid::Uuid;
 
 pub use editor::QueryEditor;
@@ -30,7 +30,6 @@ use crate::{
     },
     shell,
     state::{State, notices},
-    ui,
 };
 
 /// The key context of a query tab.
@@ -90,9 +89,6 @@ pub fn register(registry: &mut Registry) {
             let active = shell::active::<QueryEditor>(cx);
             active.is_some_and(|editor| editor.read(cx).is_running(cx))
         }),
-    );
-    registry.tree_action(
-        TreeAction::new("Open data", "1 open", is_relation, open_data).on_double_click(),
     );
     registry.tree_action(TreeAction::new(
         "New query",
@@ -328,24 +324,5 @@ fn with_active(cx: &mut App, act: fn(&mut QueryEditor, &mut gpui_kit::Context<Qu
 fn in_active(window: &mut Window, cx: &mut App, act: Act) {
     if let Some(editor) = shell::active::<QueryEditor>(cx) {
         editor.update(cx, |editor, cx| act(editor, window, cx));
-    }
-}
-
-fn is_relation(node: &TreeNode, _: &App) -> bool {
-    matches!(node, TreeNode::Object { object, .. } if matches!(object.kind, ObjectKind::Relation(_)))
-}
-
-fn open_data(node: &TreeNode, window: &mut Window, cx: &mut App) {
-    if let TreeNode::Object { connection, object } = node
-        && let Some(dialect) = ui::dialect(*connection, cx)
-    {
-        let name = ui::sql_name(object, dialect);
-        let editor = open(
-            &format!("select * from {name};\n"),
-            Some(*connection),
-            window,
-            cx,
-        );
-        editor.update(cx, QueryEditor::run);
     }
 }

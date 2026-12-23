@@ -14,7 +14,12 @@ mod workspace;
 
 pub use commands::register;
 pub use content::Content;
-pub use documents::{Documents, active, contents, find, open, show, show_content, show_single};
+#[cfg(test)]
+pub use documents::unkept;
+pub use documents::{
+    Documents, active, active_tab, contents, find, open, show, show_content, show_single,
+};
+pub use groups::is_split;
 #[cfg(test)]
 pub use groups::shown_contents;
 pub use start::start;

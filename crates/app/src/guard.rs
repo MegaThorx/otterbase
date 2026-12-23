@@ -42,7 +42,16 @@ const SHOWN_CHARS: usize = 300;
 /// still change data through a function it calls. For a lock there is the
 /// read-only mode.
 pub fn allows(connection: Uuid, sql: &str, cx: &mut App) -> Task<bool> {
-    match check(connection, sql, cx) {
+    match check(connection, sql, false, cx) {
+        Verdict::Fine => Task::ready(true),
+        Verdict::Ask(answer) => answer,
+    }
+}
+
+/// Like [`allows`], for SQL that the user has just had before them, all of it,
+/// and said yes to. Only what a click isn't enough for is still asked about.
+pub fn allows_seen(connection: Uuid, sql: &str, cx: &mut App) -> Task<bool> {
+    match check(connection, sql, true, cx) {
         Verdict::Fine => Task::ready(true),
         Verdict::Ask(answer) => answer,
     }
@@ -50,7 +59,7 @@ pub fn allows(connection: Uuid, sql: &str, cx: &mut App) -> Task<bool> {
 
 /// Like [`allows`], for code that isn't async: calls `run` right away if there
 /// is nothing to ask, after a yes otherwise, and never after a no.
-#[allow(dead_code, reason = "for features that write, such as the data grid")]
+#[allow(dead_code, reason = "for features that write")]
 pub fn confirm<T: 'static>(
     this: &mut T,
     connection: Uuid,
@@ -58,7 +67,7 @@ pub fn confirm<T: 'static>(
     cx: &mut Context<T>,
     run: impl FnOnce(&mut T, &mut Context<T>) + 'static,
 ) {
-    match check(connection, sql, cx) {
+    match check(connection, sql, false, cx) {
         Verdict::Fine => run(this, cx),
         Verdict::Ask(answer) => cx
             .spawn(async move |this, cx| {
@@ -75,7 +84,7 @@ enum Verdict {
     Ask(Task<bool>),
 }
 
-fn check(connection: Uuid, sql: &str, cx: &mut App) -> Verdict {
+fn check(connection: Uuid, sql: &str, seen: bool, cx: &mut App) -> Verdict {
     let connections = State::global(cx).connections.read(cx);
     let Some(profile) = connections.profile(connection) else {
         return Verdict::Fine;
@@ -95,13 +104,16 @@ fn check(connection: Uuid, sql: &str, cx: &mut App) -> Verdict {
     let name = SharedString::from(profile.name.clone());
     if sql.len() <= SMALL {
         let request = Request::new(environment, name, sql, dialect);
-        return match request {
+        return match request.filter(|request| !seen || request.wants_name()) {
             None => Verdict::Fine,
             Some(request) => Verdict::Ask(request.show(cx)),
         };
     }
     let sql = sql.to_owned();
-    let read = cx.background_spawn(async move { Request::new(environment, name, &sql, dialect) });
+    let read = cx.background_spawn(async move {
+        let request = Request::new(environment, name, &sql, dialect);
+        request.filter(|request| !seen || request.wants_name())
+    });
     Verdict::Ask(cx.spawn(async move |cx| match read.await {
         None => true,
         Some(request) => cx.update(|cx| request.show(cx)).await,

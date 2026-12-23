@@ -2,7 +2,7 @@
 
 use crate::{
     Dialect,
-    catalog::{Introspect, ObjectKind, Schemas},
+    catalog::{Introspect, ObjectKind, ObjectName, Schemas},
 };
 
 use super::queries::IS_SYSTEM;
@@ -10,6 +10,7 @@ use super::queries::IS_SYSTEM;
 /// Conditions by the kind of object. They can use `n` for the schema, and `c`,
 /// `p`, or `t` for the object. Those of sequences also have `t`, the table a
 /// sequence belongs to.
+#[derive(Clone)]
 pub(super) struct Scope {
     pub schemas: String,
     pub relations: String,
@@ -22,6 +23,24 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    /// One table or view, without its partitions or anything around it.
+    pub fn table(name: &ObjectName, major: u32, dialect: &dyn Dialect) -> Self {
+        let nothing = || "false".to_owned();
+        Self {
+            schemas: nothing(),
+            relations: format!(
+                "n.nspname = {} and c.relname = {}",
+                dialect.quote_literal(&name.schema),
+                dialect.quote_literal(&name.name)
+            ),
+            routines: nothing(),
+            sequences: nothing(),
+            types: nothing(),
+            definitions: false,
+            major,
+        }
+    }
+
     /// `None` if nothing inside of schemas is wanted.
     pub fn new(what: &Introspect, major: u32, dialect: &dyn Dialect) -> Option<Self> {
         let schemas = match &what.schemas {
