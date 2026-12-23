@@ -6,7 +6,7 @@ use crate::registry::{Command, Menu, Registry};
 pub fn register(registry: &mut Registry) {
     registry.command(
         Command::new("tab.close", "Close tab", documents::close_active)
-            .menu(Menu::File, "1 new")
+            .menu(Menu::File, "8 close")
             .shortcut("secondary-w")
             .enabled(documents::has_active),
     );
