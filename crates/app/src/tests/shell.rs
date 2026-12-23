@@ -1,4 +1,10 @@
-use gpui_kit::{TestAppContext, component::ActiveTheme as _, component::ThemeMode};
+use std::time::Duration;
+
+use gpui_kit::{
+    TestAppContext,
+    component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _},
+    px,
+};
 use otterbase_core::{ConnectionProfile, parse_url};
 use otterbase_store::Store;
 use serde_json::json;
@@ -7,9 +13,9 @@ use uuid::Uuid;
 use super::TestApp;
 use crate::{
     features::query::{self, PAGE_ROWS, QueryEditor},
-    registry::{Document as _, commands},
+    registry::{Document as _, Saved, commands},
     shell,
-    state::{State, jobs},
+    state::{State, jobs, settings},
 };
 
 #[gpui_kit::test]
@@ -110,4 +116,244 @@ fn a_tab_never_changes_its_connection_by_itself(cx: &mut TestAppContext) {
         assert!(!editor.read(cx).is_running(cx));
         assert_eq!(editor.read(cx).connection(), Some(gone));
     });
+}
+
+#[gpui_kit::test]
+fn shortcuts_can_be_changed(cx: &mut TestAppContext) {
+    use crate::features::shortcuts::Shortcuts;
+
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.update(|window, cx| commands::run("shortcuts.show", window, cx));
+    let tabs = |app: &mut TestApp| app.update(|_, cx| shell::contents(cx).len());
+    let record_for = |app: &mut TestApp, id: &'static str, keys: &str| {
+        app.update(|_, cx| {
+            let page = shell::find::<Shortcuts>(cx, |_| true).unwrap();
+            page.update(cx, |page, cx| page.record(id, cx));
+        });
+        app.press(keys);
+    };
+    let record = |app: &mut TestApp, keys: &str| record_for(app, "query.new", keys);
+    let keys = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            commands::shortcut("query.new", cx).map(|keys| (keys.modifiers, keys.key))
+        })
+    };
+    let first = keys(&mut app);
+    // While recording, the keys do nothing else.
+    record(&mut app, "ctrl-alt-y");
+    assert_ne!(keys(&mut app), first);
+    assert_eq!(tabs(&mut app), 1);
+    app.press("ctrl-t");
+    assert_eq!(tabs(&mut app), 1);
+    app.press("ctrl-alt-y");
+    assert_eq!(tabs(&mut app), 2);
+
+    // Keys that are taken or needed for typing are refused.
+    let before = keys(&mut app);
+    record(&mut app, "ctrl-w");
+    assert_eq!(keys(&mut app), before);
+    app.press("x");
+    assert_eq!(keys(&mut app), before);
+    app.press("escape");
+    assert_eq!(tabs(&mut app), 2);
+    // So are those that rows need.
+    record_for(&mut app, "grid.copy", "ctrl-a");
+    app.press("escape");
+    app.update(|_, cx| assert!(!commands::is_changed("grid.copy", cx)));
+
+    // They are there again after a restart, and the old ones aren't.
+    let store = app.quit();
+    let mut app = TestApp::start(store, &mut cx.new_app());
+    app.press("ctrl-t");
+    assert_eq!(tabs(&mut app), 2);
+    app.press("ctrl-alt-y");
+    assert_eq!(tabs(&mut app), 3);
+    app.update(|_, cx| commands::reset_shortcuts(None, cx));
+    app.press("ctrl-alt-y");
+    assert_eq!(tabs(&mut app), 3);
+    app.press("ctrl-t");
+    assert_eq!(tabs(&mut app), 4);
+}
+
+#[gpui_kit::test]
+fn tabs_can_stand_side_by_side(cx: &mut TestAppContext) {
+    let text = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let editor = shell::active::<QueryEditor>(cx)?;
+            Some(editor.read(cx).editor.read(cx).value().to_string())
+        })
+    };
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.press("ctrl-t");
+    app.input("one");
+    // A single tab gets a copy.
+    app.press("ctrl-\\");
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 2);
+    app.input("copy ");
+    assert_eq!(text(&mut app).as_deref(), Some("onecopy "));
+    // New tabs open in the group the user works in.
+    app.press("ctrl-t");
+    app.input("two");
+    app.press("ctrl-pagedown");
+    assert_eq!(text(&mut app).as_deref(), Some("onecopy "));
+    app.press("ctrl-pageup");
+    assert_eq!(text(&mut app).as_deref(), Some("two"));
+    app.press("ctrl-alt-pagedown");
+    assert_eq!(text(&mut app).as_deref(), Some("one"));
+    app.press("ctrl-alt-pagedown");
+    assert_eq!(text(&mut app).as_deref(), Some("two"));
+
+    // The groups come back after a restart.
+    let store = app.quit();
+    let mut app = TestApp::start(store, &mut cx.new_app());
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 3);
+    app.update(|window, cx| shell::show_content(&shell::contents(cx)[0], window, cx));
+    app.press("ctrl-alt-pagedown");
+    let other = text(&mut app);
+    app.press("ctrl-alt-pagedown");
+    assert_ne!(text(&mut app), other);
+
+    // When a group goes with its last tab, another tab is the active one.
+    while text(&mut app).as_deref() != Some("one") {
+        app.press("ctrl-alt-pagedown");
+    }
+    app.press("ctrl-w");
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 2);
+    assert!(text(&mut app).is_some_and(|text| text != "one"));
+    // Moving a tab keeps what is in it.
+    app.press("ctrl-shift-\\");
+    let moved = text(&mut app);
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 2);
+    app.update(|window, cx| commands::run("layout.reset", window, cx));
+    assert_eq!(text(&mut app), moved);
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 2);
+    let store = app.store.clone();
+    assert_eq!(store.documents().list().recv_blocking().unwrap().len(), 2);
+    let several = app.update(|_, cx| {
+        let join = |c: &&commands::Command| c.id == "tab.join";
+        let join = *crate::registry::Registry::global(cx)
+            .commands
+            .iter()
+            .find(join)
+            .unwrap();
+        (join.enabled)(cx)
+    });
+    assert!(!several);
+}
+
+#[gpui_kit::test]
+fn a_reset_keeps_the_tab_in_front(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    for text in ["one", "two", "three"] {
+        app.press("ctrl-t");
+        app.input(text);
+    }
+    app.press("ctrl-shift-\\");
+    app.update(|window, cx| commands::run("layout.reset", window, cx));
+    app.input("in ");
+    let text = app.update(|_, cx| {
+        let editor = shell::active::<QueryEditor>(cx).unwrap();
+        editor.read(cx).editor.read(cx).value().to_string()
+    });
+    assert_eq!(text, "threein ");
+}
+
+#[gpui_kit::test]
+fn colors_and_sizes_follow_the_settings(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let background = |app: &mut TestApp| app.update(|_, cx| Theme::global(cx).background);
+    let light = background(&mut app);
+    app.update(|_, cx| settings::set("appearance.theme", Some("dark"), cx));
+    let dark = background(&mut app);
+    assert_ne!(light, dark);
+    app.update(|_, cx| {
+        let theme = Theme::global(cx);
+        assert_eq!(theme.table_head_foreground, theme.muted_foreground);
+        settings::set("appearance.dark", Some("nord"), cx);
+        settings::set("appearance.interface_size", Some(20), cx);
+        settings::set("appearance.editor_size", Some(900), cx);
+        settings::set("appearance.editor_font", Some("No such mono font"), cx);
+    });
+    assert_ne!(background(&mut app), dark);
+    app.update(|_, cx| {
+        let theme = Theme::global(cx);
+        assert_eq!(theme.font_size, px(20.));
+        assert_eq!(theme.mono_font_size, px(32.));
+        assert_ne!(theme.mono_font_family, "No such mono font");
+    });
+    // A scheme that is gone is the same as none.
+    app.update(|_, cx| settings::set("appearance.dark", Some("gone"), cx));
+    assert_eq!(background(&mut app), dark);
+}
+
+#[gpui_kit::test]
+fn a_tab_in_another_group_asks_before_it_closes(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let text = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let editor = shell::active::<QueryEditor>(cx).unwrap();
+            editor.read(cx).editor.read(cx).value().to_string()
+        })
+    };
+    let count = |app: &mut TestApp| app.update(|_, cx| shell::contents(cx).len());
+    app.press("ctrl-t");
+    app.input("left");
+    // A file that holds something else than the tab does.
+    let file = json!({ "file": { "path": "/nowhere/report.sql", "hash": 1 } });
+    let saved = Saved {
+        state: file,
+        text: "right".into(),
+        ..Saved::default()
+    };
+    let editor = app.update(|window, cx| shell::open::<QueryEditor>(saved, window, cx));
+    app.wait(|_, cx| editor.read(cx).closing(cx).is_some());
+    app.press("ctrl-\\");
+    // An answer of no leaves everything as it is, and typing goes on there.
+    app.press("ctrl-w");
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.press("escape");
+    app.wait(|window, cx| !window.has_active_dialog(cx));
+    app.update(|_, _| ());
+    app.pass(Duration::from_millis(500));
+    app.input("x");
+    assert!(text(&mut app).contains('x'));
+    assert_eq!(count(&mut app), 2);
+    // Yes takes the group away with its last tab, and the other one is active.
+    app.press("ctrl-w");
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.press("tab");
+    app.press("enter");
+    app.wait(|_, cx| shell::contents(cx).len() == 1);
+    assert_eq!(text(&mut app), "left");
+    app.update(|_, _| ());
+    app.pass(Duration::from_millis(500));
+    app.input("y");
+    assert_eq!(text(&mut app), "lefty");
+}
+
+#[gpui_kit::test]
+fn after_closing_the_tab_on_show_is_the_active_one(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    for text in ["one", "two", "three"] {
+        app.press("ctrl-t");
+        app.input(text);
+    }
+    let shown = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let active = shell::active::<QueryEditor>(cx).unwrap();
+            let shown = shell::shown_contents(cx);
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].downcast::<QueryEditor>().as_ref(), Some(&active));
+            active.read(cx).editor.read(cx).value().to_string()
+        })
+    };
+    app.press("ctrl-pagedown");
+    assert_eq!(shown(&mut app), "one");
+    app.press("ctrl-w");
+    app.input("!");
+    // The one that was used before.
+    assert_eq!(shown(&mut app), "three!");
+    app.press("ctrl-w");
+    app.input("?");
+    assert_eq!(shown(&mut app), "two?");
 }

@@ -1,53 +1,37 @@
 //! Moving connections and folders with the mouse.
 
-use gpui_kit::{
-    component::{ActiveTheme as _, list::ListItem},
-    prelude::*,
-    *,
-};
+use gpui_kit::{component::ActiveTheme as _, prelude::*, *};
 use uuid::Uuid;
 
-use crate::{registry::TreeNode, state::State};
+use crate::{registry::TreeNode, state::State, ui::DragPreview};
 
-/// What hangs at the mouse.
-#[derive(Clone)]
-pub struct Dragged {
+/// A connection or a folder on its way.
+struct Dragged {
     node: TreeNode,
-    label: SharedString,
-}
-
-impl Render for Dragged {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .px_2()
-            .py_1()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .text_sm()
-            .child(self.label.clone())
-    }
 }
 
 /// Lets a row be dragged, and take what is dropped on it. A folder takes it
-/// in, and a connection lets it go before itself.
-pub fn row(item: ListItem, node: Option<&TreeNode>, label: SharedString, cx: &App) -> ListItem {
+/// in, and a connection lets it go before itself. Nothing can be dropped on
+/// what is in a connection.
+pub fn row(
+    item: Stateful<Div>,
+    node: Option<&TreeNode>,
+    label: SharedString,
+    cx: &App,
+) -> Stateful<Div> {
     let Some(node @ (TreeNode::Folder(_) | TreeNode::Connection(_))) = node else {
-        return item;
+        // Otherwise it would count as dropped outside of all folders.
+        return item.on_drop(|_: &Dragged, _, _| {});
     };
     let highlight = cx.theme().drop_target;
     let line = cx.theme().drag_border;
-    let dragged = Dragged {
-        node: node.clone(),
-        label,
-    };
+    let dragged = Dragged { node: node.clone() };
     let is_folder = matches!(node, TreeNode::Folder(_));
     let target = node.clone();
     let item = item
-        .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+        .on_drag(dragged, move |_, _, _, cx| {
+            cx.new(|_| DragPreview(label.clone()))
+        })
         .drag_over::<Dragged>(move |style, dragged, _, _| {
             match is_folder || matches!(dragged.node, TreeNode::Folder(_)) {
                 true => style.bg(highlight),

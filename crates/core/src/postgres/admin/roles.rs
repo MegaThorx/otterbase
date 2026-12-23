@@ -1,11 +1,12 @@
-use super::{identifier, literal, qualified};
+use super::{super::ddl::PostgresDdl, identifier, literal, qualified};
 use crate::{
     QueryError, Session,
     admin::{
         Grant, GrantAction, GrantChange, GrantKind, GrantObject, Grantee, Grants, Membership,
         PasswordChange, PasswordState, RoleDetails, Roles, Tie,
     },
-    catalog::ObjectName,
+    catalog::{ObjectKind, ObjectName, ObjectRef},
+    ddl::DdlWriter as _,
 };
 
 /// Objects read at most, for those who may use everything.
@@ -131,7 +132,7 @@ objects (kind, schema, name, detail, owner, acl, letter, is_noise) as (
     join pg_namespace n on n.oid = c.relnamespace
     where a.attacl is not null and a.attnum > 0 and not a.attisdropped
     union all
-    select 'routine', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid),
+    select 'routine', n.nspname, p.proname, oidvectortypes(p.proargtypes),
         p.proowner, p.proacl, 'f', n.nspname ~ '^pg_|^information_schema$'
         or (p.proacl is null and exists (select from pg_depend d
             where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'))
@@ -569,13 +570,14 @@ fn memberships(major: u32, old: &RoleDetails, new: &RoleDetails, out: &mut Vec<S
 /// With an heir, nothing that the role owns here gets lost: `DROP OWNED` then
 /// only takes its privileges away.
 pub fn drop_role(name: &str, heir: Option<&str>) -> Vec<String> {
+    let role = ObjectRef::server(ObjectKind::Role, name);
     let name = identifier(name);
     let mut statements = Vec::new();
     if let Some(heir) = heir {
-        statements.push(format!("reassign owned by {name} to {}", identifier(heir)));
-        statements.push(format!("drop owned by {name}"));
+        statements.push(format!("REASSIGN OWNED BY {name} TO {}", identifier(heir)));
+        statements.push(format!("DROP OWNED BY {name}"));
     }
-    statements.push(format!("drop role {name}"));
+    statements.push(PostgresDdl.drop(&role));
     statements
 }
 
@@ -750,13 +752,13 @@ mod tests {
 
     #[test]
     fn an_heir_gets_everything_first() {
-        assert_eq!(drop_role("a", None), ["drop role \"a\""]);
+        assert_eq!(drop_role("a", None), ["DROP ROLE a"]);
         assert_eq!(
             drop_role("a", Some("b")),
             [
-                "reassign owned by \"a\" to \"b\"",
-                "drop owned by \"a\"",
-                "drop role \"a\""
+                "REASSIGN OWNED BY \"a\" TO \"b\"",
+                "DROP OWNED BY \"a\"",
+                "DROP ROLE a"
             ]
         );
     }

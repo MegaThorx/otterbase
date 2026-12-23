@@ -28,6 +28,15 @@ OTTERBASE_TEST_URL=$(scripts/test-db up) OTTERBASE_TEST_CONN=$(scripts/test-conn
     scripts/limit cargo test --workspace
 ```
 
+After a change to the catalog or to DDL, also run the tests that create roles and databases,
+against each supported version of PostgreSQL. They are skipped otherwise:
+
+```bash
+export OTTERBASE_TEST_SERVERS=$(scripts/test-servers up)
+scripts/limit cargo test -p otterbase-core
+scripts/test-servers down
+```
+
 `scripts/test-conn` starts servers with encryption and SSH, with certificates and keys made for
 the occasion. `scripts/test-conn down` removes them.
 

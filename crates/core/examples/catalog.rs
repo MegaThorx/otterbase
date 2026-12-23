@@ -5,6 +5,7 @@ use std::time::Instant;
 use otterbase_core::{
     ConnectionProfile, Core, QueryEvent,
     catalog::{Introspect, Schemas},
+    ddl::Options,
     parse_url,
 };
 
@@ -18,9 +19,10 @@ fn main() {
     let connection = core.open(&profile, credentials).recv_blocking();
     let connection = connection.unwrap().unwrap();
 
-    let read = |schemas: Schemas| {
+    let read = |schemas: Schemas, definitions| {
         let what = Introspect {
             schemas,
+            definitions,
             ..Introspect::default()
         };
         connection
@@ -29,7 +31,7 @@ fn main() {
             .unwrap()
             .unwrap()
     };
-    if read(Schemas::None).schema("many_tables").is_none() {
+    if read(Schemas::None, false).schema("many_tables").is_none() {
         println!("creating {TABLES} tables …");
         let mut sql = "create schema many_tables;".to_owned();
         for ix in 0..TABLES {
@@ -48,15 +50,26 @@ fn main() {
             }
         }
     }
-    for _ in 0..3 {
+    for definitions in [false, false, true] {
         let log = core.log().subscribe();
         let started = Instant::now();
-        let catalog = read(Schemas::User);
+        let catalog = read(Schemas::User, definitions);
         let elapsed = started.elapsed();
         let tables: usize = catalog.schemas.iter().map(|s| s.relations.len()).sum();
         let on_server: std::time::Duration = std::iter::from_fn(|| log.try_recv().ok())
             .map(|entry| entry.elapsed)
             .sum();
-        println!("{tables} relations in {elapsed:.0?}, of which queries {on_server:.0?}");
+        let with = if definitions { " with definitions" } else { "" };
+        println!("{tables} relations{with} in {elapsed:.0?}, of which queries {on_server:.0?}");
+        if definitions {
+            let started = Instant::now();
+            let ddl = connection.dialect().ddl().unwrap();
+            let script = ddl.create_all(&catalog, Options::default()).to_string();
+            println!(
+                "{} KB of DDL in {:.0?}",
+                script.len() / 1024,
+                started.elapsed()
+            );
+        }
     }
 }

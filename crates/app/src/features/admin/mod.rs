@@ -11,6 +11,7 @@ mod server;
 mod statements;
 #[cfg(test)]
 mod tests;
+mod tree;
 mod view;
 
 use gpui_kit::{App, Window, assets::IconName};
@@ -21,7 +22,7 @@ use uuid::Uuid;
 pub use view::Administration;
 
 use crate::{
-    registry::{Command, Menu, Registry, Saved, Setting, SettingRow, TreeAction, TreeNode, choice},
+    registry::{Command, Menu, Registry, Saved, Setting, SettingRow, choice},
     shell,
     state::State,
 };
@@ -141,12 +142,7 @@ pub fn register(registry: &mut Registry) {
             &INTERVALS,
         )
     }));
-    registry.tree_action(TreeAction::new(
-        "Administration",
-        "5 admin",
-        |node, cx| matches!(node, TreeNode::Connection(id) if can_show(Some(*id), Section::Dashboard, cx)),
-        |node, window, cx| open(node.connection(), Section::Dashboard, window, cx),
-    ));
+    tree::register(registry);
 }
 
 fn active(cx: &App) -> Option<Uuid> {

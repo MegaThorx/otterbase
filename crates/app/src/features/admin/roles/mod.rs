@@ -19,7 +19,9 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::admin::{Grantee, Membership, PasswordState, RoleDetails, Roles, Tie};
+use otterbase_core::admin::{
+    GrantObject, Grantee, Membership, PasswordState, RoleDetails, Roles, Tie,
+};
 
 use self::privileges::Privileges;
 use super::{actions::Question, poll::Poll, server::Server};
@@ -121,7 +123,18 @@ impl RolesView {
         }
     }
 
-    fn select(&mut self, grantee: Grantee, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts an object first, whichever role is selected.
+    pub fn show_object(
+        &mut self,
+        object: GrantObject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.privileges
+            .update(cx, |privileges, cx| privileges.pin(object, window, cx));
+    }
+
+    pub fn select(&mut self, grantee: Grantee, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.as_ref() == Some(&grantee) {
             return;
         }

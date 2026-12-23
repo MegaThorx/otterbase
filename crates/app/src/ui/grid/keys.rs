@@ -38,6 +38,56 @@ struct Move {
 
 actions!(grid, [SelectAll, SelectRows, Leave, Edit]);
 
+/// What the keys bound here do, for showing it.
+pub const KEYS: &[(&str, &[&str])] = &[
+    ("Go to the next cell", &["left", "right", "up", "down"]),
+    ("Go through the cells one by one", &["tab", "shift-tab"]),
+    ("Go up or down a page", &["pageup", "pagedown"]),
+    (
+        "Go to the first or last column",
+        &["home", "end", "secondary-left", "secondary-right"],
+    ),
+    (
+        "Go to the first or last row",
+        &[
+            "secondary-home",
+            "secondary-end",
+            "secondary-up",
+            "secondary-down",
+        ],
+    ),
+    (
+        "Select up to the next cell",
+        &["shift-left", "shift-right", "shift-up", "shift-down"],
+    ),
+    (
+        "Select up to a page further",
+        &["shift-pageup", "shift-pagedown"],
+    ),
+    (
+        "Select up to the first or last column",
+        &[
+            "shift-home",
+            "shift-end",
+            "secondary-shift-left",
+            "secondary-shift-right",
+        ],
+    ),
+    (
+        "Select up to the first or last row",
+        &[
+            "secondary-shift-home",
+            "secondary-shift-end",
+            "secondary-shift-up",
+            "secondary-shift-down",
+        ],
+    ),
+    ("Select all cells", &["secondary-a"]),
+    ("Select whole rows", &["shift-space"]),
+    ("Select less", &["escape"]),
+    ("Edit the cell", &["enter"]),
+];
+
 /// Call this after the toolkit has bound its own keys: later bindings win.
 pub fn bind(cx: &mut App) {
     let moves = [
@@ -322,5 +372,54 @@ impl DragEdge for Div {
             .absolute()
             .size_0(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{App, KeyBinding, TestAppContext};
+    use otterbase_store::Store;
+
+    use super::KEYS;
+    use crate::{
+        registry::{Registry, commands},
+        tests::TestApp,
+    };
+
+    /// The user could only find out by accident about keys that aren't shown.
+    #[gpui_kit::test]
+    fn all_keys_are_shown(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        app.update(|_, cx| {
+            let parse = |keys: &&str, cx: &App| {
+                commands::parse(keys, cx)
+                    .unwrap()
+                    .unparse(cx.platform_info().os)
+            };
+            let shown = KEYS.iter().flat_map(|(_, keys)| *keys);
+            let mut shown: Vec<_> = shown.map(|keys| parse(keys, cx)).collect();
+            let is_ours = |binding: &&KeyBinding| binding.action().name().starts_with("grid::");
+            let bindings = cx.key_bindings();
+            let bindings = bindings.borrow();
+            let bound = bindings.bindings().filter(is_ours);
+            let mut bound: Vec<_> = bound
+                .map(|binding| {
+                    binding.keystrokes()[0]
+                        .inner()
+                        .unparse(cx.platform_info().os)
+                })
+                .collect();
+            shown.sort();
+            bound.sort();
+            assert_eq!(shown, bound);
+            // None of our own commands takes them away.
+            for command in &Registry::global(cx).commands {
+                if let (Some(keys), Some(_)) = (command.shortcut, command.context) {
+                    let keys = commands::parse(keys, cx).unwrap();
+                    let fixed = commands::fixed(command.id, &keys, cx);
+                    assert_eq!(fixed.map(|fixed| fixed.title), None, "{}", command.id);
+                }
+            }
+        });
     }
 }

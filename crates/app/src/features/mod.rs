@@ -7,15 +7,20 @@ pub mod catalog;
 pub mod charts;
 pub mod connections;
 pub mod explain;
+pub mod finder;
 pub mod grid;
 pub mod history;
 pub mod jobs;
+pub mod object;
 pub mod object_tree;
 pub mod query;
 pub mod settings;
+pub mod shortcuts;
+pub mod sizes;
 pub mod snippets;
 pub mod statement_log;
 pub mod table_data;
+pub mod usages;
 pub mod value_search;
 
 use crate::registry::Registry;
@@ -27,14 +32,19 @@ pub const ALL: &[fn(&mut Registry)] = &[
     charts::register,
     connections::register,
     explain::register,
+    finder::register,
     grid::register,
     history::register,
     jobs::register,
+    object::register,
     object_tree::register,
     query::register,
     settings::register,
+    shortcuts::register,
+    sizes::register,
     snippets::register,
     statement_log::register,
     table_data::register,
+    usages::register,
     value_search::register,
 ];

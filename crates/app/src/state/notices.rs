@@ -49,10 +49,11 @@ fn show(level: Level, title: SharedString, message: SharedString, cx: &mut App) 
 
 /// Waits for something to be saved, and tells the user if that fails.
 pub fn report<T: 'static>(reply: Reply<T>, cx: &mut App) {
-    let notices = State::global(cx).notices.clone();
+    // The app may be gone before the answer comes.
+    let notices = State::global(cx).notices.downgrade();
     cx.spawn(async move |cx| {
         let result = reply.recv().await;
-        notices.update(cx, |notices, cx| match result {
+        let _ = notices.update(cx, |notices, cx| match result {
             Ok(_) => notices.last_store_error = None,
             Err(error) => notices.store_failed(error.to_string(), cx),
         });

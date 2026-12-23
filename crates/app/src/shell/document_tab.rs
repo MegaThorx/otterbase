@@ -5,8 +5,9 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
-        dock::Panel,
+        dock::{Panel, PanelControl},
         h_flex,
+        menu::PopupMenu,
     },
     prelude::*,
     *,
@@ -16,7 +17,7 @@ use otterbase_store::StoredDocument;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Content, documents};
+use super::{Content, documents, groups};
 use crate::{
     registry::{Registry, Saved},
     state::{State, notices},
@@ -169,17 +170,19 @@ impl BasePanel for DocumentTab {
         PANEL
     }
 
-    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
-        if active {
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // When a tab moves to another group, the one behind it comes to the
+        // front, but the user goes on with the one that moved.
+        if active && !documents::is_in_use(cx.entity_id(), window, cx) {
             documents::activate(cx.entity(), self.content.as_ref(), cx);
         }
     }
 
-    fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.saving = None;
         let documents = State::global(cx).store.documents();
         notices::report(documents.delete(self.id), cx);
-        documents::closed(cx.entity(), cx);
+        documents::closed(cx.entity(), window, cx);
     }
 
     fn dump(&self, _: &App) -> PanelState {
@@ -240,6 +243,19 @@ impl Panel for DocumentTab {
                         })),
                 )
             })
+    }
+
+    fn dropdown_menu(
+        &mut self,
+        menu: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PopupMenu {
+        groups::tab_menu(&cx.entity(), menu, cx)
+    }
+
+    fn zoom_control(&self, _: &App) -> Option<PanelControl> {
+        None
     }
 
     fn inner_padding(&self, _: &App) -> bool {

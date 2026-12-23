@@ -4,7 +4,7 @@ mod run;
 mod view;
 
 use gpui_kit::{App, Window, component::setting::NumberFieldOptions};
-use otterbase_core::catalog::{ObjectKind, ObjectName, ObjectRef};
+use otterbase_core::catalog::{ObjectKind, ObjectName};
 use uuid::Uuid;
 
 use self::view::SearchView;
@@ -45,7 +45,7 @@ pub fn register(registry: &mut Registry) {
         },
         |node, window, cx| {
             let place = match node {
-                TreeNode::Object { object, .. } => Some(place(object)),
+                TreeNode::Object { object, .. } => Some(object.name.clone()),
                 _ => None,
             };
             open(node.connection(), place, window, cx);
@@ -63,14 +63,6 @@ pub fn register(registry: &mut Registry) {
             },
         )
     }));
-}
-
-/// The schema, and the table if it is one.
-fn place(object: &ObjectRef) -> ObjectName {
-    match object.kind {
-        ObjectKind::Schema => ObjectName::new(object.name.name.clone(), ""),
-        _ => object.name.clone(),
-    }
 }
 
 /// Without a connection nobody knows, so the tab says it.

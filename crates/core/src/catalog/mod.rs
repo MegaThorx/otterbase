@@ -7,6 +7,9 @@
 
 mod objects;
 mod relation;
+mod search;
+mod sizes;
+mod usages;
 
 use std::{fmt, sync::Arc};
 
@@ -14,6 +17,9 @@ use serde::{Deserialize, Serialize};
 
 pub use objects::*;
 pub use relation::*;
+pub use search::*;
+pub use sizes::*;
+pub use usages::*;
 
 /// Which parts of the catalog to read. The list of schemas always comes along.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -21,8 +27,12 @@ pub struct Introspect {
     pub schemas: Schemas,
     /// Also read databases, roles, and extensions.
     pub server_objects: bool,
-    /// Also read the source text of views and routines, which can be large.
+    /// Also read the source text of views and routines, which can be large,
+    /// and what depends on what. DDL needs both.
     pub definitions: bool,
+    /// Of the schemas, only read this object and what its DDL needs. Such a
+    /// catalog is for looking at that object: don't merge it into another.
+    pub only: Option<ObjectRef>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -40,6 +50,20 @@ impl Introspect {
         Self {
             schemas: Schemas::Named(vec![name.into()]),
             ..Self::default()
+        }
+    }
+
+    /// One object with everything that its DDL needs.
+    pub fn object(object: &ObjectRef) -> Self {
+        let in_schema = object.kind.is_in_schema();
+        Self {
+            schemas: match in_schema || object.kind == ObjectKind::Schema {
+                true => Schemas::Named(vec![object.name.schema.clone()]),
+                false => Schemas::None,
+            },
+            server_objects: !in_schema,
+            definitions: true,
+            only: in_schema.then(|| object.clone()),
         }
     }
 }
@@ -68,6 +92,31 @@ impl Catalog {
             let relation = schema.relations.iter().find(|other| other.id == id)?;
             Some((&**schema, relation))
         })
+    }
+
+    /// Whether an object, or the one it is a part of, came with the server or
+    /// with an extension.
+    pub fn is_system(&self, object: &ObjectRef) -> bool {
+        let name = &object.name.name;
+        if object.kind == ObjectKind::Role {
+            let mut roles = self.server.iter().flat_map(|server| &server.roles);
+            return roles.any(|role| role.system && role.name == *name);
+        }
+        let Some(schema) = self.schema(&object.name.schema) else {
+            return false;
+        };
+        let extension = match object.kind {
+            ObjectKind::Schema => None,
+            ObjectKind::Routine(_) => {
+                let signature = object.detail.as_deref().unwrap_or_default();
+                let routine = schema.routine(name, signature);
+                routine.and_then(|routine| routine.extension.as_ref())
+            }
+            ObjectKind::Sequence => schema.sequence(name).and_then(|s| s.extension.as_ref()),
+            ObjectKind::Type(_) => schema.data_type(name).and_then(|t| t.extension.as_ref()),
+            _ => schema.relation(name).and_then(|r| r.extension.as_ref()),
+        };
+        schema.system || extension.is_some()
     }
 
     /// This snapshot, brought up to date with a newer and possibly partial
@@ -103,11 +152,30 @@ pub struct Schema {
     pub routines: Vec<Routine>,
     pub sequences: Vec<Sequence>,
     pub types: Vec<DataType>,
+    pub privileges: Privileges,
+    pub default_privileges: Vec<DefaultPrivileges>,
+    /// The extension it came with.
+    pub extension: Option<String>,
 }
 
 impl Schema {
     pub fn relation(&self, name: &str) -> Option<&Relation> {
         by_name(&self.relations, name, |relation| &relation.name)
+    }
+
+    pub fn sequence(&self, name: &str) -> Option<&Sequence> {
+        by_name(&self.sequences, name, |sequence| &sequence.name)
+    }
+
+    pub fn data_type(&self, name: &str) -> Option<&DataType> {
+        by_name(&self.types, name, |data_type| &data_type.name)
+    }
+
+    /// The routine with these argument types.
+    pub fn routine(&self, name: &str, signature: &str) -> Option<&Routine> {
+        self.routines
+            .iter()
+            .find(|routine| routine.name == name && routine.signature == signature)
     }
 
     /// The partitions of a table, sorted by name.
@@ -166,6 +234,31 @@ impl ObjectRef {
             detail: None,
         }
     }
+
+    /// A part of a table, such as a column, or a routine with its argument
+    /// types.
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn schema(name: impl Into<String>) -> Self {
+        Self::new(ObjectKind::Schema, ObjectName::new(name, ""))
+    }
+
+    /// Something outside of any schema, such as a role.
+    pub fn server(kind: ObjectKind, name: impl Into<String>) -> Self {
+        Self::new(kind, ObjectName::new("", name))
+    }
+
+    /// What people call it: the name of the part, or of the object.
+    pub fn short_name(&self) -> &str {
+        match (self.kind, &self.detail) {
+            (ObjectKind::Schema, _) => &self.name.schema,
+            (kind, Some(detail)) if kind.is_part() => detail,
+            _ => &self.name.name,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -185,6 +278,67 @@ pub enum ObjectKind {
     Extension,
     Role,
     Database,
+    Rule,
+    ForeignServer,
+    Publication,
+}
+
+impl ObjectKind {
+    /// Belongs to a table, and is named in [`ObjectRef::detail`].
+    pub fn is_part(self) -> bool {
+        matches!(
+            self,
+            Self::Column
+                | Self::Constraint
+                | Self::ForeignKey
+                | Self::Index
+                | Self::Trigger
+                | Self::Policy
+                | Self::Rule
+        )
+    }
+
+    pub fn is_in_schema(self) -> bool {
+        self.is_part()
+            || matches!(
+                self,
+                Self::Relation(_) | Self::Routine(_) | Self::Sequence | Self::Type(_)
+            )
+    }
+
+    /// In lower case, for the interface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Schema => "schema",
+            Self::Relation(RelationKind::Table) => "table",
+            Self::Relation(RelationKind::PartitionedTable) => "partitioned table",
+            Self::Relation(RelationKind::View) => "view",
+            Self::Relation(RelationKind::MaterializedView) => "materialized view",
+            Self::Relation(RelationKind::ForeignTable) => "foreign table",
+            Self::Column => "column",
+            Self::Constraint => "constraint",
+            Self::ForeignKey => "foreign key",
+            Self::Index => "index",
+            Self::Trigger => "trigger",
+            Self::Policy => "policy",
+            Self::Rule => "rule",
+            Self::Routine(RoutineKind::Function) => "function",
+            Self::Routine(RoutineKind::Procedure) => "procedure",
+            Self::Routine(RoutineKind::Aggregate) => "aggregate",
+            Self::Routine(RoutineKind::Window) => "window function",
+            Self::Sequence => "sequence",
+            Self::Type(DataTypeKind::Enum) => "enum",
+            Self::Type(DataTypeKind::Domain) => "domain",
+            Self::Type(DataTypeKind::Composite) => "composite type",
+            Self::Type(DataTypeKind::Range) => "range type",
+            Self::Type(DataTypeKind::Base) => "type",
+            Self::Extension => "extension",
+            Self::Role => "role",
+            Self::Database => "database",
+            Self::ForeignServer => "foreign server",
+            Self::Publication => "publication",
+        }
+    }
 }
 
 fn by_name<'a, T>(items: &'a [T], name: &str, key: impl Fn(&T) -> &str) -> Option<&'a T> {

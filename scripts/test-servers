@@ -1,0 +1,30 @@
+#!/bin/sh
+# scripts/test-servers up|down: one throwaway server for each supported version
+# of PostgreSQL, for tests that create roles and databases. Prints their URLs.
+set -eu
+versions="15:15-alpine 16:16 17:17 18:18.1-bookworm"
+case "${1:-}" in
+up)
+    urls=
+    for version in $versions; do
+        major=${version%%:*}
+        name=otterbase-browse-$major
+        # From 18 on, the image keeps its data one level higher.
+        data=/var/lib/postgresql/data
+        [ "$major" -ge 18 ] && data=/var/lib/postgresql
+        docker inspect "$name" >/dev/null 2>&1 || docker run -d --rm --name "$name" \
+            --cpuset-cpus 0-3 -p "127.0.0.1:554$major:5432" \
+            -e POSTGRES_HOST_AUTH_METHOD=trust --tmpfs "$data" \
+            "postgres:${version#*:}" -c wal_level=logical >/dev/null
+        until docker exec "$name" pg_isready -h 127.0.0.1 -q; do sleep 0.3; done
+        urls="$urls postgres://postgres@127.0.0.1:554$major/postgres"
+    done
+    echo "${urls# }"
+    ;;
+down)
+    for version in $versions; do
+        docker stop "otterbase-browse-${version%%:*}" >/dev/null 2>&1 || true
+    done
+    ;;
+*) echo "usage: scripts/test-servers up|down" >&2; exit 2 ;;
+esac

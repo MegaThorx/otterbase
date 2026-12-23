@@ -2,8 +2,10 @@
 
 mod chart;
 mod dialog;
+mod dragged;
 mod environment;
 pub mod grid;
+mod names;
 mod note;
 mod records;
 mod results;
@@ -15,8 +17,10 @@ use otterbase_core::ConnectionColor;
 
 pub use chart::{ChartView, chart_theme, series_color};
 pub use dialog::{ask_text, checkbox, dialog_footer, hold_focus};
+pub use dragged::{DragPreview, DraggedObject};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
 pub use grid::ResultGrid;
+pub use names::{dialect, sql_name};
 pub use note::{banner, code_block, copy_button};
 pub use records::{
     Record, RecordColumn, RecordTable, RecordTableExt, record_key, record_table, record_view,
@@ -36,6 +40,23 @@ pub fn grouped(number: usize) -> String {
         out.push(digit);
     }
     out
+}
+
+/// `512 bytes`, `1.5 MB`, with 1024 bytes to a kilobyte as the server counts.
+pub fn bytes(number: u64) -> String {
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
+    if number < 1024 {
+        return format!("{number} bytes");
+    }
+    let mut value = number as f64 / 1024.;
+    let mut unit = 0;
+    // Rounding must not give 1024 of anything.
+    while value >= 1023.5 && unit + 1 < UNITS.len() {
+        value /= 1024.;
+        unit += 1;
+    }
+    let digits = usize::from(value < 9.95);
+    format!("{value:.digits$} {}", UNITS[unit])
 }
 
 /// `1 row`, `2,000 rows`.
@@ -73,6 +94,20 @@ mod tests {
         assert_eq!(super::grouped(0), "0");
         assert_eq!(super::grouped(999), "999");
         assert_eq!(super::grouped(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn sizes() {
+        for (bytes, text) in [
+            (0, "0 bytes"),
+            (1023, "1023 bytes"),
+            (8192, "8.0 KB"),
+            (1_048_575, "1.0 MB"),
+            (52_428_800, "50 MB"),
+            (u64::MAX, "16384 PB"),
+        ] {
+            assert_eq!(super::bytes(bytes), text);
+        }
     }
 
     #[test]

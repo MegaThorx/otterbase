@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod chart;
 mod connection;
 pub mod data;
+pub mod ddl;
 pub mod dialect;
 pub mod driver;
 mod error;

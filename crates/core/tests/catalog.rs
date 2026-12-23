@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{open, run};
+use common::{connect, open, run};
 use otterbase_core::{TypeCategory, catalog::*};
 
 const SCHEMA: &str = r#"
@@ -233,4 +233,50 @@ fn lists_schemas_without_reading_them() {
     assert!(catalog.schemas.iter().all(|schema| !schema.loaded));
     assert!(catalog.schema("public").is_some() && catalog.server.is_none());
     assert_eq!(log.len(), 2);
+}
+
+/// Reading must not fail because somebody else drops a table meanwhile.
+#[test]
+fn reads_while_others_create_and_drop() {
+    let Some((_core, connection)) = open(|_| {}) else {
+        return;
+    };
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for ix in 0..2 {
+            let done = &done;
+            scope.spawn(move || {
+                let (_core, session) = connect().unwrap();
+                let schema = format!("come_and_go_{ix}");
+                let drop = format!("drop schema if exists {schema} cascade");
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    run(&session, &drop);
+                    run(
+                        &session,
+                        &format!(
+                            "create schema {schema}; \
+                             create table {schema}.t (id serial primary key, a text default 'x'); \
+                             create index on {schema}.t (lower(a)); \
+                             create view {schema}.v as select * from {schema}.t",
+                        ),
+                    );
+                }
+                run(&session, &drop);
+            });
+        }
+        let results: Vec<_> = (0..60)
+            .map(|ix| {
+                let what = Introspect {
+                    schemas: Schemas::User,
+                    definitions: ix % 2 == 0,
+                    ..Introspect::default()
+                };
+                connection.introspect(what).recv_blocking().unwrap()
+            })
+            .collect();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        for result in results {
+            assert!(result.is_ok(), "{:?}", result.err());
+        }
+    });
 }

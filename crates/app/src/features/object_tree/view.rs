@@ -1,0 +1,434 @@
+//! Draws the tree and reacts to the keyboard and the mouse.
+
+use gpui_kit::{
+    assets::IconName,
+    base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp},
+    component::{
+        ActiveTheme as _, Icon, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::Input,
+        list::ListItem,
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+        scroll::ScrollableElement as _,
+        spinner::Spinner,
+        v_flex,
+    },
+    prelude::*,
+    *,
+};
+
+use super::{ObjectTree, SYSTEM, drag, rows::Row};
+use crate::{
+    registry::{Registry, TreeAction, TreeNode, commands},
+    state::State,
+    ui::{self, DragPreview, DraggedObject},
+};
+
+/// Rows to move by with Page Up and Page Down.
+const PAGE: usize = 20;
+
+impl ObjectTree {
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(last) = self.rows.len().checked_sub(1) else {
+            return;
+        };
+        let ix = match self.selected_row() {
+            Some((ix, _)) => ix.saturating_add_signed(by).min(last),
+            None => 0,
+        };
+        self.select(ix, cx);
+    }
+
+    fn left(&mut self, cx: &mut Context<Self>) {
+        let Some((ix, row)) = self.selected_row() else {
+            return;
+        };
+        if row.expanded == Some(true) {
+            self.toggle(ix, cx);
+        } else if let Some(parent) = self.parent_of(ix) {
+            self.select(parent, cx);
+        }
+    }
+
+    fn right(&mut self, cx: &mut Context<Self>) {
+        let Some((ix, row)) = self.selected_row() else {
+            return;
+        };
+        match row.expanded {
+            Some(false) => self.toggle(ix, cx),
+            Some(true) => self.select(ix + 1, cx),
+            None => {}
+        }
+    }
+
+    /// What Enter and a double click do: the first action for such a row, or
+    /// showing what is in it.
+    fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(ix) else {
+            return;
+        };
+        let node = row.node.clone();
+        match node.filter(|node| default_action(node, cx).is_some()) {
+            // The action may change the tree.
+            Some(node) => window.defer(cx, move |window, cx| {
+                activate(&node, window, cx);
+            }),
+            None => self.toggle(ix, cx),
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let modifiers = key.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform {
+            return;
+        }
+        let selected = self.selected_row().map(|(ix, _)| ix);
+        match (key.key.as_str(), selected) {
+            ("enter", Some(ix)) => self.activate(ix, window, cx),
+            ("space", Some(ix)) => self.toggle(ix, cx),
+            ("home", _) => self.select(0, cx),
+            ("end", _) => self.select(self.rows.len().saturating_sub(1), cx),
+            ("pageup", _) => self.step(-(PAGE as isize), cx),
+            ("pagedown", _) => self.step(PAGE as isize, cx),
+            ("escape", _) if !self.filter.read(cx).value().is_empty() => {
+                self.clear_filter(window, cx);
+            }
+            _ => {
+                // Typing looks for a name.
+                let Some(text) = key
+                    .key_char
+                    .clone()
+                    .filter(|text| !text.trim().is_empty() && !text.chars().any(char::is_control))
+                else {
+                    return;
+                };
+                self.filter.update(cx, |filter, cx| {
+                    filter.focus(window, cx);
+                    filter.insert(text, window, cx);
+                });
+            }
+        }
+        cx.stop_propagation();
+    }
+
+    fn on_filter_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => self.clear_filter(window, cx),
+            "down" => self.leave_filter(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let row = &self.rows[ix];
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let is_group = row.icon.is_none() && row.expanded.is_some();
+        let arrow = row.expanded.map(|expanded| {
+            let icon = match expanded {
+                true => IconName::ChevronDown,
+                false => IconName::ChevronRight,
+            };
+            div()
+                .id("arrow")
+                .cursor_pointer()
+                .child(Icon::new(icon).xsmall().text_color(muted))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle(ix, cx);
+                }))
+        });
+        let icon = match (row.busy, &row.icon) {
+            (true, _) => Some(Spinner::new().xsmall().into_any_element()),
+            (false, Some(icon)) => {
+                let color = if row.muted { muted.opacity(0.7) } else { muted };
+                let icon = Icon::new(*icon).xsmall().text_color(color);
+                Some(icon.into_any_element())
+            }
+            _ => None,
+        };
+        let label = match &row.found {
+            Some(range) => {
+                let found = HighlightStyle {
+                    background_color: Some(theme.yellow.opacity(0.35)),
+                    ..HighlightStyle::default()
+                };
+                StyledText::new(row.label.clone())
+                    .with_highlights([(range.clone(), found)])
+                    .into_any_element()
+            }
+            None => row.label.clone().into_any_element(),
+        };
+        let mut detail = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_xs()
+            .text_color(muted)
+            .child(row.detail.clone());
+        // Room is short for the detail before it is for the name.
+        detail.style().flex_shrink = Some(1000.);
+        let line = h_flex()
+            .w_full()
+            .gap_1p5()
+            .pl(px(12. * row.depth as f32))
+            .text_sm()
+            .child(div().w(px(14.)).flex_shrink_0().children(arrow))
+            .children(icon.map(|icon| div().flex_shrink_0().child(icon)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(row.muted || is_group, |this| this.text_color(muted))
+                    .child(label),
+            )
+            .child(detail)
+            .children(ui::environment_tag(row.environment))
+            .children(row.color.map(|color| ui::color_dot(color, cx)));
+        let id = row.id;
+        let item = ListItem::new(ix)
+            .px_1()
+            .py_0p5()
+            .selected(self.selected == Some(row.id))
+            .accessibility_label(row.label.clone())
+            .child(line)
+            .on_mouse_down(MouseButton::Left, {
+                let this = cx.weak_entity();
+                move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.select(ix, cx);
+                    });
+                }
+            })
+            .on_mouse_down(MouseButton::Right, {
+                let this = cx.weak_entity();
+                move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.context = Some(id);
+                        this.select(ix, cx);
+                    });
+                }
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // Groups have nothing else to do.
+                if is_group || event.click_count() == 2 {
+                    this.activate(ix, window, cx);
+                }
+            }));
+        let tooltip = tooltip(row);
+        let wrapper = div()
+            .id(("row", id))
+            .child(item)
+            .when_some(tooltip, |this, text| {
+                this.tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+                })
+            });
+        match dragged(row, cx) {
+            Some(dragged) => drag::row(wrapper, row.node.as_ref(), row.label.clone(), cx)
+                .on_drag(dragged, |dragged, _, _, cx| {
+                    cx.new(|_| DragPreview(dragged.text.clone()))
+                })
+                .into_any_element(),
+            None => drag::row(wrapper, row.node.as_ref(), row.label.clone(), cx).into_any_element(),
+        }
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        h_flex()
+            .flex_shrink_0()
+            .p_1()
+            .gap_1()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .capture_key_down(cx.listener(Self::on_filter_key))
+                    .child(
+                        Input::new(&self.filter)
+                            .small()
+                            .cleanable(true)
+                            .prefix(Icon::new(IconName::Search).xsmall()),
+                    ),
+            )
+            .child(
+                Button::new("tree-menu")
+                    .icon(IconName::Ellipsis)
+                    .small()
+                    .ghost()
+                    .tooltip("More")
+                    .dropdown_menu(move |menu, _, cx| {
+                        let (collapse, system) = (this.clone(), SYSTEM.get(cx));
+                        menu.item(
+                            PopupMenuItem::new("Add connection…").on_click(|_, window, cx| {
+                                commands::run("connection.add", window, cx)
+                            }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("Refresh objects").on_click(|_, window, cx| {
+                                commands::run("catalog.refresh", window, cx)
+                            }),
+                        )
+                        .item(PopupMenuItem::new("Collapse everything").on_click(
+                            move |_, _, cx| {
+                                let _ = collapse.update(cx, Self::collapse_all);
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new("Show system objects")
+                                .checked(system)
+                                .on_click(move |_, _, cx| SYSTEM.set(!system, cx)),
+                        )
+                    }),
+            )
+    }
+}
+
+fn default_action(node: &TreeNode, cx: &App) -> Option<TreeAction> {
+    let registry = Registry::global(cx);
+    let actions = registry.tree_actions.iter();
+    let actions = actions.filter(|action| action.on_double_click);
+    let mut actions = actions.chain(&registry.tree_defaults);
+    actions.find(|action| (action.applies)(node, cx)).copied()
+}
+
+/// Does what a double click on this row does, if that is anything besides
+/// showing what is in it.
+pub fn activate(node: &TreeNode, window: &mut Window, cx: &mut App) -> bool {
+    let action = default_action(node, cx);
+    if let Some(action) = action {
+        (action.run)(node, window, cx);
+    }
+    action.is_some()
+}
+
+/// The whole name and comment, which rarely fit.
+fn tooltip(row: &Row) -> Option<SharedString> {
+    row.node.as_ref()?;
+    match row.detail.is_empty() {
+        true => Some(row.label.clone()),
+        false => Some(format!("{}\n{}", row.label, row.detail).into()),
+    }
+}
+
+fn dragged(row: &Row, cx: &App) -> Option<DraggedObject> {
+    let Some(TreeNode::Object { connection, object }) = &row.node else {
+        return None;
+    };
+    Some(DraggedObject {
+        connection: *connection,
+        text: ui::sql_name(object, ui::dialect(*connection, cx)?).into(),
+        object: object.clone(),
+    })
+}
+
+fn context_menu(node: &TreeNode, mut menu: PopupMenu, cx: &App) -> PopupMenu {
+    let actions = Registry::global(cx).tree_actions.iter();
+    let mut actions: Vec<_> = actions
+        .filter(|action| (action.applies)(node, cx))
+        .collect();
+    // What a double click does comes first.
+    actions.sort_by_key(|action| (action.group, !action.on_double_click));
+    let mut group = actions.first().map(|action| action.group);
+    for action in actions {
+        if group.replace(action.group) != Some(action.group) {
+            menu = menu.separator();
+        }
+        let (run, node) = (action.run, node.clone());
+        menu = menu.item(
+            PopupMenuItem::new(action.title).on_click(move |_, window, cx| run(&node, window, cx)),
+        );
+    }
+    menu
+}
+
+impl Render for ObjectTree {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let add = |id: &'static str| {
+            Button::new(id)
+                .label("Add connection")
+                .icon(IconName::Plus)
+                .small()
+                .on_click(|_, window, cx| commands::run("connection.add", window, cx))
+        };
+        let connections = State::global(cx).connections.read(cx);
+        if connections.profiles().next().is_none() && connections.folders().next().is_none() {
+            return v_flex()
+                .size_full()
+                .track_focus(&self.focus_handle)
+                .p_4()
+                .gap_3()
+                .items_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("No connections yet")
+                .child(add("add-first").primary())
+                .into_any_element();
+        }
+        let this = cx.weak_entity();
+        let list = uniform_list(
+            "rows",
+            self.rows.len(),
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                // The rows may have changed since the last frame.
+                let range = range.start.min(this.rows.len())..range.end.min(this.rows.len());
+                range.map(|ix| this.row(ix, cx)).collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+        let nothing = self.rows.is_empty().then(|| {
+            div()
+                .p_4()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Nothing has this name")
+        });
+        v_flex()
+            .size_full()
+            .child(self.header(cx))
+            .child(
+                drag::outside(div().id("tree"))
+                    .key_context("Tree")
+                    .track_focus(&self.focus_handle)
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .px_1()
+                    .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
+                    .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
+                    .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.left(cx)))
+                    .on_action(cx.listener(|this, _: &SelectRight, _, cx| this.right(cx)))
+                    .on_key_down(cx.listener(Self::on_key))
+                    .children(nothing)
+                    .child(list)
+                    .vertical_scrollbar(&self.scroll)
+                    .context_menu(move |menu, _, cx| {
+                        let node = this.update(cx, |this, _| {
+                            let row = this.context.take().or(this.selected)?;
+                            this.rows[this.index_of(row)?].node.clone()
+                        });
+                        match node.ok().flatten() {
+                            Some(node) => context_menu(&node, menu, cx),
+                            None => menu,
+                        }
+                    }),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .p_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(add("add-connection").ghost()),
+            )
+            .into_any_element()
+    }
+}

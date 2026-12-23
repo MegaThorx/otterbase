@@ -14,6 +14,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
+use otterbase_core::admin::{GrantObject, Grantee};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -22,7 +23,7 @@ use super::{
     maintenance::Maintenance, roles::RolesView, server::Server, statements::StatementsView,
 };
 use crate::{
-    registry::{Document, DocumentEvent, Saved},
+    registry::{Document, DocumentEvent, Saved, commands},
     state::State,
 };
 
@@ -113,6 +114,25 @@ impl Administration {
         cx.notify();
     }
 
+    pub fn show_role(&mut self, role: Grantee, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Section::Roles, cx);
+        self.roles
+            .update(cx, |roles, cx| roles.select(role, window, cx));
+    }
+
+    /// Lets the user go through the roles and change what they may do with
+    /// this object.
+    pub fn show_object(
+        &mut self,
+        object: GrantObject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(Section::Roles, cx);
+        self.roles
+            .update(cx, |roles, cx| roles.show_object(object, window, cx));
+    }
+
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         self.server.update(cx, |server, cx| server.connect(cx));
     }
@@ -189,7 +209,8 @@ impl Administration {
                     .icon(IconName::RefreshCw)
                     .small()
                     .ghost()
-                    .tooltip("Read again (F5)")
+                    .tooltip(commands::with_shortcut("Read again", "admin.refresh", cx))
+                    .accessibility_label("Read again")
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
     }

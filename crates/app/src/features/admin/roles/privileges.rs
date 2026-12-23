@@ -104,6 +104,8 @@ pub struct Privileges {
     grantee: Option<Grantee>,
     lines: Vec<Line>,
     is_cut: bool,
+    /// Stays on top while the user goes through the roles.
+    pinned: Option<GrantObject>,
     /// The places of those that fit the filters.
     shown: Vec<usize>,
     kind: Option<GrantKind>,
@@ -129,6 +131,7 @@ impl Privileges {
             grantee: None,
             lines: Vec::new(),
             is_cut: false,
+            pinned: None,
             shown: Vec::new(),
             kind: None,
             shows_owned: false,
@@ -137,6 +140,21 @@ impl Privileges {
             reading: None,
             is_applying: false,
         }
+    }
+
+    pub fn pin(&mut self, object: GrantObject, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.add(vec![object.clone()], cx);
+        self.pinned = Some(object);
+        self.arrange(cx);
+    }
+
+    fn unpin(&mut self, cx: &mut Context<Self>) {
+        self.pinned = None;
+        self.lines
+            .retain(|line| !line.now.is_empty() || line.is_changed());
+        self.arrange(cx);
     }
 
     pub fn has_changes(&self) -> bool {
@@ -168,6 +186,9 @@ impl Privileges {
                         this.lines = grants.into_iter().map(Line::new).collect();
                         this.is_cut = is_cut;
                         this.error = None;
+                        if let Some(object) = this.pinned.clone() {
+                            this.add(vec![object], cx);
+                        }
                     }
                     Err(error) => this.error = Some(error.message.into()),
                 }
@@ -180,6 +201,9 @@ impl Privileges {
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let text = self.search.read(cx).value().trim().to_lowercase();
         let fits = |line: &Line| {
+            if self.pinned.as_ref() == Some(&line.object) {
+                return true;
+            }
             self.kind.is_none_or(|kind| kind == line.object.kind)
                 && (self.shows_owned || !line.is_owner || line.is_changed())
                 && line.object.title().to_lowercase().contains(&text)
@@ -542,6 +566,25 @@ impl Render for Privileges {
                 );
                 this.child(ui::banner(text, false, cx))
             })
+            .children(self.pinned.as_ref().map(|object| {
+                h_flex()
+                    .flex_shrink_0()
+                    .px_3()
+                    .pt_2()
+                    .gap_2()
+                    .text_sm()
+                    .child(format!(
+                        "Pick a role on the left to change what it may do with {}.",
+                        object.title()
+                    ))
+                    .child(
+                        Button::new("unpin")
+                            .label("Done")
+                            .xsmall()
+                            .outline()
+                            .on_click(cx.listener(|this, _, _, cx| this.unpin(cx))),
+                    )
+            }))
             .child(self.toolbar(cx))
             .child(div().flex_1().min_h_0().map(|this| {
                 match is_empty {
@@ -565,9 +608,13 @@ pub type Objects = Rc<Vec<GrantObject>>;
 
 #[cfg(test)]
 mod tests {
-    use otterbase_core::catalog::ObjectName;
+    use otterbase_core::{
+        admin::{GrantAction, GrantKind, GrantObject},
+        catalog::ObjectName,
+    };
 
-    use super::*;
+    // GPUI has a `test` of its own, so not everything.
+    use super::Line;
 
     #[test]
     fn only_differences_are_changes() {

@@ -298,7 +298,7 @@ impl Maintenance {
     }
 }
 
-const VACUUM: MaintenanceTask = MaintenanceTask::Vacuum {
+pub const VACUUM: MaintenanceTask = MaintenanceTask::Vacuum {
     full: false,
     analyze: true,
     freeze: false,

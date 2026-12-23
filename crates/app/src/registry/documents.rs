@@ -22,6 +22,12 @@ pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> + Sized {
     /// Must be cheap; it is called while typing pauses.
     fn save(&self, cx: &App) -> Saved;
 
+    /// What a second tab with the same contents starts with, when the user
+    /// splits the only tab of a group.
+    fn copy(&self, cx: &App) -> Saved {
+        self.save(cx)
+    }
+
     fn title(&self, cx: &App) -> SharedString;
 
     fn icon(&self) -> IconName;
