@@ -15,7 +15,7 @@ use crate::{
     data::TableDetails,
     dialect::Dialect,
     postgres::Postgres,
-    session::{Output, Session, Status},
+    session::{CopyError, CopySink, CopySource, Output, Session, Status},
     transport::{Target, Transport},
 };
 
@@ -108,6 +108,27 @@ pub trait DriverConnection: Send {
     /// is entirely done with it, including a cancel request, so that nothing
     /// can leak into the next statement.
     async fn run(&mut self, statement: &str, output: &mut Output) -> Result<Outcome, QueryError>;
+
+    /// Runs one statement that reads rows from the client, and returns once
+    /// the server is done, like [`run`](DriverConnection::run). Rows of a
+    /// source that aborts must not be kept.
+    async fn copy_in(
+        &mut self,
+        _statement: &str,
+        _rows: &mut CopySource,
+    ) -> Result<Outcome, CopyError> {
+        Err(QueryError::new("This database can't take rows in bulk.").into())
+    }
+
+    /// Runs one statement that writes rows to the client, in pieces that end
+    /// with a whole row.
+    async fn copy_out(
+        &mut self,
+        _statement: &str,
+        _rows: &mut CopySink,
+    ) -> Result<Outcome, CopyError> {
+        Err(QueryError::new("This database can't send rows in bulk.").into())
+    }
 }
 
 /// How a statement ended.

@@ -143,6 +143,17 @@ pub trait Dialect: Send + Sync + 'static {
         name.to_lowercase()
     }
 
+    /// The statement that takes rows for these columns of a table from
+    /// [`Session::copy_in`](crate::Session::copy_in), written with
+    /// [`bulk_row`](Dialect::bulk_row). `None` if inserting is all there is.
+    /// The names must be quoted already.
+    fn bulk_load(&self, _table: &str, _columns: &[String]) -> Option<String> {
+        None
+    }
+
+    /// Adds one row to what [`bulk_load`](Dialect::bulk_load) reads.
+    fn bulk_row(&self, _row: &[Option<&str>], _out: &mut Vec<u8>) {}
+
     /// The statement that starts a transaction.
     fn begin(&self, isolation: Isolation) -> String {
         match isolation {

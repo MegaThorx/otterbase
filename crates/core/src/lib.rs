@@ -36,6 +36,6 @@ pub use params::{
 pub use result::{ColumnInfo, ColumnSource, Notice, QueryEvent, StatementSummary, TypeCategory};
 pub use runtime::{Core, Pending, parse_url};
 pub use session::{
-    LogEntry, Origin, Output, Query, Request, Row, Rows, Session, StatementLog, Status, Step,
-    TransactionState,
+    CopyChunk, CopyError, CopyIn, CopyOut, CopySink, CopySource, CopyStep, LogEntry, Origin,
+    Output, Query, Request, Row, Rows, Session, StatementLog, Status, Step, TransactionState,
 };

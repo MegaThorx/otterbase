@@ -160,6 +160,41 @@ impl Dialect for PostgresDialect {
         Some("set enable_sort = off")
     }
 
+    fn bulk_load(&self, table: &str, columns: &[String]) -> Option<String> {
+        let columns = columns.join(", ");
+        Some(format!(
+            "copy {table} ({columns}) from stdin (format text, encoding 'UTF8')"
+        ))
+    }
+
+    fn bulk_row(&self, row: &[Option<&str>], out: &mut Vec<u8>) {
+        for (ix, value) in row.iter().enumerate() {
+            if ix > 0 {
+                out.push(b'\t');
+            }
+            let Some(value) = value else {
+                out.extend_from_slice(b"\\N");
+                continue;
+            };
+            let bytes = value.as_bytes();
+            let mut written = 0;
+            for (ix, byte) in bytes.iter().enumerate() {
+                let escaped = match byte {
+                    b'\\' => b'\\',
+                    b'\n' => b'n',
+                    b'\r' => b'r',
+                    b'\t' => b't',
+                    _ => continue,
+                };
+                out.extend_from_slice(&bytes[written..ix]);
+                out.extend_from_slice(&[b'\\', escaped]);
+                written = ix + 1;
+            }
+            out.extend_from_slice(&bytes[written..]);
+        }
+        out.push(b'\n');
+    }
+
     fn prepare_saving(&self) -> Option<&'static str> {
         Some("set local lock_timeout = '10s'")
     }

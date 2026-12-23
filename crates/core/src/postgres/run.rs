@@ -1,7 +1,12 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tokio_postgres::{Client, SimpleQueryMessage, error::ErrorPosition};
+use bytes::{Bytes, BytesMut};
+use futures_util::{SinkExt, StreamExt, TryStreamExt};
+use tokio_postgres::{
+    Client, SimpleQueryMessage,
+    error::{DbError, ErrorPosition},
+};
 
 use super::{
     columns,
@@ -12,7 +17,7 @@ use super::{
 use crate::{
     ColumnInfo, DriverConnection, Notice, Outcome, QueryError, ServerInfo,
     dialect::{TokenKind, tokens},
-    session::{Output, Status, Step},
+    session::{CopyChunk, CopyError, CopySink, CopySource, CopyStep, Output, Status, Step},
 };
 
 pub(super) struct PgConnection {
@@ -22,8 +27,9 @@ pub(super) struct PgConnection {
     notes: Notes,
     notices: async_channel::Receiver<Notice>,
     server: ServerInfo,
-    /// Queries sent so far. Everything goes through the simple protocol, where
-    /// each gets exactly one "ready for query", which [`Notes`] relies on.
+    /// Queries sent so far. Nearly everything goes through the simple
+    /// protocol, where each gets exactly one "ready for query", which
+    /// [`Notes`] relies on. Copying doesn't, and [counts](Self::catch_up) then.
     queries: u64,
 }
 
@@ -65,9 +71,10 @@ impl DriverConnection for PgConnection {
     }
 
     async fn run(&mut self, statement: &str, output: &mut Output) -> Result<Outcome, QueryError> {
-        if copies_through_client(statement) {
+        if copies_through_client(statement).is_some() {
             return Err(QueryError::new(
-                "COPY from stdin or to stdout isn't supported in the editor yet.",
+                "COPY from stdin or to stdout has no file to work with here. \
+                 Use import or export instead.",
             ));
         }
         let messages = self.client.simple_query_raw(statement).await;
@@ -124,6 +131,186 @@ impl DriverConnection for PgConnection {
             }
         }
     }
+
+    async fn copy_in(
+        &mut self,
+        statement: &str,
+        rows: &mut CopySource,
+    ) -> Result<Outcome, CopyError> {
+        expect_copy(statement, Copies::In)?;
+        let result = self.send_rows(statement, rows).await;
+        self.finish_copy(statement, result).await
+    }
+
+    async fn copy_out(
+        &mut self,
+        statement: &str,
+        rows: &mut CopySink,
+    ) -> Result<Outcome, CopyError> {
+        expect_copy(statement, Copies::Out)?;
+        let result = self.receive_rows(statement, rows).await;
+        self.finish_copy(statement, result).await
+    }
+}
+
+/// Why copying ended early.
+enum Stopped {
+    Server(tokio_postgres::Error),
+    Cancelled,
+}
+
+impl From<tokio_postgres::Error> for Stopped {
+    fn from(error: tokio_postgres::Error) -> Self {
+        Self::Server(error)
+    }
+}
+
+/// Pieces are handed on once they have this size.
+const CHUNK: usize = 128 * 1024;
+
+impl PgConnection {
+    async fn send_rows(&self, statement: &str, rows: &mut CopySource) -> Result<(), Stopped> {
+        let errors = self.notes.errors();
+        let start = self.client.copy_in::<_, Bytes>(statement);
+        let sink = self.or_cancel(start, rows.aborted()).await?;
+        let mut sink = std::pin::pin!(Some(sink));
+        loop {
+            let step = match rows.next().await {
+                CopyStep::End => break,
+                CopyStep::Abort => None,
+                CopyStep::Data(data) => {
+                    let Some(open) = sink.as_mut().as_pin_mut() else {
+                        break;
+                    };
+                    let mut open = open;
+                    tokio::select! {
+                        sent = open.feed(data) => Some(sent),
+                        () = rows.aborted() => None,
+                    }
+                }
+            };
+            match step {
+                Some(sent) => sent?,
+                None => {
+                    // It may be busy with the rows it has, or wait for more.
+                    cancel(&self.client, &self.route).await;
+                    sink.set(None);
+                    return Err(Stopped::Cancelled);
+                }
+            }
+            // The rest would only be thrown away. Finishing returns the error.
+            if self.notes.errors() > errors {
+                break;
+            }
+        }
+        if let Some(open) = sink.as_mut().as_pin_mut() {
+            self.or_cancel(open.finish(), rows.aborted()).await?;
+        }
+        Ok(())
+    }
+
+    async fn receive_rows(&self, statement: &str, rows: &mut CopySink) -> Result<(), Stopped> {
+        let start = self.client.copy_out(statement);
+        let stream = self.or_cancel(start, rows.aborted()).await?;
+        let mut stream = std::pin::pin!(stream);
+        let mut data = BytesMut::with_capacity(CHUNK);
+        let mut count = 0;
+        loop {
+            let row = self.or_cancel(stream.try_next(), rows.aborted()).await?;
+            if let Some(row) = &row {
+                // The server sends each row as a message.
+                data.extend_from_slice(row);
+                count += 1;
+            }
+            if data.len() >= CHUNK || (row.is_none() && count > 0) {
+                let chunk = CopyChunk {
+                    data: std::mem::replace(&mut data, BytesMut::with_capacity(CHUNK)).freeze(),
+                    rows: std::mem::take(&mut count),
+                };
+                if !rows.send(chunk).await {
+                    cancel(&self.client, &self.route).await;
+                    while let Some(Ok(_)) = stream.next().await {}
+                    return Err(Stopped::Cancelled);
+                }
+            }
+            if row.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Waits for the server to the end, but tells it to stop once `aborted`.
+    async fn or_cancel<T>(
+        &self,
+        work: impl Future<Output = Result<T, tokio_postgres::Error>>,
+        aborted: impl Future<Output = ()>,
+    ) -> Result<T, Stopped> {
+        let mut work = std::pin::pin!(work);
+        tokio::select! {
+            biased;
+            result = &mut work => return Ok(result?),
+            () = aborted => {}
+        }
+        cancel(&self.client, &self.route).await;
+        // Too late to stop it, or stopped: nobody wants the result.
+        let _ = work.await;
+        Err(Stopped::Cancelled)
+    }
+
+    async fn finish_copy(
+        &mut self,
+        statement: &str,
+        result: Result<(), Stopped>,
+    ) -> Result<Outcome, CopyError> {
+        self.catch_up().await;
+        while self.notices.try_recv().is_ok() {}
+        let tag = self.notes.last_tag();
+        match result {
+            Ok(()) => {
+                let count = tag.as_deref().and_then(|tag| tag.rsplit(' ').next());
+                Ok(Outcome {
+                    rows: count.and_then(|count| count.parse().ok()).unwrap_or(0),
+                    tag,
+                })
+            }
+            Err(Stopped::Cancelled) => Err(QueryError::new("Cancelled.").into()),
+            Err(Stopped::Server(error)) => {
+                let place = error.as_db_error().and_then(DbError::where_);
+                let (row, column) = place.map(place_of_error).unwrap_or_default();
+                Err(CopyError {
+                    error: in_statement(describe(&error), statement),
+                    row,
+                    column,
+                })
+            }
+        }
+    }
+
+    /// Waits until the server is done with everything, however many messages
+    /// that took, and counts from there.
+    async fn catch_up(&mut self) {
+        // An empty query is allowed even in a failed transaction. If it fails,
+        // it was hit by a cancel request or the connection is gone.
+        let _ = self.client.simple_query("").await;
+        self.queries = self.notes.finished();
+    }
+}
+
+/// `COPY otters, line 3, column age: "old"`, in the server's language. Names
+/// aren't quoted, so this is only a hint.
+fn place_of_error(place: &str) -> (Option<u64>, Option<String>) {
+    let place = place.lines().find(|line| line.starts_with("COPY "));
+    let mut parts = place.unwrap_or_default().split(", ").skip(1);
+    let row = parts.by_ref().find_map(|part| {
+        let (_, number) = part.split_once(' ')?;
+        let digits = number.split(':').next()?;
+        digits.parse().ok()
+    });
+    let column = parts.next().and_then(|part| {
+        let (_, name) = part.split_once(' ')?;
+        Some(name.split(": ").next()?.to_owned())
+    });
+    (row, column)
 }
 
 fn untyped(name: &str) -> ColumnInfo {
@@ -133,21 +320,38 @@ fn untyped(name: &str) -> ColumnInfo {
     }
 }
 
-/// The server would wait for data that never comes, or send some that
-/// `tokio-postgres` doesn't expect here.
-fn copies_through_client(statement: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Copies {
+    In,
+    Out,
+}
+
+/// Whether the statement would make the server wait for data from here, or
+/// send some that `tokio-postgres` only expects from its own methods.
+fn copies_through_client(statement: &str) -> Option<Copies> {
     let mut words = tokens(statement, &RULES)
         .filter(|token| token.kind != TokenKind::Comment)
         .map(|token| &statement[token.range]);
     let is = |word: &str, other: &str| word.eq_ignore_ascii_case(other);
     if !words.next().is_some_and(|word| is(word, "copy")) {
-        return false;
+        return None;
     }
     let words: Vec<_> = words.collect();
-    words.windows(2).any(|pair| {
-        (is(pair[0], "from") && is(pair[1], "stdin"))
-            || (is(pair[0], "to") && is(pair[1], "stdout"))
+    words.windows(2).find_map(|pair| match pair {
+        [from, stdin] if is(from, "from") && is(stdin, "stdin") => Some(Copies::In),
+        [to, stdout] if is(to, "to") && is(stdout, "stdout") => Some(Copies::Out),
+        _ => None,
     })
+}
+
+fn expect_copy(statement: &str, wanted: Copies) -> Result<(), QueryError> {
+    if copies_through_client(statement) == Some(wanted) {
+        return Ok(());
+    }
+    Err(QueryError::new(match wanted {
+        Copies::In => "This isn't a COPY from stdin.",
+        Copies::Out => "This isn't a COPY to stdout.",
+    }))
 }
 
 /// Turns the position, which Postgres counts in characters from 1, into an
@@ -199,12 +403,26 @@ mod tests {
 
     #[test]
     fn recognizes_copying_through_the_client() {
-        assert!(copies_through_client("copy a from stdin"));
-        assert!(copies_through_client(
-            "/* a */ COPY (select 1) TO /* b */ STDOUT csv"
-        ));
-        assert!(!copies_through_client("copy a to '/tmp/stdout'"));
-        assert!(!copies_through_client("select 'copy a from stdin'"));
+        let copies = copies_through_client;
+        assert_eq!(copies("copy a from stdin"), Some(Copies::In));
+        assert_eq!(
+            copies("/* a */ COPY (select 1) TO /* b */ STDOUT csv"),
+            Some(Copies::Out)
+        );
+        assert_eq!(copies("copy a to '/tmp/stdout'"), None);
+        assert_eq!(copies("select 'copy a from stdin'"), None);
+    }
+
+    #[test]
+    fn finds_the_row_that_was_refused() {
+        let place = |text| place_of_error(text);
+        assert_eq!(
+            place("COPY otters, line 3, column age: \"a, line 9\""),
+            (Some(3), Some("age".to_owned()))
+        );
+        assert_eq!(place("COPY otters, Zeile 12"), (Some(12), None));
+        assert_eq!(place("COPY otters, line 4: \"1\t2\""), (Some(4), None));
+        assert_eq!(place("SQL function \"f\" statement 1"), (None, None));
     }
 
     #[test]
