@@ -347,6 +347,8 @@ impl QueryEditor {
         self.mark_statement(cx);
         let editor = self.editor.read(cx);
         let place = (editor.cursor(), editor.scroll_y_f64() as i64);
+        let length = editor.text().len();
+        self.placeholders.moved(place.0, length, cx);
         if place != self.place {
             self.place = place;
             cx.emit(DocumentEvent::Changed);

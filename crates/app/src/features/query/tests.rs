@@ -149,6 +149,44 @@ fn files_and_names(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn opens_files(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let path = std::env::temp_dir().join(format!("otterbase-{}.sql", Uuid::new_v4()));
+    std::fs::write(&path, "\u{feff}select 1;\r\nselect 'é';").unwrap();
+    let paths = vec![path.clone(), path.with_extension("missing")];
+    app.update(|window, cx| super::open_files(paths, window, cx));
+    app.wait(|_, cx| shell::active::<QueryEditor>(cx).is_some());
+    let editor = app
+        .update(|_, cx| shell::active::<QueryEditor>(cx))
+        .unwrap();
+    assert_eq!(text(&mut app, &editor), "select 1;\nselect 'é';");
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    app.wait(|_, _| true);
+    app.update(|_, cx| {
+        assert_eq!(editor.read(cx).title(cx), name);
+        assert!(editor.read(cx).closing(cx).is_none());
+    });
+    std::fs::remove_file(path).unwrap();
+}
+
+#[gpui_kit::test]
+fn tab_is_tab_again_after_leaving_a_snippet(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let editor = tab(&mut app, "\n");
+    select(&mut app, &editor, 1..1);
+    let sql = "select ${a}, ${b}";
+    app.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.insert_snippet(sql, window, cx));
+    });
+    select(&mut app, &editor, 0..0);
+    app.press("tab");
+    app.input("x");
+    let text = text(&mut app, &editor);
+    assert!(text.trim_start().starts_with('x'), "{text}");
+    assert!(text.ends_with("\nselect a, b"), "{text}");
+}
+
+#[gpui_kit::test]
 fn the_cursor_comes_back(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     let editor = tab(&mut app, "select 1;\nselect 2;");
@@ -335,6 +373,56 @@ fn commits_by_hand(cx: &mut TestAppContext) {
         said.iter()
             .any(|text| text.starts_with("SELECT 1 ") || text.starts_with("1 row ")),
         "{said:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn closing_a_tab_rolls_back(cx: &mut TestAppContext) {
+    let Some((mut app, _)) = connected(cx) else {
+        return;
+    };
+    let schema = format!("editor_{}", Uuid::new_v4().simple());
+    let watcher = tab(&mut app, "");
+    let create = format!("create schema {schema}; create table {schema}.t (id int)");
+    run(&mut app, &watcher, &create, What::All);
+
+    let editor = tab(&mut app, "");
+    let insert = format!("begin; insert into {schema}.t values (1)");
+    run(&mut app, &editor, &insert, What::All);
+    app.press("ctrl-w");
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.press("tab");
+    app.press("enter");
+    app.wait(|_, cx| shell::active::<QueryEditor>(cx).as_ref() == Some(&watcher));
+    drop(editor);
+
+    // Its session ends, which takes the server a moment.
+    let sessions = format!(
+        "select 1 / (select count(*) from pg_stat_activity where query like '%{schema}.t values%' \
+         and pid <> pg_backend_pid())"
+    );
+    for _ in 0..200 {
+        run(&mut app, &watcher, &sessions, What::All);
+        let said = messages(&mut app, &watcher);
+        if said.last().unwrap().contains("division by zero") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let said = messages(&mut app, &watcher);
+    assert!(
+        said.last().unwrap().contains("division by zero"),
+        "{said:?}"
+    );
+    let count = format!("select from {schema}.t");
+    run(&mut app, &watcher, &count, What::All);
+    let said = messages(&mut app, &watcher);
+    assert!(said.last().unwrap().starts_with("SELECT 0"), "{said:?}");
+    run(
+        &mut app,
+        &watcher,
+        &format!("drop schema {schema} cascade"),
+        What::All,
     );
 }
 

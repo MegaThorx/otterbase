@@ -45,6 +45,9 @@ pub struct Placeholders {
     /// Where to go in the end. An empty range can't be kept by a decoration,
     /// so this counts from the end of the text.
     last: Option<usize>,
+    /// The whole snippet: its start, and how far its end is from the end of
+    /// the text.
+    area: (usize, usize),
 }
 
 impl Placeholders {
@@ -65,6 +68,7 @@ impl Placeholders {
         let color = cx.theme().primary.opacity(0.5);
         editor.update(cx, |editor, cx| {
             let length = editor.text().len();
+            self.area = (start, length.saturating_sub(editor.cursor()));
             for ranges in stops {
                 if ranges.iter().all(Range::is_empty) {
                     self.last = ranges.first().map(|range| length - start - range.start);
@@ -100,6 +104,14 @@ impl Placeholders {
             return true;
         }
         false
+    }
+
+    /// Ends once the cursor is somewhere else, so that Tab is Tab again.
+    pub fn moved(&mut self, cursor: usize, length: usize, cx: &mut App) {
+        let (start, after) = self.area;
+        if !self.is_empty() && !(start..=length.saturating_sub(after)).contains(&cursor) {
+            self.clear(cx);
+        }
     }
 
     pub fn clear(&mut self, cx: &mut App) {

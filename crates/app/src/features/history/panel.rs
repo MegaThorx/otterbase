@@ -308,8 +308,20 @@ fn open(entry: &HistoryEntry, window: &mut Window, cx: &mut App) {
     query::open(&entry.sql, connection_of(entry, cx), window, cx);
 }
 
+/// Whether this is all of the statement. The log hides passwords and cuts off
+/// very long texts, and running what is left would do something else.
+fn is_complete(sql: &str) -> bool {
+    !sql.contains("***") && !sql.ends_with(" …")
+}
+
 /// In a new tab with the same connection, never on another server.
 fn run_again(entry: &HistoryEntry, window: &mut Window, cx: &mut App) {
+    if !is_complete(&entry.sql) {
+        open(entry, window, cx);
+        let text = "The history hides passwords and cuts off long statements. \
+                    Complete it, then run it.";
+        return notices::info("This statement isn't complete", text, cx);
+    }
     let Some(connection) = connection_of(entry, cx) else {
         let text = "Open the statement in a new tab and choose another connection there.";
         return notices::info("Its connection is gone", text, cx);
@@ -425,8 +437,15 @@ mod tests {
     use otterbase_core::{LogEntry, Origin};
     use otterbase_store::{HistoryFilter, Store};
 
-    use super::{delete, insert, row, run_again};
+    use super::{delete, insert, is_complete, row, run_again};
     use crate::{features::query::QueryEditor, registry::commands, shell, tests::TestApp};
+
+    #[test]
+    fn hidden_and_cut_statements_are_not_complete() {
+        assert!(is_complete("select '*'"));
+        assert!(!is_complete("alter role a password '***'"));
+        assert!(!is_complete("insert into a values (1 …"));
+    }
 
     #[gpui_kit::test]
     fn entries_can_be_used_and_deleted(cx: &mut TestAppContext) {
@@ -467,6 +486,16 @@ mod tests {
         app.update(|window, cx| run_again(&entry, window, cx));
         let tabs = app.store.documents().list();
         assert!(tabs.recv_blocking().unwrap().len() <= 1);
+
+        // Without its password it only opens.
+        let mut hidden = entry.clone();
+        hidden.sql = "alter role a password '***'".into();
+        app.update(|window, cx| run_again(&hidden, window, cx));
+        app.update(|_, cx| {
+            let editor = shell::active::<QueryEditor>(cx).unwrap();
+            assert_eq!(editor.read(cx).editor.read(cx).value(), hidden.sql);
+            assert!(!editor.read(cx).is_running(cx));
+        });
 
         app.update(|window, cx| delete(&entry, window, cx));
         assert!(list().is_empty());

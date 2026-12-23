@@ -1352,6 +1352,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn keeps_parameters() {
+        let sql =
+            "select * from t where a=:name and b in (${min},$1) and c::date>:from::date -- :x";
+        let out = format(sql, &PostgresDialect, &FormatOptions::default()).unwrap();
+        let names = |sql: &str| {
+            let found = crate::sql::params::parameters(sql, &PostgresDialect);
+            found.into_iter().map(|p| p.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(sql).len(), 4);
+        assert_eq!(names(sql), names(&out), "{out}");
+    }
+
     /// Whatever the text, the result has the same tokens or there is none.
     #[test]
     fn survives_every_cut_of_a_text() {
