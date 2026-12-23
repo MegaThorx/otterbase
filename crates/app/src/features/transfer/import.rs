@@ -1158,22 +1158,11 @@ impl Render for ImportForm {
                 left.child(self.table_options(cx))
             });
         let right = match &self.found {
-            None => v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .rounded(radius)
-                .border_1()
-                .border_color(border)
-                .child(match self.reading.is_some() {
-                    true => Spinner::new().into_any_element(),
-                    false => parts::note(
-                        "Choose a file. How it is written is found out by looking at it.",
-                        cx,
-                    )
-                    .into_any_element(),
-                }),
+            None => div().flex_1().child(parts::empty(
+                "Choose a file. How it is written is found out by looking at it.",
+                self.reading.is_some(),
+                cx,
+            )),
             Some(found) => {
                 let lines: Vec<_> = (0..self.lines.len()).map(|ix| self.line(ix, cx)).collect();
                 let bad = found.sample.bad.first().map(|(line, reason)| {

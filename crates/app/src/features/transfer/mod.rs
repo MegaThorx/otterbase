@@ -1,6 +1,8 @@
 //! Export, import, backups, and test data.
 
+mod backup;
 mod export;
+mod generate;
 mod import;
 mod panel;
 mod parts;
@@ -9,12 +11,13 @@ mod run;
 use gpui_kit::{App, Window};
 use otterbase_core::{
     catalog::{Catalog, ObjectKind, ObjectName, RelationKind},
+    driver,
     transfer::Source,
 };
 use uuid::Uuid;
 
 use crate::{
-    features::{object, query::QueryEditor, table_data::TableData},
+    features::{object, object_tree, query::QueryEditor, table_data::TableData},
     registry::{Command, Menu, Registry, TreeAction, TreeNode},
     shell,
     state::State,
@@ -42,6 +45,72 @@ pub fn register(registry: &mut Registry) {
             }
         },
     ));
+    registry.tree_action(TreeAction::new(
+        "Fill with test data…",
+        "5 transfer",
+        |node, _| table_to_fill(node).is_some(),
+        |node, window, cx| {
+            if let Some((connection, table)) = table_to_fill(node) {
+                generate::show(connection, table, window, cx);
+            }
+        },
+    ));
+    registry.tree_action(TreeAction::new(
+        "Back up…",
+        "6 backup",
+        can_back_up,
+        back_up,
+    ));
+    registry.tree_action(TreeAction::new(
+        "Restore…",
+        "6 backup",
+        |node, cx| is_whole(node) && can_back_up(node, cx),
+        |node, window, cx| {
+            if let Some(connection) = database_of(node, cx) {
+                backup::restore(connection, window, cx);
+            }
+        },
+    ));
+    registry.command(
+        Command::new(
+            "transfer.generate",
+            "Fill the table with test data…",
+            |window, cx| {
+                let node = object::any_current(cx);
+                let table = node.as_ref().and_then(table_to_fill);
+                if let Some((connection, table)) = open_table(cx).or(table) {
+                    generate::show(connection, table, window, cx);
+                }
+            },
+        )
+        .menu(Menu::Data, "8 transfer")
+        .enabled(|cx| {
+            let node = object::any_current(cx);
+            open_table(cx).is_some() || node.as_ref().and_then(table_to_fill).is_some()
+        }),
+    );
+    registry.command(
+        Command::new(
+            "transfer.backup",
+            "Back up the database…",
+            |window, cx| {
+                if let Some(connection) = front_connection(cx) {
+                    backup::show(connection, None, None, window, cx);
+                }
+            },
+        )
+        .menu(Menu::Connection, "8 backup")
+        .enabled(|cx| front_connection(cx).is_some_and(|id| has_tools(id, cx))),
+    );
+    registry.command(
+        Command::new("transfer.restore", "Restore a backup…", |window, cx| {
+            if let Some(connection) = front_connection(cx) {
+                backup::restore(connection, window, cx);
+            }
+        })
+        .menu(Menu::Connection, "8 backup")
+        .enabled(|cx| front_connection(cx).is_some_and(|id| has_tools(id, cx))),
+    );
     registry.command(
         Command::new("transfer.import", "Import…", |window, cx| {
             let node = object::any_current(cx);
@@ -102,6 +171,74 @@ fn import_target(node: &TreeNode) -> Option<(Uuid, String, Option<ObjectName>)> 
             let takes_rows = !matches!(kind, RelationKind::View | RelationKind::MaterializedView);
             takes_rows.then(|| (connection, schema.to_owned(), Some(table.clone())))
         }
+    }
+}
+
+/// A table that takes rows.
+fn table_to_fill(node: &TreeNode) -> Option<(Uuid, ObjectName)> {
+    let (connection, _, table) = import_target(node)?;
+    Some((connection, table?))
+}
+
+/// The table in the tab in front.
+fn open_table(cx: &App) -> Option<(Uuid, ObjectName)> {
+    let table = shell::active::<TableData>(cx)?;
+    let table = table.read(cx);
+    let connection = crate::registry::Document::connection(table)?;
+    let catalog = State::global(cx).catalogs.read(cx).catalog(connection);
+    let name = table.table().clone();
+    let kind = catalog.and_then(|catalog| Some(catalog.relation(&name)?.kind));
+    let is_view = matches!(
+        kind,
+        Some(RelationKind::View | RelationKind::MaterializedView)
+    );
+    (!is_view).then_some((connection, name))
+}
+
+fn has_tools(connection: Uuid, cx: &App) -> bool {
+    let connections = State::global(cx).connections.read(cx);
+    let profile = connections.profile(connection);
+    let driver = profile.and_then(|profile| driver::by_id(&profile.params.driver));
+    driver.is_some_and(|driver| driver.backup_tools().is_some())
+}
+
+/// A row that stands for a whole database.
+fn is_whole(node: &TreeNode) -> bool {
+    match node {
+        TreeNode::Connection(_) => true,
+        TreeNode::Object { object, .. } => object.kind == ObjectKind::Database,
+        TreeNode::Folder(_) => false,
+    }
+}
+
+fn can_back_up(node: &TreeNode, cx: &App) -> bool {
+    let is_schema = matches!(node, TreeNode::Object { object, .. }
+        if object.kind == ObjectKind::Schema);
+    (is_whole(node) || is_schema || table_to_fill(node).is_some())
+        && has_tools(node.connection(), cx)
+}
+
+/// The connection to the database of a row.
+fn database_of(node: &TreeNode, cx: &mut App) -> Option<Uuid> {
+    match node {
+        TreeNode::Object { object, .. } if object.kind == ObjectKind::Database => {
+            object_tree::database(node, cx)
+        }
+        TreeNode::Folder(_) => None,
+        node => Some(node.connection()),
+    }
+}
+
+fn back_up(node: &TreeNode, window: &mut Window, cx: &mut App) {
+    let schema = match node {
+        TreeNode::Object { object, .. } if object.kind == ObjectKind::Schema => {
+            Some(object.name.schema.clone())
+        }
+        _ => None,
+    };
+    let table = table_to_fill(node).map(|(_, table)| table);
+    if let Some(connection) = database_of(node, cx) {
+        backup::show(connection, schema, table, window, cx);
     }
 }
 

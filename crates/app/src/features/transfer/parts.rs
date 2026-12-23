@@ -12,6 +12,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         list::{ListDelegate, ListItem, ListState},
         scroll::ScrollableElement as _,
+        spinner::Spinner,
         v_flex,
     },
     prelude::*,
@@ -65,6 +66,23 @@ pub fn heading(text: impl Into<SharedString>) -> Div {
 /// As tall as the content of a large dialog can be in this window.
 pub fn content_height(window: &Window) -> Pixels {
     (window.viewport_size().height - px(230.)).clamp(px(280.), px(560.))
+}
+
+/// Stands where something appears later.
+pub fn empty(text: &'static str, is_busy: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .size_full()
+        .p_6()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .child(match is_busy {
+            true => Spinner::new().into_any_element(),
+            false => note(text, cx).text_center().into_any_element(),
+        })
 }
 
 /// What is wrong, below everything else. The place is always there, so that
