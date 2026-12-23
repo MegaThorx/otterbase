@@ -720,3 +720,61 @@ impl Render for ExportForm {
             .child(parts::problem(self.error.clone(), cx))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use otterbase_core::catalog::ObjectName;
+    use otterbase_store::Store;
+
+    use super::{ExportForm, Kind, Subject};
+    use crate::{
+        features::transfer::run::{
+            EntryState,
+            testing::{finish, outcome, start},
+        },
+        tests::TestApp,
+    };
+
+    #[gpui_kit::test]
+    fn an_existing_file_is_only_replaced_when_asked(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let sql = "create table $schema.t (id int, name text); \
+                   insert into $schema.t values (1, 'a,b'), (2, null)";
+        let Some((id, schema)) = start(&mut app, sql) else {
+            return;
+        };
+        let path = folder.path().join("t.csv");
+        std::fs::write(&path, "old").unwrap();
+        let tables = vec![(ObjectName::new(&schema, "t"), true)];
+        let form = app.update(|window, cx| {
+            cx.new(|cx| ExportForm::new(id, Subject::Tables(tables), window, cx))
+        });
+        app.update(|window, cx| {
+            let input = form.read(cx).path.read(cx).input().clone();
+            input.update(cx, |input, cx| {
+                input.replace_all(path.display().to_string(), window, cx);
+            });
+        });
+        app.wait(|_, cx| form.read(cx).exists);
+        assert!(!app.update(|_, cx| form.update(cx, ExportForm::submit)));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        app.update(|_, cx| {
+            form.update(cx, |form, cx| {
+                form.replace = true;
+                assert!(form.submit(cx));
+            });
+        });
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Done(_)), "{done:?}");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, "id,name\n1,\"a,b\"\n2,\n");
+        // What was chosen is offered the next time.
+        let form = app.update(|window, cx| {
+            cx.new(|cx| ExportForm::new(id, Subject::Tables(Vec::new()), window, cx))
+        });
+        app.update(|_, cx| assert_eq!(form.read(cx).kind.value(cx), Some(Kind::Csv)));
+        finish(&mut app, id, &schema);
+    }
+}

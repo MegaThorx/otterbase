@@ -1031,14 +1031,16 @@ impl ImportForm {
         let line = &self.lines[ix];
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
+        let is_new = matches!(line.goes, Goes::New { .. });
         let from = h_flex()
-            .w(px(280.))
+            // A new column has more to fill in.
+            .w(px(if is_new { 210. } else { 280. }))
             .flex_shrink_0()
             .gap_2()
             .child(
                 div()
                     .id(("from", ix))
-                    .w(px(130.))
+                    .w(px(if is_new { 110. } else { 130. }))
                     .flex_shrink_0()
                     .text_sm()
                     .truncate()
@@ -1090,7 +1092,7 @@ impl ImportForm {
                     ),
                 )
                 .child(
-                    div().w(px(150.)).child(
+                    div().w(px(120.)).child(
                         Input::new(type_name)
                             .small()
                             .disabled(!wanted)
@@ -1213,5 +1215,96 @@ impl Render for ImportForm {
                     .child(right),
             )
             .child(parts::problem(self.error.clone(), cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use otterbase_core::catalog::ObjectName;
+    use otterbase_store::Store;
+    use uuid::Uuid;
+
+    use super::{ImportForm, Mode, parts};
+    use crate::{
+        features::transfer::run::{
+            EntryState,
+            testing::{finish, outcome, start},
+        },
+        tests::TestApp,
+    };
+
+    fn open(app: &mut TestApp, id: Uuid, schema: &str, table: Option<&str>) -> Entity<ImportForm> {
+        let table = table.map(|table| ObjectName::new(schema, table));
+        app.update(|window, cx| cx.new(|cx| ImportForm::new(id, schema, table, window, cx)))
+    }
+
+    #[track_caller]
+    fn choose(app: &mut TestApp, form: &Entity<ImportForm>, path: &std::path::Path) {
+        app.update(|window, cx| {
+            let input = form.read(cx).file.read(cx).input().clone();
+            input.update(cx, |input, cx| {
+                input.replace_all(path.display().to_string(), window, cx);
+            });
+        });
+        app.wait(|_, cx| {
+            let form = form.read(cx);
+            form.found.is_some() && form.reading.is_none()
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_file_becomes_a_table_and_changes_it(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let Some((id, schema)) = start(&mut app, "") else {
+            return;
+        };
+        let path = folder.path().join("Kunden 2026.csv");
+        std::fs::write(&path, "ID;Name;Betrag\n1;Zoë;1.234,50\n2;Ann;7,25\n").unwrap();
+        let form = open(&mut app, id, &schema, None);
+        choose(&mut app, &form, &path);
+        app.update(|_, cx| {
+            let form = form.read(cx);
+            let job = form.job(cx).unwrap();
+            assert_eq!(job.table, ObjectName::new(&schema, "kunden_2026"));
+            let new = job.create.unwrap();
+            let types: Vec<_> = new.columns.iter().map(|c| c.type_name.as_str()).collect();
+            assert_eq!(types, ["integer", "text", "numeric"]);
+            assert_eq!(new.primary_key, ["id"]);
+            assert_eq!(form.preview[0][2], parts::Shown::Value("1234.50".into()));
+        });
+        assert!(app.update(|_, cx| form.update(cx, ImportForm::submit)));
+        let done = outcome(&mut app);
+        assert!(
+            matches!(&done, EntryState::Done(text) if text.contains('2')),
+            "{done:?}"
+        );
+
+        // Now it is there, with a key to find rows by.
+        std::fs::write(&path, "ID;Name;Betrag\n2;Anna;8,00\n3;Bo;x\n").unwrap();
+        let form = open(&mut app, id, &schema, Some("kunden_2026"));
+        app.wait(|_, cx| form.read(cx).details.is_some());
+        choose(&mut app, &form, &path);
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.mode.select(Mode::Update, window, cx);
+                form.skip_errors = true;
+                let wrong = &form.preview[1][2];
+                assert!(matches!(wrong, parts::Shown::Wrong(_)), "{wrong:?}");
+                assert!(form.submit(cx));
+            });
+        });
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Partial(_)), "{done:?}");
+        finish(&mut app, id, &schema);
+    }
+
+    #[gpui_kit::test]
+    fn without_a_file_nothing_starts(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let form = open(&mut app, Uuid::new_v4(), "public", None);
+        assert!(!app.update(|_, cx| form.update(cx, ImportForm::submit)));
+        assert!(app.update(|_, cx| form.read(cx).error.is_some()));
     }
 }

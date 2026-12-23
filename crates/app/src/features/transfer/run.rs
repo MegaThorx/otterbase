@@ -324,3 +324,53 @@ fn finish(id: u64, title: &SharedString, result: Result<Report, JobError>, cx: &
         });
     });
 }
+
+/// For the tests of the dialogs.
+#[cfg(test)]
+pub mod testing {
+    use otterbase_core::Connection;
+    use uuid::Uuid;
+
+    use super::{EntryState, log};
+    use crate::{
+        state::State,
+        tests::{TestApp, connect},
+    };
+
+    /// A schema of its own, removed at the end of [`finish`].
+    pub fn start(app: &mut TestApp, sql: &str) -> Option<(Uuid, String)> {
+        let id = connect(app)?;
+        let schema = format!("transfer_{}", Uuid::new_v4().simple());
+        let sql = sql.replace("$schema", &schema);
+        execute(app, id, &format!("create schema {schema}; {sql}"));
+        Some((id, schema))
+    }
+
+    pub fn finish(app: &mut TestApp, id: Uuid, schema: &str) {
+        execute(app, id, &format!("drop schema {schema} cascade"));
+    }
+
+    fn connection(app: &mut TestApp, id: Uuid) -> Connection {
+        app.update(|_, cx| {
+            let connections = State::global(cx).connections.read(cx);
+            connections.connection(id).cloned().unwrap()
+        })
+    }
+
+    pub fn execute(app: &mut TestApp, id: Uuid, sql: &str) {
+        let session = connection(app, id).open_session();
+        let session = session.recv_blocking().unwrap().unwrap();
+        for part in sql.split("; ").filter(|part| !part.trim().is_empty()) {
+            futures_lite::future::block_on(session.fetch(part)).unwrap();
+        }
+    }
+
+    /// Waits for the job that was started last.
+    #[track_caller]
+    pub fn outcome(app: &mut TestApp) -> EntryState {
+        let state =
+            |cx: &mut gpui_kit::App| log(cx).read(cx).entries.last().map(|e| e.state.clone());
+        app.wait(|_, cx| !matches!(state(cx), None | Some(EntryState::Running(_))));
+        app.update(|_, cx| state(cx)).unwrap()
+    }
+}

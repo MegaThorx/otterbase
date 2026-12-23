@@ -900,3 +900,78 @@ impl Render for RestoreForm {
             .child(parts::problem(self.error.clone(), cx))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use otterbase_store::Store;
+
+    use super::{BackupForm, PathField, RestoreForm};
+    use crate::{
+        features::transfer::run::{
+            EntryState,
+            testing::{execute, finish, outcome, start},
+        },
+        tests::TestApp,
+    };
+
+    fn choose(app: &mut TestApp, field: &Entity<PathField>, path: &std::path::Path) {
+        app.update(|window, cx| {
+            let input = field.read(cx).input().clone();
+            input.update(cx, |input, cx| {
+                input.replace_all(path.display().to_string(), window, cx);
+            });
+        });
+    }
+
+    /// Without programs that fit the server there is nothing to test.
+    #[gpui_kit::test]
+    fn a_schema_comes_back(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let sql = "create table $schema.t (id int); insert into $schema.t values (1), (2)";
+        let Some((id, schema)) = start(&mut app, sql) else {
+            return;
+        };
+        let path = folder.path().join("t.dump");
+        let form = app.update(|window, cx| {
+            cx.new(|cx| BackupForm::new(id, Some(schema.clone()), None, window, cx))
+        });
+        app.wait(|_, cx| form.read(cx).program.is_some());
+        if let Some(Err(missing)) = app.update(|_, cx| form.read(cx).program.clone()) {
+            eprintln!("skipped: {missing}");
+            return finish(&mut app, id, &schema);
+        }
+        // The tree hasn't read the schema, which was made behind its back.
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                let item = super::PickItem {
+                    value: schema.clone(),
+                    name: schema.clone().into(),
+                    detail: "".into(),
+                    icon: super::IconName::Layers,
+                    picked: true,
+                };
+                form.schemas
+                    .update(cx, |list, cx| list.set_items(vec![item], cx));
+                let _ = &window;
+            });
+        });
+        let target = app.update(|_, cx| form.read(cx).target.clone());
+        choose(&mut app, &target, &path);
+        assert!(app.update(|_, cx| form.update(cx, BackupForm::submit)));
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Done(_)), "{done:?}");
+
+        execute(&mut app, id, &format!("drop schema {schema} cascade"));
+        let form = app.update(|window, cx| cx.new(|cx| RestoreForm::new(id, window, cx)));
+        let file = app.update(|_, cx| form.read(cx).file.clone());
+        choose(&mut app, &file, &path);
+        app.wait(|_, cx| form.read(cx).archive.is_some());
+        assert!(app.update(|_, cx| form.update(cx, RestoreForm::submit)));
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Done(_)), "{done:?}");
+        execute(&mut app, id, &format!("insert into {schema}.t values (3)"));
+        finish(&mut app, id, &schema);
+    }
+}

@@ -716,9 +716,55 @@ impl Render for GenerateForm {
 
 #[cfg(test)]
 mod tests {
-    use otterbase_core::transfer::{Generator, Spread};
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use otterbase_core::{
+        catalog::ObjectName,
+        transfer::{Generator, Spread},
+    };
+    use otterbase_store::Store;
 
-    use super::{KINDS, fields_of, generator, parts_of};
+    use super::{GenerateForm, KINDS, Kind, fields_of, generator, parts_of};
+    use crate::{
+        features::transfer::run::{
+            EntryState,
+            testing::{finish, outcome, start},
+        },
+        tests::TestApp,
+    };
+
+    #[gpui_kit::test]
+    fn a_table_is_filled(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let sql = "create table $schema.people (id int primary key, email text not null, age int)";
+        let Some((id, schema)) = start(&mut app, sql) else {
+            return;
+        };
+        let table = ObjectName::new(&schema, "people");
+        let form = app.update(|window, cx| cx.new(|cx| GenerateForm::new(id, table, window, cx)));
+        app.wait(|_, cx| !form.read(cx).preview.is_empty());
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                assert_eq!(form.lines[1].current, Kind::Email);
+                form.lines[2].kind.select(Kind::OneOf, window, cx);
+                form.kinds_changed(window, cx);
+            });
+        });
+        // Not a number, which the server would refuse.
+        app.update(|window, cx| {
+            let field = form.read(cx).lines[2].fields[0].clone();
+            super::parts::set(&field, "20, 30", window, cx);
+            let job = form.read(cx).job(cx).unwrap();
+            let expected = Generator::OneOf(vec!["20".into(), "30".into()]);
+            assert_eq!(job.columns[2].generator, expected);
+            assert!(form.update(cx, GenerateForm::submit));
+        });
+        let done = outcome(&mut app);
+        assert!(
+            matches!(&done, EntryState::Done(text) if text.contains("1000 rows")),
+            "{done:?}"
+        );
+        finish(&mut app, id, &schema);
+    }
 
     #[test]
     fn fields_say_what_the_generator_is() {

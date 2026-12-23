@@ -90,11 +90,6 @@ fn a_million_rows_in_little_memory() {
         });
         assert_eq!(done.rows, ROWS);
         assert!(peak() < MAX_MEMORY, "{name}: {} MB", peak());
-        // Reading a sheet takes its whole table of cells into memory, which is
-        // measured below.
-        if name.ends_with(".xlsx") {
-            continue;
-        }
         let names = ["id", "email", "city", "price", "created_at", "note"];
         let import = Import {
             format: detect(&path).unwrap(),
