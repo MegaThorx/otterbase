@@ -82,6 +82,12 @@ impl Driver for MySql {
         introspect::introspect(session, what).await
     }
 
+    /// The connection checks that itself before it stops a statement, as only
+    /// it knows the database that names belong to.
+    async fn only_reads(&self, _: &Session, _: &str) -> bool {
+        true
+    }
+
     async fn describe_table(
         &self,
         _: &Session,

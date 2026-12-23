@@ -1,4 +1,4 @@
-use std::{future::Future, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use async_channel::{Receiver, RecvError, bounded};
 use tokio::{runtime::Runtime, sync::watch, task::AbortHandle};
@@ -88,9 +88,8 @@ impl Core {
             let (params, credentials) = parsed?;
             let profile = ConnectionProfile::new(params);
             let access = Access::new(profile.id, credentials, None);
-            Way::new(profile, access, log, handle, stop)?
-                .open_session()
-                .await
+            let way = Way::new(profile, access, log, handle, stop)?;
+            Arc::new(way).open_session().await
         })
     }
 }

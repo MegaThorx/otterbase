@@ -3,6 +3,7 @@
 mod columns;
 mod connect;
 mod dialect;
+mod effects;
 mod introspect;
 mod keywords;
 mod run;
@@ -86,6 +87,10 @@ impl Driver for Postgres {
         columns: &mut [ColumnInfo],
     ) -> Result<(), QueryError> {
         columns::resolve(session, columns).await
+    }
+
+    async fn only_reads(&self, session: &Session, statement: &str) -> bool {
+        effects::only_reads(session, statement).await
     }
 
     async fn describe_table(

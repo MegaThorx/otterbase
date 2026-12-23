@@ -66,6 +66,12 @@ their first page, and the last one as soon as the session is needed again: for t
 commit, or when its tab closes. That is `Query::finish`. Rows that arrived stay, pinned or not,
 and the statement still takes full effect. `Query::cancel` and dropping a query do stop it.
 
+To cut a query off, the server is stopped only if that changes nothing: `Dialect::only_reads`
+has to agree, which knows the text, and `Driver::only_reads`, which looks up in the catalog
+what views, row policies, operators, and casts call. That runs on the connection's own session
+while the rest of the rows is already being read, so it costs no time if they are few. In
+doubt all of them are read and thrown away.
+
 ### Runs from the editor
 
 Every run goes through `QueryEditor::run_steps`: choose the text, ask for parameters, prepare,
@@ -305,7 +311,7 @@ database. It needs
 - a `Dialect`: start with `LexRules` for strings, quotes, and comments. The splitter, the
   quoting helpers, and the read-only check all build on it. `Vocabulary` has the words
   that completion offers. `only_reads` must say no to anything that isn't known.
-- `Driver`: `parse_url`, `connect`, `introspect`, and `resolve_columns`.
+- `Driver`: `parse_url`, `connect`, `introspect`, `resolve_columns`, and `only_reads`.
 - `DriverConnection::run`, which runs one statement and passes everything to `Output`:
   `start_result`, `row`, `notice`. `Output::row` returns when the next row is wanted; that is
   the paging. `Output::next` waits for the server or a cancel, whichever is first. Return

@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use tokio::{runtime::Handle, sync::watch};
+use tokio::{
+    runtime::Handle,
+    sync::{OnceCell, watch},
+};
 
 use crate::{
     Access, Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionProfile,
@@ -24,7 +27,7 @@ pub struct Connection {
 }
 
 struct Inner {
-    way: Way,
+    way: Arc<Way>,
     metadata: Session,
 }
 
@@ -37,6 +40,14 @@ pub(crate) struct Way {
     transport: Arc<dyn Transport>,
     log: StatementLog,
     handle: Handle,
+    /// The session for the app's own reading.
+    metadata: OnceCell<Session>,
+}
+
+impl std::fmt::Debug for Way {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Way").finish_non_exhaustive()
+    }
 }
 
 impl Way {
@@ -61,23 +72,33 @@ impl Way {
             transport,
             log,
             handle,
+            metadata: OnceCell::new(),
         })
     }
 
-    pub async fn open_session(&self) -> Result<Session, ConnectError> {
-        match self.try_session().await {
+    /// Opens it if it isn't open yet.
+    pub async fn metadata(&self) -> Result<&Session, ConnectError> {
+        self.metadata.get_or_try_init(|| self.open(None)).await
+    }
+
+    pub async fn open_session(self: &Arc<Self>) -> Result<Session, ConnectError> {
+        self.open(Some(self.clone())).await
+    }
+
+    async fn open(&self, way: Option<Arc<Self>>) -> Result<Session, ConnectError> {
+        match self.try_session(way.clone()).await {
             // The tunnel broke since the last session, and nobody noticed yet.
             Err(error)
                 if error.kind == ConnectErrorKind::Unreachable
                     && self.transport.is_broken().await =>
             {
-                self.try_session().await
+                self.try_session(way).await
             }
             result => result,
         }
     }
 
-    async fn try_session(&self) -> Result<Session, ConnectError> {
+    async fn try_session(&self, way: Option<Arc<Self>>) -> Result<Session, ConnectError> {
         self.transport.prepare().await?;
         let params = &self.profile.params;
         let connection = self
@@ -90,6 +111,7 @@ impl Way {
             read_only: params.read_only,
             log: self.log.clone(),
             handle: self.handle.clone(),
+            way,
         };
         Ok(Session::new(self.driver, connection, context))
     }
@@ -103,8 +125,8 @@ impl Connection {
         handle: Handle,
         stop: watch::Sender<bool>,
     ) -> Result<Self, ConnectError> {
-        let way = Way::new(profile, access, log, handle, stop)?;
-        let metadata = way.open_session().await?;
+        let way = Arc::new(Way::new(profile, access, log, handle, stop)?);
+        let metadata = way.metadata().await?.clone();
         Ok(Self {
             inner: Arc::new(Inner { way, metadata }),
         })

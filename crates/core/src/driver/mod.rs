@@ -87,6 +87,12 @@ pub trait Driver: Send + Sync + 'static {
         columns: &mut [ColumnInfo],
     ) -> Result<(), QueryError>;
 
+    /// Whether a statement for which [`Dialect::only_reads`] is true really
+    /// changes nothing, given what the catalog says about the names in it. A
+    /// view can call a function that writes. Any doubt means no, which only
+    /// takes longer. `session` is another one than runs the statement.
+    async fn only_reads(&self, session: &Session, statement: &str) -> bool;
+
     /// Reads what is needed to show and change the rows of one table. `None`
     /// if there is no such table.
     async fn describe_table(

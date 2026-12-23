@@ -175,3 +175,138 @@ fn a_query_whose_function_writes_is_never_stopped_halfway() {
     drop(query);
     assert_eq!(count(&session, "t"), "10000");
 }
+
+/// How long a query with far more rows than anyone can wait for goes on after
+/// its first page.
+fn time_to_stop(session: &Session, sql: &str) -> Duration {
+    let query = session.execute(sql, PAGE);
+    until_paused(&query);
+    let started = Instant::now();
+    query.finish();
+    let events = events(&query);
+    assert_eq!(done(&events)[0].rows, 1000, "{sql}");
+    started.elapsed()
+}
+
+/// Checks that a query over 5000 numbers goes to its end though only a page of
+/// it is wanted. Something it reads writes for each row.
+#[track_caller]
+fn assert_reads_to_the_end(session: &Session, sql: &str) {
+    let before = count(session, "effects.written");
+    let query = session.execute(sql, PAGE);
+    until_paused(&query);
+    query.finish();
+    let events = events(&query);
+    let summary = done(&events)[0];
+    assert_eq!(summary.rows, 5000, "{sql}");
+    let written: u64 = count(session, "effects.written").parse().unwrap();
+    let written = written - before.parse::<u64>().unwrap();
+    assert!(written >= 5000, "{sql}: {written}");
+}
+
+#[test]
+fn nothing_a_query_calls_unseen_is_stopped_halfway() {
+    let Some((_core, session)) = connect() else {
+        return;
+    };
+    run(
+        &session,
+        "drop schema if exists effects cascade; create schema effects; \
+         set search_path = effects, public; \
+         create table written (a int); \
+         create sequence numbers; \
+         create table source as select a, repeat('x', 5000) pad from generate_series(1, 5000) a; \
+         create function writes(i int) returns int language sql volatile \
+           as 'insert into effects.written values (i) returning a'; \
+         create function promises(i int) returns int language plpgsql immutable \
+           as 'begin return effects.writes(i); end'; \
+         create function twice(i int, j int) returns bool language sql \
+           as 'select effects.writes(i) > 0'; \
+         create operator <<<>>> (function = twice, leftarg = int, rightarg = int)",
+    );
+    run(
+        &session,
+        "create view plain as select a, pad from source where lower(pad) > '' and random() >= 0; \
+         create view nested_plain as select * from plain; \
+         create view direct as select writes(a), pad from source; \
+         create view nested as select * from direct; \
+         create view \"Odd \"\"name\" as select * from nested; \
+         create view promised as select promises(a), pad from source; \
+         create view signs as select a <<<>>> 1, pad from source; \
+         create view counts as select nextval('numbers'), pad from source; \
+         create view inner_query as select a, pad from source \
+           where a in (select writes(b.a) from source b); \
+         create table guarded as table source; \
+         create policy p on guarded using (writes(a) > 0); \
+         alter table guarded enable row level security; \
+         alter table guarded force row level security; \
+         create table harmless as table source; \
+         create policy p on harmless using (a > 0); \
+         alter table harmless enable row level security",
+    );
+    for sql in [
+        "source",
+        "effects.source",
+        "plain",
+        "nested_plain",
+        "harmless",
+    ] {
+        let sql = format!("select a.* from {sql} a, source b, source c");
+        let time = time_to_stop(&session, &sql);
+        eprintln!("{sql}: stopped after {time:?}");
+        assert!(time < Duration::from_secs(5), "{sql}: {time:?}");
+    }
+    for sql in [
+        "select * from direct",
+        "select * from nested",
+        "with x as (select * from NESTED) select * from x",
+        "select * from effects.\"Odd \"\"name\"",
+        "select * from promised",
+        "select * from signs",
+        "select * from inner_query",
+        "select a <<<>>> 1, pad from source",
+    ] {
+        assert_reads_to_the_end(&session, sql);
+    }
+
+    // A sequence isn't a table with rows, but counts just the same.
+    let query = session.execute("select * from counts", PAGE);
+    until_paused(&query);
+    query.finish();
+    drop(query);
+    let last = fetch(&session, "select last_value from numbers").unwrap();
+    assert_eq!(last.iter().next().unwrap().text(0), "5000");
+
+    // Superusers don't see row policies.
+    run(
+        &session,
+        "drop role if exists otterbase_effects; create role otterbase_effects; \
+         grant all on schema effects to otterbase_effects; \
+         grant all on all tables in schema effects to otterbase_effects; \
+         set role otterbase_effects",
+    );
+    assert_reads_to_the_end(&session, "select * from guarded");
+    run(
+        &session,
+        "reset role; drop owned by otterbase_effects; drop role otterbase_effects",
+    );
+
+    // The same between statements.
+    let before: u64 = count(&session, "written").parse().unwrap();
+    let events = events(&session.execute("select * from nested; select 1", PAGE));
+    assert_eq!(done(&events).len(), 2);
+    assert_eq!(count(&session, "written"), (before + 5000).to_string());
+
+    // `row.name` calls a function, and so does a cast that nobody sees.
+    run(
+        &session,
+        "create function mark(source) returns int language sql as 'select effects.writes($1.a)'",
+    );
+    assert_reads_to_the_end(&session, "select s.mark, pad from source s");
+    run(
+        &session,
+        "create domain checked as int check (writes(value) > 0)",
+    );
+    assert_reads_to_the_end(&session, "select a::checked, pad from source");
+    run(&session, "drop schema effects cascade");
+}

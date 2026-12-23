@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use futures_util::{FutureExt as _, future::BoxFuture};
 use tokio::{
     runtime::Handle,
     sync::{Mutex, OwnedMutexGuard},
@@ -26,6 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     Driver, DriverConnection, Outcome, QueryError, QueryEvent, ServerInfo, StatementSummary,
+    connection::Way,
     dialect::{Statement, StatementClass, redact},
 };
 
@@ -44,6 +46,9 @@ pub(crate) struct Context {
     pub read_only: bool,
     pub log: StatementLog,
     pub handle: Handle,
+    /// Leads to a session that can look something up in the catalog while this
+    /// one is busy. `None` for that session itself.
+    pub way: Option<Arc<Way>>,
 }
 
 /// SQL to run, and what for.
@@ -284,13 +289,14 @@ impl Inner {
                     return output.emit(QueryEvent::Failed(error)).await;
                 }
             }
+            // Stopping it would break an open transaction, and take back what
+            // its functions have written.
+            let can_stop = class == StatementClass::Query
+                && self.status.transaction() == TransactionState::None
+                && self.driver.dialect().only_reads(text);
             output.start_statement(Ending {
                 more_statements: ix + 1 < statements.len(),
-                // Stopping it would break an open transaction, and take back
-                // what its functions have written.
-                can_stop: class == StatementClass::Query
-                    && self.status.transaction() == TransactionState::None
-                    && self.driver.dialect().only_reads(text),
+                can_stop: can_stop.then(|| self.only_reads(text)).flatten(),
             });
             let (started_at, started, paused) =
                 (SystemTime::now(), Instant::now(), output.paused());
@@ -325,6 +331,20 @@ impl Inner {
         }
         let elapsed = started.elapsed().saturating_sub(output.paused());
         output.emit(QueryEvent::Finished { elapsed }).await;
+    }
+
+    /// Asks the server whether a statement that seems to only read really
+    /// does.
+    fn only_reads(&self, statement: &str) -> Option<BoxFuture<'static, bool>> {
+        let (driver, statement) = (self.driver, statement.to_owned());
+        let way = self.context.way.clone()?;
+        let check = async move {
+            match way.metadata().await {
+                Ok(session) => driver.only_reads(session, &statement).await,
+                Err(_) => false,
+            }
+        };
+        Some(check.boxed())
     }
 
     async fn begin(
