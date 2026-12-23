@@ -1,9 +1,10 @@
 use gpui_kit::{App, base::dock::DockPlacement};
 
-use super::documents;
+use super::{documents, groups};
 use crate::registry::{Command, Menu, Registry};
 
 pub fn register(registry: &mut Registry) {
+    groups::register(registry);
     registry.command(
         Command::new("tab.close", "Close tab", documents::close_active)
             .menu(Menu::File, "8 close")

@@ -5,6 +5,7 @@ mod commands;
 mod content;
 mod document_tab;
 mod documents;
+mod groups;
 mod layout;
 mod start;
 mod status_bar;

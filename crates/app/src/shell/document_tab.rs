@@ -2,7 +2,12 @@ use std::time::Duration;
 
 use gpui_kit::{
     base::dock::{Panel as BasePanel, PanelEvent, PanelInfo, PanelState},
-    component::{ActiveTheme as _, Icon, Sizable as _, dock::Panel, h_flex},
+    component::{
+        ActiveTheme as _, Icon, Sizable as _,
+        dock::{Panel, PanelControl},
+        h_flex,
+        menu::PopupMenu,
+    },
     prelude::*,
     *,
 };
@@ -10,7 +15,7 @@ use otterbase_store::StoredDocument;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Content, documents};
+use super::{Content, documents, groups};
 use crate::{
     registry::{Registry, Saved},
     state::{State, notices},
@@ -137,8 +142,10 @@ impl BasePanel for DocumentTab {
         PANEL
     }
 
-    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
-        if active {
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // When a tab moves to another group, the one behind it comes to the
+        // front, but the user goes on with the one that moved.
+        if active && !documents::is_in_use(cx.entity_id(), window, cx) {
             documents::activate(cx.entity(), self.content.as_ref(), cx);
         }
     }
@@ -182,6 +189,19 @@ impl Panel for DocumentTab {
             .child(Icon::new(icon).xsmall())
             .child(div().max_w(px(220.)).truncate().child(title))
             .children(color.map(|color| ui::color_dot(color, cx)))
+    }
+
+    fn dropdown_menu(
+        &mut self,
+        menu: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PopupMenu {
+        groups::tab_menu(&cx.entity(), menu, cx)
+    }
+
+    fn zoom_control(&self, _: &App) -> Option<PanelControl> {
+        None
     }
 
     fn inner_padding(&self, _: &App) -> bool {

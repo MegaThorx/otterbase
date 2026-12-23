@@ -163,3 +163,86 @@ fn shortcuts_can_be_changed(cx: &mut TestAppContext) {
     app.press("ctrl-t");
     assert_eq!(tabs(&mut app), 4);
 }
+
+#[gpui_kit::test]
+fn tabs_can_stand_side_by_side(cx: &mut TestAppContext) {
+    let text = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let editor = shell::active::<QueryEditor>(cx)?;
+            Some(editor.read(cx).editor.read(cx).value().to_string())
+        })
+    };
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.press("ctrl-t");
+    app.input("one");
+    // A single tab gets a copy.
+    app.press("ctrl-\\");
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 2);
+    app.input("copy ");
+    assert_eq!(text(&mut app).as_deref(), Some("copy one"));
+    // New tabs open in the group the user works in.
+    app.press("ctrl-t");
+    app.input("two");
+    app.press("ctrl-pagedown");
+    assert_eq!(text(&mut app).as_deref(), Some("copy one"));
+    app.press("ctrl-pageup");
+    assert_eq!(text(&mut app).as_deref(), Some("two"));
+    app.press("ctrl-alt-pagedown");
+    assert_eq!(text(&mut app).as_deref(), Some("one"));
+    app.press("ctrl-alt-pagedown");
+    assert_eq!(text(&mut app).as_deref(), Some("two"));
+
+    // The groups come back after a restart.
+    let store = app.quit();
+    let mut app = TestApp::start(store, &mut cx.new_app());
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 3);
+    app.update(|window, cx| shell::show_content(&shell::contents(cx)[0], window, cx));
+    app.press("ctrl-alt-pagedown");
+    let other = text(&mut app);
+    app.press("ctrl-alt-pagedown");
+    assert_ne!(text(&mut app), other);
+
+    // When a group goes with its last tab, another tab is the active one.
+    while text(&mut app).as_deref() != Some("one") {
+        app.press("ctrl-alt-pagedown");
+    }
+    app.press("ctrl-w");
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 2);
+    assert!(text(&mut app).is_some_and(|text| text != "one"));
+    // Moving a tab keeps what is in it.
+    app.press("ctrl-shift-\\");
+    let moved = text(&mut app);
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 2);
+    app.update(|window, cx| commands::run("layout.reset", window, cx));
+    assert_eq!(text(&mut app), moved);
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 2);
+    let store = app.store.clone();
+    assert_eq!(store.documents().list().recv_blocking().unwrap().len(), 2);
+    let several = app.update(|_, cx| {
+        let join = |c: &&commands::Command| c.id == "tab.join";
+        let join = *crate::registry::Registry::global(cx)
+            .commands
+            .iter()
+            .find(join)
+            .unwrap();
+        (join.enabled)(cx)
+    });
+    assert!(!several);
+}
+
+#[gpui_kit::test]
+fn a_reset_keeps_the_tab_in_front(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    for text in ["one", "two", "three"] {
+        app.press("ctrl-t");
+        app.input(text);
+    }
+    app.press("ctrl-shift-\\");
+    app.update(|window, cx| commands::run("layout.reset", window, cx));
+    app.input("in ");
+    let text = app.update(|_, cx| {
+        let editor = shell::active::<QueryEditor>(cx).unwrap();
+        editor.read(cx).editor.read(cx).value().to_string()
+    });
+    assert_eq!(text, "threein ");
+}

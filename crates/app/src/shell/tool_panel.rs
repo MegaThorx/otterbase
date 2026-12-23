@@ -1,13 +1,20 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    base::dock::{Panel as BasePanel, PanelEvent, PanelView, register_panel},
-    component::dock::{Panel, panel_handle},
+    base::dock::{
+        DockArea, DockPlacement, DragPanel, Panel as BasePanel, PanelEvent, PanelId, PanelView,
+        register_panel,
+    },
+    component::{
+        dock::{Panel, PanelControl, panel_handle},
+        menu::{PopupMenu, PopupMenuItem},
+    },
     prelude::*,
     *,
 };
 
-use crate::registry::Tool;
+use super::groups;
+use crate::{registry::Tool, ui::DragPreview};
 
 /// The frame around a [`Tool`]. It is what the dock sees.
 struct ToolPanel<T: Tool> {
@@ -55,12 +62,64 @@ pub fn show_tool<T: Tool>(window: &mut Window, cx: &mut App) {
             });
         }
     }
-    dock.update(cx, |dock, cx| {
-        if !dock.is_dock_open(T::PLACEMENT) {
-            dock.toggle_dock(T::PLACEMENT, window, cx);
+    let Some(id) = shown::<T>(cx).map(|panel| PanelId::from(panel.entity_id())) else {
+        return;
+    };
+    dock.update(cx, |dock, cx| open_dock_of(dock, id, window, cx));
+}
+
+/// The user may have moved it to any side, and closed that.
+fn open_dock_of(dock: &mut DockArea, id: PanelId, window: &mut Window, cx: &mut Context<DockArea>) {
+    let side = SIDES.into_iter().find(|side| {
+        let tree = dock.layout(*side);
+        tree.is_some_and(|tree| tree.find_panel_node(id).is_some())
+    });
+    if let Some(side) = side
+        && !dock.is_dock_open(side)
+    {
+        dock.toggle_dock(side, window, cx);
+    }
+}
+
+/// Moves a tool to a side of the window, which opens for it.
+pub(super) fn move_to(
+    id: PanelId,
+    side: DockPlacement,
+    size: Option<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    super::dock(cx).update(cx, |dock, cx| {
+        if let Some(panel) = dock.panel(id).cloned() {
+            let old = SIDES.into_iter().find(|side| {
+                let tree = dock.layout(*side);
+                tree.is_some_and(|tree| tree.find_panel_node(id).is_some())
+            });
+            let size = size.or_else(|| dock.dock_size(old?));
+            dock.add_panel_view(panel, side, size, window, cx);
+            open_dock_of(dock, id, window, cx);
         }
     });
 }
+
+/// Takes away sides whose last panel was moved or closed, so that they leave
+/// no hole.
+pub(super) fn remove_empty(window: &mut Window, cx: &mut App) {
+    super::dock(cx).update(cx, |dock, cx| {
+        for side in SIDES {
+            let tree = dock.layout(side);
+            if tree.is_some_and(|tree| tree.panels().next().is_none()) {
+                dock.remove_dock(side, window, cx);
+            }
+        }
+    });
+}
+
+pub(super) const SIDES: [DockPlacement; 3] = [
+    DockPlacement::Left,
+    DockPlacement::Right,
+    DockPlacement::Bottom,
+];
 
 pub fn focus_tool<T: Tool>(window: &mut Window, cx: &mut App) {
     if let Some(panel) = shown::<T>(cx) {
@@ -88,8 +147,46 @@ impl<T: Tool> BasePanel for ToolPanel<T> {
 }
 
 impl<T: Tool> Panel for ToolPanel<T> {
-    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        T::TITLE
+    /// The dock doesn't let the last panel of a side go by itself.
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = PanelId::from(cx.entity_id());
+        let dock = super::dock(cx).read(cx);
+        let trees = SIDES.into_iter().filter_map(|side| dock.layout(side));
+        let node = trees.filter_map(|tree| tree.find_panel_node(id)).next();
+        div()
+            .id(T::ID)
+            .child(T::TITLE)
+            .when_some(node, |this, node| {
+                this.on_drag(DragPanel::new(id, node), |_, _, _, cx| {
+                    cx.new(|_| DragPreview(T::TITLE.into()))
+                })
+            })
+    }
+
+    fn zoom_control(&self, _: &App) -> Option<PanelControl> {
+        None
+    }
+
+    /// Dragging the tab does the same.
+    fn dropdown_menu(
+        &mut self,
+        menu: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PopupMenu {
+        let id = PanelId::from(cx.entity_id());
+        let menu = [
+            ("Move to the left", DockPlacement::Left),
+            ("Move to the right", DockPlacement::Right),
+            ("Move to the bottom", DockPlacement::Bottom),
+        ]
+        .into_iter()
+        .fold(menu, |menu, (title, side)| {
+            menu.item(PopupMenuItem::new(title).on_click(move |_, window, cx| {
+                move_to(id, side, Some(T::SIZE), window, cx);
+            }))
+        });
+        groups::zoom_entry(id, menu, cx)
     }
 
     fn inner_padding(&self, _: &App) -> bool {

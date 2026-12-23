@@ -1,16 +1,16 @@
 use std::{collections::HashMap, sync::Arc};
 
 use gpui_kit::{
-    App, AppContext as _, Entity, EventEmitter, Window,
-    base::dock::{DockPlacement, PanelView},
+    App, AppContext as _, Entity, EntityId, EventEmitter, Window,
+    base::dock::{DockPlacement, InsertTarget, PanelId, PanelView},
     component::dock::panel_handle,
 };
 use otterbase_store::StoredDocument;
 use uuid::Uuid;
 
-use super::{Content, document_tab::DocumentTab};
+use super::{Content, document_tab::DocumentTab, groups};
 use crate::{
-    registry::{Document, Saved},
+    registry::{Document, Registry, Saved},
     state::State,
 };
 
@@ -19,6 +19,8 @@ use crate::{
 pub struct Documents {
     tabs: Vec<Entity<DocumentTab>>,
     active: Option<Entity<DocumentTab>>,
+    /// Tabs that were active before, the last one at the end.
+    before: Vec<EntityId>,
     /// Read from the store, waiting for the layout to ask for them.
     pub(super) stored: HashMap<Uuid, StoredDocument>,
     /// Opened before the saved layout was there. `None` once it is.
@@ -42,6 +44,10 @@ impl Documents {
 
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
+    }
+
+    pub(super) fn active_tab(&self) -> Option<Entity<DocumentTab>> {
+        self.active.clone()
     }
 
     /// Whether the saved tabs are back.
@@ -77,12 +83,54 @@ fn add_and_show(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Puts a tab into the dock.
+/// Another tab with the same contents, next to the original.
+pub(super) fn copy(
+    tab: &Entity<DocumentTab>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<DocumentTab>> {
+    let content = tab.read(cx).content()?.clone();
+    let types = &Registry::global(cx).documents;
+    let open = types.iter().find(|t| t.kind == content.kind())?.open;
+    let content = open(content.save(cx), window, cx);
+    let copy = cx.new(|cx| DocumentTab::new(content, window, cx));
+    add(copy.clone(), window, cx);
+    Some(copy)
+}
+
+pub(super) fn focus(tab: &Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
+    let content = tab.read(cx).content().cloned();
+    if let Some(content) = &content {
+        content.focus(window, cx);
+    }
+    // The focus only tells it with the next frame.
+    activate(tab.clone(), content.as_ref(), cx);
+}
+
+pub(super) fn by_panel(id: PanelId, cx: &App) -> Option<Entity<DocumentTab>> {
+    let tabs = &super::documents(cx).read(cx).tabs;
+    let mut tabs = tabs
+        .iter()
+        .filter(|tab| PanelId::from(tab.entity_id()) == id);
+    tabs.next().cloned()
+}
+
+/// Puts a tab into the group of tabs that the user works in.
 pub(super) fn add(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
     track(&tab, cx);
     let view = panel_handle(tab);
+    let (id, group) = (view.panel_id(cx), groups::active_group(cx));
     super::dock(cx).update(cx, |dock, cx| {
         dock.add_panel_view(view, DockPlacement::Center, None, window, cx);
+        // The dock would take the first group.
+        if let Some(node) = group {
+            let target = InsertTarget::Tabs {
+                node,
+                ix: None,
+                activate: true,
+            };
+            dock.move_panel(id, target, window, cx);
+        }
     });
 }
 
@@ -124,12 +172,23 @@ pub(super) fn ready(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Whether another tab than this one is active and has the focus.
+pub(super) fn is_in_use(than: EntityId, window: &Window, cx: &App) -> bool {
+    let documents = super::documents(cx).read(cx);
+    let other = documents.active.as_ref();
+    let other = other.filter(|tab| tab.entity_id() != than && documents.tabs.contains(tab));
+    let content = other.and_then(|tab| tab.read(cx).content());
+    content.is_some_and(|content| content.focus_handle(cx).contains_focused(window, cx))
+}
+
 /// Called from inside `tab`, so it can't be read here.
 pub(super) fn activate(tab: Entity<DocumentTab>, content: Option<&Content>, cx: &mut App) {
     let connection = content.and_then(|content| content.connection(cx));
     let changed = super::documents(cx).update(cx, |documents, cx| {
         let changed = documents.active.as_ref() != Some(&tab);
         if changed {
+            documents.before.retain(|id| *id != tab.entity_id());
+            documents.before.push(tab.entity_id());
             documents.active = Some(tab);
             cx.emit(DocumentsEvent::Changed);
         }
@@ -144,10 +203,28 @@ pub(super) fn activate(tab: Entity<DocumentTab>, content: Option<&Content>, cx: 
 pub(super) fn closed(tab: Entity<DocumentTab>, cx: &mut App) {
     super::documents(cx).update(cx, |documents, cx| {
         documents.tabs.retain(|other| *other != tab);
+        documents.before.retain(|id| *id != tab.entity_id());
         if documents.active.as_ref() == Some(&tab) {
             documents.active = None;
         }
         cx.emit(DocumentsEvent::Changed);
+    });
+    // If a group goes with its last tab, no other tab is told that it is the
+    // active one now.
+    cx.defer(|cx| {
+        let documents = super::documents(cx).read(cx);
+        if documents.active.is_some() {
+            return;
+        }
+        let last = documents.before.last();
+        let tab = documents
+            .tabs
+            .iter()
+            .find(|tab| Some(&tab.entity_id()) == last);
+        if let Some(tab) = tab.cloned() {
+            let content = tab.read(cx).content().cloned();
+            activate(tab, content.as_ref(), cx);
+        }
     });
 }
 
