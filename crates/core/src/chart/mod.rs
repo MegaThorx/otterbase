@@ -147,6 +147,8 @@ pub struct Chart {
     pub unit: Unit,
     /// Limits of the vertical axis, if the values shouldn't decide.
     pub range: Option<(f64, f64)>,
+    /// Lines start at zero as well, so that charts next to each other compare.
+    pub from_zero: bool,
     pub x_name: String,
     pub y_name: String,
     /// What the user has to know to read it right: that rows were put

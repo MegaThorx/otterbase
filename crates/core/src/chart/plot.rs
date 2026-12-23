@@ -226,7 +226,7 @@ impl Plot {
         let top = top + if left_name { 18. } else { 0. };
         let bottom = (self.height - below).max(top + 10.);
         let count = ((bottom - top) / if look.is_small { 34. } else { 48. }).max(1.) as usize;
-        let (mut marks, step) = scale::marks(low, high, count.clamp(1, 10));
+        let (mut marks, step) = chart.unit.marks(low, high, count.clamp(1, 10));
         if let Some((low, high)) = chart.range {
             marks.retain(|mark| (low..=high).contains(mark));
         }
@@ -686,7 +686,8 @@ impl Stacks {
         let mut high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         // The length of a bar only means something from zero on. Lines may
         // leave it out if that would press them flat.
-        let needs_zero = matches!(chart.kind, ChartKind::Bar | ChartKind::Area)
+        let needs_zero = chart.from_zero
+            || matches!(chart.kind, ChartKind::Bar | ChartKind::Area)
             || (low >= 0. && low <= high * 0.5)
             || (high <= 0. && high >= low * 0.5);
         if needs_zero {

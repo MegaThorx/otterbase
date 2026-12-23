@@ -156,6 +156,10 @@ impl Administration for PostgresAdministration {
         roles::privileges(server.major, kind)
     }
 
+    fn has_membership_options(&self, server: &ServerInfo) -> bool {
+        server.major >= 16
+    }
+
     fn change_role(
         &self,
         server: &ServerInfo,

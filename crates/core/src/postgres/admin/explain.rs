@@ -368,6 +368,8 @@ fn details(map: &Map<String, Value>) -> Vec<(String, String)> {
         ELSEWHERE.contains(&key)
             || key.contains("Blocks")
             || key == "Workers"
+            // Includes the steps below, which would be misread here.
+            || key.contains("I/O")
             || (key.contains("Time") || key.starts_with("WAL")) && value.as_f64() == Some(0.)
     };
     let details = map.iter().filter(|(key, value)| !is_noise(key, value));

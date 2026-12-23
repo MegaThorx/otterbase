@@ -168,6 +168,12 @@ pub trait Administration: Send + Sync {
         &[]
     }
 
+    /// Whether each membership has settings of its own, for inheriting and for
+    /// becoming the group.
+    fn has_membership_options(&self, _server: &ServerInfo) -> bool {
+        false
+    }
+
     /// The statements that turn `before` into `after`. Without `before` the
     /// role is created. A password in them is hashed.
     fn change_role(

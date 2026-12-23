@@ -28,6 +28,21 @@ impl Unit {
         }
     }
 
+    /// Round numbers around `low..high`, and the distance between them.
+    pub(super) fn marks(self, low: f64, high: f64, count: usize) -> (Vec<f64>, f64) {
+        if !matches!(self, Self::Bytes | Self::BytesPerSecond) {
+            return marks(low, high, count);
+        }
+        // Round in the unit that is written next to it.
+        let mut unit = 1.;
+        while unit * 1024. <= low.abs().max(high.abs()) {
+            unit *= 1024.;
+        }
+        let (mut marks, step) = marks(low / unit, high / unit, count);
+        marks.iter_mut().for_each(|mark| *mark *= unit);
+        (marks, step * unit)
+    }
+
     pub fn exact(self, value: f64) -> String {
         match self {
             Self::Plain => plain(value),
@@ -336,6 +351,9 @@ mod tests {
         assert_eq!(marks(0., 97., 5), (vec![0., 20., 40., 60., 80., 100.], 20.));
         assert_eq!(marks(-3., 3., 3).0, [-4., -2., 0., 2., 4.]);
         assert_eq!(marks(0., 100., 5).0.last(), Some(&100.));
+        let (marks, step) = Unit::Bytes.marks(0., 3.5 * 1024. * 1024., 4);
+        let names: Vec<_> = marks.iter().map(|at| Unit::Bytes.mark(*at, step)).collect();
+        assert_eq!(names, ["0 B", "1 MB", "2 MB", "3 MB", "4 MB"]);
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::catalog::ObjectName;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -287,7 +289,7 @@ impl PlanFacts {
 }
 
 /// Something that could make a statement faster.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tip {
     pub kind: TipKind,
     /// The step it is about.
@@ -299,7 +301,7 @@ pub struct Tip {
     pub sql: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum TipKind {
     MissingIndex,
     WrongEstimate,

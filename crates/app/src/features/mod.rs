@@ -1,9 +1,11 @@
 //! One module per feature. Adding one takes a line in each list below, both
 //! sorted by name; `.gitattributes` lets branches add lines side by side.
 
+pub mod admin;
 pub mod appearance;
 pub mod catalog;
 pub mod connections;
+pub mod explain;
 pub mod grid;
 pub mod history;
 pub mod jobs;
@@ -17,16 +19,18 @@ pub mod table_data;
 use crate::registry::Registry;
 
 pub const ALL: &[fn(&mut Registry)] = &[
+    admin::register,
     appearance::register,
     catalog::register,
     connections::register,
+    explain::register,
     grid::register,
     history::register,
     jobs::register,
     object_tree::register,
     query::register,
     settings::register,
-    table_data::register,
     snippets::register,
     statement_log::register,
+    table_data::register,
 ];

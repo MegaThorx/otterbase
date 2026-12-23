@@ -1,8 +1,11 @@
 //! Pieces that several features show.
 
+mod chart;
 mod dialog;
 mod environment;
 pub mod grid;
+mod note;
+mod records;
 mod results;
 mod statements;
 mod time;
@@ -10,9 +13,14 @@ mod time;
 use gpui_kit::{component::ActiveTheme as _, prelude::*, *};
 use otterbase_core::ConnectionColor;
 
+pub use chart::{ChartView, chart_theme, series_color};
 pub use dialog::{ask_text, checkbox, dialog_footer, hold_focus};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
 pub use grid::ResultGrid;
+pub use note::{banner, code_block, copy_button};
+pub use records::{
+    Record, RecordColumn, RecordTable, RecordTableExt, record_key, record_table, record_view,
+};
 pub use results::{Results, TableLoad};
 pub use statements::{StatementRow, statement_details, statement_row};
 pub use time::{clock, duration, moment};
