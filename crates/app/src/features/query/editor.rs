@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::PAGE_ROWS;
 use crate::{
+    guard,
     registry::{Document, DocumentEvent, Saved, commands},
     state::{State, connections::ConnectionsEvent},
     ui::{self, Results},
@@ -159,6 +160,17 @@ impl QueryEditor {
         if sql.trim().is_empty() {
             return;
         }
+        let active = || State::global(cx).connections.read(cx).active();
+        let Some(id) = self.connection.or_else(active) else {
+            return self.run_confirmed(sql, cx);
+        };
+        guard::confirm(self, id, &sql.clone(), cx, move |this, cx| {
+            this.set_connection(id, cx);
+            this.run_confirmed(sql, cx);
+        });
+    }
+
+    fn run_confirmed(&mut self, sql: String, cx: &mut Context<Self>) {
         self.connecting = None;
         self.results.update(cx, |results, cx| results.stop(cx));
         match &self.session {

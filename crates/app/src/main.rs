@@ -1,5 +1,6 @@
 mod bench;
 mod features;
+mod guard;
 mod registry;
 mod shell;
 mod state;
