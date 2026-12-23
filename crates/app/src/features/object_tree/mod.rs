@@ -20,6 +20,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::catalog::ObjectKind;
+use uuid::Uuid;
 
 use crate::{
     registry::{Registry, Tool, TreeNode, commands},
@@ -34,6 +35,18 @@ use rows::{Row, Rows};
 
 pub fn register(registry: &mut Registry) {
     registry.tool::<ObjectTree>();
+}
+
+/// Builds a tree with this schema open, only to see how long it takes.
+pub fn show_all(connection: Uuid, schema: &str, cx: &mut App) {
+    let connection = rows::connection_id(connection);
+    let schema = rows::child_id(&connection, schema);
+    let (items, _) = rows::build(&HashSet::from([connection, schema]), cx);
+    cx.new(|cx| {
+        let mut tree = TreeState::new(cx);
+        tree.set_items(items, cx);
+        tree
+    });
 }
 
 struct ObjectTree {

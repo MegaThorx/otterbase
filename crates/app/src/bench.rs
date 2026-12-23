@@ -4,15 +4,23 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
+use otterbase_core::catalog::{Catalog, Relation, Schema};
+use uuid::Uuid;
 
 use crate::{
-    features::query::{PAGE_ROWS, QueryEditor},
+    features::{
+        object_tree,
+        query::{PAGE_ROWS, QueryEditor},
+    },
+    registry::Document as _,
     shell,
+    state::State,
 };
 
 const SQL: &str = "select i, md5(i::text), i * 1.5, now(), i % 3 = 0, null, 'row ' || i, i / 7 \
                    from generate_series(1, 1000000) i";
 const FRAMES: usize = 400;
+const TABLES: usize = 10_000;
 
 pub fn mark(started: Instant, name: &str) {
     println!("{name:<24} {:>8.1} ms", ms(started.elapsed()));
@@ -144,5 +152,34 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
             table.scroll_to_row(ix * 7919 * 131 % rows, cx)
         });
     })
-    .await
+    .await?;
+
+    let connection = cx.update(|_, cx| view.read(cx).connection())?;
+    let connection = connection.ok_or_else(|| anyhow::anyhow!("no connection"))?;
+    let time = cx.update(|_, cx| tree(connection, cx))?;
+    println!("tree of {TABLES} tables     {:>8.1} ms", ms(time));
+    Ok(())
+}
+
+/// How long the interface stands still when a large schema is shown.
+fn tree(connection: Uuid, cx: &mut App) -> Duration {
+    let relations = (0..TABLES).map(|ix| Relation {
+        name: format!("table_{ix:05}"),
+        ..Relation::default()
+    });
+    let schema = Schema {
+        name: "bench".into(),
+        loaded: true,
+        relations: relations.collect(),
+        ..Schema::default()
+    };
+    let catalog = Catalog {
+        schemas: vec![schema.into()],
+        ..Catalog::default()
+    };
+    let catalogs = State::global(cx).catalogs.clone();
+    catalogs.update(cx, |catalogs, cx| catalogs.put(connection, catalog, cx));
+    let started = Instant::now();
+    object_tree::show_all(connection, "bench", cx);
+    started.elapsed()
 }

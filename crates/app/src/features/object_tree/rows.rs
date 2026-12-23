@@ -32,7 +32,7 @@ pub fn connection_id(id: Uuid) -> SharedString {
 }
 
 /// Names can hold any character except this one.
-fn child_id(parent: &str, name: &str) -> SharedString {
+pub fn child_id(parent: &str, name: &str) -> SharedString {
     format!("{parent}\0{name}").into()
 }
 
