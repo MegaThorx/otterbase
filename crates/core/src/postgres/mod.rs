@@ -1,5 +1,6 @@
 //! The PostgreSQL driver.
 
+mod admin;
 mod columns;
 mod connect;
 mod ddl;
@@ -23,6 +24,7 @@ use async_trait::async_trait;
 use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver,
     DriverConnection, QueryError, Session,
+    admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     data::TableDetails,
     transport::{Target, Transport},
@@ -58,6 +60,10 @@ impl Driver for Postgres {
 
     fn dialect(&self) -> &'static dyn Dialect {
         &PostgresDialect
+    }
+
+    fn administration(&self) -> Option<&'static dyn Administration> {
+        Some(&admin::PostgresAdministration)
     }
 
     fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Credentials), ConnectError> {

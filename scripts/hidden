@@ -1,8 +1,8 @@
 #!/bin/sh
 # scripts/hidden COMMAND...: runs a command in its own invisible display, on CPU
 # cores 0-3. Windows it opens never appear on the desktop. Inside it, `shot FILE`
-# saves a screenshot of the display as a PNG. HIDDEN_SIZE sets its size, such as
-# 1600x1000.
+# saves a screenshot of the display as a PNG. HIDDEN_WIDTH and HIDDEN_HEIGHT set
+# its size.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 if [ "${OTTERBASE_HIDDEN:-}" = inner ]; then
@@ -40,6 +40,5 @@ cat >"$home/bus.conf" <<EOF
 EOF
 export OTTERBASE_COMMAND="$*" OTTERBASE_HIDDEN=inner KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
 unset WAYLAND_DISPLAY DISPLAY
-size=${HIDDEN_SIZE:-1400x900}
 "$here/limit" timeout "${HIDDEN_TIMEOUT:-90}" dbus-run-session --config-file="$home/bus.conf" -- kwin_wayland --virtual \
-    --width "${size%x*}" --height "${size#*x}" --socket "otterbase-$$" --exit-with-session "$here/hidden"
+    --width "${HIDDEN_WIDTH:-1400}" --height "${HIDDEN_HEIGHT:-900}" --socket "otterbase-$$" --exit-with-session "$here/hidden"

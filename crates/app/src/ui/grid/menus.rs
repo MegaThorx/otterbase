@@ -404,6 +404,16 @@ impl GridView {
                         |this, window, cx| this.group_by(None, window, cx),
                     ))
             })
+            .child(button(
+                "grid-chart",
+                IconName::ChartColumn,
+                "Show as chart",
+                |this, window, cx| {
+                    // It looks for the current grid.
+                    this.become_current(cx);
+                    window.defer(cx, |window, cx| commands::run("chart.open", window, cx));
+                },
+            ))
             .child(
                 Button::new("grid-columns")
                     .icon(IconName::Columns3Cog)

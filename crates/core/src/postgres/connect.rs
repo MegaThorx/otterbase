@@ -517,6 +517,10 @@ fn server_info(connection: &Connection<Tap, BoundStream<Tap>>) -> ServerInfo {
             roles: true,
             copy: true,
             sessions: true,
+            monitoring: true,
+            statement_statistics: true,
+            maintenance: true,
+            value_search: true,
         },
         encryption: None,
     }

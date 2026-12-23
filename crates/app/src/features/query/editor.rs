@@ -33,7 +33,7 @@ use uuid::Uuid;
 use super::{
     INDENT, KEYWORDS, MANUAL_COMMIT, PAGE_ROWS, RUN, completion,
     files::{self, FileLink},
-    outcome::{Outcome, OutcomeEvent, Place},
+    outcome::{Outcome, OutcomeEvent, Place, Prepared},
     parameters as ask,
     placeholders::Placeholders,
     prepare::{What, choose, is_password, prepare},
@@ -74,7 +74,7 @@ pub struct QueryEditor {
     pub(super) session: Option<Session>,
     /// Gets a run ready: asks for parameters, opens the session, and so on.
     /// Dropping it stops that.
-    preparing: Option<Task<()>>,
+    pub(super) preparing: Option<Task<()>>,
     /// Notices when the server hangs up.
     watch: Task<()>,
     pub(super) manual_commit: bool,
@@ -97,7 +97,7 @@ pub struct QueryEditor {
     marked: Marked,
     /// The cursor and scroll position that were last saved.
     place: (usize, i64),
-    window: AnyWindowHandle,
+    pub(super) window: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -175,8 +175,9 @@ impl Document for QueryEditor {
                 ConnectionsEvent::Closed { id, lost } if this.connection == Some(*id) => {
                     this.disconnect(*lost, cx);
                 }
-                // To save rows that were changed before the connection was lost.
-                ConnectionsEvent::Opened(id) if this.connection == Some(*id) => {
+                ConnectionsEvent::Opened(id) if this.next_connection(cx) == Some(*id) => {
+                    this.want_names(cx);
+                    // To save rows that were changed before the connection was lost.
                     let has_changes = this.outcome.read(cx).is_unsaved(cx);
                     if has_changes && this.session.is_none() && this.preparing.is_none() {
                         this.connect(None, cx);
@@ -218,6 +219,7 @@ impl Document for QueryEditor {
             _subscriptions: subscriptions,
         };
         this.look(cx);
+        this.want_names(cx);
         this
     }
 
@@ -347,8 +349,15 @@ impl QueryEditor {
     }
 
     /// The connection and the schemas whose names completion offers.
-    pub(super) fn completion_scope(&self) -> (Option<Uuid>, Arc<[String]>) {
-        (self.connection, self.search_path.clone())
+    pub(super) fn completion_scope(&self, cx: &App) -> (Option<Uuid>, Arc<[String]>) {
+        (self.next_connection(cx), self.search_path.clone())
+    }
+
+    /// Where the text would run. A tab without a connection takes the active
+    /// one, but not if its own is gone.
+    fn next_connection(&self, cx: &App) -> Option<Uuid> {
+        let connections = &State::global(cx).connections;
+        self.connection.or_else(|| connections.read(cx).active())
     }
 
     /// Something that is saved with the tab is different now.
@@ -728,6 +737,7 @@ impl QueryEditor {
             let connections = State::global(cx).connections.clone();
             connections.update(cx, |connections, cx| connections.set_active(id, cx));
             self.changed(cx);
+            self.want_names(cx);
         }
     }
 
@@ -775,7 +785,7 @@ impl QueryEditor {
 
     /// The session of this tab, opened if it has none. Says itself what goes
     /// wrong.
-    async fn session(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> Option<Session> {
+    pub(super) async fn session(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> Option<Session> {
         let opened = this.update(cx, |this, cx| {
             match &this.session {
                 Some(session) if session.is_closed() => {
@@ -859,8 +869,15 @@ impl QueryEditor {
                 cx.notify();
             });
         });
-        // Completion wants to know everything there is.
-        if let Some(id) = self.connection {
+        self.want_names(cx);
+        cx.notify();
+    }
+
+    /// Reads the names completion offers, unless they are known. There has to be
+    /// an open connection, but not a session yet: names are needed most while
+    /// the first query is written.
+    fn want_names(&self, cx: &mut Context<Self>) {
+        if let Some(id) = self.next_connection(cx) {
             let catalogs = State::global(cx).catalogs.clone();
             catalogs.update(cx, |catalogs, cx| {
                 let unread = catalogs.catalog(id).is_some_and(|catalog| {
@@ -877,7 +894,6 @@ impl QueryEditor {
                 catalogs.want_schema(id, "pg_catalog", cx);
             });
         }
-        cx.notify();
     }
 
     /// Asks where names without a schema are looked for.
@@ -908,15 +924,24 @@ impl QueryEditor {
     }
 
     pub fn run_part(&mut self, what: What, cx: &mut Context<Self>) {
+        let find = self.find_part(what, cx);
+        self.start_run(find, cx);
+    }
+
+    /// The text of a part, and where it starts.
+    pub(super) fn find_part(
+        &self,
+        what: What,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<(String, Option<usize>)>> {
         let editor = self.editor.read(cx);
         let (text, selection) = (editor.text().clone(), editor.selected_range());
         let (cursor, dialect) = (editor.cursor(), self.dialect(cx));
-        let find = cx.background_spawn(async move {
+        cx.background_spawn(async move {
             let text = text.to_string();
             let range = choose(&text, selection, cursor, what, dialect)?;
             Some((text[range.clone()].to_owned(), Some(range.start)))
-        });
-        self.start_run(find, cx);
+        })
     }
 
     /// Runs SQL that isn't in the editor, for example from the history.
@@ -945,12 +970,13 @@ impl QueryEditor {
         cx.notify();
     }
 
-    /// `None` if there is nothing to run, or the user changed their mind.
-    async fn run_steps(
+    /// Works out what to send: asks for the values of parameters and fills them
+    /// in. `None` if there is nothing to run, or the user changed their mind.
+    pub(super) async fn read_part(
         this: &WeakEntity<Self>,
         find: Task<Option<(String, Option<usize>)>>,
         cx: &mut AsyncApp,
-    ) -> Option<()> {
+    ) -> Option<Prepared> {
         let (sql, start) = find.await?;
         let window = this.read_with(cx, |this, _| this.window).ok()?;
         let dialect = this.read_with(cx, |this, cx| this.dialect(cx)).ok()?;
@@ -987,6 +1013,17 @@ impl QueryEditor {
                 this.changed(cx);
             });
         }
+        Some(prepared)
+    }
+
+    /// `None` if there is nothing to run, or the user changed their mind.
+    async fn run_steps(
+        this: &WeakEntity<Self>,
+        find: Task<Option<(String, Option<usize>)>>,
+        cx: &mut AsyncApp,
+    ) -> Option<()> {
+        let prepared = Self::read_part(this, find, cx).await?;
+        let window = this.read_with(cx, |this, _| this.window).ok()?;
 
         // Settled before the question, so that the answer counts for the
         // connection that was asked about.
@@ -1013,12 +1050,7 @@ impl QueryEditor {
         }
 
         let session = Self::session(this, cx).await?;
-        let settled = this.update(cx, |this, cx| {
-            this.outcome.update(cx, |outcome, cx| outcome.settle(cx))
-        });
-        for settled in settled.ok()? {
-            let _ = settled.recv().await;
-        }
+        Self::settle(this, cx).await?;
         let started = window.update(cx, |_, window, cx| {
             this.update(cx, |this, cx| {
                 let page = PAGE_ROWS.get(cx) as usize;
@@ -1034,6 +1066,17 @@ impl QueryEditor {
         started.ok()?.ok()
     }
 
+    /// Frees the session of what earlier runs still do with it.
+    pub(super) async fn settle(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> Option<()> {
+        let settled = this.update(cx, |this, cx| {
+            this.outcome.update(cx, |outcome, cx| outcome.settle(cx))
+        });
+        for settled in settled.ok()? {
+            let _ = settled.recv().await;
+        }
+        Some(())
+    }
+
     /// What starts a transaction, if the user commits by hand.
     pub(super) fn begin(&self, cx: &App) -> Option<String> {
         self.manual_commit
@@ -1042,7 +1085,7 @@ impl QueryEditor {
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.preparing.take().is_some() {
-            self.fail("Cancelled before it started.", cx);
+            self.fail("Cancelled.", cx);
         }
         self.outcome.update(cx, |outcome, cx| outcome.cancel(cx));
         cx.notify();
@@ -1133,7 +1176,7 @@ impl QueryEditor {
         });
     }
 
-    fn clear_error(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
             if let Some(diagnostics) = editor.diagnostics_mut()
                 && !diagnostics.is_empty()

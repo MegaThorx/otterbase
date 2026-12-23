@@ -6,8 +6,10 @@
 //! to wait for the network.
 
 mod access;
+pub mod admin;
 mod batch;
 pub mod catalog;
+pub mod chart;
 mod connection;
 pub mod data;
 pub mod ddl;

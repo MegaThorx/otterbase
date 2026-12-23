@@ -1,0 +1,662 @@
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+        table::TableEvent,
+        v_flex,
+    },
+    prelude::*,
+    *,
+};
+use otterbase_core::{
+    Origin, QueryError, QueryEvent, Request,
+    admin::{IndexHealth, IndexReport, MaintenanceTarget, MaintenanceTask, TableHealth},
+    catalog::ObjectName,
+    chart::Unit,
+};
+use uuid::Uuid;
+
+use super::{actions::age, poll::Poll, server::Server};
+use crate::{
+    features::query,
+    guard,
+    state::{State, jobs, notices},
+    ui::{self, Record, RecordColumn, RecordTable, RecordTableExt as _, record_table, record_view},
+};
+
+pub struct Maintenance {
+    server: Entity<Server>,
+    poll: Poll,
+    shows_indexes: bool,
+    /// Only what something should be done about.
+    is_filtered: bool,
+    has_hidden: bool,
+    since: Option<String>,
+    is_standby: bool,
+    tables: RecordTable<TableHealth>,
+    indexes: RecordTable<IndexHealth>,
+    pub(super) search: Entity<InputState>,
+}
+
+fn size(bytes: Option<f64>) -> String {
+    bytes.map_or_else(|| "locked".into(), |bytes| Unit::Bytes.exact(bytes))
+}
+
+fn ago(seconds: Option<f64>) -> String {
+    seconds.map_or_else(|| "never".into(), |seconds| format!("{} ago", age(seconds)))
+}
+
+fn rows(number: f64) -> String {
+    ui::grouped(number.max(0.) as usize)
+}
+
+/// What should be done about a table, the most useful first.
+fn table_advice(table: &TableHealth) -> Vec<&'static str> {
+    let advice = [
+        (table.needs_vacuum(), "vacuum"),
+        (table.is_bloated(), "full vacuum"),
+        (table.needs_analyze(), "analyze"),
+    ];
+    let wanted = advice.into_iter().filter(|(is_wanted, _)| *is_wanted);
+    wanted.map(|(_, advice)| advice).collect()
+}
+
+fn index_advice(index: &IndexHealth) -> String {
+    match &index.same_as {
+        _ if index.is_invalid => "invalid: build it again or drop it".into(),
+        Some(other) => format!("same as {other}"),
+        None if index.is_unused() => "never used".into(),
+        None => String::new(),
+    }
+}
+
+impl Record for TableHealth {
+    fn key(&self) -> u64 {
+        ui::record_key((&self.name.schema, &self.name.name))
+    }
+
+    fn columns() -> Vec<RecordColumn<Self>> {
+        vec![
+            RecordColumn::new("Table", 260., |table: &Self| table.name.to_string()),
+            RecordColumn::new("Advice", 170., |table: &Self| {
+                table_advice(table).join(", ")
+            })
+            .color(|_, cx| Some(cx.theme().warning)),
+            RecordColumn::new("Size", 90., |table: &Self| size(table.bytes))
+                .number(|table| table.bytes),
+            RecordColumn::new("Indexes", 90., |table: &Self| size(table.index_bytes))
+                .number(|table| table.index_bytes),
+            RecordColumn::new("Rows", 100., |table: &Self| rows(table.live_rows))
+                .number(|table| Some(table.live_rows)),
+            RecordColumn::new("Dead rows", 100., |table: &Self| rows(table.dead_rows))
+                .number(|table| Some(table.dead_rows))
+                .color(|table, cx| table.needs_vacuum().then_some(cx.theme().warning)),
+            RecordColumn::new("Dead", 70., |table: &Self| {
+                format!("{:.0}%", table.dead_share() * 100.)
+            })
+            .number(|table| Some(table.dead_share())),
+            RecordColumn::new("Wasted, about", 130., |table: &Self| {
+                let share = table.bloat_share();
+                share.zip(table.bloat_bytes).map_or_else(
+                    || "unknown".into(),
+                    |(share, bytes)| format!("{} ({:.0}%)", Unit::Bytes.exact(bytes), share * 100.),
+                )
+            })
+            .number(|table| table.bloat_bytes)
+            .color(|table, cx| table.is_bloated().then_some(cx.theme().warning)),
+            RecordColumn::new("Changed since analyze", 160., |table: &Self| {
+                rows(table.changed_rows)
+            })
+            .number(|table| Some(table.changed_rows)),
+            RecordColumn::new("Last vacuum", 130., |table: &Self| ago(table.vacuumed))
+                .number(|table| Some(table.vacuumed.unwrap_or(f64::MAX))),
+            RecordColumn::new("Last analyze", 130., |table: &Self| ago(table.analyzed))
+                .number(|table| Some(table.analyzed.unwrap_or(f64::MAX))),
+        ]
+    }
+}
+
+impl Record for IndexHealth {
+    fn key(&self) -> u64 {
+        ui::record_key((&self.name.schema, &self.name.name))
+    }
+
+    fn columns() -> Vec<RecordColumn<Self>> {
+        vec![
+            RecordColumn::new("Index", 280., |index: &Self| index.name.to_string()),
+            RecordColumn::new("Table", 180., |index: &Self| index.table.clone()),
+            RecordColumn::new("Advice", 240., index_advice).color(|_, cx| Some(cx.theme().warning)),
+            RecordColumn::new("Size", 90., |index: &Self| size(index.bytes))
+                .number(|index| index.bytes),
+            RecordColumn::new("Uses", 100., |index: &Self| rows(index.scans))
+                .number(|index| Some(index.scans)),
+            RecordColumn::new("Last use", 130., |index: &Self| {
+                index.used.map_or_else(String::new, |used| ago(Some(used)))
+            })
+            .number(|index| index.used),
+            RecordColumn::new("Definition", 420., |index: &Self| index.definition.clone()).code(),
+        ]
+    }
+}
+
+impl Maintenance {
+    pub fn new(server: Entity<Server>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        cx.subscribe(&search, |this, search, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = search.read(cx).value();
+                this.tables.set_text(&text, cx);
+                this.indexes.set_text(&text, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        let id = server.read(cx).id;
+        let tables = record_table(
+            move |table: &TableHealth, menu, _, _| table_menu(id, table, menu),
+            window,
+            cx,
+        );
+        let indexes = record_table(
+            move |index: &IndexHealth, menu, _, _| index_menu(id, index, menu),
+            window,
+            cx,
+        );
+        tables.sort_by(2, cx);
+        tables.set_message("This database has no tables.", cx);
+        indexes.sort_by(3, cx);
+        indexes.set_message("This database has no indexes.", cx);
+        cx.subscribe(&tables, |_, _, _: &TableEvent, cx| cx.notify())
+            .detach();
+        cx.subscribe(&indexes, |_, _, _: &TableEvent, cx| cx.notify())
+            .detach();
+        Self {
+            server,
+            poll: Poll::default(),
+            shows_indexes: false,
+            is_filtered: false,
+            has_hidden: false,
+            since: None,
+            is_standby: false,
+            tables,
+            indexes,
+            search,
+        }
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.poll.restart();
+        cx.notify();
+    }
+
+    fn got(&mut self, (tables, report): (Vec<TableHealth>, IndexReport), cx: &mut Context<Self>) {
+        self.has_hidden = tables.iter().any(|table| !table.can_maintain);
+        self.since = report.since;
+        self.is_standby = report.is_standby;
+        self.tables.set_rows(tables, cx);
+        self.indexes.set_rows(report.indexes, cx);
+    }
+
+    fn filter(&mut self, is_filtered: bool, cx: &mut Context<Self>) {
+        self.is_filtered = is_filtered;
+        self.tables.set_filter(
+            move |table| !is_filtered || !table_advice(table).is_empty(),
+            cx,
+        );
+        self.indexes.set_filter(
+            move |index| !is_filtered || !index_advice(index).is_empty(),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = self.server.read(cx).id;
+        let kinds = [("tables", "Tables", false), ("indexes", "Indexes", true)];
+        let menu: Option<Rc<dyn Fn(PopupMenu) -> PopupMenu>> = match self.shows_indexes {
+            true => self.indexes.selected(cx).cloned().map(|index| {
+                Rc::new(move |menu| index_menu(id, &index, menu)) as Rc<dyn Fn(PopupMenu) -> _>
+            }),
+            false => self.tables.selected(cx).cloned().map(|table| {
+                Rc::new(move |menu| table_menu(id, &table, menu)) as Rc<dyn Fn(PopupMenu) -> _>
+            }),
+        };
+        let count = match self.shows_indexes {
+            true => ui::count(self.indexes.count(cx), "index", "indexes"),
+            false => ui::count(self.tables.count(cx), "table", "tables"),
+        };
+        h_flex()
+            .flex_shrink_0()
+            .p_2()
+            .gap_2()
+            .children(kinds.map(|(name, label, indexes)| {
+                Button::new(name)
+                    .label(label)
+                    .small()
+                    .ghost()
+                    .selected(self.shows_indexes == indexes)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shows_indexes = indexes;
+                        cx.notify();
+                    }))
+            }))
+            .child(
+                div().w(px(240.)).child(
+                    Input::new(&self.search)
+                        .small()
+                        .cleanable(true)
+                        .aria_label("Filter tables and indexes"),
+                ),
+            )
+            .child(
+                Button::new("advice")
+                    .label("Only with advice")
+                    .small()
+                    .ghost()
+                    .selected(self.is_filtered)
+                    .on_click(cx.listener(|this, _, _, cx| this.filter(!this.is_filtered, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(count),
+            )
+            .child(
+                Button::new("actions")
+                    .label("Selected")
+                    .small()
+                    .outline()
+                    .dropdown_caret(true)
+                    .disabled(menu.is_none())
+                    .dropdown_menu(move |popup, _, _| match &menu {
+                        Some(menu) => menu(popup),
+                        None => popup,
+                    }),
+            )
+            .child(
+                Button::new("everything")
+                    .label("Whole database")
+                    .small()
+                    .outline()
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |menu, _, _| {
+                        menu.item(action(id, "Vacuum…", VACUUM, None)).item(action(
+                            id,
+                            "Analyze…",
+                            MaintenanceTask::Analyze,
+                            None,
+                        ))
+                    }),
+            )
+    }
+}
+
+pub const VACUUM: MaintenanceTask = MaintenanceTask::Vacuum {
+    full: false,
+    analyze: true,
+    freeze: false,
+};
+
+fn action(
+    connection: Uuid,
+    label: &'static str,
+    task: MaintenanceTask,
+    target: Option<MaintenanceTarget>,
+) -> PopupMenuItem {
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        ask(connection, task.clone(), target.clone(), window, cx);
+    })
+}
+
+fn table_menu(id: Uuid, table: &TableHealth, menu: PopupMenu) -> PopupMenu {
+    let target = Some(MaintenanceTarget::Table(table.name.clone()));
+    let item = |label, task| action(id, label, task, target.clone()).disabled(!table.can_maintain);
+    let menu = match table.is_materialized_view {
+        true => menu.item(item(
+            "Refresh…",
+            MaintenanceTask::Refresh {
+                concurrently: table.has_unique_index,
+            },
+        )),
+        false => menu,
+    };
+    menu.item(item("Vacuum…", VACUUM))
+        .item(item("Analyze…", MaintenanceTask::Analyze))
+        .item(item(
+            "Rebuild indexes…",
+            MaintenanceTask::Reindex { concurrently: true },
+        ))
+        .item(item(
+            "Cluster…",
+            MaintenanceTask::Cluster {
+                index: table.clustered_on.clone(),
+            },
+        ))
+}
+
+fn index_menu(id: Uuid, index: &IndexHealth, menu: PopupMenu) -> PopupMenu {
+    let target = Some(MaintenanceTarget::Index(index.name.clone()));
+    let name = index.name.clone();
+    let table = ObjectName::new(index.name.schema.clone(), index.table.clone());
+    let cluster = MaintenanceTask::Cluster {
+        index: Some(index.name.name.clone()),
+    };
+    let task = MaintenanceTask::Reindex { concurrently: true };
+    menu.item(action(id, "Rebuild…", task, target).disabled(!index.can_maintain))
+        .item(
+            action(
+                id,
+                "Order the table by it…",
+                cluster,
+                Some(MaintenanceTarget::Table(table)),
+            )
+            .disabled(!index.can_maintain || index.is_invalid),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new("Write DROP INDEX in editor").on_click(move |_, window, cx| {
+                let connections = State::global(cx).connections.read(cx);
+                if let Some(connection) = connections.connection(id) {
+                    let name = connection
+                        .dialect()
+                        .qualified_name(&name.schema, &name.name);
+                    let sql = format!("drop index concurrently {name};");
+                    query::open(&sql, Some(id), window, cx);
+                }
+            }),
+        )
+}
+
+/// Lets the user pick the options, shows the statement, and starts it.
+pub fn ask(
+    connection: Uuid,
+    task: MaintenanceTask,
+    target: Option<MaintenanceTarget>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let form = cx.new(|_| Options {
+        connection,
+        task,
+        target,
+    });
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let options = form.read(cx);
+        let title = match &options.target {
+            Some(target) => format!("{} {}", options.task.title(), target.name()),
+            None => format!("{} the whole database", options.task.title()),
+        };
+        let started = form.clone();
+        dialog
+            .title(title)
+            .w(px(520.))
+            .child(form.clone())
+            .footer(ui::dialog_footer("Start"))
+            .on_ok(move |_, _, cx| {
+                let options = started.read(cx);
+                let (id, task) = (options.connection, options.task.clone());
+                start(id, task, options.target.clone(), cx);
+                true
+            })
+    });
+    ui::hold_focus(window, cx);
+}
+
+struct Options {
+    connection: Uuid,
+    task: MaintenanceTask,
+    target: Option<MaintenanceTarget>,
+}
+
+fn statement(
+    connection: Uuid,
+    task: &MaintenanceTask,
+    target: Option<&MaintenanceTarget>,
+    cx: &App,
+) -> Option<String> {
+    let connections = State::global(cx).connections.read(cx);
+    let connection = connections.connection(connection)?;
+    let admin = connection.driver().administration()?;
+    admin.maintenance(connection.server(), task, target)
+}
+
+impl Render for Options {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        type Change = fn(&mut MaintenanceTask, bool);
+        let options: Vec<(&'static str, &'static str, bool, Change)> = match &self.task {
+            MaintenanceTask::Vacuum {
+                full,
+                analyze,
+                freeze,
+            } => vec![
+                (
+                    "analyze",
+                    "Also collect statistics for the planner",
+                    *analyze,
+                    |task, on| {
+                        if let MaintenanceTask::Vacuum { analyze, .. } = task {
+                            *analyze = on;
+                        }
+                    },
+                ),
+                (
+                    "freeze",
+                    "Freeze all rows, so that later vacuums can skip them",
+                    *freeze,
+                    |task, on| {
+                        if let MaintenanceTask::Vacuum { freeze, .. } = task {
+                            *freeze = on;
+                        }
+                    },
+                ),
+                (
+                    "full",
+                    "Give free space back to the disk (full)",
+                    *full,
+                    |task, on| {
+                        if let MaintenanceTask::Vacuum { full, .. } = task {
+                            *full = on;
+                        }
+                    },
+                ),
+            ],
+            MaintenanceTask::Reindex { concurrently }
+            | MaintenanceTask::Refresh { concurrently } => vec![(
+                "concurrently",
+                "Let others go on meanwhile, which takes longer",
+                *concurrently,
+                |task, on| {
+                    if let MaintenanceTask::Reindex { concurrently }
+                    | MaintenanceTask::Refresh { concurrently } = task
+                    {
+                        *concurrently = on;
+                    }
+                },
+            )],
+            MaintenanceTask::Analyze | MaintenanceTask::Cluster { .. } => Vec::new(),
+        };
+        let theme = cx.theme();
+        let sql = statement(self.connection, &self.task, self.target.as_ref(), cx);
+        let blocks = self.task.blocks();
+        v_flex()
+            .gap_3()
+            .children(options.into_iter().map(|(id, label, is_on, change)| {
+                ui::checkbox(id, label).checked(is_on).on_click(cx.listener(
+                    move |this, on: &bool, _, cx| {
+                        change(&mut this.task, *on);
+                        cx.notify();
+                    },
+                ))
+            }))
+            .children(blocks.map(|text| {
+                div()
+                    .p_2()
+                    .rounded(theme.radius)
+                    .bg(theme.warning.opacity(0.12))
+                    .text_sm()
+                    .child(text)
+            }))
+            .children(sql.map(|sql| ui::code_block(sql.into(), cx)))
+    }
+}
+
+/// Runs it as a job, on a session of its own.
+fn start(id: Uuid, task: MaintenanceTask, target: Option<MaintenanceTarget>, cx: &mut App) {
+    let connections = State::global(cx).connections.read(cx);
+    let connection = connections.connection(id).cloned();
+    let sql = statement(id, &task, target.as_ref(), cx);
+    let (Some(connection), Some(sql)) = (connection, sql) else {
+        return notices::error(task.title(), "The connection was closed.", cx);
+    };
+    let name = target.as_ref().map(|target| target.name().to_string());
+    let title = match &name {
+        Some(name) => format!("{} {name}", task.title()),
+        None => format!("{} {}", task.title(), connection.profile().name),
+    };
+    let allowed = guard::allows(id, &sql, cx);
+    cx.spawn(async move |cx| {
+        if !allowed.await {
+            return;
+        }
+        let done = title.clone();
+        cx.update(|cx| {
+            jobs::start(title, cx, async move |job, cx| {
+                job.report(None, "starting", cx);
+                let open = || async {
+                    let closed = || QueryError::new("The connection was closed.");
+                    let session = connection.open_session().recv().await;
+                    let session = session.map_err(|_| closed())?;
+                    session.map_err(|error| QueryError::new(error.message))
+                };
+                let worker = open().await?;
+                let watcher = open().await?;
+                let Some(admin) = connection.driver().administration() else {
+                    return Ok(());
+                };
+                let number = admin.session_id(&worker).await?;
+                let is_over = Rc::new(Cell::new(false));
+                let watched = is_over.clone();
+                let watch = cx.spawn(async move |cx| {
+                    while !watched.get() {
+                        // Not every kind of task has one, and that is fine.
+                        if let Ok(Some(progress)) = admin.progress(&watcher, number).await
+                            && !watched.get()
+                        {
+                            job.report(progress.done, progress.phase, cx);
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(500))
+                            .await;
+                    }
+                });
+                // Dropping it cancels it on the server.
+                let query = worker.run(Request {
+                    sql,
+                    origin: Origin::User,
+                    page: 100,
+                    begin: None,
+                });
+                let events = query.events();
+                let mut problem = None;
+                let mut warnings = Vec::new();
+                while let Ok(event) = events.recv().await {
+                    match event {
+                        QueryEvent::Failed(error) => problem = Some(error),
+                        QueryEvent::Notice(notice) => warnings.push(notice.message),
+                        _ => {}
+                    }
+                }
+                is_over.set(true);
+                drop(watch);
+                if let Some(error) = problem {
+                    return Err(error);
+                }
+                cx.update(|cx| {
+                    // Such as tables that were skipped.
+                    notices::info(format!("{done} is done"), warnings.join("\n"), cx);
+                });
+                Ok::<_, QueryError>(())
+            });
+        });
+    })
+    .detach();
+}
+
+impl Render for Maintenance {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let server = self.server.clone();
+        self.poll.look(
+            &server,
+            None,
+            |this: &mut Self| &mut this.poll,
+            async |link| {
+                let tables = link.admin.table_health(&link.session).await?;
+                let indexes = link.admin.index_health(&link.session).await?;
+                Ok((tables, indexes))
+            },
+            Self::got,
+            cx,
+        );
+        let standby = "This is a standby, which counts its own uses of an index only. It may be \
+                       in use on the other servers.";
+        let since = self.since.as_ref().map_or_else(
+            || "Uses of indexes were never reset. ".to_owned(),
+            |since| format!("Uses of indexes are counted since {since}. "),
+        );
+        let note = match self.shows_indexes {
+            true => {
+                since + "Before dropping an unused one, think of monthly reports and of replicas."
+            }
+            false => "Wasted space is an estimate from statistics, without large values that \
+                      are kept apart."
+                .to_owned(),
+        };
+        let has_read = self.poll.has_read();
+        v_flex()
+            .size_full()
+            .children(
+                self.poll
+                    .error
+                    .clone()
+                    .map(|error| ui::banner(error, true, cx)),
+            )
+            .when(self.is_standby && self.shows_indexes, |this| {
+                this.child(ui::banner(standby, false, cx))
+            })
+            .when(self.has_hidden, |this| {
+                this.child(ui::banner(
+                    "Some tables belong to others. Only their owner can do something about them.",
+                    false,
+                    cx,
+                ))
+            })
+            .child(self.toolbar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .when(has_read, |this| match self.shows_indexes {
+                        true => this.child(record_view(&self.indexes, "Indexes")),
+                        false => this.child(record_view(&self.tables, "Tables")),
+                    }),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(note),
+            )
+    }
+}

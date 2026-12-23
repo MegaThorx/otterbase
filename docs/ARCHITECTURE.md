@@ -23,9 +23,11 @@ crates/core/src
   catalog/     the model of what a database contains, and the search for names in it
   data/        rows as text, files, and SQL; filters; saving changed rows
   ddl/         DDL written from the catalog
+  admin/       sessions, metrics, plans, roles, maintenance, value search: the trait and its model
+  chart/       charts from rows: reading, grouping, axes, shapes, and SVG
   sql/         understanding SQL without a server: analysis, completion, format, parameters
   transport/   byte streams: direct, through SSH, encrypted with TLS
-  postgres/    the first driver, including introspection
+  postgres/    the first driver, including introspection and administration
 crates/store
   migrations/  one file per change
   src/         one file per table: connections, history, snippets, documents, ...
@@ -131,7 +133,7 @@ registry.command(
 ```
 
 The id never changes. `secondary` is Ctrl, or Cmd on macOS. `context` limits the shortcut to
-a key context, for example an editor. In a menu, entries of one group stand together and
+a key context, for example an editor. There it wins over a command without one. In a menu, entries of one group stand together and
 groups are sorted by name, hence the number. `enabled` runs often, so keep it cheap.
 
 The command also appears in the command palette and in the list of shortcuts, where the user can
@@ -241,6 +243,20 @@ and sorts. `ui::grid::current(cx)` is the grid the user worked in last, for comm
 - Commands call `GridView::settle` first, which takes over what is still being typed.
 - Table tabs read only the start of values over 5,000 bytes. Anything that needs all of
   them, like copying and saving, goes through `with_whole_values`.
+
+### Charts
+
+`otterbase_core::chart` does all the work, without an interface: `ChartData::read` takes rows as
+text, `suggest` picks columns, `prepare` groups, adds up, or samples them into a `Chart`, and
+`Plot` turns that into shapes for a size. `Plot::hover` answers what is under the pointer, and
+`Plot::svg` is the export. `Chart` carries the notes that say what was left out or summed up.
+`ui::ChartView` draws one. The dashboard uses the same parts as charts from results.
+
+### Lists that aren't results
+
+`ui::record_table` and `ui::record_view` show a sortable list of structs that is read again
+and again, such as sessions. Implement `Record`, whose key keeps the selection on the same
+entry after a refresh.
 
 ## App-wide state
 
@@ -368,6 +384,24 @@ is a column as `CREATE TABLE` and `ADD COLUMN` want it. The result is a `Script`
 preview can show them and a migration can run them one by one. Whatever the writer needs has to be
 in the catalog: the tests write a database, run the DDL in an empty one, and compare both catalogs.
 
+### Administration
+
+`Driver::administration` returns an `Administration`, if there is one for the database. Every
+method has a default that says the database can't do it, so a driver can start with a few.
+`Capabilities` tells the interface what to offer.
+
+- Whatever changes something returns SQL and never runs it. The interface shows it, asks the
+  guard with it, and sends it through a `Session`.
+- What it reads for itself runs after `prepare`, which limits how long a query may take.
+- Role changes and grants are differences for one role, unlike the DDL writer, which writes whole
+  objects. A password in them is already hashed when the SQL is made.
+- `explain` builds the statement, `read_plan` reads the answer into a `Plan`, and `plan_tips`
+  judges it with the `PlanFacts` about its tables. The rules are in `postgres/admin/tips.rs`,
+  with tests for when they speak and when they stay silent.
+
+In the app, `features/admin` polls through `poll.rs`, which stops while its tab isn't visible.
+`admin::open` opens a section, `explain::open` a plan, and `value_search::open` the search.
+
 ## Understanding SQL
 
 `otterbase_core::sql` works on half-typed text, on any thread. All positions are byte ranges
@@ -395,6 +429,8 @@ let resolver = Resolver { analysis: &analysis, catalog: &catalog, search_path: &
 - Pure logic: `#[cfg(test)]` next to the code.
 - Against a server: `crates/core/tests`, with the helpers in `common`. They are skipped
   without `OTTERBASE_TEST_URL`. Create objects in a schema of the test's own.
+- Administration: `crates/core/tests/admin.rs` and `features/admin/tests.rs`, against the servers
+  from `scripts/test-admin`. They are skipped without `OTTERBASE_TEST_ADMIN`.
 - Encryption and SSH: `crates/core/tests/tls.rs` and `ssh.rs`, against the servers from
   `scripts/test-conn`. They are skipped, and say so, without `OTTERBASE_TEST_CONN`.
 - Store: `crates/store/tests`, on a temporary folder or `Store::in_memory()`.

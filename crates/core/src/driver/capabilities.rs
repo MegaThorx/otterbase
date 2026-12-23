@@ -27,4 +27,12 @@ pub struct Capabilities {
     pub copy: bool,
     /// Listing and ending other sessions.
     pub sessions: bool,
+    /// Numbers about what the server is busy with.
+    pub monitoring: bool,
+    /// Statistics about all statements it ran.
+    pub statement_statistics: bool,
+    /// Cleaning up tables and their indexes.
+    pub maintenance: bool,
+    /// Looking for a value in all tables.
+    pub value_search: bool,
 }
