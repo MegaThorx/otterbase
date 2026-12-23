@@ -456,26 +456,34 @@ impl TableData {
         cx.notify();
     }
 
-    fn count_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// How many rows there are, as far as anybody knows.
+    pub fn count_text(&self) -> Option<String> {
         let is_whole = self.place.filter.is_empty();
-        let estimate = self
-            .details
-            .as_ref()
-            .filter(|_| is_whole)
-            .and_then(|details| details.relation.estimated_rows);
         let number = |count: u64| ui::count(count as usize, "row", "rows");
-        let (text, button) = match &self.count {
-            Count::Unknown => (
-                estimate.map(|count| format!("About {}", number(count))),
-                Some("Count"),
-            ),
-            Count::Running(_) => (Some("Counting…".into()), Some("Stop")),
-            Count::Exact(count) if is_whole => (Some(number(*count)), Some("Count")),
-            Count::Exact(count) => {
-                let text = format!("{} meet the filter", number(*count));
-                (Some(text), Some("Count"))
-            }
-            Count::Failed(message) => (Some(message.to_string()), Some("Count")),
+        match &self.count {
+            Count::Unknown => self
+                .details
+                .as_ref()
+                .filter(|_| is_whole)
+                .and_then(|details| details.relation.estimated_rows)
+                .map(|count| format!("About {}", number(count))),
+            Count::Running(_) => Some("Counting…".into()),
+            Count::Exact(count) if is_whole => Some(number(*count)),
+            Count::Exact(count) => Some(format!("{} meet the filter", number(*count))),
+            Count::Failed(message) => Some(message.to_string()),
+        }
+    }
+
+    /// Whether rows are on their way.
+    pub fn is_busy(&self, cx: &App) -> bool {
+        self.loading.is_some() || self.results.read(cx).is_running()
+    }
+
+    fn count_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let text = self.count_text();
+        let label = match &self.count {
+            Count::Running(_) => "Stop",
+            _ => "Count",
         };
         let is_running = matches!(self.count, Count::Running(_));
         h_flex()
@@ -484,7 +492,7 @@ impl TableData {
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .children(text.map(|text| div().id("row-count").min_w_0().truncate().child(text)))
-            .children(button.map(|label| {
+            .child(
                 Button::new("count")
                     .label(label)
                     .xsmall()
@@ -500,8 +508,8 @@ impl TableData {
                             cx.notify();
                         }
                         false => this.count(cx),
-                    }))
-            }))
+                    })),
+            )
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -517,7 +525,7 @@ impl TableData {
                 .tooltip(tip)
                 .accessibility_label(tip)
         };
-        let is_busy = self.loading.is_some() || self.results.read(cx).is_running();
+        let is_busy = self.is_busy(cx);
         let right = h_flex()
             .gap_2()
             .flex_shrink_0()

@@ -10,7 +10,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::TypeCategory;
+use otterbase_core::{TypeCategory, data::json};
 
 use super::{GridView, edits::RowId};
 
@@ -234,6 +234,12 @@ impl CellEditor {
             && !is_number(&text)
         {
             self.problem = Some("This isn't a number.".into());
+        } else if self.category == TypeCategory::Json
+            && self.is_touched
+            && !text.trim().is_empty()
+            && let Err(problem) = json::check(&text)
+        {
+            self.problem = Some(format!("This isn't JSON. {problem}").into());
         }
         if self.problem.is_some() && !is_blur {
             return cx.notify();

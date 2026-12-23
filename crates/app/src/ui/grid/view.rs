@@ -266,6 +266,9 @@ impl GridView {
                     this.reveal(row, column, cx);
                 }
             });
+        } else {
+            // The cursor may have been in the panel.
+            cx.focus_self(window);
         }
         cx.notify();
     }

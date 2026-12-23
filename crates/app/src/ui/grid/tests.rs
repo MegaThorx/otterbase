@@ -107,8 +107,9 @@ impl Tester {
     fn follow_table(&mut self) {
         self.app.wait(|_, cx| {
             shell::active::<TableData>(cx).is_some_and(|table| {
-                let results = table.read(cx).results.read(cx);
-                !results.is_running() && results.grid.read(cx).source.is_some()
+                let table = table.read(cx);
+                let results = table.results.read(cx);
+                !table.is_busy(cx) && results.grid.read(cx).source.is_some()
             })
         });
         self.view = self.app.update(|_, cx| {
@@ -519,6 +520,24 @@ fn the_server_filters_sorts_and_groups(cx: &mut TestAppContext) {
     t.follow_table();
     assert_eq!(t.cells(), ["7|v3|7.7", "3|v3|3.3"]);
 
+    // Counting covers the same rows.
+    let count = |t: &mut Tester| {
+        let table = t
+            .app
+            .update(|_, cx| shell::active::<TableData>(cx).unwrap());
+        t.app
+            .update(|_, cx| table.update(cx, |table, cx| table.count(cx)));
+        let counted = table.clone();
+        t.app.wait(move |_, cx| {
+            counted
+                .read(cx)
+                .count_text()
+                .is_some_and(|text| !text.starts_with("Counting"))
+        });
+        t.app.update(|_, cx| table.read(cx).count_text().unwrap())
+    };
+    assert_eq!(count(&mut t), "2 rows meet the filter");
+
     // Changes are only dropped if the user says so.
     t.set(0, 1, "mine");
     t.act(|view, window, cx| view.clear_sort(window, cx));
@@ -542,6 +561,7 @@ fn the_server_filters_sorts_and_groups(cx: &mut TestAppContext) {
     t.act(|view, window, cx| view.apply_filter(Filter::default(), window, cx).unwrap());
     t.follow_table();
     assert_eq!(t.cells().len(), 100);
+    assert_eq!(count(&mut t), "100 rows");
 
     t.act(|view, window, cx| view.group_by(Some(1), window, cx));
     let groups = t.act(|view, _, _| view.groups.clone().unwrap());
@@ -691,6 +711,40 @@ fn the_panel_shows_and_changes_values(cx: &mut TestAppContext) {
     });
     t.idle();
     assert_eq!(length(&mut t), 20_000);
+
+    // Long JSON is read on another thread.
+    t.save();
+    t.sql("update t set doc = (select jsonb_agg(g) from generate_series(1, 10000) g) where id = 1");
+    t.act(|view, window, cx| view.sort_by(0, Some(false), false, window, cx));
+    t.follow_table();
+    t.select(0, 1);
+    t.act(|view, window, cx| {
+        view.with_whole_values(vec![(RowId::Read(0), 1)], window, cx, |_, _, _| {});
+    });
+    t.idle();
+    t.app.wait({
+        let panel = panel.clone();
+        move |_, cx| panel.read(cx).text(cx).ends_with("  10000\n]")
+    });
+
+    // Without the panel, the keys belong to the rows again.
+    t.app.update(|window, cx| {
+        let editor = panel.read(cx).editor();
+        editor.update(cx, |editor, cx| {
+            editor.set_value("[]", window, cx);
+            editor.focus(window, cx);
+        });
+    });
+    t.app.press("f3");
+    assert!(t.act(|view, _, cx| view.has_changes(cx)));
+    t.app.press("ctrl-z");
+    assert!(!t.act(|view, _, cx| view.has_changes(cx)));
+    t.select(1, 1);
+    t.app.input("nothing = 1");
+    t.app.press("enter");
+    assert!(!t.act(|view, _, cx| view.has_changes(cx)));
+    t.app.press("escape");
+    t.app.press("f3");
 
     // The form changes the same cells.
     t.select(1, 0);

@@ -35,6 +35,9 @@ use crate::ui;
 /// Longer text would make the editor slow. It can still be saved to a file.
 const MAX_TEXT: usize = 1 << 20;
 
+/// Longer JSON is read on another thread.
+const MAX_JSON_AT_ONCE: usize = 16 << 10;
+
 /// Longer binary values aren't taken from a file.
 const MAX_FILE: u64 = 100 << 20;
 
@@ -258,25 +261,60 @@ impl Panel {
             return;
         }
         let is_whole = text.len() <= MAX_TEXT;
-        let mut end = text.len().min(MAX_TEXT);
-        while !text.is_char_boundary(end) {
-            end -= 1;
+        let looks_like_json = looks_like_json(category, &text);
+        if !is_whole || self.is_cut || !looks_like_json {
+            return self.show_text(text, None, keep_mode, window, cx);
         }
-        let mut shown = text[..end].to_owned();
-        let looks_like_json = category == TypeCategory::Json
-            || (category == TypeCategory::Text && text.starts_with(['{', '[']));
-        let is_json = is_whole && !self.is_cut && looks_like_json && json::check(&text).is_ok();
+        let is_json = category == TypeCategory::Json;
+        if text.len() <= MAX_JSON_AT_ONCE {
+            let read = read_json(&text, is_json);
+            return self.show_text(text, read, keep_mode, window, cx);
+        }
+        let at = self.at;
+        self.reading = cx.spawn_in(window, async move |this, cx| {
+            let read = cx.background_spawn(async move {
+                let read = read_json(&text, is_json);
+                (text, read)
+            });
+            let (text, read) = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.at == at {
+                    this.show_text(text, read, keep_mode, window, cx);
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    /// Shows a value that isn't binary, with what was found if it is JSON.
+    fn show_text(
+        &mut self,
+        text: String,
+        json: Option<ReadJson>,
+        keep_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let category = self.category();
+        let is_whole = text.len() <= MAX_TEXT;
+        let looks_like_json = looks_like_json(category, &text);
+        let mut shown = None;
         self.modes.push(Mode::Text);
-        if is_json {
-            if let Some((lines, is_whole)) = json::tree(&text, MAX_LINES) {
+        if let Some(json) = json {
+            if let Some((lines, is_whole)) = json.tree {
                 self.tree = Arc::new(lines);
                 self.tree_is_whole = is_whole;
                 self.modes.push(Mode::Tree);
             }
-            if category == TypeCategory::Json {
-                shown = json::format(&text);
-            }
+            shown = json.formatted;
         }
+        let shown = shown.unwrap_or_else(|| {
+            let mut end = text.len().min(MAX_TEXT);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text[..end].to_owned()
+        });
         if category == TypeCategory::Array && is_whole && !self.is_cut {
             self.read_items(&text, window, cx);
         }
@@ -1417,6 +1455,26 @@ impl Render for Panel {
             )
             .child(div().flex_1().min_h_0().child(content))
     }
+}
+
+fn looks_like_json(category: TypeCategory, text: &str) -> bool {
+    category == TypeCategory::Json
+        || (category == TypeCategory::Text && text.starts_with(['{', '[']))
+}
+
+struct ReadJson {
+    /// The lines, and whether these are all of them.
+    tree: Option<(Vec<json::JsonLine>, bool)>,
+    formatted: Option<String>,
+}
+
+/// `None` if it isn't JSON.
+fn read_json(text: &str, with_format: bool) -> Option<ReadJson> {
+    json::check(text).ok()?;
+    Some(ReadJson {
+        tree: json::tree(text, MAX_LINES),
+        formatted: with_format.then(|| json::format(text)),
+    })
 }
 
 /// Shown in an item without text, so that empty text doesn't look like NULL.
