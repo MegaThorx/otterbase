@@ -99,6 +99,33 @@ impl Dialect for PostgresDialect {
         }
     }
 
+    fn only_reads(&self, statement: &str) -> bool {
+        if self.classify(statement) != StatementClass::Query {
+            return false;
+        }
+        let tokens: Vec<_> = tokens(statement, &RULES)
+            .filter(|token| token.kind != TokenKind::Comment)
+            .collect();
+        let text = |ix: usize| &statement[tokens[ix].range.clone()];
+        (1..tokens.len()).filter(|&ix| text(ix) == "(").all(|ix| {
+            let before = |n: usize| ix.checked_sub(n).map_or("", text);
+            // What follows `as` is a type or the name of a table.
+            if before(2).eq_ignore_ascii_case("as") {
+                return true;
+            }
+            match tokens[ix - 1].kind {
+                TokenKind::Word => {
+                    let is_builtin =
+                        before(2) != "." || before(3).eq_ignore_ascii_case("pg_catalog");
+                    let name = before(1).to_ascii_lowercase();
+                    is_builtin && HARMLESS_BEFORE_PARENTHESIS.contains(&name.as_str())
+                }
+                TokenKind::QuotedIdentifier => false,
+                _ => true,
+            }
+        })
+    }
+
     fn read_only_violation(&self, statement: &str) -> Option<String> {
         let words = Words::of(statement);
         let refuse = |what: &str| Some(format!("This connection is read-only: {what}"));
@@ -129,6 +156,39 @@ impl Dialect for PostgresDialect {
         None
     }
 }
+
+/// Keywords, types, and built-in functions without side effects. What is
+/// missing here only makes the rest of a long result slower to skip.
+#[rustfmt::skip]
+const HARMLESS_BEFORE_PARENTHESIS: &[&str] = &[
+    // Keywords
+    "all", "and", "any", "array", "as", "between", "by", "case", "cube", "distinct", "else", "except",
+    "exists", "filter", "from", "group", "having", "in", "intersect", "is", "join", "lateral",
+    "like", "ilike", "limit", "materialized", "not", "offset", "on", "or", "over", "rollup",
+    "select", "sets", "some", "then", "union", "using", "values", "when", "where", "within",
+    // Types
+    "bit", "char", "character", "decimal", "interval", "numeric", "time", "timestamp",
+    "timestamptz", "varchar", "varying",
+    // Aggregates and window functions
+    "array_agg", "avg", "bool_and", "bool_or", "count", "cume_dist", "dense_rank", "every",
+    "first_value", "json_agg", "json_object_agg", "jsonb_agg", "jsonb_object_agg", "lag",
+    "last_value", "lead", "max", "min", "mode", "nth_value", "ntile", "percent_rank",
+    "percentile_cont", "percentile_disc", "rank", "row_number", "stddev", "string_agg", "sum",
+    "variance",
+    // Values
+    "abs", "age", "array_length", "array_position", "array_to_string", "btrim", "cardinality",
+    "cast", "ceil", "ceiling", "coalesce", "concat", "concat_ws", "date_bin", "date_part",
+    "date_trunc", "exp", "extract", "floor", "format", "generate_series", "greatest", "initcap",
+    "json_array_elements", "json_build_array", "json_build_object", "jsonb_array_elements",
+    "jsonb_array_length", "jsonb_build_array", "jsonb_build_object", "jsonb_each",
+    "jsonb_each_text", "jsonb_object_keys", "jsonb_path_query", "jsonb_typeof", "least", "left",
+    "length", "ln", "log", "lower", "lpad", "ltrim", "make_date", "make_interval", "md5", "mod",
+    "now", "nullif", "octet_length", "overlay", "position", "power", "random", "regexp_matches",
+    "regexp_replace", "regexp_split_to_table", "repeat", "replace", "reverse", "right", "round",
+    "row", "row_to_json", "rpad", "rtrim", "sign", "split_part", "sqrt", "starts_with",
+    "string_to_array", "strpos", "substr", "substring", "to_char", "to_date", "to_json",
+    "to_jsonb", "to_number", "to_timestamp", "translate", "trim", "trunc", "unnest", "upper",
+];
 
 /// The words of a statement, lower case, with everything else as `""`.
 /// Quoted names are included without their quotes.
@@ -219,6 +279,30 @@ mod tests {
     use super::*;
 
     const DIALECT: PostgresDialect = PostgresDialect;
+
+    #[test]
+    fn knows_which_queries_can_be_stopped() {
+        let only_reads = |sql: &str| PostgresDialect.only_reads(sql);
+        for sql in [
+            "table t",
+            "select * from t where (a, b) in (select 1, 2) and note = 'f(x)'",
+            "select Count(*), a::numeric(10, 2) from t as x(a, b) group by (a)",
+            "with x as (select 1) select pg_catalog.lower(a) from x -- f(x)",
+        ] {
+            assert!(only_reads(sql), "{sql}");
+        }
+        for sql in [
+            "select keep(a) from t",
+            "select keep /* why */ (a) from t",
+            "select app.count(a) from t",
+            "select \"Keep\"(a) from t",
+            "select nextval('s') from t",
+            "with x as (insert into t values (1) returning a) select * from x",
+            "update t set a = 1 returning a",
+        ] {
+            assert!(!only_reads(sql), "{sql}");
+        }
+    }
 
     #[test]
     fn keywords_are_sorted() {

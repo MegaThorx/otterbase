@@ -227,9 +227,11 @@ impl Inner {
             }
             output.start_statement(Ending {
                 more_statements: ix + 1 < statements.len(),
-                // Without a transaction, a query leaves nothing behind.
+                // Stopping it would break an open transaction, and take back
+                // what its functions have written.
                 can_stop: class == StatementClass::Query
-                    && self.status.transaction() == TransactionState::None,
+                    && self.status.transaction() == TransactionState::None
+                    && self.driver.dialect().only_reads(text),
             });
             let (started_at, started, paused) =
                 (SystemTime::now(), Instant::now(), output.paused());

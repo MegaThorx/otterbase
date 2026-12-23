@@ -152,3 +152,26 @@ fn tells_where_names_are_looked_for() {
     let names: Vec<_> = rows.iter().map(|row| row.text(0).to_owned()).collect();
     assert_eq!(names, ["pg_catalog", "information_schema", "public"]);
 }
+
+#[test]
+fn a_query_whose_function_writes_is_never_stopped_halfway() {
+    let Some((_core, session)) = connect() else {
+        return;
+    };
+    run(
+        &session,
+        "create temp table t (a int); \
+         create function pg_temp.keep(i int) returns text language sql volatile \
+         as 'insert into t values (i) returning repeat(''x'', 5000)'",
+    );
+    let select = "select pg_temp.keep(i) from generate_series(1, 5000) i";
+    let events = events(&session.execute(&format!("{select}; select 1"), PAGE));
+    assert!(matches!(events.last(), Some(QueryEvent::Finished { .. })));
+    assert_eq!(count(&session, "t"), "5000");
+
+    let query = session.execute(select, PAGE);
+    until_paused(&query);
+    query.finish();
+    drop(query);
+    assert_eq!(count(&session, "t"), "10000");
+}

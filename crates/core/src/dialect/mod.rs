@@ -72,6 +72,14 @@ pub trait Dialect: Send + Sync + 'static {
         }
     }
 
+    /// Whether a query certainly changes nothing, so that stopping it halfway
+    /// loses nothing but rows. Any function it calls may write, so the answer
+    /// is no unless all of them are known.
+    fn only_reads(&self, statement: &str) -> bool {
+        let _ = statement;
+        false
+    }
+
     /// Asks a session where it looks for names without a schema, one per row.
     /// `None` if there is no such thing.
     fn search_path_query(&self) -> Option<&'static str> {
