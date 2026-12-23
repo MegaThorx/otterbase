@@ -46,8 +46,21 @@ pub trait Dialect: Send + Sync + 'static {
 
     /// Text that is exactly what a result shows for this expression, unless it
     /// is NULL. A cast to text can differ, for example for booleans.
-    fn printed(&self, expression: &str) -> String {
+    fn printed(&self, expression: &str, _type_name: &str) -> String {
         format!("cast({expression} as char)")
+    }
+
+    /// Whether what is [`printed`](Self::printed) is exactly this text, down to
+    /// upper and lower case.
+    fn prints(&self, expression: &str, type_name: &str, text: &str) -> String {
+        let printed = self.printed(expression, type_name);
+        format!("{printed} = {}", self.quote_literal(text))
+    }
+
+    /// Whether the server takes any text for a number, and reads 0 where there
+    /// is none in it.
+    fn guesses_numbers(&self) -> bool {
+        false
     }
 
     /// Whether a value is NULL as a whole. `is null` alone is also true for
@@ -60,6 +73,40 @@ pub trait Dialect: Send + Sync + 'static {
     /// differently. If not, compare what is [`printed`](Self::printed).
     fn compares_exactly(&self, _type_name: &str) -> bool {
         false
+    }
+
+    /// Whether a unique key tells apart all that is shown differently. Under
+    /// some collations `A` and `a` are the same key.
+    fn has_exact_keys(&self) -> bool {
+        true
+    }
+
+    /// Whether `returning` gives back what a statement has written.
+    fn has_returning(&self) -> bool {
+        true
+    }
+
+    /// The number that the last `insert` on this session made up for a row, or
+    /// the number `given` if that was one. Only asked without `returning`.
+    fn numbered(&self, given: Option<&str>) -> String {
+        given.unwrap_or("null").to_owned()
+    }
+
+    /// What goes after the table to insert a row full of defaults.
+    fn insert_defaults(&self) -> &'static str {
+        "default values"
+    }
+
+    /// Goes after a `select` that has to see rows as they are now, not as they
+    /// were when the transaction started.
+    fn read_latest(&self) -> &'static str {
+        ""
+    }
+
+    /// How many rows an `update` found, given how many the server says it
+    /// changed, and what else it says.
+    fn found_rows(&self, changed: u64, _tag: Option<&str>) -> u64 {
+        changed
     }
 
     /// Whether the text matches a `LIKE` pattern, ignoring upper and lower
@@ -98,9 +145,21 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Goes after the table to have its rows sorted by reading this index. `None`
+    /// if the server does that by itself.
+    fn sorted_by_index(&self, _index: &str) -> Option<String> {
+        None
+    }
+
     /// Run at the start of a transaction that saves changes. It should keep
     /// the server from waiting for other people's locks forever.
     fn prepare_saving(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Undoes [`prepare_saving`](Self::prepare_saving) if that outlasts the
+    /// transaction. Only then it is also run within a transaction of the user.
+    fn finish_saving(&self) -> Option<&'static str> {
         None
     }
 

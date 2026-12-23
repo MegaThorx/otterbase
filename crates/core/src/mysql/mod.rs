@@ -97,12 +97,10 @@ impl Driver for MySql {
 
     async fn describe_table(
         &self,
-        _: &Session,
-        _: &ObjectName,
+        session: &Session,
+        table: &ObjectName,
     ) -> Result<Option<TableDetails>, QueryError> {
-        Err(QueryError::new(
-            "Changing rows isn't supported for MySQL yet.",
-        ))
+        introspect::describe_table(session, table).await
     }
 
     async fn resolve_columns(

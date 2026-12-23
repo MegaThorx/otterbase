@@ -1,7 +1,12 @@
 use std::{collections::HashMap, sync::Arc};
 
 use super::{Answers, Contents, Roles};
-use crate::{Dialect as _, Row, Rows, catalog::*, mysql::dialect::MySqlDialect};
+use crate::{
+    Dialect as _, Row, Rows,
+    catalog::*,
+    data::{Reference, TableDetails},
+    mysql::dialect::{MySqlDialect, is_approximate, labels},
+};
 
 pub(super) fn catalog(answers: &Answers, wanted: &Schemas) -> Catalog {
     let system = ["information_schema", "mysql", "performance_schema", "sys"];
@@ -33,6 +38,67 @@ pub(super) fn catalog(answers: &Answers, wanted: &Schemas) -> Catalog {
             })
         }),
     }
+}
+
+pub(super) struct TableParts {
+    /// With nothing but the one table.
+    pub contents: Contents,
+    pub references: Rows,
+    pub engines: Rows,
+    pub may_delete: bool,
+}
+
+pub(super) fn table(name: &ObjectName, parts: &TableParts, is_maria: bool) -> Option<TableDetails> {
+    let contents = &parts.contents;
+    let relation = tables(contents, is_maria).into_values().next()?;
+    let engine = contents.tables.iter().next()?.text(8);
+    let keys = keys(&relation, &contents.indexes);
+    let mut details = TableDetails {
+        name: name.clone(),
+        keys,
+        is_final: !parts.engines.iter().any(|row| row.text(0) == engine),
+        may_delete: parts.may_delete,
+        ..TableDetails::default()
+    };
+    for row in contents.columns.iter() {
+        let may = |what: &str| row.text(12).split(',').any(|other| other == what);
+        details.may_insert |= may("insert");
+        if may("update") {
+            details.may_update.insert(row.text(2).to_owned());
+        }
+        if let Some(labels) = labels(row.text(4)) {
+            details.labels.insert(row.text(2).to_owned(), labels);
+        }
+    }
+    let references = groups(&parts.references, 3).map(|rows| Reference {
+        table: ObjectName::new(rows[0].text(0), rows[0].text(1)),
+        key: foreign_key(&rows, None),
+    });
+    details.referenced_by = references.collect();
+    details.relation = relation;
+    Some(details)
+}
+
+/// Unique indexes that surely tell all rows apart, the primary key first and
+/// then those with the fewest columns.
+fn keys(relation: &Relation, indexes: &Rows) -> Vec<Vec<String>> {
+    let is_exact = |name: &str| {
+        let column = relation.column(name);
+        // An approximate number can't be found by what is shown of it.
+        column.is_some_and(|column| !column.nullable && !is_approximate(&column.type_name))
+    };
+    let unique = groups(indexes, 3).filter(|rows| {
+        let is_whole = |row: &Row<'_>| row.get(5).is_none() && row.get(4).is_some_and(is_exact);
+        !rows[0].bool(3) && rows.iter().all(is_whole)
+    });
+    let mut keys: Vec<_> = unique
+        .map(|rows| {
+            let columns: Vec<_> = rows.iter().map(|row| row.text(4).to_owned()).collect();
+            (rows[0].text(2) != "PRIMARY", columns)
+        })
+        .collect();
+    keys.sort_by_key(|(is_other, columns)| (*is_other, columns.len()));
+    keys.into_iter().map(|(_, columns)| columns).collect()
 }
 
 /// Tables by schema and name, as nothing here has a number.
@@ -123,7 +189,7 @@ fn tables(contents: &Contents, is_maria: bool) -> Tables<'_> {
         let key = (row.text(0), row.text(1));
         if row.text(2) != "SEQUENCE" {
             collations.insert(key, row.text(7));
-            tables.insert(key, table(row));
+            tables.insert(key, relation(row));
         }
     }
     each(&mut tables, &contents.views, |table, row| {
@@ -222,7 +288,7 @@ fn expression(text: &str, is_maria: bool) -> String {
     plain
 }
 
-fn table(row: Row<'_>) -> Relation {
+fn relation(row: Row<'_>) -> Relation {
     let is_view = row.text(2).ends_with("VIEW");
     Relation {
         name: row.text(1).to_owned(),

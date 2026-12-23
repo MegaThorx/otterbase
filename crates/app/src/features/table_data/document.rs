@@ -373,6 +373,7 @@ impl TableData {
         let columns = details.columns();
         // A key is a better way to find a row, and views have no addresses.
         let with_address = details.keys.is_empty()
+            && !dialect.row_address().is_empty()
             && matches!(
                 details.relation.kind,
                 RelationKind::Table | RelationKind::PartitionedTable
@@ -384,6 +385,7 @@ impl TableData {
             columns: columns.clone(),
             filter: self.place.filter.clone(),
             sort: self.place.sort.clone(),
+            index: details.index_for(&self.place.sort),
             with_address,
             cut_after: Some(CUT_AFTER),
         };

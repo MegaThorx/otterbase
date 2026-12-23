@@ -5,6 +5,7 @@
 mod common;
 
 mod catalog;
+mod data;
 mod encryption;
 mod read_only;
 mod runs;

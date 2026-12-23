@@ -8,6 +8,7 @@ pub struct Rows {
     columns: Vec<ColumnInfo>,
     batches: Vec<RowBatch>,
     affected: u64,
+    tag: Option<String>,
 }
 
 impl Rows {
@@ -16,11 +17,17 @@ impl Rows {
             columns,
             batches: Vec::new(),
             affected: 0,
+            tag: None,
         }
     }
 
-    pub(super) fn set_affected(&mut self, rows: u64) {
-        self.affected = rows;
+    pub(super) fn finish(&mut self, affected: u64, tag: Option<String>) {
+        (self.affected, self.tag) = (affected, tag);
+    }
+
+    /// What the server says the last statement did, if it says so.
+    pub fn tag(&self) -> Option<&str> {
+        self.tag.as_deref()
     }
 
     /// How many rows the last statement returned or changed.

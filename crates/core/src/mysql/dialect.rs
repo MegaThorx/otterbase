@@ -4,8 +4,8 @@ use super::{keywords::KEYWORDS, split, vocabulary::VOCABULARY};
 use crate::{
     TypeCategory,
     dialect::{
-        Destruction, Dialect, Isolation, Keyword, LexRules, Risk, Statement, StatementClass, Token,
-        TokenKind, Vocabulary, tokens,
+        Destruction, Dialect, Isolation, Keyword, LexRules, Risk, Shortened, Statement,
+        StatementClass, Token, TokenKind, Vocabulary, tokens,
     },
 };
 
@@ -24,6 +24,65 @@ pub(super) const RULES: LexRules = LexRules {
     routine_bodies: true,
     mysql: true,
 };
+
+/// The type without its length, and the rest behind it.
+fn base_type(type_name: &str) -> (String, &str) {
+    let end = type_name.find(['(', ' ']).unwrap_or(type_name.len());
+    let (base, rest) = type_name.split_at(end);
+    (base.to_ascii_lowercase(), rest)
+}
+
+/// The number in parentheses, such as the 5 in `bit(5)`.
+fn length(rest: &str) -> Option<usize> {
+    let (length, _) = rest.strip_prefix('(')?.split_once([')', ','])?;
+    length.parse().ok()
+}
+
+/// Whether a result shows the bytes of this type, as `0x` and their digits.
+fn is_bytes(base: &str) -> bool {
+    matches!(
+        base,
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" | "vector"
+    ) || MySqlDialect.type_category(base) == TypeCategory::Geometry
+}
+
+/// Whether MySQL keeps it as an approximate number.
+pub(super) fn is_approximate(type_name: &str) -> bool {
+    matches!(base_type(type_name).0.as_str(), "float" | "double" | "real")
+}
+
+/// Characters left of a value that is too long to show.
+const SHOWN_WHEN_CUT: usize = 1000;
+
+/// The labels of `enum('a','it''s')`, or `None` for another type.
+pub(super) fn labels(type_name: &str) -> Option<Vec<String>> {
+    let (base, _) = base_type(type_name);
+    if base != "enum" {
+        return None;
+    }
+    let mut labels = Vec::new();
+    let mut chars = type_name["enum(".len()..].chars().peekable();
+    while chars.next() == Some('\'') {
+        let mut label = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '\'' if chars.next_if_eq(&'\'').is_none() => break,
+                '\\' => label.extend(chars.next().map(|escaped| match escaped {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    '0' => '\0',
+                    other => other,
+                })),
+                c => label.push(c),
+            }
+        }
+        labels.push(label);
+        // The comma, or the parenthesis at the end.
+        chars.next();
+    }
+    Some(labels)
+}
 
 impl MySqlDialect {
     /// The word a statement starts with, lower case.
@@ -59,6 +118,222 @@ impl Dialect for MySqlDialect {
 
     fn quote_literal(&self, text: &str) -> String {
         format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
+    }
+
+    fn literal(&self, type_name: &str, text: &str) -> String {
+        let (base, _) = base_type(type_name);
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        let is_number = |text: &str| {
+            let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+            [whole, fraction]
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        };
+        match base.as_str() {
+            "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"
+            | "numeric" | "year"
+                if is_number(digits) =>
+            {
+                text.to_owned()
+            }
+            // As a string it would be the bytes of these digits.
+            "bit" if !text.is_empty() && text.bytes().all(|b| matches!(b, b'0' | b'1')) => {
+                format!("b'{text}'")
+            }
+            // Otherwise it is compared as a `double`, which it never equals.
+            "float" if text.parse().is_ok_and(f64::is_finite) => {
+                format!("cast({} as float)", self.quote_literal(text))
+            }
+            base if is_bytes(base) => match text.strip_prefix("0x") {
+                // The server refuses an odd number of digits.
+                Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => format!("x'{hex}'"),
+                _ => self.quote_literal(text),
+            },
+            _ => self.quote_literal(text),
+        }
+    }
+
+    fn printed(&self, expression: &str, type_name: &str) -> String {
+        let (base, rest) = base_type(type_name);
+        match base.as_str() {
+            "bit" => {
+                let length = length(rest).unwrap_or(1);
+                format!("lpad(bin({expression} + 0), {length}, '0')")
+            }
+            base if is_bytes(base) => format!("concat('0x', hex({expression}))"),
+            _ => format!("cast({expression} as char)"),
+        }
+    }
+
+    /// Compares bytes, as a collation finds different texts equal.
+    fn prints(&self, expression: &str, type_name: &str, text: &str) -> String {
+        let printed = self.printed(expression, type_name);
+        format!("cast({printed} as binary) = {}", self.quote_literal(text))
+    }
+
+    fn guesses_numbers(&self) -> bool {
+        true
+    }
+
+    /// Not `float`, which shows fewer digits than it has. Not `timestamp`, as
+    /// two of them look the same when the clock is set back.
+    fn compares_exactly(&self, type_name: &str) -> bool {
+        matches!(
+            base_type(type_name).0.as_str(),
+            "tinyint"
+                | "smallint"
+                | "mediumint"
+                | "int"
+                | "integer"
+                | "bigint"
+                | "decimal"
+                | "numeric"
+                | "year"
+                | "bit"
+                | "date"
+                | "time"
+                | "datetime"
+                | "binary"
+                | "varbinary"
+                | "tinyblob"
+                | "blob"
+                | "mediumblob"
+                | "longblob"
+                | "uuid"
+                | "inet4"
+                | "inet6"
+        )
+    }
+
+    fn has_exact_keys(&self) -> bool {
+        false
+    }
+
+    /// MariaDB has it, but not for `update`.
+    fn has_returning(&self) -> bool {
+        false
+    }
+
+    /// A 0 also asks for a number, unless the session is set up otherwise.
+    fn numbered(&self, given: Option<&str>) -> String {
+        match given {
+            None => "last_insert_id()".into(),
+            Some(text) if text.trim_matches('\'').trim().parse() == Ok(0.0) => {
+                "if(find_in_set('NO_AUTO_VALUE_ON_ZERO', @@sql_mode), 0, last_insert_id())".into()
+            }
+            Some(text) => text.to_owned(),
+        }
+    }
+
+    fn insert_defaults(&self) -> &'static str {
+        "() values ()"
+    }
+
+    fn read_latest(&self) -> &'static str {
+        "\nfor update"
+    }
+
+    /// The server counts only rows that are different now, but it also says
+    /// `Rows matched: 1  Changed: 0  Warnings: 0`, in its own language.
+    fn found_rows(&self, changed: u64, tag: Option<&str>) -> u64 {
+        let number = |tag: &str| {
+            let digits = tag.split(|c: char| !c.is_ascii_digit());
+            digits
+                .into_iter()
+                .find(|part| !part.is_empty())?
+                .parse()
+                .ok()
+        };
+        tag.and_then(number).unwrap_or(changed)
+    }
+
+    /// `(?i)` works on both servers, whatever the collation.
+    fn matches_regex(&self, text: &str, regex: &str) -> String {
+        format!(
+            "{text} regexp {}",
+            self.quote_literal(&format!("(?i){regex}"))
+        )
+    }
+
+    fn shortened(
+        &self,
+        column: &str,
+        type_name: &str,
+        category: TypeCategory,
+        limit: usize,
+    ) -> Option<Shortened> {
+        let (base, rest) = base_type(type_name);
+        let is_long = match base.as_str() {
+            "text" | "mediumtext" | "longtext" | "blob" | "mediumblob" | "longblob" | "vector" => {
+                true
+            }
+            "json" => true,
+            // Up to four bytes for each character.
+            "varchar" | "varbinary" => length(rest).is_none_or(|length| length * 4 > limit),
+            _ => category == TypeCategory::Geometry,
+        };
+        if !is_long {
+            return None;
+        }
+        let is_cut = format!("coalesce(octet_length({column}) > {limit}, false)");
+        let (start, whole) = match is_bytes(&base) {
+            true => {
+                let start = format!("substring({column}, 1, {SHOWN_WHEN_CUT})");
+                (
+                    self.printed(&start, type_name),
+                    self.printed(column, type_name),
+                )
+            }
+            false => (
+                format!("left({column}, {SHOWN_WHEN_CUT})"),
+                column.to_owned(),
+            ),
+        };
+        Some(Shortened {
+            value: format!("case when {is_cut} then {start} else {whole} end"),
+            is_cut,
+        })
+    }
+
+    fn sorted_by_index(&self, index: &str) -> Option<String> {
+        // The server uses this one anyway, and MySQL not if it is told to.
+        if index == "PRIMARY" {
+            return None;
+        }
+        let index = self.quote_identifier(index);
+        Some(format!("\nforce index for order by ({index})"))
+    }
+
+    /// Without strict mode the server cuts what doesn't fit. By default it also
+    /// waits for a lock on a table for a year.
+    fn prepare_saving(&self) -> Option<&'static str> {
+        Some(
+            "set @otterbase_sql_mode = @@session.sql_mode, \
+             @otterbase_row_wait = @@session.innodb_lock_wait_timeout, \
+             @otterbase_table_wait = @@session.lock_wait_timeout, \
+             session sql_mode = concat(@@session.sql_mode, ',STRICT_ALL_TABLES'), \
+             session innodb_lock_wait_timeout = \
+             cast(least(@@session.innodb_lock_wait_timeout, 10) as signed), \
+             session lock_wait_timeout = cast(least(@@session.lock_wait_timeout, 10) as signed)",
+        )
+    }
+
+    fn finish_saving(&self) -> Option<&'static str> {
+        Some(
+            "set session sql_mode = @otterbase_sql_mode, \
+             session innodb_lock_wait_timeout = @otterbase_row_wait, \
+             session lock_wait_timeout = @otterbase_table_wait, \
+             @otterbase_sql_mode = null, @otterbase_row_wait = null, \
+             @otterbase_table_wait = null",
+        )
+    }
+
+    fn text_settings(&self) -> Option<&'static str> {
+        Some(
+            "select @@session.time_zone, @@session.character_set_client, \
+             @@session.character_set_connection, @@session.character_set_results, \
+             find_in_set('PAD_CHAR_TO_FULL_LENGTH', @@session.sql_mode) > 0",
+        )
     }
 
     fn identifier(&self, name: &str) -> String {

@@ -71,7 +71,7 @@ impl Dialect for PostgresDialect {
         }
     }
 
-    fn printed(&self, expression: &str) -> String {
+    fn printed(&self, expression: &str, _: &str) -> String {
         format!("pg_catalog.format('%s', {expression})")
     }
 
@@ -143,11 +143,12 @@ impl Dialect for PostgresDialect {
                 _ => return None,
             },
         };
-        let printed = self.printed(column);
+        let printed = self.printed(column, type_name);
         let start = match base_type(type_name) {
-            "bytea" if category == TypeCategory::Binary => {
-                self.printed(&format!("substring({column} from 1 for {SHOWN_WHEN_CUT})"))
-            }
+            "bytea" if category == TypeCategory::Binary => self.printed(
+                &format!("substring({column} from 1 for {SHOWN_WHEN_CUT})"),
+                type_name,
+            ),
             _ => format!("left({printed}, {SHOWN_WHEN_CUT})"),
         };
         let is_null = self.is_null(column, category);

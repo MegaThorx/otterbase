@@ -24,6 +24,7 @@ pub(super) struct Tester {
     pub app: TestApp,
     pub connection: Uuid,
     schema: &'static str,
+    is_mysql: bool,
     pub view: Entity<GridView>,
 }
 
@@ -36,13 +37,24 @@ pub(super) fn table(schema: &'static str, sql: &str, cx: &mut TestAppContext) ->
 }
 
 pub(super) fn start(schema: &'static str, sql: &str, cx: &mut TestAppContext) -> Option<Tester> {
-    let Ok(url) = std::env::var("OTTERBASE_TEST_URL") else {
-        eprintln!("skipped: OTTERBASE_TEST_URL is not set");
+    start_on("OTTERBASE_TEST_URL", schema, sql, cx)
+}
+
+/// On the server that this variable leads to.
+pub(super) fn start_on(
+    variable: &str,
+    schema: &'static str,
+    sql: &str,
+    cx: &mut TestAppContext,
+) -> Option<Tester> {
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("skipped: {variable} is not set");
         return None;
     };
     let mut app = TestApp::start(Store::in_memory(), cx);
     let profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
     let connection = profile.id;
+    let is_mysql = profile.params.driver == "mysql";
     let view = app.update(|window, cx| {
         let connections = State::global(cx).connections.clone();
         connections.update(cx, |connections, cx| {
@@ -59,12 +71,18 @@ pub(super) fn start(schema: &'static str, sql: &str, cx: &mut TestAppContext) ->
         app,
         connection,
         schema,
+        is_mysql,
         view,
     };
-    tester.sql(&format!(
-        "drop schema if exists \"{schema}\" cascade; create schema \"{schema}\"; \
-         set search_path = \"{schema}\"; {sql}"
-    ));
+    tester.sql(&match is_mysql {
+        true => format!(
+            "drop database if exists {schema}; create database {schema}; use {schema}; {sql}"
+        ),
+        false => format!(
+            "drop schema if exists \"{schema}\" cascade; create schema \"{schema}\"; \
+             set search_path = \"{schema}\"; {sql}"
+        ),
+    });
     Some(tester)
 }
 
@@ -78,7 +96,12 @@ impl Tester {
         });
         let session = connection.open_session().recv_blocking().unwrap().unwrap();
         let schema = self.schema;
-        let sql = format!("set search_path = \"{schema}\", public; {sql}");
+        let sql = match self.is_mysql {
+            // It doesn't exist yet when it is about to be created.
+            true if sql.contains("create database") => sql.to_owned(),
+            true => format!("use {schema}; {sql}"),
+            false => format!("set search_path = \"{schema}\", public; {sql}"),
+        };
         let query = session.execute(&sql, usize::MAX);
         let events = query.events();
         let mut found = Vec::new();

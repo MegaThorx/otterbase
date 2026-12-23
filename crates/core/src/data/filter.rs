@@ -160,7 +160,7 @@ impl Condition {
         let is_null = dialect.is_null(&name, column.category);
         let printed = || match column.category {
             TypeCategory::Text => name.clone(),
-            _ => dialect.printed(&name),
+            _ => dialect.printed(&name, &column.type_name),
         };
         // Some types, such as `json`, can't be compared at all.
         let has_equality = !matches!(
@@ -169,15 +169,25 @@ impl Condition {
         );
         let equals = |text: &str| match has_equality {
             true => format!("{name} = {}", literal(text)),
-            false => format!(
-                "{} = {}",
-                dialect.printed(&name),
-                dialect.quote_literal(text)
-            ),
+            false => dialect.prints(&name, &column.type_name, text),
         };
         let compare = |operator: &str| format!("{name} {operator} {}", literal(&self.value));
         let like = |pattern: String| dialect.matches_pattern(&printed(), &pattern);
         let text = pattern(&self.value);
+        if column.category == TypeCategory::Number && dialect.guesses_numbers() {
+            let values = match self.operator {
+                Operator::Between => range(&self.value).map_or(Vec::new(), |(from, to)| {
+                    vec![from.to_owned(), to.to_owned()]
+                }),
+                Operator::In | Operator::NotIn => list(&self.value),
+                operator if operator.is_textual() || !operator.needs_value() => Vec::new(),
+                _ => vec![self.value.clone()],
+            };
+            let is_number = |text: &str| text.trim().parse().is_ok_and(f64::is_finite);
+            if let Some(wrong) = values.iter().find(|value| !is_number(value)) {
+                return Err(format!("“{wrong}” isn't a number."));
+            }
+        }
         Ok(match self.operator {
             Operator::Is => equals(&self.value),
             Operator::IsNot => format!("({is_null} or not ({}))", equals(&self.value)),

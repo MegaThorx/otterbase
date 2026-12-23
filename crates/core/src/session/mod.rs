@@ -196,15 +196,15 @@ fn app_request(sql: &str) -> Request {
 async fn collect(query: Query) -> Result<Rows, QueryError> {
     let events = query.events();
     let mut rows = Rows::default();
-    let mut affected = 0;
+    let (mut affected, mut tag) = (0, None);
     while let Ok(event) = events.recv().await {
         match event {
             QueryEvent::Columns(columns) => rows = Rows::new(columns),
             QueryEvent::Rows(batch) => rows.push(batch),
             QueryEvent::Failed(error) => return Err(error),
-            QueryEvent::StatementDone(done) => affected = done.rows,
+            QueryEvent::StatementDone(done) => (affected, tag) = (done.rows, done.tag),
             QueryEvent::Finished { .. } => {
-                rows.set_affected(affected);
+                rows.finish(affected, tag);
                 return Ok(rows);
             }
             QueryEvent::Paused | QueryEvent::Notice(_) => {}

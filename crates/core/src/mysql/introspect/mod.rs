@@ -4,9 +4,11 @@
 mod build;
 mod queries;
 
+use super::dialect::MySqlDialect;
 use crate::{
-    QueryError, Rows, ServerInfo, Session,
-    catalog::{Catalog, Introspect, Schemas},
+    Dialect as _, QueryError, Rows, ServerInfo, Session,
+    catalog::{Catalog, Introspect, ObjectName, Schemas},
+    data::TableDetails,
 };
 
 /// The answers to [`queries`].
@@ -115,6 +117,53 @@ pub(super) async fn introspect(
     tokio::task::spawn_blocking(move || build::catalog(&answers, &wanted))
         .await
         .map_err(|_| QueryError::new("The catalog couldn't be read."))
+}
+
+/// Reads one table with everything that matters for its rows.
+pub(super) async fn describe_table(
+    session: &Session,
+    table: &ObjectName,
+) -> Result<Option<TableDetails>, QueryError> {
+    let version = Version::of(session.server());
+    let schema = MySqlDialect.quote_literal(&table.schema);
+    let name = MySqlDialect.quote_literal(&table.name);
+    let filter = format!("= {schema} and table_name = {name}");
+    let fetch = async |sql: String| session.fetch(&sql).await;
+    let tables = fetch(queries::tables(&filter)).await?;
+    if tables.is_empty() {
+        return Ok(None);
+    }
+    let has_checks = version.since((8, 0, 16), (10, 3, 10));
+    let contents = Contents {
+        tables,
+        columns: fetch(queries::columns(&filter)).await?,
+        indexes: fetch(queries::indexes(&filter, version)).await?,
+        key_columns: fetch(queries::key_columns(&filter)).await?,
+        key_rules: fetch(queries::key_rules(&filter)).await?,
+        checks: match has_checks {
+            true => fetch(queries::checks(&filter, version)).await?,
+            false => Rows::default(),
+        },
+        partitions: fetch(queries::partitions(&filter)).await?,
+        ..Contents::default()
+    };
+    // The server checks permissions before it notices that there is nothing to
+    // do. Asking it takes roles and all else into account.
+    let target = MySqlDialect.qualified_name(&table.schema, &table.name);
+    let delete = format!("explain delete from {target} where false");
+    let delete = session.fetch(&delete).await;
+    let parts = build::TableParts {
+        contents,
+        references: fetch(queries::references(&schema, &name)).await?,
+        engines: session.fetch(queries::ENGINES).await?,
+        may_delete: !matches!(delete, Err(error) if is_denied(&error)),
+    };
+    Ok(build::table(table, &parts, version.is_maria))
+}
+
+fn is_denied(error: &QueryError) -> bool {
+    // For the database, the table, and a column of it.
+    matches!(error.code.as_deref(), Some("1044" | "1142" | "1143"))
 }
 
 async fn contents(

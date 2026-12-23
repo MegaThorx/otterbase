@@ -13,6 +13,8 @@ mod grouping;
 mod keys;
 mod menus;
 mod model;
+#[cfg(test)]
+mod mysql_tests;
 mod panel;
 mod saving;
 mod selection;

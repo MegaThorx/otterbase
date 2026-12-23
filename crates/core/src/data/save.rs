@@ -154,6 +154,15 @@ impl Work {
                 ));
             }
         }
+        if self.target.is_final && changes.len() > 1 {
+            return Err(failed(
+                None,
+                QueryError::new(
+                    "The storage engine of this table can't undo anything, so only one row can \
+                     be saved at a time.",
+                ),
+            ));
+        }
         let (start, finish, undo) = match own_transaction {
             true => ("begin", "commit", "rollback"),
             false => (
@@ -170,8 +179,11 @@ impl Work {
             None => undo,
         };
         self.run(None, start).await?;
-        // Inside the user's own transaction this would outlast the saving.
-        let prepare = dialect.prepare_saving().filter(|_| own_transaction);
+        // Inside the user's own transaction this would outlast the saving,
+        // unless there is a way to undo it.
+        let restore = dialect.finish_saving();
+        let prepare = dialect.prepare_saving();
+        let prepare = prepare.filter(|_| own_transaction || restore.is_some());
         let mut result = match prepare {
             Some(sql) => self.run(None, sql).await.map(drop),
             None => Ok(()),
@@ -194,21 +206,34 @@ impl Work {
             // the changes by itself.
             let _ = self.session.fetch(undo).await;
         }
+        if let Some(sql) = restore {
+            let _ = self.session.fetch(sql).await;
+        }
         result.map(|()| saved)
     }
 
     async fn write(&mut self, changes: &[Change]) -> Result<Vec<SavedRow>, SaveError> {
         let dialect = self.session.dialect();
         let mut conflicts = Vec::new();
-        let mut places = Vec::new();
+        // `None` for a row that is gone, or one that nobody can tell.
+        let mut places: Vec<Option<Vec<_>>> = Vec::new();
         for (ix, change) in changes.iter().enumerate() {
             let sql = self.target.statement(change, dialect);
             let rows = self.run(Some(ix), &sql).await?;
-            if rows.affected() != 1 {
-                let kind = self.explain(ix, change, rows.affected()).await?;
+            let found = match change {
+                Change::Update { .. } => dialect.found_rows(rows.affected(), rows.tag()),
+                _ => rows.affected(),
+            };
+            if found != 1 {
+                let kind = self.explain(ix, change, found).await?;
                 conflicts.push(Conflict { change: ix, kind });
                 continue;
             }
+            let rows = match self.target.find_written(change, dialect) {
+                _ if dialect.has_returning() => rows,
+                Some(sql) => self.run(Some(ix), &sql).await?,
+                None => Rows::default(),
+            };
             let place = rows.iter().next().map(|row| {
                 let columns = self.target.locator.columns().iter().enumerate();
                 columns
@@ -224,7 +249,8 @@ impl Work {
         let mut saved = Vec::new();
         for (ix, place) in places.into_iter().enumerate() {
             saved.push(match place {
-                None => SavedRow::Deleted,
+                None if matches!(changes[ix], Change::Delete { .. }) => SavedRow::Deleted,
+                None => SavedRow::Hidden,
                 Some(place) => {
                     let sql = self.target.read_row(&self.expressions, &place, dialect);
                     let rows = self.run(Some(ix), &sql).await?;
@@ -258,6 +284,7 @@ impl Work {
         let sql = self
             .target
             .read_row(&self.expressions, change.locator(), dialect);
+        let sql = sql + dialect.read_latest();
         let rows = self.run(Some(ix), &sql).await?;
         let Some(now) = first(&rows) else {
             return Ok(ConflictKind::Gone);
@@ -272,7 +299,7 @@ impl Work {
             compared: change.compared().to_vec(),
         };
         let condition = self.target.statement(&untouched, dialect);
-        let sql = condition.replacen("delete from", "select 1 from", 1);
+        let sql = condition.replacen("delete from", "select 1 from", 1) + dialect.read_latest();
         if self.run(Some(ix), &sql).await?.len() == 1 {
             return Err(failed(
                 Some(ix),

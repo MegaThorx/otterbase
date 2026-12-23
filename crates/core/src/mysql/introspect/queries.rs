@@ -11,7 +11,7 @@ pub(super) const SCHEMAS: &str = "select schema_name from information_schema.sch
 pub(super) fn tables(filter: &str) -> String {
     format!(
         "select table_schema, table_name, table_type, table_comment, table_rows, data_length, \
-         index_length, table_collation \
+         index_length, table_collation, engine \
          from information_schema.tables where table_schema {filter}"
     )
 }
@@ -26,7 +26,8 @@ pub(super) fn views(filter: &str) -> String {
 pub(super) fn columns(filter: &str) -> String {
     format!(
         "select table_schema, table_name, column_name, ordinal_position, column_type, is_nullable, \
-         column_default, extra, generation_expression, collation_name, column_comment, data_type \
+         column_default, extra, generation_expression, collation_name, column_comment, data_type, \
+         privileges \
          from information_schema.columns where table_schema {filter} \
          order by table_schema, table_name, ordinal_position"
     )
@@ -138,6 +139,21 @@ pub(super) fn sequences(filter: &str) -> String {
          from information_schema.sequences where sequence_schema {filter}"
     )
 }
+
+/// The foreign keys that point at a table, in the form of [`key_columns`].
+pub(super) fn references(schema: &str, table: &str) -> String {
+    format!(
+        "select table_schema, table_name, constraint_name, column_name, referenced_table_schema, \
+         referenced_table_name, referenced_column_name \
+         from information_schema.key_column_usage \
+         where referenced_table_schema = {schema} and referenced_table_name = {table} \
+         order by table_schema, table_name, constraint_name, ordinal_position"
+    )
+}
+
+/// Engines whose tables take part in transactions.
+pub(super) const ENGINES: &str =
+    "select engine from information_schema.engines where transactions = 'YES'";
 
 /// Name, whether it can log in, and what it may do everywhere.
 pub(super) fn users(version: Version) -> String {
