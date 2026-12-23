@@ -647,7 +647,9 @@ impl Connections {
         let Some(credentials) = open_credentials(connection, &params) else {
             return;
         };
-        let (name, remember) = (profile.name.clone(), profile.remember);
+        // The keychain shows the name, and it is for the whole server.
+        let name = self.profile(self.base(id)).unwrap_or(profile).name.clone();
+        let remember = profile.remember;
         let kept = self.with_vault(id, cx, move |vault, id| {
             vault.keep(id, &name, remember, &params, &credentials)
         });

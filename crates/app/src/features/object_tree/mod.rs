@@ -338,6 +338,7 @@ impl ObjectTree {
             return;
         }
         self.selected = Some(rows::connection_id(active));
+        self.revealing = None;
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -345,6 +346,7 @@ impl ObjectTree {
             return;
         };
         self.selected = Some(row.id);
+        self.revealing = None;
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         if let Some(id) = self.connection_of(ix) {
             self.make_active(id, cx);
@@ -497,6 +499,8 @@ impl ObjectTree {
         if !self.filter.read(cx).value().is_empty() {
             self.clear_filter(window, cx);
         }
+        // Only now, not when its schema has been read, which can take a while.
+        self.make_active(connection, cx);
         self.revealing = Some((connection, object));
         self.rebuild_soon(cx);
     }
@@ -543,7 +547,6 @@ impl ObjectTree {
             self.save_soon(cx);
         }
         self.selected = Some(row);
-        self.make_active(connection, cx);
         self.scroll_to_selected(cx);
         // Where exactly it stands is only known once its schema has been read.
         if is_open && object.kind.is_in_schema() && schema.is_none() {

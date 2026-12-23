@@ -400,3 +400,46 @@ fn what_is_expanded_comes_back(cx: &mut TestAppContext) {
         lines(&tree.read(cx).rows).contains(&expected)
     });
 }
+
+/// Waiting for a schema that never comes must not decide where queries go.
+#[gpui_kit::test]
+fn showing_an_object_does_not_hold_the_active_connection(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let Some(id) = connect(&mut app) else {
+        return;
+    };
+    let mut other = ConnectionProfile::new(parse_url("postgres://a@localhost/b").unwrap().0);
+    other.name = "Other".into();
+    let other_id = other.id;
+    let connections = |app: &mut TestApp| app.update(|_, cx| State::global(cx).connections.clone());
+    let connections = connections(&mut app);
+    let gone = ObjectRef::new(
+        ObjectKind::Relation(RelationKind::Table),
+        ObjectName::new("there is no such schema", "a"),
+    );
+    app.update(|window, cx| {
+        connections.update(cx, |connections, cx| {
+            connections.save(other, cx);
+            connections.set_active(other_id, cx);
+        });
+        super::reveal(id, gone, window, cx);
+    });
+    app.wait(|_, cx| connections.read(cx).active() == Some(id));
+    let rebuild = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let tree = shell::tool::<ObjectTree>(cx).unwrap();
+            tree.update(cx, |tree, cx| tree.rebuild_soon(cx));
+        });
+    };
+    rebuild(&mut app);
+    app.update(|_, cx| connections.update(cx, |c, cx| c.set_active(other_id, cx)));
+    for _ in 0..3 {
+        rebuild(&mut app);
+    }
+    let (active, selected) = app.update(|_, cx| {
+        let tree = shell::tool::<ObjectTree>(cx).unwrap().read(cx);
+        (connections.read(cx).active(), tree.selected_node().cloned())
+    });
+    assert_eq!(active, Some(other_id));
+    assert_eq!(selected, Some(TreeNode::Connection(other_id)));
+}
