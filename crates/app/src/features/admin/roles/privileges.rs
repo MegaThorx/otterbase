@@ -329,6 +329,7 @@ impl Privileges {
                 .id(SharedString::from(format!("{ix}-{privilege}")))
                 .px_1p5()
                 .py_0p5()
+                .flex_shrink_0()
                 .rounded(theme.radius)
                 .border_1()
                 .text_xs()
@@ -380,7 +381,7 @@ impl Privileges {
                 .hover(|this| this.bg(theme.list_hover))
                 .child(
                     div()
-                        .w(px(130.))
+                        .w(px(110.))
                         .flex_shrink_0()
                         .truncate()
                         .text_color(theme.muted_foreground)
@@ -388,8 +389,8 @@ impl Privileges {
                 )
                 .child(
                     h_flex()
-                        .w(px(320.))
-                        .flex_shrink_0()
+                        .flex_1()
+                        .min_w(px(90.))
                         .gap_2()
                         .child(div().min_w_0().truncate().child(line.object.title()))
                         .when(line.is_owner, |this| {
@@ -403,11 +404,13 @@ impl Privileges {
                         }),
                 )
                 .child(
+                    // As wide as all those of a table, so that they stand in columns.
                     h_flex()
-                        .flex_1()
+                        .id(("privileges", ix))
+                        .w(px(500.))
                         .min_w_0()
                         .gap_1()
-                        .overflow_hidden()
+                        .overflow_x_scroll()
                         .children(chips),
                 )
                 .when(all.len() > 1, |this| {

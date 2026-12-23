@@ -449,6 +449,27 @@ fn progress_of_a_vacuum() {
     });
 }
 
+/// The servers ask only this role for its password.
+#[test]
+fn a_new_password_opens_the_door() {
+    on_each(|server, session| {
+        run(session, "drop role if exists otterbase_scram");
+        let role = RoleDetails {
+            name: "otterbase_scram".into(),
+            ..RoleDetails::default()
+        };
+        let secret = PasswordChange::Set(Password::new("pässword-1"));
+        let admin = admin(session);
+        run_all(
+            session,
+            &admin.change_role(session.server(), None, &role, &secret),
+        );
+        assert!(server.try_session_as("otterbase_scram:wrong").is_err());
+        server.session_as("otterbase_scram:p%C3%A4ssword-1");
+        run(session, "drop role otterbase_scram");
+    });
+}
+
 #[test]
 fn roles_from_start_to_end() {
     on_each(|server, session| {

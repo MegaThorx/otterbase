@@ -95,7 +95,7 @@ impl Record for ServerSession {
         vec![
             RecordColumn::new("Id", 70., |session: &Self| session.id.to_string())
                 .number(|session| Some(session.id as f64)),
-            RecordColumn::new("State", 140., |session: &Self| {
+            RecordColumn::new("State", 165., |session: &Self| {
                 state_name(session).to_owned()
             })
             .draw(|session, cx| {

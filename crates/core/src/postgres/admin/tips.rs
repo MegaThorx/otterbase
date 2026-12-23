@@ -131,9 +131,12 @@ fn missing_index(plan: &Plan, ix: usize, facts: &PlanFacts) -> Option<Tip> {
     let again = match loops {
         ..2. => String::new(),
         _ if is_index => String::new(),
+        // Each worker reads its part once.
+        _ if node.kind.starts_with("Parallel ") => String::new(),
         loops => format!(" It is read {} times.", count(loops)),
     };
     let measured = match node.actual {
+        Some(_) if kept < 1. => format!("{} rows are read and none is needed.", count(read)),
         Some(_) => format!(
             "{} rows are read and only {} of them ({}) are needed.",
             count(read),

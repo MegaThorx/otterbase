@@ -73,12 +73,12 @@ impl Record for SearchHit {
 
     fn columns() -> Vec<RecordColumn<Self>> {
         vec![
-            RecordColumn::new("Table", 200., |hit: &Self| hit.table.to_string()),
-            RecordColumn::new("Columns", 170., |hit: &Self| {
+            RecordColumn::new("Table", 180., |hit: &Self| hit.table.to_string()),
+            RecordColumn::new("Columns", 130., |hit: &Self| {
                 let names = hit.matches.iter().map(|(name, _)| name.as_str());
                 names.collect::<Vec<_>>().join(", ")
             }),
-            RecordColumn::new("Value", 420., |hit: &Self| {
+            RecordColumn::new("Value", 340., |hit: &Self| {
                 let values = hit.matches.iter().map(|(_, value)| value.as_str());
                 values.collect::<Vec<_>>().join(" · ")
             })
@@ -353,7 +353,8 @@ impl SearchView {
             let picked = self.picked.iter();
             picked.filter(|ix| fits(&self.fates[**ix])).count()
         };
-        let searched = count(|fate| matches!(fate, Fate::Found(_) | Fate::Skipped));
+        let searched = count(|fate| matches!(fate, Fate::Found(_)));
+        let skipped = count(|fate| matches!(fate, Fate::Skipped));
         let failed = count(|fate| matches!(fate, Fate::Failed(_)));
         let left = count(|fate| matches!(fate, Fate::Waiting));
         let mut text = format!(
@@ -361,6 +362,9 @@ impl SearchView {
             ui::count(self.hits.len(), "row", "rows"),
             ui::count(searched, "table", "tables"),
         );
+        if skipped > 0 {
+            text += &format!(", {} without a column for it", ui::grouped(skipped));
+        }
         if failed > 0 {
             text += &format!(", {} gave an error or took too long", ui::grouped(failed));
         }
