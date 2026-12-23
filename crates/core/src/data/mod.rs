@@ -8,6 +8,7 @@
 //! - [`TableQuery`] and [`Filter`] build the queries that show a table.
 //! - [`EditTarget`] says whether and how single rows can be changed, and
 //!   [`save`] changes them, all or none.
+//! - [`json`], [`parse_array`], and [`delimited`] read text with a structure.
 //! - [`Summarizer`], [`SortKey`], and [`group_rows`] work on loaded rows.
 
 mod aggregate;
@@ -17,6 +18,7 @@ mod decimal;
 pub mod delimited;
 mod filter;
 mod group;
+pub mod json;
 mod save;
 mod select;
 mod table;
