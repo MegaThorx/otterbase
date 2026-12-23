@@ -1,0 +1,196 @@
+use std::time::Duration;
+
+use gpui_kit::{
+    base::dock::DockEvent,
+    component::{
+        ActiveTheme as _, WindowExt as _,
+        button::Button,
+        dock::{DockSkin, PanelStyle},
+        h_flex,
+        menu::AppMenuBar,
+        notification::{Notification, NotificationType},
+        v_flex,
+    },
+    prelude::*,
+    *,
+};
+
+use super::{Documents, Shell, document_tab, documents, layout, status_bar::status_bar};
+use crate::{
+    registry::{Registry, RunCommand, commands},
+    state::{
+        State,
+        notices::{Level, Notice},
+    },
+};
+
+const SAVE_LAYOUT_AFTER: Duration = Duration::from_millis(500);
+
+/// The root view of the main window.
+pub struct Workspace {
+    menu_bar: Entity<AppMenuBar>,
+    /// The state the menus were built with.
+    enabled: Vec<bool>,
+    focus_handle: FocusHandle,
+    save_layout: Task<()>,
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (dock, skin) = DockSkin::dock_area("main", None, window, cx);
+        skin.set_panel_style(PanelStyle::TabBar, cx);
+        skin.set_close_button_visible(true, cx);
+        let documents = cx.new(|_| Documents::new());
+        cx.set_global(Shell {
+            dock: dock.clone(),
+            documents: documents.clone(),
+        });
+
+        base::dock::register_panel(cx, document_tab::PANEL, |context, window, cx| {
+            documents::restore(document_tab::document_id(context.state()), window, cx)
+        });
+        for tool in Registry::global(cx).tools.clone() {
+            (tool.register)(cx);
+        }
+        commands::set_menus(cx);
+
+        cx.subscribe(&dock, |this, _, event, cx| {
+            if matches!(event, DockEvent::LayoutChanged) {
+                this.save_layout_soon(cx);
+            }
+        })
+        .detach();
+        let state = State::global(cx);
+        let (connections, catalogs) = (state.connections.clone(), state.catalogs.clone());
+        let (jobs, notices) = (state.jobs.clone(), state.notices.clone());
+        // Menus and the status bar show parts of these.
+        cx.subscribe(&documents, |_, _, _, cx| cx.notify()).detach();
+        cx.subscribe(&connections, |_, _, _, cx| cx.notify())
+            .detach();
+        cx.subscribe(&catalogs, |_, _, _, cx| cx.notify()).detach();
+        cx.subscribe(&jobs, |_, _, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&notices, window, |_, _, notice, window, cx| {
+            window.push_notification(notification(notice), cx);
+        })
+        .detach();
+        // Shortcuts only reach the window's handler from inside it.
+        cx.on_focus_lost(window, |this, window, cx| {
+            this.focus_handle.focus(window, cx);
+        })
+        .detach();
+        // Closing the window drops this view before the app quits.
+        App::on_app_quit(cx, |cx| {
+            save_everything(cx);
+            async {}
+        })
+        .detach();
+
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        Self {
+            menu_bar: AppMenuBar::new(cx),
+            enabled: commands::enabled(cx),
+            focus_handle,
+            save_layout: Task::ready(()),
+        }
+    }
+
+    fn save_layout_soon(&mut self, cx: &mut Context<Self>) {
+        // Until the saved layout is back, there is nothing worth saving.
+        if !super::documents(cx).read(cx).is_ready() {
+            return;
+        }
+        self.save_layout = cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(SAVE_LAYOUT_AFTER).await;
+            cx.update(layout::save);
+        });
+    }
+
+    /// Menus can't ask whether a command is enabled when they open, so they
+    /// are built again whenever that changes.
+    fn update_menus(&mut self, cx: &mut Context<Self>) {
+        let enabled = commands::enabled(cx);
+        if enabled != self.enabled {
+            self.enabled = enabled;
+            commands::set_menus(cx);
+            let menu_bar = self.menu_bar.clone();
+            cx.defer(move |cx| menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx)));
+        }
+    }
+}
+
+fn save_everything(cx: &mut App) {
+    if super::documents(cx).read(cx).is_ready() {
+        documents::save_all(cx);
+        layout::save(cx);
+    }
+    // The only place where waiting for the disk is right.
+    let _ = State::global(cx).store.flush().recv_blocking();
+}
+
+fn notification(notice: &Notice) -> Notification {
+    let kind = match notice.level {
+        Level::Info => NotificationType::Info,
+        Level::Error => NotificationType::Error,
+    };
+    Notification::new()
+        .with_type(kind)
+        .title(notice.title.clone())
+        .message(notice.message.clone())
+        // An error may take longer to read than the usual few seconds.
+        .autohide(notice.level != Level::Error)
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_menus(cx);
+        let documents = super::documents(cx).read(cx);
+        let empty = documents.is_ready() && documents.is_empty();
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_action(|action: &RunCommand, window, cx| commands::run(action.id, window, cx))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                h_flex()
+                    .h_8()
+                    .flex_shrink_0()
+                    .px_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(self.menu_bar.clone()),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(super::dock(cx))
+                    .when(empty, |this| this.child(no_tabs(cx))),
+            )
+            .child(status_bar(window, cx))
+    }
+}
+
+/// Shown over the empty middle of the dock.
+fn no_tabs(cx: &App) -> impl IntoElement {
+    let [left, right, bottom] = layout::insets(cx);
+    v_flex()
+        .absolute()
+        .top_0()
+        .left(left)
+        .right(right)
+        .bottom(bottom)
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .text_color(cx.theme().muted_foreground)
+        .child("No open tabs")
+        .child(
+            Button::new("new-query")
+                .label("New query")
+                .outline()
+                .on_click(|_, window, cx| commands::run("query.new", window, cx)),
+        )
+}

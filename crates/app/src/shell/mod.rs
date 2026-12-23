@@ -1,0 +1,38 @@
+//! The window around the features: menus, the dock with its tabs and panels,
+//! and the status bar. It saves and restores all of them.
+
+mod commands;
+mod content;
+mod document_tab;
+mod documents;
+mod layout;
+mod start;
+mod status_bar;
+mod tool_panel;
+mod workspace;
+
+pub use commands::register;
+pub use content::Content;
+pub use documents::{Documents, active, open, show_single};
+pub use start::start;
+pub use tool_panel::{focus_tool, register_tool, show_tool};
+pub use workspace::Workspace;
+
+use gpui_kit::{App, Entity, Global, base::dock::DockArea};
+
+/// The parts of the window that features can reach through the functions of
+/// this module.
+struct Shell {
+    dock: Entity<DockArea>,
+    documents: Entity<Documents>,
+}
+
+impl Global for Shell {}
+
+pub fn documents(cx: &App) -> Entity<Documents> {
+    cx.global::<Shell>().documents.clone()
+}
+
+fn dock(cx: &App) -> Entity<DockArea> {
+    cx.global::<Shell>().dock.clone()
+}

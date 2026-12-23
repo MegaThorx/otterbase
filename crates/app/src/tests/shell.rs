@@ -1,0 +1,113 @@
+use gpui_kit::{TestAppContext, component::ActiveTheme as _, component::ThemeMode};
+use otterbase_core::{ConnectionProfile, parse_url};
+use otterbase_store::Store;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::TestApp;
+use crate::{
+    features::query::{self, PAGE_ROWS, QueryEditor},
+    registry::{Document as _, commands},
+    shell,
+    state::{State, jobs},
+};
+
+#[gpui_kit::test]
+fn shortcuts_open_and_close_tabs(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.press("ctrl-t");
+    app.input("select 1");
+    let editor = app
+        .update(|_, cx| shell::active::<QueryEditor>(cx))
+        .unwrap();
+    let text = app.update(|_, cx| editor.read(cx).editor.read(cx).value().to_string());
+    assert_eq!(text, "select 1");
+    // The text is saved without anyone asking for it.
+    let store = app.store.clone();
+    app.wait(|_, _| {
+        let saved = store.documents().list().recv_blocking().unwrap();
+        saved.iter().any(|document| document.text == "select 1")
+    });
+    app.press("ctrl-w");
+    assert!(app.update(|_, cx| shell::documents(cx).read(cx).is_empty()));
+    assert!(store.documents().list().recv_blocking().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn disabled_commands_do_nothing(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.update(|window, cx| {
+        for command in [
+            "query.run",
+            "query.cancel",
+            "tab.close",
+            "catalog.refresh",
+            "none",
+        ] {
+            commands::run(command, window, cx);
+        }
+    });
+    app.press("ctrl-enter");
+}
+
+#[gpui_kit::test]
+fn settings_are_saved_and_take_effect(cx: &mut TestAppContext) {
+    let store = Store::in_memory();
+    drop(store.settings().set("appearance.theme", &json!("dark")));
+    drop(store.settings().set("query.page_rows", &json!("nonsense")));
+    let mut app = TestApp::start(store.clone(), cx);
+    assert_eq!(app.update(|_, cx| cx.theme().mode), ThemeMode::Dark);
+    assert_eq!(app.update(|_, cx| PAGE_ROWS.get(cx)), 10_000);
+    app.update(|_, cx| PAGE_ROWS.set(500, cx));
+    assert_eq!(app.update(|_, cx| PAGE_ROWS.get(cx)), 500);
+    let saved = store.settings().all().recv_blocking().unwrap();
+    assert_eq!(saved["query.page_rows"], 500);
+    // The default isn't kept, so that a later version can change it.
+    app.update(|_, cx| PAGE_ROWS.set(10_000, cx));
+    let saved = store.settings().all().recv_blocking().unwrap();
+    assert!(!saved.contains_key("query.page_rows"));
+}
+
+#[gpui_kit::test]
+fn jobs_report_and_can_be_stopped(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let id = app.update(|_, cx| {
+        jobs::start("Waiting", cx, async |job, cx| {
+            job.report(Some(0.5), "halfway", cx);
+            std::future::pending::<Result<(), String>>().await
+        })
+    });
+    let jobs = app.update(|_, cx| State::global(cx).jobs.clone());
+    app.update(|_, cx| {
+        let running = jobs.read(cx).running();
+        assert_eq!(running[0].detail, "halfway");
+        assert_eq!(running[0].progress, Some(0.5));
+    });
+    app.update(|_, cx| jobs.update(cx, |jobs, cx| jobs.cancel(id, cx)));
+    assert!(app.update(|_, cx| jobs.read(cx).running().is_empty()));
+    app.update(|_, cx| jobs::start("Failing", cx, async |_, _| Err::<(), _>("no")));
+    assert!(app.update(|_, cx| jobs.read(cx).running().is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_tab_never_changes_its_connection_by_itself(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let gone = Uuid::new_v4();
+    let (params, _) = parse_url("postgres://user@127.0.0.1:1/db").unwrap();
+    let other = ConnectionProfile::new(params);
+    app.update(|window, cx| {
+        let connections = State::global(cx).connections.clone();
+        let id = other.id;
+        connections.update(cx, |connections, cx| {
+            connections.save(other, cx);
+            connections.set_active(id, cx);
+        });
+        query::open("delete from users", Some(gone), window, cx);
+    });
+    app.press("ctrl-enter");
+    app.update(|_, cx| {
+        let editor = shell::active::<QueryEditor>(cx).unwrap();
+        assert!(!editor.read(cx).is_running(cx));
+        assert_eq!(editor.read(cx).connection(), Some(gone));
+    });
+}

@@ -1,15 +1,23 @@
 mod bench;
-mod grid;
-mod workspace;
+mod features;
+mod registry;
+mod shell;
+mod state;
+#[cfg(test)]
+mod tests;
+mod ui;
 
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use gpui_kit::{component::Theme, *};
-use workspace::{CancelQuery, RunQuery, Workspace};
+use otterbase_core::Core;
+use otterbase_store::{MemorySecrets, Store};
+use registry::{Registry, commands};
+use shell::Workspace;
 
 fn main() {
     let started = Instant::now();
-    let core = match otterbase_core::Core::new() {
+    let core = match Core::new() {
         Ok(core) => core,
         Err(error) => {
             eprintln!("Otterbase couldn't start its network threads: {error}");
@@ -17,9 +25,19 @@ fn main() {
         }
     };
     let bench = std::env::args().any(|arg| arg == "--bench");
+    // Measuring starts empty and leaves nothing behind.
+    let (store, opened) = match bench {
+        true => {
+            let store = Store::in_memory();
+            let opened = store.flush();
+            (store, opened)
+        }
+        false => Store::open(otterbase_store::data_dir()),
+    };
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        // All icons, so that features can use any without a shared list.
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             if bench {
                 bench::mark(started, "  platform ready");
@@ -28,12 +46,7 @@ fn main() {
             if bench {
                 bench::mark(started, "  toolkit ready");
             }
-            // Registered after the toolkit's own bindings, so these win inside the editor.
-            cx.bind_keys([
-                KeyBinding::new("ctrl-enter", RunQuery, Some("Input")),
-                KeyBinding::new("ctrl-enter", RunQuery, Some("Otterbase")),
-                KeyBinding::new("ctrl-f2", CancelQuery, None),
-            ]);
+            init(core, store, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -52,13 +65,31 @@ fn main() {
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
-                let workspace = cx.new(|cx| Workspace::new(core, window, cx));
+                let workspace = cx.new(|cx| Workspace::new(window, cx));
                 if bench {
                     bench::mark(started, "  window and GPU ready");
-                    bench::start(started, workspace.clone(), window, cx);
+                    bench::start(started, window, cx);
                 }
+                shell::start(opened, window, cx);
                 workspace
             })
             .detach_and_log_err(cx);
         });
+}
+
+/// Sets up everything that doesn't need a window.
+fn init(core: Core, store: Store, cx: &mut App) {
+    cx.set_global(registry());
+    commands::bind(cx);
+    state::init(core, store, Arc::new(MemorySecrets::default()), cx);
+}
+
+/// Everything the shell and the features bring.
+fn registry() -> Registry {
+    let mut registry = Registry::default();
+    shell::register(&mut registry);
+    for register in features::ALL {
+        register(&mut registry);
+    }
+    registry
 }

@@ -1,0 +1,83 @@
+//! Tests of the whole app in a window without a screen. Tests of one feature
+//! belong into its own module and can use [`TestApp`] as well.
+
+mod restart;
+mod server;
+mod shell;
+
+use std::time::Duration;
+
+use gpui_kit::{component::Root, test::TestWindowExt as _, *};
+use otterbase_core::Core;
+use otterbase_store::Store;
+
+use crate::{shell as window_shell, shell::Workspace};
+
+/// The app with a store that is only kept in memory.
+pub struct TestApp {
+    pub store: Store,
+    window: AnyWindowHandle,
+    cx: TestAppContext,
+}
+
+impl TestApp {
+    /// Starts the app. Pass on the store of an earlier one to restart it.
+    pub fn start(store: Store, cx: &mut TestAppContext) -> Self {
+        cx.executor().allow_parking();
+        let opened = store.flush();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let core = Core::new().expect("network threads");
+            crate::init(core, store.clone(), cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(window, cx));
+            window_shell::start(opened, window, cx);
+            Root::new(workspace, window, cx)
+        });
+        let mut app = Self {
+            store,
+            window: window.into(),
+            cx: cx.clone(),
+        };
+        app.wait(|_, cx| window_shell::documents(cx).read(cx).is_ready());
+        app
+    }
+
+    pub fn update<T>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> T) -> T {
+        let result = self.cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            act(window, cx)
+        });
+        self.cx.run_until_parked();
+        result.expect("the window is open")
+    }
+
+    pub fn press(&mut self, keys: &str) {
+        self.update(|window, cx| window.press(keys, cx));
+    }
+
+    pub fn input(&mut self, text: &str) {
+        self.update(|window, cx| window.input(text, cx));
+    }
+
+    /// Waits for work on other threads.
+    #[track_caller]
+    pub fn wait(&mut self, mut done: impl FnMut(&mut Window, &mut App) -> bool) {
+        for _ in 0..1000 {
+            if self.update(&mut done) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.cx.executor().advance_clock(Duration::from_millis(50));
+        }
+        panic!("this took too long");
+    }
+
+    /// Closes the window, which quits the app.
+    pub fn quit(mut self) -> Store {
+        self.update(|window, _| window.remove_window());
+        self.cx.quit();
+        self.store
+    }
+}

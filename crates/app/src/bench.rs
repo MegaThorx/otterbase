@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
-use crate::workspace::Workspace;
+use crate::{
+    features::query::{PAGE_ROWS, QueryEditor},
+    shell,
+};
 
 const SQL: &str = "select i, md5(i::text), i * 1.5, now(), i % 3 = 0, null, 'row ' || i, i / 7 \
                    from generate_series(1, 1000000) i";
@@ -15,12 +18,12 @@ pub fn mark(started: Instant, name: &str) {
     println!("{name:<24} {:>8.1} ms", ms(started.elapsed()));
 }
 
-pub fn start(started: Instant, view: Entity<Workspace>, window: &mut Window, cx: &mut App) {
+pub fn start(started: Instant, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             next_frame(cx).await;
             mark(started, "window usable after");
-            if let Err(error) = measure(&view, cx).await {
+            if let Err(error) = measure(cx).await {
                 println!("bench stopped: {error}");
             }
             let _ = cx.update(|_, cx| cx.quit());
@@ -44,13 +47,9 @@ async fn next_frame(cx: &mut AsyncWindowContext) {
     let _ = rx.recv().await;
 }
 
-async fn wait(
-    cx: &mut AsyncWindowContext,
-    view: &Entity<Workspace>,
-    done: fn(&Workspace) -> bool,
-) -> Result<()> {
+async fn wait(cx: &mut AsyncWindowContext, done: impl Fn(&App) -> bool) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !cx.update(|_, cx| done(view.read(cx)))? {
+    while !cx.update(|_, cx| done(cx))? {
         if Instant::now() > deadline {
             return Err(anyhow::anyhow!("timed out"));
         }
@@ -104,8 +103,14 @@ fn memory_mb() -> f64 {
     kb.unwrap_or_default() / 1024.
 }
 
-async fn measure(view: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Result<()> {
-    wait(cx, view, Workspace::is_connected).await?;
+async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
+    // The tab that OTTERBASE_URL opens.
+    let tab = |cx: &App| shell::active::<QueryEditor>(cx);
+    wait(cx, |cx| tab(cx).is_some()).await?;
+    let view = cx.update(|_, cx| tab(cx))?;
+    let view = view.ok_or_else(|| anyhow::anyhow!("no tab"))?;
+    cx.update(|_, cx| view.update(cx, |view, cx| view.connect(None, cx)))?;
+    wait(cx, |cx| view.read(cx).is_connected()).await?;
     println!("memory, connected idle   {:>8.0} MB", memory_mb());
 
     let editor = cx.update(|_, cx| view.read(cx).editor.clone())?;
@@ -117,15 +122,15 @@ async fn measure(view: &Entity<Workspace>, cx: &mut AsyncWindowContext) -> Resul
 
     let started = Instant::now();
     cx.update(|window, cx| {
+        PAGE_ROWS.set(u32::MAX, cx);
         view.update(cx, |view, cx| {
-            view.page = usize::MAX;
             view.editor
                 .update(cx, |editor, cx| editor.set_value(SQL, window, cx));
             view.run(cx);
         })
     })?;
-    wait(cx, view, |view| !view.is_running()).await?;
-    let table = cx.update(|_, cx| view.read(cx).table.clone())?;
+    wait(cx, |cx| !view.read(cx).is_running(cx)).await?;
+    let table = cx.update(|_, cx| view.read(cx).results.read(cx).table.clone())?;
     let rows = cx.update(|_, cx| table.read(cx).delegate().rows())?;
     println!("{rows} rows loaded in {:>8.0} ms", ms(started.elapsed()));
     println!("memory, rows loaded      {:>8.0} MB", memory_mb());

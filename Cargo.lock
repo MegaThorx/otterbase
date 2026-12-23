@@ -5149,6 +5149,10 @@ dependencies = [
  "async-channel",
  "gpui-kit",
  "otterbase-core",
+ "otterbase-store",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

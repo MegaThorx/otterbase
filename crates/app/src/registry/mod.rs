@@ -1,0 +1,106 @@
+//! Where features plug in. Each feature gets the [`Registry`] once, at start,
+//! and adds what it brings. Nothing here knows any feature by name.
+
+pub mod commands;
+mod documents;
+mod settings;
+mod status;
+mod tools;
+mod tree_actions;
+
+use gpui_kit::{App, Global, Window};
+
+pub use commands::{Command, Menu, RunCommand};
+pub use documents::{Document, DocumentEvent, DocumentType, Saved};
+#[allow(unused_imports, reason = "no setting is a plain on or off yet")]
+pub use settings::switch;
+pub use settings::{Setting, SettingRow, choice, number};
+pub use status::{Side, StatusItem};
+pub use tools::{Tool, ToolType};
+pub use tree_actions::{TreeAction, TreeNode};
+
+/// Runs once the window is open and settings and connections are loaded.
+type Start = fn(&mut Window, &mut App);
+
+#[derive(Default)]
+pub struct Registry {
+    pub commands: Vec<Command>,
+    pub documents: Vec<DocumentType>,
+    pub tools: Vec<ToolType>,
+    pub tree_actions: Vec<TreeAction>,
+    pub settings: Vec<SettingRow>,
+    pub status: Vec<StatusItem>,
+    pub starts: Vec<Start>,
+}
+
+impl Global for Registry {}
+
+impl Registry {
+    pub fn global(cx: &App) -> &Self {
+        cx.global()
+    }
+
+    pub fn command(&mut self, command: Command) {
+        self.commands.push(command);
+    }
+
+    /// A type of tab. It comes back after a restart.
+    pub fn document<T: Document>(&mut self) {
+        self.documents.push(DocumentType::of::<T>());
+    }
+
+    /// A panel at the side or the bottom, and the command that shows it.
+    pub fn tool<T: Tool>(&mut self) {
+        self.tools.push(ToolType::of::<T>());
+        self.commands.push(tools::command::<T>());
+    }
+
+    /// An entry in the context menu of the object tree.
+    pub fn tree_action(&mut self, action: TreeAction) {
+        self.tree_actions.push(action);
+    }
+
+    /// A row in the settings.
+    pub fn setting(&mut self, row: SettingRow) {
+        self.settings.push(row);
+    }
+
+    /// Something in the status bar.
+    pub fn status(&mut self, item: StatusItem) {
+        self.status.push(item);
+    }
+
+    pub fn on_start(&mut self, start: Start) {
+        self.starts.push(start);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::Registry;
+
+    /// Features are written apart from each other, so nothing else would
+    /// notice two of them picking the same name.
+    #[test]
+    fn names_and_shortcuts_are_unique() {
+        let registry = crate::registry();
+        fn unique<T: std::hash::Hash + Eq + std::fmt::Debug>(items: impl Iterator<Item = T>) {
+            let mut seen = HashSet::new();
+            for item in items {
+                assert!(!seen.contains(&item), "{item:?} is used twice");
+                seen.insert(item);
+            }
+        }
+        let Registry { commands, .. } = &registry;
+        unique(commands.iter().map(|command| command.id));
+        unique(
+            commands
+                .iter()
+                .filter_map(|c| Some((c.shortcut?, c.context))),
+        );
+        unique(registry.documents.iter().map(|document| document.kind));
+        unique(registry.status.iter().map(|item| item.id));
+    }
+}

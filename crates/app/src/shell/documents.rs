@@ -1,0 +1,194 @@
+use std::{collections::HashMap, sync::Arc};
+
+use gpui_kit::{
+    App, AppContext as _, Entity, EventEmitter, Window,
+    base::dock::{DockPlacement, PanelView},
+    component::dock::panel_handle,
+};
+use otterbase_store::StoredDocument;
+use uuid::Uuid;
+
+use super::{Content, document_tab::DocumentTab};
+use crate::{
+    registry::{Document, Saved},
+    state::State,
+};
+
+/// The open tabs of the middle area.
+#[derive(Default)]
+pub struct Documents {
+    tabs: Vec<Entity<DocumentTab>>,
+    active: Option<Entity<DocumentTab>>,
+    /// Read from the store, waiting for the layout to ask for them.
+    pub(super) stored: HashMap<Uuid, StoredDocument>,
+    /// Opened before the saved layout was there. `None` once it is.
+    early: Option<Vec<Entity<DocumentTab>>>,
+}
+
+pub enum DocumentsEvent {
+    /// A tab was opened, closed, or became the active one.
+    Changed,
+}
+
+impl EventEmitter<DocumentsEvent> for Documents {}
+
+impl Documents {
+    pub(super) fn new() -> Self {
+        Self {
+            early: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    /// Whether the saved tabs are back.
+    pub fn is_ready(&self) -> bool {
+        self.early.is_none()
+    }
+}
+
+/// Opens a new tab. It is shown right after the current event.
+pub fn open<T: Document>(saved: Saved, window: &mut Window, cx: &mut App) -> Entity<T> {
+    let document = cx.new(|cx| T::open(saved, window, cx));
+    let content = Content::new(document.clone());
+    let tab = cx.new(|cx| DocumentTab::new(content, window, cx));
+    // Whoever calls this may be part of the dock, which can't change while
+    // it is in use.
+    window.defer(cx, move |window, cx| show(tab, window, cx));
+    document
+}
+
+fn show(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
+    let waits = super::documents(cx).update(cx, |documents, _| match &mut documents.early {
+        Some(early) => {
+            early.push(tab.clone());
+            true
+        }
+        None => false,
+    });
+    if !waits {
+        add(tab.clone(), window, cx);
+        if let Some(content) = tab.read(cx).content().cloned() {
+            content.focus(window, cx);
+        }
+    }
+}
+
+/// Puts a tab into the dock.
+pub(super) fn add(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
+    track(&tab, cx);
+    let view = panel_handle(tab);
+    super::dock(cx).update(cx, |dock, cx| {
+        dock.add_panel_view(view, DockPlacement::Center, None, window, cx);
+    });
+}
+
+fn track(tab: &Entity<DocumentTab>, cx: &mut App) {
+    super::documents(cx).update(cx, |documents, cx| {
+        documents.tabs.push(tab.clone());
+        cx.emit(DocumentsEvent::Changed);
+    });
+}
+
+/// Called by the dock for each tab in a saved layout.
+pub(super) fn restore(id: Option<Uuid>, window: &mut Window, cx: &mut App) -> Arc<dyn PanelView> {
+    let stored = super::documents(cx).update(cx, |documents, _| documents.stored.remove(&id?));
+    let stored = stored.unwrap_or_else(|| StoredDocument {
+        id: id.unwrap_or_else(Uuid::new_v4),
+        kind: String::new(),
+        connection_id: None,
+        state: serde_json::Value::Null,
+        text: String::new(),
+    });
+    let tab = cx.new(|cx| DocumentTab::restore(stored, window, cx));
+    track(&tab, cx);
+    panel_handle(tab)
+}
+
+/// The saved tabs are back; the ones opened meanwhile can follow.
+pub(super) fn ready(window: &mut Window, cx: &mut App) {
+    let (stored, early) = super::documents(cx).update(cx, |documents, _| {
+        let stored = std::mem::take(&mut documents.stored);
+        (stored, documents.early.take().unwrap_or_default())
+    });
+    // A crash can leave tabs behind that the layout doesn't know yet.
+    for stored in stored.into_values() {
+        let tab = cx.new(|cx| DocumentTab::restore(stored, window, cx));
+        add(tab, window, cx);
+    }
+    for tab in early {
+        add(tab, window, cx);
+    }
+}
+
+/// Called from inside `tab`, so it can't be read here.
+pub(super) fn activate(tab: Entity<DocumentTab>, content: Option<&Content>, cx: &mut App) {
+    let connection = content.and_then(|content| content.connection(cx));
+    let changed = super::documents(cx).update(cx, |documents, cx| {
+        let changed = documents.active.as_ref() != Some(&tab);
+        if changed {
+            documents.active = Some(tab);
+            cx.emit(DocumentsEvent::Changed);
+        }
+        changed
+    });
+    if let (true, Some(id)) = (changed, connection) {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| connections.set_active(id, cx));
+    }
+}
+
+pub(super) fn closed(tab: Entity<DocumentTab>, cx: &mut App) {
+    super::documents(cx).update(cx, |documents, cx| {
+        documents.tabs.retain(|other| *other != tab);
+        if documents.active.as_ref() == Some(&tab) {
+            documents.active = None;
+        }
+        cx.emit(DocumentsEvent::Changed);
+    });
+}
+
+/// The document the user works in, if it is of this type.
+pub fn active<T: Document>(cx: &App) -> Option<Entity<T>> {
+    let documents = super::documents(cx);
+    let tab = documents.read(cx).active.as_ref()?;
+    tab.read(cx).content()?.downcast()
+}
+
+pub(super) fn close_active(window: &mut Window, cx: &mut App) {
+    let active = super::documents(cx).read(cx).active.clone();
+    if let Some(tab) = active {
+        super::dock(cx).update(cx, |dock, cx| dock.remove_panel(tab, window, cx));
+    }
+}
+
+pub(super) fn has_active(cx: &App) -> bool {
+    super::documents(cx).read(cx).active.is_some()
+}
+
+pub(super) fn save_all(cx: &mut App) {
+    let tabs = super::documents(cx).read(cx).tabs.clone();
+    for tab in tabs {
+        tab.update(cx, |tab, cx| tab.save_now(cx));
+    }
+}
+
+/// Shows the open document of this type, or opens one. For types of which
+/// there should be only one, such as the settings.
+pub fn show_single<T: Document>(window: &mut Window, cx: &mut App) {
+    let documents = super::documents(cx);
+    let tabs = documents.read(cx).tabs.iter();
+    let found = tabs.clone().find(|tab| {
+        let content = tab.read(cx).content();
+        content.is_some_and(|content| content.kind() == T::KIND)
+    });
+    match found.cloned() {
+        Some(tab) => super::dock(cx).update(cx, |dock, cx| {
+            dock.select_panel(tab.entity_id().into(), window, cx);
+        }),
+        None => drop(open::<T>(Saved::default(), window, cx)),
+    }
+}

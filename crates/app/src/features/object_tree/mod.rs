@@ -1,0 +1,297 @@
+//! The connections and what is in their databases, at the left.
+
+mod rows;
+
+use std::{collections::HashSet, rc::Rc};
+
+use gpui_kit::{
+    base::dock::DockPlacement,
+    component::{
+        ActiveTheme as _, Icon, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        list::ListItem,
+        menu::{PopupMenu, PopupMenuItem},
+        spinner::Spinner,
+        tree::{TreeEntry, TreeEvent, TreeState, tree},
+        v_flex,
+    },
+    prelude::*,
+    *,
+};
+use otterbase_core::catalog::ObjectKind;
+
+use crate::{
+    registry::{Registry, Tool, TreeNode, commands},
+    state::{
+        State,
+        catalogs::CatalogEvent,
+        connections::{ConnectionState, ConnectionsEvent},
+    },
+    ui,
+};
+use rows::{Row, Rows};
+
+pub fn register(registry: &mut Registry) {
+    registry.tool::<ObjectTree>();
+}
+
+struct ObjectTree {
+    tree: Entity<TreeState>,
+    /// What stands behind the items of `tree`, by their id.
+    rows: Rc<Rows>,
+    expanded: HashSet<SharedString>,
+    /// Several events often come at once, but one rebuild is enough.
+    rebuilding: bool,
+}
+
+impl Tool for ObjectTree {
+    const ID: &'static str = "object_tree";
+    const TITLE: &'static str = "Connections";
+    const PLACEMENT: DockPlacement = DockPlacement::Left;
+    const OPEN: bool = true;
+    const SHORTCUT: Option<&'static str> = Some("secondary-shift-e");
+
+    fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = State::global(cx);
+        let (connections, catalogs) = (state.connections.clone(), state.catalogs.clone());
+        cx.subscribe(&connections, |this, _, event, cx| {
+            if let ConnectionsEvent::Opened(id) = event {
+                this.expanded.insert(rows::connection_id(*id));
+            }
+            this.rebuild_soon(cx);
+        })
+        .detach();
+        cx.subscribe(&catalogs, |this, _, event, cx| match event {
+            CatalogEvent::Changed(id) => {
+                if this.expanded.contains(&rows::connection_id(*id)) {
+                    this.rebuild_soon(cx);
+                }
+            }
+        })
+        .detach();
+        let tree = cx.new(|cx| TreeState::new(cx));
+        cx.subscribe(&tree, Self::on_tree_event).detach();
+        // The active connection follows the selection.
+        cx.observe(&tree, |this, tree, cx| {
+            let node = tree
+                .read(cx)
+                .selected_item()
+                .and_then(|item| this.node(&item.id));
+            if let Some(id) = node.map(TreeNode::connection) {
+                let connections = State::global(cx).connections.clone();
+                connections.update(cx, |connections, cx| connections.set_active(id, cx));
+            }
+        })
+        .detach();
+        let mut this = Self {
+            tree,
+            rows: Rc::default(),
+            expanded: HashSet::new(),
+            rebuilding: false,
+        };
+        this.rebuild_soon(cx);
+        this
+    }
+}
+
+impl ObjectTree {
+    fn node(&self, id: &SharedString) -> Option<&TreeNode> {
+        self.rows.get(id)?.node.as_ref()
+    }
+
+    fn on_tree_event(&mut self, _: Entity<TreeState>, event: &TreeEvent, cx: &mut Context<Self>) {
+        let id = match event {
+            TreeEvent::Collapsed(id) => {
+                self.expanded.remove(id);
+                return;
+            }
+            TreeEvent::Expanded(id) => id.clone(),
+        };
+        let node = self.node(&id).cloned();
+        self.expanded.insert(id);
+        // What isn't known yet is read now.
+        match node {
+            Some(TreeNode::Connection(id)) => {
+                let connections = State::global(cx).connections.clone();
+                connections.update(cx, |connections, cx| drop(connections.open(id, cx)));
+            }
+            Some(TreeNode::Object { connection, object }) if object.kind == ObjectKind::Schema => {
+                let catalogs = State::global(cx).catalogs.clone();
+                catalogs.update(cx, |catalogs, cx| {
+                    catalogs.want_schema(connection, &object.name.schema, cx);
+                });
+            }
+            _ => {}
+        }
+        self.rebuild_soon(cx);
+    }
+
+    fn rebuild_soon(&mut self, cx: &mut Context<Self>) {
+        if !self.rebuilding {
+            self.rebuilding = true;
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, Self::rebuild);
+            });
+        }
+    }
+
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.rebuilding = false;
+        let (items, rows) = rows::build(&self.expanded, cx);
+        self.rows = Rc::new(rows);
+        self.tree.update(cx, |tree, cx| {
+            let selected = tree.selected_item().map(|item| item.id.clone());
+            tree.set_items(items, cx);
+            let selected = selected.and_then(|id| tree.index_of(&id));
+            tree.set_selected_index(selected, cx);
+        });
+        cx.notify();
+    }
+}
+
+impl Focusable for ObjectTree {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.tree.focus_handle(cx)
+    }
+}
+
+impl Render for ObjectTree {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let add = |id: &'static str| {
+            Button::new(id)
+                .label("Add connection")
+                .icon(assets::IconName::Plus)
+                .small()
+                .on_click(|_, window, cx| commands::run("connection.add", window, cx))
+        };
+        if self.rows.is_empty() {
+            return v_flex()
+                .size_full()
+                .p_4()
+                .gap_3()
+                .items_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("No connections yet")
+                .child(add("add-first").primary())
+                .into_any_element();
+        }
+        let (rows, menu_rows) = (self.rows.clone(), self.rows.clone());
+        v_flex()
+            .size_full()
+            .child(
+                div().flex_1().min_h_0().p_1().child(
+                    tree(&self.tree, move |ix, entry, _, _, cx| {
+                        list_item(ix, entry, rows.get(&entry.item().id), cx)
+                    })
+                    .context_menu(move |_, entry, menu, _, cx| {
+                        let row = menu_rows.get(&entry.item().id);
+                        match row.and_then(|row| row.node.as_ref()) {
+                            Some(node) => context_menu(node, menu, cx),
+                            None => menu,
+                        }
+                    }),
+                ),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .p_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(add("add-connection").ghost()),
+            )
+            .into_any_element()
+    }
+}
+
+fn list_item(ix: usize, entry: &TreeEntry, row: Option<&Row>, cx: &App) -> ListItem {
+    let muted = cx.theme().muted_foreground;
+    let arrow = match entry.is_expanded() {
+        true => assets::IconName::ChevronDown,
+        false => assets::IconName::ChevronRight,
+    };
+    let label = entry.item().label.clone();
+    let line = h_flex()
+        .gap_1p5()
+        .w_full()
+        .pl(px(14. * entry.depth() as f32))
+        .text_sm()
+        .child(
+            div()
+                .w(px(14.))
+                .flex_shrink_0()
+                .when(entry.is_folder(), |this| {
+                    this.child(Icon::new(arrow).xsmall().text_color(muted))
+                }),
+        );
+    let Some(row) = row else {
+        return ListItem::new(ix).child(line.child(label));
+    };
+    let icon = match row.busy {
+        true => Spinner::new().xsmall().into_any_element(),
+        false => Icon::new(row.icon)
+            .xsmall()
+            .text_color(muted)
+            .into_any_element(),
+    };
+    let node = row.node.clone();
+    ListItem::new(ix)
+        .px_1()
+        .py_0p5()
+        .accessibility_label(label.clone())
+        .child(
+            line.child(div().flex_shrink_0().child(icon))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(row.muted, |this| this.text_color(muted))
+                        .child(label),
+                )
+                .children(row.color.map(|color| ui::color_dot(color, cx))),
+        )
+        .on_click(move |event, window, cx| {
+            if event.click_count() == 2
+                && let Some(node) = &node
+            {
+                double_click(node, window, cx);
+            }
+        })
+}
+
+fn double_click(node: &TreeNode, window: &mut Window, cx: &mut App) {
+    let actions = &Registry::global(cx).tree_actions;
+    let action = actions
+        .iter()
+        .find(|action| action.on_double_click && (action.applies)(node, cx));
+    if let Some(action) = action.copied() {
+        (action.run)(node, window, cx);
+    }
+}
+
+fn context_menu(node: &TreeNode, mut menu: PopupMenu, cx: &App) -> PopupMenu {
+    let actions = Registry::global(cx).tree_actions.iter();
+    let mut actions: Vec<_> = actions
+        .filter(|action| (action.applies)(node, cx))
+        .collect();
+    actions.sort_by_key(|action| action.group);
+    let mut group = actions.first().map(|action| action.group);
+    for action in actions {
+        if group.replace(action.group) != Some(action.group) {
+            menu = menu.separator();
+        }
+        let (run, node) = (action.run, node.clone());
+        menu = menu.item(
+            PopupMenuItem::new(action.title).on_click(move |_, window, cx| run(&node, window, cx)),
+        );
+    }
+    menu
+}
+
+fn is_busy(state: &ConnectionState) -> bool {
+    matches!(state, ConnectionState::Connecting)
+}

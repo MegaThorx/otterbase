@@ -7,7 +7,7 @@ use gpui_kit::{
     },
     *,
 };
-use otterbase_core::{Query, RowBatch};
+use otterbase_core::{ColumnInfo, Query, RowBatch, TypeCategory};
 
 /// Long values are cut in the grid, so one huge cell can't slow down drawing.
 const MAX_CELL_CHARS: usize = 200;
@@ -26,7 +26,7 @@ pub struct ResultGrid {
 }
 
 impl ResultGrid {
-    pub fn start(&mut self, names: Vec<String>) {
+    pub fn start(&mut self, columns: &[ColumnInfo]) {
         *self = Self::default();
         self.columns = std::iter::once(
             Column::new("#", "")
@@ -36,11 +36,15 @@ impl ResultGrid {
                 .movable(false)
                 .selectable(false),
         )
-        .chain(names.into_iter().enumerate().map(|(ix, name)| {
-            let width = (name.chars().count() as f32 * 9. + 32.).clamp(140., 320.);
-            Column::new(format!("c{ix}"), name)
+        .chain(columns.iter().enumerate().map(|(ix, info)| {
+            let width = (info.name.chars().count() as f32 * 9. + 32.).clamp(140., 320.);
+            let column = Column::new(format!("c{ix}"), info.name.clone())
                 .width(px(width))
-                .movable(false)
+                .movable(false);
+            match info.category {
+                TypeCategory::Number => column.text_right(),
+                _ => column,
+            }
         }))
         .collect();
     }

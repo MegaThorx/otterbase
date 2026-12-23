@@ -1,0 +1,47 @@
+use gpui_kit::{App, Context, Focusable, Pixels, Render, Window, base::dock::DockPlacement, px};
+
+use super::{Command, Menu};
+use crate::shell;
+
+/// A panel next to the documents, of which there is only one, such as the
+/// object tree. The user can move and close it.
+pub trait Tool: Render + Focusable + Sized {
+    /// Never changes, because saved layouts refer to it.
+    const ID: &'static str;
+    const TITLE: &'static str;
+    const PLACEMENT: DockPlacement;
+    const SIZE: Pixels = px(260.);
+    /// Whether it is there on the first start.
+    const OPEN: bool = false;
+    const SHORTCUT: Option<&'static str> = None;
+
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self;
+}
+
+#[derive(Clone, Copy)]
+pub struct ToolType {
+    pub open: bool,
+    pub register: fn(&mut App),
+    pub show: fn(&mut Window, &mut App),
+}
+
+impl ToolType {
+    pub(super) fn of<T: Tool>() -> Self {
+        Self {
+            open: T::OPEN,
+            register: shell::register_tool::<T>,
+            show: shell::show_tool::<T>,
+        }
+    }
+}
+
+pub(super) fn command<T: Tool>() -> Command {
+    let command = Command::new(T::ID, T::TITLE, |window, cx| {
+        shell::show_tool::<T>(window, cx);
+        shell::focus_tool::<T>(window, cx);
+    });
+    Command {
+        shortcut: T::SHORTCUT,
+        ..command.menu(Menu::View, "1 tools")
+    }
+}

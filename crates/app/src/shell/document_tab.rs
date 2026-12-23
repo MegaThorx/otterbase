@@ -1,0 +1,204 @@
+use std::time::Duration;
+
+use gpui_kit::{
+    base::dock::{Panel as BasePanel, PanelEvent, PanelInfo, PanelState},
+    component::{ActiveTheme as _, Icon, Sizable as _, dock::Panel, h_flex},
+    prelude::*,
+    *,
+};
+use otterbase_store::StoredDocument;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::{Content, documents};
+use crate::{
+    registry::{Registry, Saved},
+    state::{State, notices},
+    ui,
+};
+
+pub const PANEL: &str = "document";
+
+/// How long typing has to pause before the text is saved.
+const SAVE_AFTER: Duration = Duration::from_millis(400);
+
+/// The frame around a document. It is what the dock sees.
+pub struct DocumentTab {
+    id: Uuid,
+    /// `None` for a type this version doesn't have.
+    content: Option<Content>,
+    /// As it was last saved, or handed to us.
+    saved: StoredDocument,
+    focus_handle: FocusHandle,
+    /// Waits for a pause. `Some` means there is something to save.
+    saving: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl DocumentTab {
+    pub fn new(content: Content, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let saved = stored(Uuid::new_v4(), &content, cx);
+        let mut this = Self::with_content(Some(content), saved, window, cx);
+        // Even an untouched tab should be there after a restart.
+        this.save_soon(cx);
+        this
+    }
+
+    pub fn restore(saved: StoredDocument, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let types = &Registry::global(cx).documents;
+        let open = types.iter().find(|t| t.kind == saved.kind).map(|t| t.open);
+        let content = open.map(|open| {
+            let state = Saved {
+                connection: saved.connection_id,
+                state: saved.state.clone(),
+                text: saved.text.clone(),
+            };
+            open(state, window, cx)
+        });
+        Self::with_content(content, saved, window, cx)
+    }
+
+    fn with_content(
+        content: Option<Content>,
+        saved: StoredDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut subscriptions = Vec::new();
+        if let Some(content) = &content {
+            let this = cx.weak_entity();
+            subscriptions.push(content.on_change(cx, move |cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.save_soon(cx);
+                    cx.notify();
+                });
+            }));
+            let handle = content.focus_handle(cx);
+            subscriptions.push(cx.on_focus_in(&handle, window, |this, _, cx| {
+                documents::activate(cx.entity(), this.content.as_ref(), cx);
+            }));
+        }
+        Self {
+            id: saved.id,
+            content,
+            saved,
+            focus_handle: cx.focus_handle(),
+            saving: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn content(&self) -> Option<&Content> {
+        self.content.as_ref()
+    }
+
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let _ = this.update(cx, |this, cx| this.save_now(cx));
+        }));
+    }
+
+    /// Saves whatever hasn't been saved yet.
+    pub fn save_now(&mut self, cx: &mut Context<Self>) {
+        let (Some(_), Some(content)) = (self.saving.take(), &self.content) else {
+            return;
+        };
+        self.saved = stored(self.id, content, cx);
+        let documents = State::global(cx).store.documents();
+        notices::report(documents.save(self.saved.clone()), cx);
+    }
+}
+
+fn stored(id: Uuid, content: &Content, cx: &App) -> StoredDocument {
+    let saved = content.save(cx);
+    StoredDocument {
+        id,
+        kind: content.kind().into(),
+        connection_id: saved.connection,
+        state: saved.state,
+        text: saved.text,
+    }
+}
+
+impl EventEmitter<PanelEvent> for DocumentTab {}
+
+impl Focusable for DocumentTab {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match &self.content {
+            Some(content) => content.focus_handle(cx),
+            None => self.focus_handle.clone(),
+        }
+    }
+}
+
+impl BasePanel for DocumentTab {
+    fn panel_name(&self) -> &'static str {
+        PANEL
+    }
+
+    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+        if active {
+            documents::activate(cx.entity(), self.content.as_ref(), cx);
+        }
+    }
+
+    fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.saving = None;
+        let documents = State::global(cx).store.documents();
+        notices::report(documents.delete(self.id), cx);
+        documents::closed(cx.entity(), cx);
+    }
+
+    fn dump(&self, _: &App) -> PanelState {
+        PanelState {
+            info: PanelInfo::panel(json!({ "id": self.id })),
+            ..PanelState::new(PANEL)
+        }
+    }
+}
+
+/// The document a saved panel belongs to.
+pub fn document_id(state: &PanelState) -> Option<Uuid> {
+    match &state.info {
+        PanelInfo::Panel(info) if state.panel_name == PANEL => info["id"].as_str()?.parse().ok(),
+        _ => None,
+    }
+}
+
+impl Panel for DocumentTab {
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = self
+            .content
+            .as_ref()
+            .and_then(|content| content.connection(cx))
+            .and_then(|id| State::global(cx).connections.read(cx).profile(id)?.color);
+        let (icon, title) = match &self.content {
+            Some(content) => (content.icon(cx), content.title(cx)),
+            None => (assets::IconName::FileQuestionMark, "Unknown".into()),
+        };
+        h_flex()
+            .gap_1p5()
+            .child(Icon::new(icon).xsmall())
+            .child(div().max_w(px(220.)).truncate().child(title))
+            .children(color.map(|color| ui::color_dot(color, cx)))
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+}
+
+impl Render for DocumentTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match &self.content {
+            Some(content) => div().size_full().child(content.view()),
+            None => div()
+                .size_full()
+                .p_4()
+                .track_focus(&self.focus_handle)
+                .text_color(cx.theme().muted_foreground)
+                .child("This version of Otterbase can't show this tab. Its contents are kept."),
+        }
+    }
+}
