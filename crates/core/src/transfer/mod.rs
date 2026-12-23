@@ -10,6 +10,7 @@ mod control;
 mod error;
 mod export;
 mod file;
+pub mod read;
 mod text;
 mod xlsx;
 

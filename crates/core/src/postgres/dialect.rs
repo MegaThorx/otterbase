@@ -1,8 +1,9 @@
 use super::keywords::KEYWORDS;
 use crate::{
-    TypeCategory,
+    QueryError, TypeCategory,
     dialect::{
-        Destruction, Dialect, Keyword, LexRules, Risk, Shortened, StatementClass, TokenKind, tokens,
+        Destruction, Dialect, Keyword, LexRules, Merge, MergeSql, OnConflict, Risk, Shortened,
+        StatementClass, TokenKind, ValueKind, tokens,
     },
 };
 
@@ -193,6 +194,77 @@ impl Dialect for PostgresDialect {
             out.extend_from_slice(&bytes[written..]);
         }
         out.push(b'\n');
+    }
+
+    fn merge(&self, merge: &Merge) -> Option<MergeSql> {
+        const NUMBER: &str = "\"otterbase row number\"";
+        let table = "pg_temp.\"otterbase_import\"";
+        let names = merge.columns.join(", ");
+        let into = format!("insert into {} ({names})", merge.table);
+        let overriding = match merge.overrides_identity {
+            true => " overriding system value",
+            false => "",
+        };
+        let all = format!("{into}{overriding} select {names} from {table} order by {NUMBER}");
+        let merged = match &merge.on_conflict {
+            OnConflict::Fail => all,
+            OnConflict::Skip => format!("{all} on conflict do nothing"),
+            OnConflict::Update(key) => {
+                let set = merge.columns.iter().filter(|name| !key.contains(name));
+                let set: Vec<_> = set
+                    .map(|name| format!("{name} = excluded.{name}"))
+                    .collect();
+                let action = match set.is_empty() {
+                    true => "nothing".to_owned(),
+                    false => format!("update set {}", set.join(", ")),
+                };
+                let key = key.join(", ");
+                format!(
+                    "{into}{overriding} select distinct on ({key}) {names} from {table} \
+                     order by {key}, {NUMBER} desc on conflict ({key}) do {action}"
+                )
+            }
+        };
+        let mut columns = merge.columns.to_vec();
+        columns.push(NUMBER.to_owned());
+        Some(MergeSql {
+            create: format!(
+                "create temp table \"otterbase_import\" on commit delete rows as \
+                 select {names}, 0::bigint as {NUMBER} from {} with no data",
+                merge.table
+            ),
+            table: table.to_owned(),
+            columns,
+            merge: merged,
+            clear: format!("truncate {table}"),
+        })
+    }
+
+    fn is_row_error(&self, error: &QueryError) -> bool {
+        match error.code.as_deref().unwrap_or_default() {
+            // `RAISE`, and the check of a view.
+            "P0001" | "44000" => true,
+            // A row policy, which has the code of any missing permission.
+            "42501" => error.message.contains("row-level security"),
+            code => code.starts_with("22") || code.starts_with("23"),
+        }
+    }
+
+    fn type_for(&self, kind: ValueKind) -> &'static str {
+        match kind {
+            ValueKind::Boolean => "boolean",
+            ValueKind::Integer => "integer",
+            ValueKind::BigInteger => "bigint",
+            ValueKind::Decimal => "numeric",
+            ValueKind::Float => "double precision",
+            ValueKind::Date => "date",
+            ValueKind::Time => "time",
+            ValueKind::DateTime => "timestamp",
+            ValueKind::DateTimeZone => "timestamptz",
+            ValueKind::Uuid => "uuid",
+            ValueKind::Json => "jsonb",
+            ValueKind::Text => "text",
+        }
     }
 
     fn prepare_saving(&self) -> Option<&'static str> {

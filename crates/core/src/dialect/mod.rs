@@ -9,7 +9,7 @@ mod split;
 
 use serde::{Deserialize, Serialize};
 
-use crate::TypeCategory;
+use crate::{QueryError, TypeCategory};
 
 pub use class::StatementClass;
 pub use lexer::{LexRules, Token, TokenKind, tokens};
@@ -154,6 +154,37 @@ pub trait Dialect: Send + Sync + 'static {
     /// Adds one row to what [`bulk_load`](Dialect::bulk_load) reads.
     fn bulk_row(&self, _row: &[Option<&str>], _out: &mut Vec<u8>) {}
 
+    /// How rows get into a table that may have some of them already, or that
+    /// takes no rows in bulk. `None` if this database can't.
+    fn merge(&self, _merge: &Merge) -> Option<MergeSql> {
+        None
+    }
+
+    /// Whether an error is about the rows of a statement, so that it could
+    /// work without some of them.
+    fn is_row_error(&self, error: &QueryError) -> bool {
+        let code = error.code.as_deref().unwrap_or_default();
+        code.starts_with("22") || code.starts_with("23")
+    }
+
+    /// The usual type for new columns with such values.
+    fn type_for(&self, kind: ValueKind) -> &'static str {
+        match kind {
+            ValueKind::Boolean => "boolean",
+            ValueKind::Integer => "integer",
+            ValueKind::BigInteger => "bigint",
+            ValueKind::Decimal => "numeric",
+            ValueKind::Float => "double precision",
+            ValueKind::Date => "date",
+            ValueKind::Time => "time",
+            ValueKind::DateTime => "timestamp",
+            ValueKind::DateTimeZone => "timestamp",
+            ValueKind::Uuid => "varchar(36)",
+            ValueKind::Json => "json",
+            ValueKind::Text => "text",
+        }
+    }
+
     /// The statement that starts a transaction.
     fn begin(&self, isolation: Isolation) -> String {
         match isolation {
@@ -195,6 +226,55 @@ pub trait Dialect: Send + Sync + 'static {
     fn split(&self, sql: &str) -> Vec<Statement> {
         split(sql, self.lex_rules())
     }
+}
+
+/// Rows for a table that go through another one first. Names are quoted
+/// already.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merge<'a> {
+    pub table: &'a str,
+    pub columns: &'a [String],
+    pub on_conflict: OnConflict<'a>,
+    pub overrides_identity: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnConflict<'a> {
+    Fail,
+    /// The row that is there stays.
+    Skip,
+    /// The row with the same values in these columns is changed.
+    Update(&'a [String]),
+}
+
+/// See [`Dialect::merge`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeSql {
+    /// Creates the other table, which only this session sees.
+    pub create: String,
+    pub table: String,
+    /// Its columns: those of the target, then one that numbers the rows. If a
+    /// key comes twice, the last row counts.
+    pub columns: Vec<String>,
+    pub merge: String,
+    pub clear: String,
+}
+
+/// What values look like, for choosing a type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ValueKind {
+    Boolean,
+    Integer,
+    BigInteger,
+    Decimal,
+    Float,
+    Date,
+    Time,
+    DateTime,
+    DateTimeZone,
+    Uuid,
+    Json,
+    Text,
 }
 
 /// See [`Dialect::shortened`].

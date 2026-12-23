@@ -10,8 +10,8 @@ pub struct CsvOptions {
     pub delimiter: char,
     /// The names of the columns come first.
     pub header: bool,
-    /// Stands for NULL. The same as text gets quotes, so that the two stay
-    /// apart.
+    /// Stands for NULL. The same as text gets quotes, and so does empty text,
+    /// so that they stay apart whatever the reader takes for NULL.
     pub null: String,
     /// Quotes every value but NULL.
     pub quote_all: bool,
@@ -52,7 +52,7 @@ impl CsvOptions {
             }
             match cell {
                 Some(text) => {
-                    let force = self.quote_all || *text == self.null;
+                    let force = self.quote_all || text.is_empty() || *text == self.null;
                     write_field(out, text, self.delimiter, force);
                 }
                 None => out.push_str(&self.null),

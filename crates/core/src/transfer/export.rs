@@ -211,11 +211,13 @@ impl Export {
     /// The SQL the user wrote, for asking whether it may run. Whatever else
     /// the job sends only reads.
     pub fn user_sql(&self) -> Vec<&str> {
-        let sql = |source| match source {
-            &Source::Query { ref sql, .. } => Some(sql.as_str()),
-            Source::Table { .. } => None,
-        };
-        self.sources.iter().filter_map(sql).collect()
+        let mut statements = Vec::new();
+        for source in &self.sources {
+            if let Source::Query { sql, .. } = source {
+                statements.push(sql.as_str());
+            }
+        }
+        statements
     }
 
     pub fn start(self, connection: Connection) -> Running<Exported> {
