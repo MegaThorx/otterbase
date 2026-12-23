@@ -16,6 +16,7 @@ tokio.workspace = true
 tokio-postgres.workspace = true
 uuid.workspace = true
 bytes = "1"
+num-bigint = "0.4"
 
 [dev-dependencies]
 serde_json.workspace = true

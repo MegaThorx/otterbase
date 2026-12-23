@@ -8,6 +8,7 @@
 mod batch;
 pub mod catalog;
 mod connection;
+pub mod data;
 pub mod dialect;
 pub mod driver;
 mod error;

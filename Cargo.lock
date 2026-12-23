@@ -5164,6 +5164,7 @@ dependencies = [
  "bytes",
  "fallible-iterator 0.2.0",
  "futures-util",
+ "num-bigint",
  "postgres-protocol",
  "serde",
  "serde_json",

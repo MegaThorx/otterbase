@@ -1,7 +1,7 @@
 use super::keywords::KEYWORDS;
 use crate::{
     TypeCategory,
-    dialect::{Dialect, Keyword, LexRules, StatementClass, TokenKind, tokens},
+    dialect::{Dialect, Keyword, LexRules, Shortened, StatementClass, TokenKind, tokens},
 };
 
 pub struct PostgresDialect;
@@ -41,12 +41,142 @@ impl Dialect for PostgresDialect {
         }
     }
 
+    fn literal(&self, type_name: &str, text: &str) -> String {
+        let plain = match base_type(type_name) {
+            "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint" | "numeric" => {
+                let digits = text.strip_prefix('-').unwrap_or(text);
+                let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+                [whole, fraction]
+                    .iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+            }
+            "bool" | "boolean" => match text {
+                "t" => return "true".into(),
+                "f" => return "false".into(),
+                _ => matches!(text, "true" | "false"),
+            },
+            _ => false,
+        };
+        match plain {
+            true => text.to_owned(),
+            false => self.quote_literal(text),
+        }
+    }
+
+    fn printed(&self, expression: &str) -> String {
+        format!("pg_catalog.format('%s', {expression})")
+    }
+
+    fn is_null(&self, expression: &str, category: TypeCategory) -> String {
+        match category {
+            TypeCategory::Composite | TypeCategory::Other => {
+                format!("{expression} is not distinct from null")
+            }
+            _ => format!("{expression} is null"),
+        }
+    }
+
+    fn compares_exactly(&self, type_name: &str) -> bool {
+        matches!(
+            base_type(type_name),
+            "int2"
+                | "int4"
+                | "int8"
+                | "smallint"
+                | "integer"
+                | "bigint"
+                | "bool"
+                | "boolean"
+                | "uuid"
+                | "date"
+                | "timestamp"
+                | "timestamptz"
+                | "timestamp with time zone"
+                | "timestamp without time zone"
+                | "oid"
+                | "bytea"
+        )
+    }
+
+    fn matches_pattern(&self, text: &str, pattern: &str) -> String {
+        format!("{text} ilike {}", self.quote_literal(pattern))
+    }
+
+    fn matches_regex(&self, text: &str, regex: &str) -> String {
+        format!("{text} ~* {}", self.quote_literal(regex))
+    }
+
+    /// Partitions and child tables count their rows apart, hence the table.
+    fn row_address(&self) -> &'static [&'static str] {
+        &["tableoid", "ctid"]
+    }
+
+    fn shortened(
+        &self,
+        column: &str,
+        type_name: &str,
+        category: TypeCategory,
+        limit: usize,
+    ) -> Option<Shortened> {
+        // The size of text and bytes is known without reading them.
+        let size = match base_type(type_name) {
+            "text" | "varchar" | "character varying" | "bytea" if !type_name.ends_with("[]") => {
+                format!("octet_length({column})")
+            }
+            _ => match category {
+                TypeCategory::Json
+                | TypeCategory::Xml
+                | TypeCategory::Array
+                | TypeCategory::Binary
+                | TypeCategory::Composite
+                | TypeCategory::Geometry
+                | TypeCategory::Other
+                | TypeCategory::Text => format!("pg_column_size({column})"),
+                _ => return None,
+            },
+        };
+        let printed = self.printed(column);
+        let start = match base_type(type_name) {
+            "bytea" if category == TypeCategory::Binary => {
+                self.printed(&format!("substring({column} from 1 for {SHOWN_WHEN_CUT})"))
+            }
+            _ => format!("left({printed}, {SHOWN_WHEN_CUT})"),
+        };
+        let is_null = self.is_null(column, category);
+        let is_cut = format!("coalesce({size} > {limit}, false)");
+        Some(Shortened {
+            value: format!(
+                "case when {is_null} then null when {is_cut} then {start} else {printed} end"
+            ),
+            is_cut,
+        })
+    }
+
+    /// Without a limit in the statement, the server would rather sort a whole
+    /// table than start to read it in the order of an index.
+    fn prepare_browsing(&self) -> Option<&'static str> {
+        Some("set enable_sort = off")
+    }
+
+    fn prepare_saving(&self) -> Option<&'static str> {
+        Some("set local lock_timeout = '10s'")
+    }
+
+    fn text_settings(&self) -> Option<&'static str> {
+        Some(
+            "select current_setting('DateStyle'), current_setting('TimeZone'), \
+             current_setting('IntervalStyle'), current_setting('bytea_output'), \
+             current_setting('extra_float_digits'), current_setting('lc_monetary'), \
+             current_setting('xmloption')",
+        )
+    }
+
     fn type_category(&self, type_name: &str) -> TypeCategory {
         use TypeCategory::*;
         if type_name.ends_with("[]") {
             return Array;
         }
-        let base = type_name.split('(').next().unwrap_or_default().trim_end();
+        let base = base_type(type_name);
         match base {
             "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint" | "numeric" | "float4"
             | "float8" | "real" | "double precision" | "money" | "oid" => Number,
@@ -121,6 +251,17 @@ impl Dialect for PostgresDialect {
         }
         None
     }
+}
+
+/// Characters left of a value that is too long to show.
+const SHOWN_WHEN_CUT: usize = 1000;
+
+/// `numeric(10,2)` as `numeric`. An array keeps the name of its items.
+fn base_type(type_name: &str) -> &str {
+    if type_name.ends_with("[]") {
+        return type_name;
+    }
+    type_name.split('(').next().unwrap_or_default().trim_end()
 }
 
 /// The words of a statement, lower case, with everything else as `""`.
@@ -230,6 +371,27 @@ mod tests {
             assert_eq!(DIALECT.identifier(name), format!("\"{name}\""));
         }
         assert_eq!(DIALECT.qualified_name("a.b", "c"), "\"a.b\".\"c\"");
+    }
+
+    #[test]
+    fn literals_need_quotes_unless_they_read_the_same() {
+        for (type_name, text, literal) in [
+            ("int4", "-5", "-5"),
+            ("numeric(10,2)", "1.50", "1.50"),
+            ("numeric", "NaN", "'NaN'"),
+            ("numeric", "1e5", "'1e5'"),
+            ("integer", "1; drop table a", "'1; drop table a'"),
+            ("integer", "", "''"),
+            ("integer", "-", "'-'"),
+            // Compared as a number, it would become another one.
+            ("real", "0.1", "'0.1'"),
+            ("bool", "t", "true"),
+            ("boolean", "maybe", "'maybe'"),
+            ("integer[]", "{1}", "'{1}'"),
+            ("varchar(3)", "abcd", "'abcd'"),
+        ] {
+            assert_eq!(DIALECT.literal(type_name, text), literal, "{type_name}");
+        }
     }
 
     #[test]

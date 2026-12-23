@@ -14,7 +14,8 @@ use async_trait::async_trait;
 use crate::{
     ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver, DriverConnection,
     Password, QueryError, Session,
-    catalog::{Catalog, Introspect},
+    catalog::{Catalog, Introspect, ObjectName},
+    data::TableDetails,
 };
 
 pub use dialect::PostgresDialect;
@@ -71,5 +72,13 @@ impl Driver for Postgres {
         columns: &mut [ColumnInfo],
     ) -> Result<(), QueryError> {
         columns::resolve(session, columns).await
+    }
+
+    async fn describe_table(
+        &self,
+        session: &Session,
+        table: &ObjectName,
+    ) -> Result<Option<TableDetails>, QueryError> {
+        introspect::describe_table(session, table).await
     }
 }
