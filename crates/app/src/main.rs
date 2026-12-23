@@ -1,4 +1,5 @@
 mod bench;
+mod cli;
 mod features;
 mod guard;
 mod registry;
@@ -8,7 +9,7 @@ mod state;
 mod tests;
 mod ui;
 
-use std::{sync::Arc, time::Instant};
+use std::{process::ExitCode, sync::Arc, time::Instant};
 
 use gpui_kit::{component::Theme, *};
 use otterbase_core::Core;
@@ -16,14 +17,18 @@ use otterbase_store::{NoSecrets, Store, Vault};
 use registry::{Registry, commands};
 use shell::Workspace;
 
-fn main() {
+fn main() -> ExitCode {
     otterbase_core::transport::askpass::answer_if_asked();
+    // Before anything that needs a display.
+    if let Some(code) = cli::run() {
+        return code;
+    }
     let started = Instant::now();
     let core = match Core::new() {
         Ok(core) => core,
         Err(error) => {
             eprintln!("Otterbase couldn't start its network threads: {error}");
-            std::process::exit(1);
+            return ExitCode::FAILURE;
         }
     };
     let bench = std::env::args().any(|arg| arg == "--bench");
@@ -81,6 +86,7 @@ fn main() {
             })
             .detach_and_log_err(cx);
         });
+    ExitCode::SUCCESS
 }
 
 /// Sets up everything that doesn't need a window.

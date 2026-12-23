@@ -45,7 +45,8 @@ impl CsvOptions {
         }
     }
 
-    pub(super) fn row(&self, out: &mut String, cells: &[Option<&str>]) {
+    /// Adds one row.
+    pub fn row(&self, out: &mut String, cells: &[Option<&str>]) {
         for (ix, cell) in cells.iter().enumerate() {
             if ix > 0 {
                 out.push(self.delimiter);
