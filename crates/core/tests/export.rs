@@ -155,7 +155,7 @@ fn a_failed_or_cancelled_export_changes_nothing() {
         assert_eq!(error.unwrap_err().kind, ErrorKind::Database);
 
         let mut endless = failing;
-        endless.sources = vec![query("select n from generate_series(1, 1000000000) n")];
+        endless.sources = vec![query("select generate_series(1, 1000000000) as n")];
         let mut running = endless.start(connection.clone());
         while block_on(running.progress()).unwrap().rows < 10_000 {}
         let started = Instant::now();
