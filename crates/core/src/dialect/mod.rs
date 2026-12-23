@@ -4,6 +4,7 @@
 mod class;
 mod lexer;
 mod redact;
+mod risk;
 mod split;
 
 use crate::TypeCategory;
@@ -11,6 +12,7 @@ use crate::TypeCategory;
 pub use class::StatementClass;
 pub use lexer::{LexRules, Token, TokenKind, tokens};
 pub use redact::redact;
+pub use risk::{Destruction, Risk, risks};
 pub use split::{Statement, split, statement_at};
 
 pub trait Dialect: Send + Sync + 'static {
@@ -38,6 +40,9 @@ pub trait Dialect: Send + Sync + 'static {
 
     /// What one statement does, judged by its text alone.
     fn classify(&self, statement: &str) -> StatementClass;
+
+    /// How much one statement can break, judged by its text alone.
+    fn risk(&self, statement: &str) -> Risk;
 
     /// Why a read-only session must not even send this statement, or `None` if
     /// it may. The server enforces read-only mode as well; this check catches
