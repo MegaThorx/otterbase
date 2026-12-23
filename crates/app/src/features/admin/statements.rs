@@ -63,11 +63,11 @@ fn order_column(order: StatementOrder) -> usize {
     match order {
         StatementOrder::TotalTime => 0,
         StatementOrder::MeanTime => 3,
-        StatementOrder::MaxTime => 4,
+        StatementOrder::MaxTime => 5,
         StatementOrder::Calls => 2,
-        StatementOrder::Rows => 5,
-        StatementOrder::BlocksRead => 7,
-        StatementOrder::TempBlocks => 8,
+        StatementOrder::Rows => 6,
+        StatementOrder::BlocksRead => 8,
+        StatementOrder::TempBlocks => 9,
     }
 }
 
@@ -115,6 +115,10 @@ impl Record for Row {
                 .number(|row| Some(row.stats.calls)),
             RecordColumn::new("Average", 90., |row: &Self| time(row.stats.mean_time))
                 .number(|row| Some(row.stats.mean_time)),
+            RecordColumn::new("Statement", 440., |row: &Self| {
+                row.stats.sql.clone().unwrap_or_else(|| "hidden".into())
+            })
+            .code(),
             RecordColumn::new("Longest", 90., |row: &Self| time(row.stats.max_time))
                 .number(|row| Some(row.stats.max_time)),
             RecordColumn::new("Rows", 90., |row: &Self| whole(row.stats.rows))
@@ -133,10 +137,6 @@ impl Record for Row {
             .number(|row| Some(row.stats.temp_blocks)),
             RecordColumn::new("Database", 100., |row: &Self| row.stats.database.clone()),
             RecordColumn::new("User", 100., |row: &Self| row.stats.user.clone()),
-            RecordColumn::new("Statement", 640., |row: &Self| {
-                row.stats.sql.clone().unwrap_or_else(|| "hidden".into())
-            })
-            .code(),
         ]
     }
 }

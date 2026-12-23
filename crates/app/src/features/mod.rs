@@ -4,6 +4,7 @@
 pub mod admin;
 pub mod appearance;
 pub mod catalog;
+pub mod charts;
 pub mod connections;
 pub mod explain;
 pub mod grid;
@@ -15,6 +16,7 @@ pub mod settings;
 pub mod snippets;
 pub mod statement_log;
 pub mod table_data;
+pub mod value_search;
 
 use crate::registry::Registry;
 
@@ -22,6 +24,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     admin::register,
     appearance::register,
     catalog::register,
+    charts::register,
     connections::register,
     explain::register,
     grid::register,
@@ -33,4 +36,5 @@ pub const ALL: &[fn(&mut Registry)] = &[
     snippets::register,
     statement_log::register,
     table_data::register,
+    value_search::register,
 ];

@@ -390,7 +390,7 @@ impl Render for RoleForm {
         let field = |label: &'static str, input: &Entity<InputState>| {
             h_flex()
                 .gap_3()
-                .child(div().w(px(130.)).flex_shrink_0().text_sm().child(label))
+                .child(div().w(px(160.)).flex_shrink_0().text_sm().child(label))
                 .child(div().flex_1().child(Input::new(input).aria_label(label)))
         };
         let heading = |text: &'static str| {
@@ -414,7 +414,7 @@ impl Render for RoleForm {
             .child(field("Repeat password", &self.repeated))
             .when(had_password, |this| {
                 this.child(
-                    h_flex().pl(px(142.)).child(
+                    h_flex().pl(px(172.)).child(
                         ui::checkbox("no-password", "Remove the password")
                             .checked(self.removes_password)
                             .on_click(cx.listener(|this, on: &bool, _, cx| {

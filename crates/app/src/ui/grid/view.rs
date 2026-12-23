@@ -198,6 +198,16 @@ impl GridView {
         &self.grid(cx).model
     }
 
+    /// The rows as they are now, for work on another thread.
+    pub fn snapshot(&self, cx: &App) -> Model {
+        self.model(cx).clone()
+    }
+
+    /// Whether the server holds more rows back.
+    pub fn has_more(&self, cx: &App) -> bool {
+        self.grid(cx).is_waiting_for_more()
+    }
+
     /// Changes the grid and draws it again.
     pub(super) fn change_grid<T>(
         &mut self,

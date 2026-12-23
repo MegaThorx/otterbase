@@ -203,7 +203,8 @@ pub trait Administration: Send + Sync {
 
     // --- Searching values ---
 
-    /// Tables with their columns, for [`Self::search_table`].
+    /// Tables with their columns, for [`Self::search_table`]. Without schemas,
+    /// those of all that aren't the server's own.
     async fn searchable(
         &self,
         _session: &Session,

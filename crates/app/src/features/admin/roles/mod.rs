@@ -136,7 +136,7 @@ impl RolesView {
             });
         };
         if !self.privileges_changed {
-            cx.defer_in(window, move |_, window, cx| go(window, cx));
+            window.defer(cx, go);
             return;
         }
         let question = Question {
@@ -225,6 +225,8 @@ impl RolesView {
                 .px_3()
                 .gap_2()
                 .text_sm()
+                .role(Role::ListItem)
+                .aria_label(name.clone())
                 .when(is_selected, |this| this.bg(theme.list_active))
                 .when(!is_selected, |this| {
                     this.hover(|this| this.bg(theme.list_hover))
@@ -382,7 +384,9 @@ impl RolesView {
                             .child(role.name.clone()),
                     )
                     .children(attributes.map(|(_, name)| match name {
-                        "superuser" | "bypasses row security" => Tag::warning().small().child(name),
+                        "superuser" | "bypasses row security" => {
+                            Tag::warning().outline().small().child(name)
+                        }
                         _ => Tag::secondary().small().child(name),
                     }))
                     .child(div().flex_1())

@@ -98,6 +98,15 @@ impl Results {
         }
     }
 
+    /// What the rows were asked for with, and how many of its columns belong
+    /// to them. The others are only there to tell rows apart.
+    pub fn statement(&self) -> (String, Option<usize>) {
+        match &self.load {
+            Some(load) => (load.sql.clone(), Some(load.columns)),
+            None => (self.sql.clone(), None),
+        }
+    }
+
     #[allow(dead_code, reason = "for views with a single result")]
     pub fn is_running(&self) -> bool {
         self.query.is_some()

@@ -33,7 +33,6 @@ pub fn record_key(parts: impl std::hash::Hash) -> u64 {
 }
 
 enum Order<T> {
-    None,
     Text,
     /// Numbers, which are most interesting from the top.
     Number(fn(&T) -> Option<f64>),
@@ -70,11 +69,6 @@ impl<T> RecordColumn<T> {
     /// Sorts by a number, and is on the right.
     pub fn number(mut self, number: fn(&T) -> Option<f64>) -> Self {
         self.order = Order::Number(number);
-        self
-    }
-
-    pub fn unsorted(mut self) -> Self {
-        self.order = Order::None;
         self
     }
 
@@ -265,9 +259,8 @@ impl<T: Record> TableDelegate for Records<T> {
             true => result.text_right(),
             false => result,
         };
-        match (&column.order, self.sort) {
-            (Order::None, _) => result,
-            (_, Some((sorted, is_down))) if sorted == ix => match is_down {
+        match self.sort {
+            Some((sorted, is_down)) if sorted == ix => match is_down {
                 true => result.descending(),
                 false => result.ascending(),
             },
@@ -316,7 +309,7 @@ impl<T: Record> TableDelegate for Records<T> {
             text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         }
         h_flex()
-            .w_full()
+            .size_full()
             .when(matches!(column.order, Order::Number(_)), |this| {
                 this.justify_end()
             })

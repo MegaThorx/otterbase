@@ -12,6 +12,10 @@ const SHOWN: usize = 300;
 /// Partitions are searched one by one, so the tables they form are left out.
 fn tables_query(schemas: &[String]) -> String {
     let names: Vec<_> = schemas.iter().map(|schema| literal(schema)).collect();
+    let place = match names.is_empty() {
+        true => "!~ '^pg_' and n.nspname <> 'information_schema'".to_owned(),
+        false => format!("in ({})", names.join(", ")),
+    };
     format!(
         "select n.nspname, c.relname, case when c.reltuples >= 0 then c.reltuples end,
     c.relpages::float * current_setting('block_size')::float,
@@ -28,17 +32,13 @@ fn tables_query(schemas: &[String]) -> String {
     (select bool_and(has_column_privilege(attrelid, attnum, 'select')) from pg_attribute
      where attrelid = c.oid and attnum > 0 and not attisdropped)
 from pg_class c join pg_namespace n on n.oid = c.relnamespace
-where c.relkind in ('r', 'm') and n.nspname in ({})
+where c.relkind in ('r', 'm') and n.nspname {place}
     and has_schema_privilege(n.oid, 'usage')
-order by c.relpages, 1, 2",
-        names.join(", ")
+order by c.relpages, 1, 2"
     )
 }
 
 pub async fn tables(session: &Session, schemas: &[String]) -> Result<Vec<SearchTable>, QueryError> {
-    if schemas.is_empty() {
-        return Ok(Vec::new());
-    }
     let rows = session.fetch(&tables_query(schemas)).await?;
     let tables = rows.iter().map(|row| {
         let columns: Vec<(String, String, String)> = row
