@@ -154,6 +154,27 @@ pub fn show(connection: Uuid, subject: Subject, window: &mut Window, cx: &mut Ap
     ui::hold_focus(window, cx);
 }
 
+/// `None` for a name that says nothing about what is in the file.
+fn by_ending(name: &str) -> Option<(Kind, Option<char>, Compression)> {
+    let path = Path::new(name);
+    let compression = Compression::of(path);
+    let inner = match compression {
+        Compression::None => path,
+        _ => Path::new(path.file_stem()?),
+    };
+    let ending = inner.extension()?.to_str()?.to_ascii_lowercase();
+    let (kind, delimiter) = match ending.as_str() {
+        "csv" => (Kind::Csv, None),
+        "tsv" | "tab" => (Kind::Csv, Some('\t')),
+        "json" => (Kind::Json, None),
+        "jsonl" | "ndjson" => (Kind::JsonLines, None),
+        "sql" => (Kind::Sql, None),
+        "xlsx" if compression == Compression::None => (Kind::Excel, None),
+        _ => return None,
+    };
+    Some((kind, delimiter, compression))
+}
+
 impl ExportForm {
     fn new(
         connection: Uuid,
@@ -206,13 +227,16 @@ impl ExportForm {
                 this.follow(window, cx);
             }),
         );
-        subscriptions.push(cx.subscribe(&path, |this, _, event, cx| {
-            this.error = None;
-            if matches!(event, PathEvent::Settled) {
-                this.look(cx);
-            }
-            cx.notify();
-        }));
+        subscriptions.push(
+            cx.subscribe_in(&path, window, |this, _, event, window, cx| {
+                this.error = None;
+                this.obey(window, cx);
+                if matches!(event, PathEvent::Settled) {
+                    this.look(cx);
+                }
+                cx.notify();
+            }),
+        );
         let (mut tables, mut source, mut loaded, mut title) = (None, None, None, "".into());
         match subject {
             Subject::Tables(all) => {
@@ -355,6 +379,27 @@ impl ExportForm {
                 .update(cx, |field, cx| field.set_path(&path, window, cx));
         }
         self.changed(cx);
+    }
+
+    /// A name was typed: the format is what its ending says.
+    fn obey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = parts::text(self.path.read(cx).input(), cx);
+        let Some(name) = typed.filter(|typed| Some(typed) != self.named.as_ref()) else {
+            return;
+        };
+        let Some((kind, delimiter, compression)) = by_ending(&name) else {
+            return;
+        };
+        let was = self.job(cx);
+        self.kind.select(kind, window, cx);
+        self.compression.select(compression, window, cx);
+        if let Some(delimiter) = delimiter {
+            self.delimiter.select(delimiter, window, cx);
+        }
+        let job = self.job(cx);
+        if (was.format, was.compression) != (job.format, job.compression) {
+            self.changed(cx);
+        }
     }
 
     /// Whether something with this name is there already.
@@ -727,7 +772,7 @@ mod tests {
     use otterbase_core::catalog::ObjectName;
     use otterbase_store::Store;
 
-    use super::{ExportForm, Kind, Subject};
+    use super::{Compression, ExportForm, Kind, Subject, by_ending};
     use crate::{
         features::transfer::run::{
             EntryState,
@@ -757,6 +802,25 @@ mod tests {
                 input.replace_all(path.display().to_string(), window, cx);
             });
         });
+        app.wait(|_, cx| form.read(cx).exists);
+        // The ending of a name decides, whatever was chosen before.
+        assert_eq!(by_ending("a.b.JSONL.gz").unwrap().2, Compression::Gzip);
+        assert!(by_ending("orders").is_none() && by_ending("a.xlsx.gz").is_none());
+        for (name, wanted) in [
+            ("t.json.zst", (Kind::Json, Compression::Zstd)),
+            ("t.csv", (Kind::Csv, Compression::None)),
+        ] {
+            app.update(|window, cx| {
+                let input = form.read(cx).path.read(cx).input().clone();
+                let path = folder.path().join(name).display().to_string();
+                input.update(cx, |input, cx| input.replace_all(path, window, cx));
+            });
+            let form = app.update(|_, cx| {
+                let form = form.read(cx);
+                (form.kind.value(cx).unwrap(), form.job(cx).compression)
+            });
+            assert_eq!(form, wanted);
+        }
         app.wait(|_, cx| form.read(cx).exists);
         assert!(!app.update(|_, cx| form.update(cx, ExportForm::submit)));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
