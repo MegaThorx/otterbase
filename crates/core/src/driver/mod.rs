@@ -16,6 +16,7 @@ use crate::{
     dialect::Dialect,
     postgres::Postgres,
     session::{CopyError, CopySink, CopySource, Output, Session, Status},
+    transfer::BackupTools,
     transport::{Target, Transport},
 };
 
@@ -105,6 +106,11 @@ pub trait Driver: Send + Sync + 'static {
         session: &Session,
         table: &ObjectName,
     ) -> Result<Option<TableDetails>, QueryError>;
+
+    /// The programs that back up and restore, if there are any for it.
+    fn backup_tools(&self) -> Option<&'static dyn BackupTools> {
+        None
+    }
 }
 
 /// An open connection. Only [`Session`] uses it, and only for one statement at

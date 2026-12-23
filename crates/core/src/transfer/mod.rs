@@ -6,16 +6,23 @@
 //! with every single value. [`Running`] tells how far it is; dropping it stops
 //! the job, takes back what isn't finished, and leaves no half files behind.
 
+mod backup;
 mod control;
 mod define;
 mod error;
 mod export;
 mod file;
 mod import;
+mod plain;
 pub mod read;
+mod script;
 mod text;
 mod xlsx;
 
+pub use backup::{
+    Archive, ArchiveItem, Backup, BackupFormat, BackupTools, Content, Program, Restore,
+    RestoreErrors, is_archive,
+};
 pub use control::{Control, Progress, Running};
 pub use error::{ErrorKind, JobError};
 pub use export::{
@@ -27,3 +34,12 @@ pub use import::{
     BadRow, Commit, DateOrder, FileColumn, Guess, Import, ImportMode, Imported, Mapping, NewColumn,
     NewTable, OnError, ValueOptions, Wanted, convert, guess, keep_json, match_columns, tidy_name,
 };
+pub use script::{Ran, RunSql, Sql};
+
+/// By the name of the file.
+fn compression_of(target: &Target) -> Compression {
+    match target {
+        Target::File(path) => Compression::of(path),
+        Target::Stdout => Compression::None,
+    }
+}

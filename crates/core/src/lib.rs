@@ -16,6 +16,8 @@ pub mod driver;
 mod error;
 mod params;
 mod postgres;
+#[cfg(unix)]
+mod process;
 mod result;
 mod runtime;
 mod session;

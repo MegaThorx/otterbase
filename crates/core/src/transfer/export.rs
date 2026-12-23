@@ -534,13 +534,13 @@ fn select(
 }
 
 /// Any format that is text.
-enum TextWriter<'a> {
+pub(super) enum TextWriter<'a> {
     Csv(&'a [OutputColumn], CsvOptions),
     Rows(RowWriter<'a>),
 }
 
 impl<'a> TextWriter<'a> {
-    fn new(
+    pub fn new(
         format: &ExportFormat,
         columns: &'a [OutputColumn],
         target: &SqlTarget,
@@ -571,21 +571,21 @@ impl<'a> TextWriter<'a> {
         Self::Rows(RowWriter::new(format, columns, dialect))
     }
 
-    fn start(&mut self, out: &mut String) {
+    pub fn start(&mut self, out: &mut String) {
         match self {
             Self::Csv(columns, options) => options.start(out, columns),
             Self::Rows(writer) => writer.start(out),
         }
     }
 
-    fn row(&mut self, out: &mut String, cells: &[Option<&str>]) {
+    pub fn row(&mut self, out: &mut String, cells: &[Option<&str>]) {
         match self {
             Self::Csv(_, options) => options.row(out, cells),
             Self::Rows(writer) => writer.row(out, cells),
         }
     }
 
-    fn finish(&mut self, out: &mut String) {
+    pub fn finish(&mut self, out: &mut String) {
         if let Self::Rows(writer) = self {
             writer.finish(out);
         }

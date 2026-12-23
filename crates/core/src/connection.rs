@@ -125,6 +125,12 @@ impl Connection {
         self.inner.metadata.label()
     }
 
+    /// What another program needs to take the same way to the server.
+    pub(crate) fn way(&self) -> (&Arc<Access>, &Arc<dyn Transport>, &Handle) {
+        let way = &self.inner.way;
+        (&way.access, &way.transport, &way.handle)
+    }
+
     pub fn driver(&self) -> &'static dyn Driver {
         self.inner.metadata.driver()
     }

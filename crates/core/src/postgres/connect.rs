@@ -110,6 +110,66 @@ pub(super) async fn connect(
     Err(failed.unwrap_or_else(|| ConnectError::invalid("The connection has no host.")))
 }
 
+/// The way to the server for another program, up to where it logs in.
+#[cfg(unix)]
+pub(super) struct Way {
+    params: ConnectionParams,
+    transport: Arc<dyn Transport>,
+    /// `None` if the sessions of the connection aren't encrypted either.
+    tls: Option<Tls>,
+}
+
+#[cfg(unix)]
+impl Way {
+    pub async fn new(
+        params: ConnectionParams,
+        access: &Access,
+        transport: Arc<dyn Transport>,
+        encrypted: bool,
+    ) -> Result<Self, ConnectError> {
+        let tls = match encrypted {
+            true => Some(Tls::new(&params.tls, access, ALPN).await?),
+            false => None,
+        };
+        Ok(Self {
+            params,
+            transport,
+            tls,
+        })
+    }
+
+    pub async fn open(&self) -> Result<BoxIo, ConnectError> {
+        self.transport.prepare().await?;
+        let mut failed = ConnectError::invalid("The connection has no host.");
+        for (host, port) in self.params.hosts() {
+            let open = self.open_host(host, port);
+            let limit = self.params.connect_timeout().unwrap_or(Duration::MAX);
+            match tokio::time::timeout(limit, open).await {
+                Ok(Err(error)) if error.kind == ConnectErrorKind::Unreachable => failed = error,
+                Ok(result) => return result,
+                Err(_) => failed = ConnectError::unreachable(format!("{host} didn't answer.")),
+            }
+        }
+        Err(failed)
+    }
+
+    async fn open_host(&self, host: &str, port: u16) -> Result<BoxIo, ConnectError> {
+        let opened = self.transport.open(&target(host, port)).await;
+        let (_, mut stream) = opened.map_err(|error| {
+            ConnectError::unreachable(format!("Couldn't reach {host}: {error}."))
+        })?;
+        let Some(tls) = self.tls.as_ref().filter(|_| !is_socket(host)) else {
+            return Ok(stream);
+        };
+        let option = self.params.options.get(SSL_NEGOTIATION);
+        let direct = option.is_some_and(|value| value == "direct");
+        if !direct && !offers_encryption(&mut stream).await? {
+            return Err(no_encryption());
+        }
+        Ok(tls.encrypt(stream, host).await?.stream)
+    }
+}
+
 fn is_socket(host: &str) -> bool {
     host.starts_with('/')
 }
