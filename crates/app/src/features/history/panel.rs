@@ -270,11 +270,8 @@ impl History {
 }
 
 fn row(entry: &HistoryEntry, connection: &str) -> StatementRow {
-    let mut details = format!(
-        "{} · {connection} · {}",
-        ui::moment(entry.started),
-        ui::duration(entry.elapsed)
-    );
+    let mut details = ui::moment(entry.started);
+    details.push_str(&format!(" · {}", ui::duration(entry.elapsed)));
     match (&entry.error, entry.rows) {
         (Some(error), _) => details.push_str(&format!(" · {}", one_line(error))),
         (None, Some(rows)) => {
@@ -282,6 +279,7 @@ fn row(entry: &HistoryEntry, connection: &str) -> StatementRow {
         }
         (None, None) => {}
     }
+    details.push_str(&format!(" · {connection}"));
     StatementRow {
         sql: one_line(&entry.sql).into(),
         details: details.into(),

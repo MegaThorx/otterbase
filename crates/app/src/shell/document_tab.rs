@@ -104,6 +104,10 @@ impl DocumentTab {
     }
 
     fn save_soon(&mut self, cx: &mut Context<Self>) {
+        // Waiting anew each time would never save while somebody types on.
+        if self.saving.is_some() {
+            return;
+        }
         self.saving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let _ = this.update(cx, |this, cx| this.save_now(cx));

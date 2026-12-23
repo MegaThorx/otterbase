@@ -103,6 +103,7 @@ impl CompletionProvider for Provider {
                     text.clone(),
                     &range,
                 );
+                new.data = Some((0..typed.len()).collect::<Vec<_>>().into());
                 new.detail = Some(snippet.name.clone());
                 items.push(new);
                 if !stops.is_empty() {
@@ -110,6 +111,7 @@ impl CompletionProvider for Provider {
                 }
             }
             for found in found.items {
+                let matched = found.matched;
                 if let Some(cursor) = found.cursor {
                     follow.push(Follow {
                         text: found.insert.clone(),
@@ -117,6 +119,7 @@ impl CompletionProvider for Provider {
                     });
                 }
                 let mut new = item(found.label, kind(found.kind), found.insert, &range);
+                new.data = Some(matched.into());
                 new.detail = Some(found.detail).filter(|detail| !detail.is_empty());
                 new.documentation = found.comment.map(Documentation::String);
                 items.push(new);
@@ -136,6 +139,20 @@ impl CompletionProvider for Provider {
     }
 }
 
+/// Which parts of a label stand out: the letters that were typed. The kit only
+/// knows the word before the cursor, not what was matched with it.
+pub fn highlight(_: &str, item: &CompletionItem) -> Vec<Range<usize>> {
+    let matched = item.data.as_ref().and_then(|data| data.as_array());
+    let starts = matched.into_iter().flatten().filter_map(|at| at.as_u64());
+    starts
+        .filter_map(|at| {
+            let at = at as usize;
+            let letter = item.label.get(at..)?.chars().next()?;
+            Some(at..at + letter.len_utf8())
+        })
+        .collect()
+}
+
 /// Whether to open the menu although nobody asked for it.
 fn worth_showing(found: &Completions, typed: &str, before: &str) -> bool {
     if typed.is_empty() {
@@ -148,11 +165,11 @@ fn worth_showing(found: &Completions, typed: &str, before: &str) -> bool {
                 && last.is_some_and(|last| words.iter().any(|w| last.eq_ignore_ascii_case(w))));
     }
     // Don't take Enter away from a word that is complete.
-    let is_whole = |insert: &str| insert.eq_ignore_ascii_case(typed.trim_matches('"'));
+    let typed = typed.trim_matches('"');
     !found
         .items
         .first()
-        .is_some_and(|first| is_whole(&first.insert))
+        .is_some_and(|first| first.label.eq_ignore_ascii_case(typed))
 }
 
 fn item(

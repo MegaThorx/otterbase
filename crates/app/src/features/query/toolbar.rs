@@ -22,6 +22,7 @@ impl QueryEditor {
         let this = cx.weak_entity();
         h_flex()
             .flex_shrink_0()
+            .flex_wrap()
             .px_2()
             .py_1()
             .gap_1()
@@ -74,10 +75,14 @@ impl QueryEditor {
                     .tooltip("Format the selection or everything (Alt+Shift+F)")
                     .on_click(cx.listener(|this, _, window, cx| this.format(window, cx))),
             )
-            .child(div().flex_1())
-            .children(self.transaction_buttons(cx))
-            .child(self.commit_picker(cx))
-            .child(self.connection_picker(cx))
+            .child(
+                h_flex()
+                    .ml_auto()
+                    .gap_1()
+                    .children(self.transaction_buttons(cx))
+                    .child(self.commit_picker(cx))
+                    .child(self.connection_picker(cx)),
+            )
     }
 
     fn can_end(&self, cx: &App) -> bool {

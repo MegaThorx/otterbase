@@ -1,13 +1,13 @@
-use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
+use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
     assets::IconName,
     base::input::{Diagnostic, DiagnosticSeverity},
     component::{
-        ActiveTheme as _,
+        ActiveTheme as _, Theme,
         input::{
             Editor, EditorState, GutterDecoration, GutterDecorationCollection, IndentInline,
-            InputEvent, RopeExt as _,
+            InputEvent, RangeDecoration, RangeDecorationCollection, RopeExt as _,
         },
         resizable::{resizable_panel, v_resizable},
         v_flex,
@@ -82,7 +82,9 @@ pub struct QueryEditor {
     statements: Arc<Vec<Statement>>,
     looking: Task<()>,
     mark: GutterDecorationCollection,
-    marked: Option<Range<usize>>,
+    frame: RangeDecorationCollection,
+    /// Where they are, and their color.
+    marked: Option<(Range<usize>, Hsla)>,
     /// The cursor and scroll position that were last saved.
     place: (usize, i64),
     window: AnyWindowHandle,
@@ -120,8 +122,9 @@ impl Document for QueryEditor {
                 .language("sql")
                 .line_number(true)
                 .default_value(saved.text);
-            editor.lsp_mut().completion_provider =
-                Some(std::rc::Rc::new(completion::Provider { editor: this }));
+            let lsp = editor.lsp_mut();
+            lsp.completion_provider = Some(Rc::new(completion::Provider { editor: this }));
+            lsp.set_completion_highlighter(Rc::new(completion::highlight));
             let end = editor.text().len();
             let clip = |at: usize| editor.text().floor_char_boundary(at.min(end));
             let (from, to) = (clip(selection.start), clip(selection.end));
@@ -133,8 +136,12 @@ impl Document for QueryEditor {
             }
             editor
         });
-        let mark = editor.update(cx, |editor, cx| {
-            editor.create_gutter_decorations_collection(Vec::new(), cx)
+        let (mark, frame) = editor.update(cx, |editor, cx| {
+            let mark = editor.create_gutter_decorations_collection(Vec::new(), cx);
+            (
+                mark,
+                editor.create_range_decorations_collection(Vec::new(), cx),
+            )
         });
         let hint = match came_back && end_of(&editor, cx) > 0 {
             true => "Results aren't kept when Otterbase quits. Run the query again to see them.",
@@ -150,6 +157,8 @@ impl Document for QueryEditor {
                 }
             }),
             cx.observe(&editor, |this, _, cx| this.moved(cx)),
+            // The marks keep the color they were made with.
+            cx.observe_global::<Theme>(Self::mark_statement),
             cx.observe(&outcome, |_, _, cx| cx.notify()),
             cx.subscribe_in(&outcome, window, Self::on_outcome),
             cx.subscribe(&connections, |this, _, event, cx| match event {
@@ -185,6 +194,7 @@ impl Document for QueryEditor {
             statements: Arc::default(),
             looking: Task::ready(()),
             mark,
+            frame,
             marked: None,
             place: (selection.end, scroll),
             window: window.window_handle(),
@@ -367,7 +377,8 @@ impl QueryEditor {
         });
     }
 
-    /// Shows which statement would run, by a line next to it.
+    /// Shows which statement would run by a line next to it, and by a frame if
+    /// it shares its lines with others.
     fn mark_statement(&mut self, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
         let wanted = match editor.selected_range() {
@@ -376,15 +387,42 @@ impl QueryEditor {
             _ => statement_at(&self.statements, editor.cursor()).map(|found| found.range.clone()),
         };
         let end = editor.text().len();
-        let wanted = wanted.map(|range| range.start.min(end)..range.end.min(end));
-        if wanted != self.marked {
-            let color = cx.theme().primary;
-            let marks = wanted
-                .iter()
-                .map(|range| GutterDecoration::new(range.clone()).with_color(color));
-            self.mark.set(marks.collect(), cx);
-            self.marked = wanted;
+        let wanted = wanted
+            .map(|range| range.start.min(end)..range.end.min(end))
+            .map(|range| (range, cx.theme().blue));
+        if wanted == self.marked {
+            return;
         }
+        let row = |offset: usize| editor.text().offset_to_point(offset.min(end)).row;
+        // Only its neighbors can stand on the same line.
+        let shares_line = |range: &Range<usize>| {
+            let ix = self
+                .statements
+                .partition_point(|other| other.range.start < range.start);
+            let before = ix.checked_sub(1).and_then(|ix| self.statements.get(ix));
+            let after = self.statements.get(ix + 1);
+            before.is_some_and(|other| row(other.range.end) == row(range.start))
+                || after.is_some_and(|other| row(other.range.start) == row(range.end))
+        };
+        let selected = !editor.selected_range().is_empty();
+        let frame = wanted
+            .iter()
+            .filter(|(range, _)| !selected && shares_line(range))
+            .map(|(range, color)| {
+                RangeDecoration::new(range.clone()).with_color(color.opacity(0.5))
+            });
+        let frame = frame.collect();
+        let mark = wanted.iter().map(|(range, color)| {
+            // Whole lines, as the mark is missing if the range starts in
+            // the wrapped part of one.
+            let from = editor.text().line_start_offset(row(range.start));
+            let to = editor.text().line_end_offset(row(range.end));
+            GutterDecoration::new(from..to).with_color(*color)
+        });
+        let mark = mark.collect();
+        self.mark.set(mark, cx);
+        self.frame.set(frame, cx);
+        self.marked = wanted;
     }
 
     /// Replaces a part of the text so that it can be undone.
@@ -837,6 +875,8 @@ impl QueryEditor {
             return notices::info("A query is still running", text, cx);
         }
         self.clear_error(cx);
+        self.editor
+            .update(cx, |editor, cx| editor.dismiss_completion_overlay(cx));
         let this = cx.weak_entity();
         self.preparing = Some(cx.spawn(async move |_, cx| {
             let _ = Self::run_steps(&this, find, cx).await;

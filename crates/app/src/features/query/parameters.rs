@@ -144,6 +144,9 @@ impl Render for Form {
             .id("parameters")
             .max_h(px(420.))
             .overflow_y_scroll()
+            // Room for the ring around the focused field.
+            .p_1()
+            .m(px(-4.))
             .gap_2()
             .children(rows.collect::<Vec<_>>())
             .children(

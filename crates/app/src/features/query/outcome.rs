@@ -599,6 +599,7 @@ impl Outcome {
         let (clicked, this) = (ids.clone(), cx.weak_entity());
         TabBar::new("results")
             .underline()
+            .border_b_0()
             .small()
             .track_scroll(&self.tabs)
             .child(messages)
@@ -831,6 +832,7 @@ impl Render for Outcome {
                 this.child(
                     div()
                         .flex_shrink_0()
+                        .px_3()
                         .border_b_1()
                         .border_color(cx.theme().border)
                         .child(self.tab_bar(cx)),
