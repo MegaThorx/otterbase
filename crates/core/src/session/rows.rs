@@ -7,6 +7,7 @@ use crate::{ColumnInfo, RowBatch};
 pub struct Rows {
     columns: Vec<ColumnInfo>,
     batches: Vec<RowBatch>,
+    affected: u64,
 }
 
 impl Rows {
@@ -14,7 +15,21 @@ impl Rows {
         Self {
             columns,
             batches: Vec::new(),
+            affected: 0,
         }
+    }
+
+    pub(super) fn set_affected(&mut self, rows: u64) {
+        self.affected = rows;
+    }
+
+    /// How many rows the last statement returned or changed.
+    pub fn affected(&self) -> u64 {
+        self.affected
+    }
+
+    pub fn into_batches(self) -> Vec<RowBatch> {
+        self.batches
     }
 
     pub(super) fn push(&mut self, batch: RowBatch) {

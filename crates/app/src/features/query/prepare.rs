@@ -52,10 +52,11 @@ pub fn prepare(
 ) -> Prepared {
     let sql = &filled.sql;
     let statements = dialect.split(sql).into_iter().map(|statement| {
-        let title = title(&sql[statement.body.clone()], dialect).into();
+        let body = &sql[statement.body.clone()];
         PreparedStatement {
+            title: title(body, dialect).into(),
+            changes_text: changes_text(body),
             range: statement.range,
-            title,
         }
     });
     Prepared {
@@ -84,6 +85,27 @@ fn sets_path(sql: &str) -> bool {
     let words = ["search_path", "set role", "reset", "discard", "schema"];
     // MySQL switches with `use name`.
     words.iter().any(|word| start.contains(word)) || start.split_whitespace().any(|w| w == "use")
+}
+
+/// Whether the session may write values differently afterwards, such as dates.
+/// These are the settings of [`Dialect::text_settings`].
+fn changes_text(statement: &str) -> bool {
+    let start: String = statement.chars().take(10_000).collect();
+    let start = start.to_lowercase();
+    let first = start.split_whitespace().next().unwrap_or_default();
+    let names = [
+        "datestyle",
+        "timezone",
+        "time zone",
+        "intervalstyle",
+        "bytea_output",
+        "extra_float_digits",
+        "lc_monetary",
+        "xml",
+        "all",
+    ];
+    (["set", "reset", "discard"].contains(&first) || start.contains("set_config"))
+        && names.iter().any(|name| start.contains(name))
 }
 
 /// The table a statement is about, or how it starts.
@@ -148,6 +170,15 @@ mod tests {
         assert_eq!(chosen(7..8, 8, What::All), Some(text));
         assert_eq!(chosen(0..0, 0, What::Selection), Some(text));
         assert_eq!(chosen(10..17, 17, What::Selection), None);
+    }
+
+    #[test]
+    fn knows_what_changes_how_values_are_written() {
+        assert!(changes_text("SET LOCAL DateStyle = 'German'"));
+        assert!(changes_text("reset all"));
+        assert!(changes_text("select set_config('TimeZone', 'UTC', false)"));
+        assert!(!changes_text("set search_path to a"));
+        assert!(!changes_text("update t set timezone = 'UTC'"));
     }
 
     #[test]

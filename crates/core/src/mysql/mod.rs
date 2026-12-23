@@ -18,12 +18,16 @@ mod stream;
 mod url;
 mod vocabulary;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 
 use crate::{
-    ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver, DriverConnection,
-    Password, QueryError, Session,
-    catalog::{Catalog, Introspect},
+    Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver,
+    DriverConnection, QueryError, Session,
+    catalog::{Catalog, Introspect, ObjectName},
+    data::TableDetails,
+    transport::{Target, Transport},
 };
 
 pub use dialect::MySqlDialect;
@@ -52,16 +56,22 @@ impl Driver for MySql {
         &MySqlDialect
     }
 
-    fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Option<Password>), ConnectError> {
-        url::parse(url)
+    fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Credentials), ConnectError> {
+        let (params, password) = url::parse(url)?;
+        Ok((params, Credentials::password(password)))
+    }
+
+    fn targets(&self, params: &ConnectionParams) -> Vec<Target> {
+        connect::targets(params)
     }
 
     async fn connect(
         &self,
         params: &ConnectionParams,
-        credentials: &Credentials,
+        access: &Access,
+        transport: Arc<dyn Transport>,
     ) -> Result<Box<dyn DriverConnection>, ConnectError> {
-        Ok(Box::new(connect::connect(params, credentials).await?))
+        Ok(Box::new(connect::connect(params, access, transport).await?))
     }
 
     async fn introspect(
@@ -70,6 +80,16 @@ impl Driver for MySql {
         what: &Introspect,
     ) -> Result<Catalog, QueryError> {
         introspect::introspect(session, what).await
+    }
+
+    async fn describe_table(
+        &self,
+        _: &Session,
+        _: &ObjectName,
+    ) -> Result<Option<TableDetails>, QueryError> {
+        Err(QueryError::new(
+            "Changing rows isn't supported for MySQL yet.",
+        ))
     }
 
     async fn resolve_columns(

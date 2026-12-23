@@ -1,19 +1,19 @@
 use std::{future::Future, time::Duration};
 
 use async_channel::{Receiver, RecvError, bounded};
-use tokio::{runtime::Runtime, task::AbortHandle};
+use tokio::{runtime::Runtime, sync::watch, task::AbortHandle};
 
 use crate::{
-    ConnectError, Connection, ConnectionProfile, Credentials, Session, StatementLog, connection,
-    driver,
+    Access, ConnectError, Connection, ConnectionProfile, Credentials, Prompts, Session,
+    StatementLog, connection::Way, driver,
 };
-
-pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Owns the threads that do all network work, and the statement log.
 pub struct Core {
     runtime: Runtime,
     log: StatementLog,
+    /// Turns true when the app quits. Every tunnel watches it.
+    stop: watch::Sender<bool>,
 }
 
 impl Core {
@@ -26,6 +26,7 @@ impl Core {
         Ok(Self {
             runtime,
             log: StatementLog::default(),
+            stop: watch::Sender::new(false),
         })
     }
 
@@ -41,30 +42,60 @@ impl Core {
         Pending::spawn(self.runtime.handle(), work)
     }
 
-    /// Opens a saved connection. Returns at once.
+    /// Opens a saved connection. Returns at once. What is missing in
+    /// `credentials` makes it fail.
     pub fn open(
         &self,
         profile: &ConnectionProfile,
         credentials: Credentials,
     ) -> Pending<Result<Connection, ConnectError>> {
-        let handle = self.runtime.handle().clone();
-        let (profile, log) = (profile.clone(), self.log.clone());
-        self.spawn(Connection::open(profile, credentials, log, handle))
+        self.open_with(profile, credentials, None)
+    }
+
+    /// Like [`Core::open`], but asks the user through `prompts` for what is
+    /// missing or wrong.
+    pub fn open_with(
+        &self,
+        profile: &ConnectionProfile,
+        credentials: Credentials,
+        prompts: Option<Prompts>,
+    ) -> Pending<Result<Connection, ConnectError>> {
+        let access = Access::new(profile.id, credentials, prompts);
+        self.spawn(Connection::open(
+            profile.clone(),
+            access,
+            self.log.clone(),
+            self.runtime.handle().clone(),
+            self.stop.clone(),
+        ))
+    }
+
+    /// Ends every SSH process, and waits for that for a moment. Call it when
+    /// the app quits.
+    pub fn shut_down(&self) {
+        self.stop.send_replace(true);
+        self.runtime.block_on(async {
+            let _ = tokio::time::timeout(Duration::from_secs(1), self.stop.closed()).await;
+        });
     }
 
     /// Opens a single session, for programs that need no more than that.
     pub fn connect(&self, url: &str) -> Pending<Result<Session, ConnectError>> {
         let parsed = parse_url(url);
         let (handle, log) = (self.runtime.handle().clone(), self.log.clone());
+        let stop = self.stop.clone();
         self.spawn(async move {
             let (params, credentials) = parsed?;
             let profile = ConnectionProfile::new(params);
-            connection::open_session(&profile, &credentials, &log, &handle).await
+            let access = Access::new(profile.id, credentials, None);
+            Way::new(profile, access, log, handle, stop)?
+                .open_session()
+                .await
         })
     }
 }
 
-/// Reads a database URL. What it returns first can be saved, the credentials
+/// Reads a database URL, or one of the other forms a driver knows. What it returns first can be saved, the credentials
 /// can't.
 pub fn parse_url(url: &str) -> Result<(crate::ConnectionParams, Credentials), ConnectError> {
     let driver = driver::by_url(url).ok_or_else(|| {
@@ -72,8 +103,7 @@ pub fn parse_url(url: &str) -> Result<(crate::ConnectionParams, Credentials), Co
             "This isn't a database URL. Use a form such as postgres://user@host:5432/database.",
         )
     })?;
-    let (params, password) = driver.parse_url(url.trim())?;
-    Ok((params, Credentials::password(password)))
+    driver.parse_url(url.trim())
 }
 
 /// The result of work on the network threads, readable from any async runtime

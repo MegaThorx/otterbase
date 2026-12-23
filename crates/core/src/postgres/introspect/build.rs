@@ -2,8 +2,9 @@ use std::{collections::HashMap, sync::Arc};
 
 use super::{Answers, Contents, Server};
 use crate::{
-    Dialect as _, Row,
+    Dialect as _, Row, Rows,
     catalog::*,
+    data::{Reference, TableDetails},
     postgres::{columns::category_of, dialect::PostgresDialect},
 };
 
@@ -78,6 +79,59 @@ fn fill(schemas: &mut [Schema], contents: &Contents) {
         schema.sequences.sort_by(|a, b| a.name.cmp(&b.name));
         schema.types.sort_by(|a, b| a.name.cmp(&b.name));
     }
+}
+
+/// The answers to the queries about one table.
+pub(super) struct TableParts {
+    pub relations: Rows,
+    pub columns: Rows,
+    pub constraints: Rows,
+    pub indexes: Rows,
+    pub keys: Rows,
+    pub references: Rows,
+    pub column_details: Rows,
+    pub privileges: Rows,
+}
+
+pub(super) fn table(name: &ObjectName, parts: TableParts) -> Option<TableDetails> {
+    let contents = Contents {
+        relations: parts.relations,
+        columns: parts.columns,
+        constraints: parts.constraints,
+        indexes: parts.indexes,
+        ..Contents::default()
+    };
+    let relation = relations(&contents).into_values().next()?;
+    let mut details = TableDetails {
+        name: name.clone(),
+        relation,
+        keys: parts.keys.iter().map(|row| array(row.text(0))).collect(),
+        ..TableDetails::default()
+    };
+    details.referenced_by = parts
+        .references
+        .iter()
+        .map(|row| Reference {
+            table: ObjectName::new(row.text(13), row.text(14)),
+            key: foreign_key(row),
+        })
+        .collect();
+    details
+        .referenced_by
+        .sort_by(|a, b| (&a.table, &a.key.name).cmp(&(&b.table, &b.key.name)));
+    for row in parts.column_details.iter() {
+        if row.bool(1) {
+            details.may_update.insert(row.text(0).to_owned());
+        }
+        if let Some(labels) = row.get(2) {
+            details.labels.insert(row.text(0).to_owned(), array(labels));
+        }
+    }
+    if let Some(row) = parts.privileges.iter().next() {
+        details.may_insert = row.bool(0);
+        details.may_delete = row.bool(1);
+    }
+    Some(details)
 }
 
 /// Every relation with its parts, by id.

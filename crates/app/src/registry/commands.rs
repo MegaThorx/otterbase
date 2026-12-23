@@ -30,10 +30,17 @@ pub enum Menu {
     View,
     Connection,
     Query,
+    Data,
 }
 
 impl Menu {
-    const ALL: [Self; 4] = [Self::File, Self::View, Self::Connection, Self::Query];
+    const ALL: [Self; 5] = [
+        Self::File,
+        Self::View,
+        Self::Connection,
+        Self::Query,
+        Self::Data,
+    ];
 
     fn title(self) -> &'static str {
         match self {
@@ -41,6 +48,7 @@ impl Menu {
             Self::View => "View",
             Self::Connection => "Connection",
             Self::Query => "Query",
+            Self::Data => "Data",
         }
     }
 }

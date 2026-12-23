@@ -5,9 +5,11 @@
 //! channels that work with any async runtime, so an interface thread never has
 //! to wait for the network.
 
+mod access;
 mod batch;
 pub mod catalog;
 mod connection;
+pub mod data;
 pub mod dialect;
 pub mod driver;
 mod error;
@@ -20,14 +22,17 @@ mod session;
 pub mod sql;
 pub mod transport;
 
+pub use access::{Access, Prompt, Prompts, Question};
 pub use batch::RowBatch;
 pub use connection::Connection;
 pub use dialect::Dialect;
-pub use driver::{Capabilities, Driver, DriverConnection, Outcome, ServerInfo};
+pub use driver::{
+    Capabilities, Driver, DriverConnection, Encryption, Identity, Outcome, ServerInfo,
+};
 pub use error::{ConnectError, ConnectErrorKind, QueryError};
 pub use params::{
     ConnectionColor, ConnectionParams, ConnectionProfile, Credentials, Environment, HostPort,
-    Password, SshSettings, TlsMode, TlsSettings,
+    Outdated, Password, Remember, SshSettings, TlsMode, TlsSettings,
 };
 pub use result::{ColumnInfo, ColumnSource, Notice, QueryEvent, StatementSummary, TypeCategory};
 pub use runtime::{Core, Pending, parse_url};

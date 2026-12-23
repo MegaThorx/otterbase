@@ -1,7 +1,10 @@
 use super::{keywords::KEYWORDS, vocabulary::VOCABULARY};
 use crate::{
     TypeCategory,
-    dialect::{Dialect, Keyword, LexRules, StatementClass, TokenKind, Vocabulary, tokens},
+    dialect::{
+        Destruction, Dialect, Keyword, LexRules, Risk, Shortened, StatementClass, TokenKind,
+        Vocabulary, tokens,
+    },
 };
 
 pub struct PostgresDialect;
@@ -46,12 +49,142 @@ impl Dialect for PostgresDialect {
         }
     }
 
+    fn literal(&self, type_name: &str, text: &str) -> String {
+        let plain = match base_type(type_name) {
+            "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint" | "numeric" => {
+                let digits = text.strip_prefix('-').unwrap_or(text);
+                let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+                [whole, fraction]
+                    .iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+            }
+            "bool" | "boolean" => match text {
+                "t" => return "true".into(),
+                "f" => return "false".into(),
+                _ => matches!(text, "true" | "false"),
+            },
+            _ => false,
+        };
+        match plain {
+            true => text.to_owned(),
+            false => self.quote_literal(text),
+        }
+    }
+
+    fn printed(&self, expression: &str) -> String {
+        format!("pg_catalog.format('%s', {expression})")
+    }
+
+    fn is_null(&self, expression: &str, category: TypeCategory) -> String {
+        match category {
+            TypeCategory::Composite | TypeCategory::Other => {
+                format!("{expression} is not distinct from null")
+            }
+            _ => format!("{expression} is null"),
+        }
+    }
+
+    fn compares_exactly(&self, type_name: &str) -> bool {
+        matches!(
+            base_type(type_name),
+            "int2"
+                | "int4"
+                | "int8"
+                | "smallint"
+                | "integer"
+                | "bigint"
+                | "bool"
+                | "boolean"
+                | "uuid"
+                | "date"
+                | "timestamp"
+                | "timestamptz"
+                | "timestamp with time zone"
+                | "timestamp without time zone"
+                | "oid"
+                | "bytea"
+        )
+    }
+
+    fn matches_pattern(&self, text: &str, pattern: &str) -> String {
+        format!("{text} ilike {}", self.quote_literal(pattern))
+    }
+
+    fn matches_regex(&self, text: &str, regex: &str) -> String {
+        format!("{text} ~* {}", self.quote_literal(regex))
+    }
+
+    /// Partitions and child tables count their rows apart, hence the table.
+    fn row_address(&self) -> &'static [&'static str] {
+        &["tableoid", "ctid"]
+    }
+
+    fn shortened(
+        &self,
+        column: &str,
+        type_name: &str,
+        category: TypeCategory,
+        limit: usize,
+    ) -> Option<Shortened> {
+        // The size of text and bytes is known without reading them.
+        let size = match base_type(type_name) {
+            "text" | "varchar" | "character varying" | "bytea" if !type_name.ends_with("[]") => {
+                format!("octet_length({column})")
+            }
+            _ => match category {
+                TypeCategory::Json
+                | TypeCategory::Xml
+                | TypeCategory::Array
+                | TypeCategory::Binary
+                | TypeCategory::Composite
+                | TypeCategory::Geometry
+                | TypeCategory::Other
+                | TypeCategory::Text => format!("pg_column_size({column})"),
+                _ => return None,
+            },
+        };
+        let printed = self.printed(column);
+        let start = match base_type(type_name) {
+            "bytea" if category == TypeCategory::Binary => {
+                self.printed(&format!("substring({column} from 1 for {SHOWN_WHEN_CUT})"))
+            }
+            _ => format!("left({printed}, {SHOWN_WHEN_CUT})"),
+        };
+        let is_null = self.is_null(column, category);
+        let is_cut = format!("coalesce({size} > {limit}, false)");
+        Some(Shortened {
+            value: format!(
+                "case when {is_null} then null when {is_cut} then {start} else {printed} end"
+            ),
+            is_cut,
+        })
+    }
+
+    /// Without a limit in the statement, the server would rather sort a whole
+    /// table than start to read it in the order of an index.
+    fn prepare_browsing(&self) -> Option<&'static str> {
+        Some("set enable_sort = off")
+    }
+
+    fn prepare_saving(&self) -> Option<&'static str> {
+        Some("set local lock_timeout = '10s'")
+    }
+
+    fn text_settings(&self) -> Option<&'static str> {
+        Some(
+            "select current_setting('DateStyle'), current_setting('TimeZone'), \
+             current_setting('IntervalStyle'), current_setting('bytea_output'), \
+             current_setting('extra_float_digits'), current_setting('lc_monetary'), \
+             current_setting('xmloption')",
+        )
+    }
+
     fn type_category(&self, type_name: &str) -> TypeCategory {
         use TypeCategory::*;
         if type_name.ends_with("[]") {
             return Array;
         }
-        let base = type_name.split('(').next().unwrap_or_default().trim_end();
+        let base = base_type(type_name);
         match base {
             "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint" | "numeric" | "float4"
             | "float8" | "real" | "double precision" | "money" | "oid" => Number,
@@ -101,6 +234,37 @@ impl Dialect for PostgresDialect {
             "set" | "reset" | "discard" | "listen" | "unlisten" | "prepare" | "deallocate"
             | "declare" | "close" | "move" => StatementClass::Session,
             _ => StatementClass::Other,
+        }
+    }
+
+    fn risk(&self, statement: &str) -> Risk {
+        let words = Words::of(statement);
+        let first = words.at(0);
+        let destroys = match first {
+            "truncate" => Some(Destruction::Truncate),
+            "drop" => Some(Destruction::Drop),
+            "alter" if words.drops_part() => Some(Destruction::Drop),
+            // Runs nothing yet.
+            "prepare" => None,
+            "explain" if !words.has("analyze") => None,
+            _ => words.changes_every_row(),
+        };
+        if let Some(destruction) = destroys {
+            return Risk::Destroys(destruction);
+        }
+        let writes = match self.classify(statement) {
+            StatementClass::Write | StatementClass::Definition | StatementClass::Other => true,
+            StatementClass::Query => match first {
+                // To a file on the server, or with a statement that changes rows.
+                "copy" => !words.has_sequence(&["to", "stdout"]) || words.changes_rows(),
+                "explain" => words.has("analyze") && words.has_any(&["create", "into"]),
+                _ => words.creates_table(),
+            },
+            StatementClass::Transaction | StatementClass::Session => false,
+        };
+        match writes {
+            true => Risk::Writes,
+            false => Risk::Reads,
         }
     }
 
@@ -162,6 +326,17 @@ impl Dialect for PostgresDialect {
     }
 }
 
+/// Characters left of a value that is too long to show.
+const SHOWN_WHEN_CUT: usize = 1000;
+
+/// `numeric(10,2)` as `numeric`. An array keeps the name of its items.
+fn base_type(type_name: &str) -> &str {
+    if type_name.ends_with("[]") {
+        return type_name;
+    }
+    type_name.split('(').next().unwrap_or_default().trim_end()
+}
+
 /// Keywords, types, and built-in functions without side effects. What is
 /// missing here only makes the rest of a long result slower to skip.
 #[rustfmt::skip]
@@ -199,18 +374,31 @@ const HARMLESS_BEFORE_PARENTHESIS: &[&str] = &[
 /// Quoted names are included without their quotes.
 struct Words {
     words: Vec<String>,
+    /// How many parentheses are open around each word.
+    depths: Vec<usize>,
     /// A name is written with Unicode escapes, so it can't be read here.
     escaped_name: bool,
 }
 
 const ROW_CHANGES: [&str; 4] = ["insert", "update", "delete", "merge"];
+/// Words that mean nothing here when they are quoted.
+const NEVER_NAMES: [&str; 6] = ["insert", "update", "delete", "merge", "where", "into"];
 
 impl Words {
     fn of(statement: &str) -> Self {
         let mut words = Vec::new();
+        let mut depths = Vec::new();
+        let mut depth = 0_usize;
         let mut escaped_name = false;
         for token in tokens(statement, &RULES) {
             let text = &statement[token.range];
+            if token.kind == TokenKind::Symbol {
+                match text {
+                    "(" => depth += 1,
+                    ")" => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
             match token.kind {
                 TokenKind::Comment => {}
                 TokenKind::Word => words.push(text.to_ascii_lowercase()),
@@ -218,7 +406,7 @@ impl Words {
                     escaped_name |= !text.starts_with('"') && text.contains('\\');
                     // Quoted, it is a name and never a keyword.
                     let name = text.trim_matches('"').to_ascii_lowercase();
-                    words.push(match ROW_CHANGES.contains(&name.as_str()) {
+                    words.push(match NEVER_NAMES.contains(&name.as_str()) {
                         true => String::new(),
                         false => name,
                     });
@@ -227,9 +415,11 @@ impl Words {
                 TokenKind::Symbol if words.is_empty() && text == "(" => {}
                 _ => words.push(String::new()),
             }
+            depths.resize(words.len(), depth);
         }
         Self {
             words,
+            depths,
             escaped_name,
         }
     }
@@ -253,29 +443,73 @@ impl Words {
     }
 
     /// Whether a part of the statement inserts, updates, deletes, or merges.
-    /// These words can also be column names, so what follows is checked too.
     fn changes_rows(&self) -> bool {
-        match self.at(0) {
-            word if ROW_CHANGES.contains(&word) => return true,
-            "with" | "explain" | "prepare" => {}
-            _ => return false,
-        }
+        self.row_changes().next().is_some()
+    }
+
+    /// Where the statement or a part of it inserts, updates, deletes, or
+    /// merges. These words can also be column names, so what stands around
+    /// them is checked too.
+    fn row_changes(&self) -> impl Iterator<Item = usize> {
         let words = &self.words;
-        (1..words.len()).any(|ix| {
+        let has_parts = matches!(self.at(0), "with" | "explain" | "prepare" | "copy");
+        (0..words.len()).filter(move |&ix| {
+            if ix == 0 {
+                return ROW_CHANGES.contains(&self.at(0));
+            }
             // Only after a parenthesis, another symbol, or a leading keyword.
-            let starts = matches!(
-                words[ix - 1].as_str(),
-                "" | "analyze" | "verbose" | "explain" | "as"
-            );
-            let next = words.get(ix + 1).map_or("", String::as_str);
+            let starts = has_parts
+                && matches!(
+                    self.at(ix - 1),
+                    "" | "analyze" | "verbose" | "explain" | "as"
+                );
+            let next = self.at(ix + 1);
             starts
-                && match words[ix].as_str() {
+                && match self.at(ix) {
                     "insert" | "merge" => next == "into",
                     "delete" => next == "from",
                     "update" => !next.is_empty() && !matches!(next, "from" | "as"),
                     _ => false,
                 }
         })
+    }
+
+    /// Looks for an update or delete without a condition of its own.
+    fn changes_every_row(&self) -> Option<Destruction> {
+        self.row_changes().find_map(|start| {
+            let destruction = match self.at(start) {
+                "update" => Destruction::UpdateAll,
+                "delete" => Destruction::DeleteAll,
+                _ => return None,
+            };
+            let depth = self.depths[start];
+            let own = (start..self.words.len())
+                .take_while(|&ix| self.depths[ix] >= depth)
+                .filter(|&ix| self.depths[ix] == depth);
+            let mut own = own.map(|ix| self.at(ix));
+            (!own.any(|word| word == "where")).then_some(destruction)
+        })
+    }
+
+    /// Whether `ALTER` drops something that holds data, such as a column. A
+    /// default or a constraint can be added again.
+    fn drops_part(&self) -> bool {
+        self.words.iter().enumerate().any(|(ix, word)| {
+            word == "drop"
+                && !matches!(
+                    self.at(ix + 1),
+                    "default" | "not" | "expression" | "identity" | "constraint"
+                )
+        })
+    }
+
+    /// `SELECT … INTO`
+    fn creates_table(&self) -> bool {
+        let words = self.words.iter().zip(&self.depths);
+        matches!(self.at(0), "select" | "with")
+            && words
+                .into_iter()
+                .any(|(word, depth)| word == "into" && *depth == 0)
     }
 }
 
@@ -329,6 +563,27 @@ mod tests {
     }
 
     #[test]
+    fn literals_need_quotes_unless_they_read_the_same() {
+        for (type_name, text, literal) in [
+            ("int4", "-5", "-5"),
+            ("numeric(10,2)", "1.50", "1.50"),
+            ("numeric", "NaN", "'NaN'"),
+            ("numeric", "1e5", "'1e5'"),
+            ("integer", "1; drop table a", "'1; drop table a'"),
+            ("integer", "", "''"),
+            ("integer", "-", "'-'"),
+            // Compared as a number, it would become another one.
+            ("real", "0.1", "'0.1'"),
+            ("bool", "t", "true"),
+            ("boolean", "maybe", "'maybe'"),
+            ("integer[]", "{1}", "'{1}'"),
+            ("varchar(3)", "abcd", "'abcd'"),
+        ] {
+            assert_eq!(DIALECT.literal(type_name, text), literal, "{type_name}");
+        }
+    }
+
+    #[test]
     fn classifies() {
         use StatementClass::*;
         for (sql, class) in [
@@ -350,6 +605,80 @@ mod tests {
         ] {
             assert_eq!(DIALECT.classify(sql), class, "{sql}");
         }
+    }
+
+    #[test]
+    fn tells_how_much_a_statement_can_break() {
+        use Destruction::*;
+        let all = |what| Risk::Destroys(what);
+        for (sql, risk) in [
+            ("select 1", Risk::Reads),
+            ("select * from a for update", Risk::Reads),
+            ("select \"into\" from a", Risk::Reads),
+            ("with a as (select 1) select * from a", Risk::Reads),
+            ("explain delete from a", Risk::Reads),
+            ("prepare a as delete from b", Risk::Reads),
+            ("begin", Risk::Reads),
+            ("set a = 1", Risk::Reads),
+            ("copy a to stdout", Risk::Reads),
+            ("copy a to '/tmp/a'", Risk::Writes),
+            ("copy a from stdin", Risk::Writes),
+            (
+                "copy (delete from a where b returning *) to stdout",
+                Risk::Writes,
+            ),
+            ("select * into a from b", Risk::Writes),
+            ("insert into a select 1", Risk::Writes),
+            (
+                "insert into a values (1) on conflict (b) do update set c = 1",
+                Risk::Writes,
+            ),
+            ("update a set b = 1 where c", Risk::Writes),
+            ("delete from only a as x WHERE current of c", Risk::Writes),
+            (
+                "merge into a using b on c when matched then delete",
+                Risk::Writes,
+            ),
+            ("create table a ()", Risk::Writes),
+            (
+                "alter table a alter b drop default, add c int",
+                Risk::Writes,
+            ),
+            ("do $$ begin end $$", Risk::Writes),
+            ("call a()", Risk::Writes),
+            ("execute a", Risk::Writes),
+            ("vacuum", Risk::Writes),
+            ("🦦", Risk::Writes),
+            ("update a set b = 1", all(UpdateAll)),
+            ("update a set b = (select 1 from c where d)", all(UpdateAll)),
+            ("update a set b = 1 -- where c", all(UpdateAll)),
+            ("update a set b = ' where '", all(UpdateAll)),
+            ("update \"where\" set b = 1", all(UpdateAll)),
+            ("/* a */ delete from a", all(DeleteAll)),
+            (
+                "delete from a using (select 1 where true) b",
+                all(DeleteAll),
+            ),
+            (
+                "with a as (delete from b returning *) select * from a where c",
+                all(DeleteAll),
+            ),
+            ("with a as (select 1 where b) delete from c", all(DeleteAll)),
+            ("explain analyze delete from a", all(DeleteAll)),
+            (
+                "explain (analyze, buffers) update a set b = 1",
+                all(UpdateAll),
+            ),
+            ("truncate a", all(Truncate)),
+            ("drop table a", all(Drop)),
+            ("alter table a drop column b", all(Drop)),
+            ("alter table a drop b", all(Drop)),
+        ] {
+            assert_eq!(DIALECT.risk(sql), risk, "{sql}");
+        }
+        let found =
+            crate::dialect::risks(&DIALECT, "select 1; /* a */ drop table b; insert into c;");
+        assert_eq!(found, [(18..30, all(Drop)), (32..45, Risk::Writes)]);
     }
 
     #[test]

@@ -162,8 +162,8 @@ fn connection_errors_are_told_apart() {
                 ConnectErrorKind::Unreachable,
             ),
             (
-                format!("mysql://root@{address}/?ssl-mode=required"),
-                ConnectErrorKind::Unsupported,
+                format!("mysql://nobody:wrong@{address}/"),
+                ConnectErrorKind::Authentication,
             ),
         ] {
             let error = server
@@ -225,7 +225,7 @@ fn never_sends_the_password_in_plain_text() {
     let url = format!("mysql://root:hunter2@127.0.0.1:{port}/");
     let refused = core.connect(&url).recv_blocking().unwrap();
     let error = refused.err().unwrap();
-    assert_eq!(error.kind, ConnectErrorKind::Unsupported, "{error}");
+    assert_eq!(error.kind, ConnectErrorKind::Untrusted, "{error}");
     let said = server.join().unwrap();
     assert!(said.windows(4).any(|part| part == b"root"));
     assert!(!said.windows(7).any(|part| part == b"hunter2"));

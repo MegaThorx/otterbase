@@ -46,6 +46,7 @@ impl Workspace {
         cx.set_global(Shell {
             dock: dock.clone(),
             documents: documents.clone(),
+            window: window.window_handle(),
         });
 
         base::dock::register_panel(cx, document_tab::PANEL, |context, window, cx| {
@@ -97,6 +98,8 @@ impl Workspace {
         // Closing the window drops this view before the app quits.
         App::on_app_quit(cx, |cx| {
             save_everything(cx);
+            // Leaves no tunnel behind.
+            State::global(cx).core.shut_down();
             async {}
         })
         .detach();

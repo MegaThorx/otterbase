@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use mysql_common::{
     auth::plugins::{self, ChallengeResponsePlugin as _},
@@ -13,24 +13,50 @@ use super::{
     packets,
     run::MySqlConnection,
     stream::{Channel, execute, query},
+    url::FETCH_KEY,
 };
 use crate::{
-    Capabilities, ConnectError, ConnectErrorKind, ConnectionParams, Credentials, Dialect as _,
-    Password, QueryError, ServerInfo, TlsMode, TlsSettings,
+    Access, Capabilities, ConnectError, ConnectErrorKind, ConnectionParams, Dialect as _,
+    Encryption, Password, QueryError, Question, ServerInfo, TlsMode,
     session::Status,
-    transport::{self, BoxIo, Endpoint, Target, Transport, tls},
+    transport::{
+        BoxIo, Endpoint, Target, Transport,
+        tls::{self, Tls},
+    },
 };
+
+const CUSTOM: tls::Custom = tls::Custom {
+    protocol: None,
+    folder: None,
+};
+
+/// How long stopping a statement may take before we give up on it.
+pub(super) const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Everything needed to log in again on the very same server, which is how a
 /// statement is stopped.
 pub(super) struct Route {
     transport: Arc<dyn Transport>,
     endpoint: Endpoint,
+    way_in: WayIn,
+}
+
+/// Everything but the stream.
+#[derive(Clone)]
+struct WayIn {
     /// The name a certificate has to be for.
     host: String,
-    tls: TlsSettings,
+    /// `None` if the session isn't encrypted. If it is, so is every other
+    /// stream that carries the password.
+    tls: Option<Tls>,
     user: String,
     password: Option<Password>,
+    /// The server itself listens on a socket, even if a tunnel leads there. It
+    /// then takes the password as it is.
+    is_socket: bool,
+    /// Nobody in between can pretend to be the server, or the user accepts
+    /// that.
+    trusts_key: bool,
 }
 
 /// What was agreed on with the server.
@@ -51,53 +77,179 @@ const PATIENCE: u32 = 2_000_000;
 /// the server's own default.
 const IDLE: u32 = 28_800;
 
-pub(super) async fn connect(
-    params: &ConnectionParams,
-    credentials: &Credentials,
-) -> Result<MySqlConnection, ConnectError> {
-    let label = params.label();
-    let transport = transport::for_params(params)?;
-    let targets: Vec<_> = params
+/// Every server these parameters name, in order.
+pub(super) fn targets(params: &ConnectionParams) -> Vec<Target> {
+    params
         .hosts()
         .map(|(host, port)| target(host, port))
-        .collect();
-    let (endpoint, stream) = transport
-        .open(&targets)
-        .await
-        .map_err(|error| ConnectError::unreachable(format!("Couldn't reach {label}: {error}")))?;
-    let route = Route {
-        transport,
-        endpoint,
-        host: params.host.clone(),
-        tls: params.tls.clone(),
-        user: match params.user.is_empty() {
-            true => system_user(),
-            false => params.user.clone(),
-        },
-        password: credentials.password.clone(),
+        .collect()
+}
+
+pub(super) async fn connect(
+    params: &ConnectionParams,
+    access: &Access,
+    transport: Arc<dyn Transport>,
+) -> Result<MySqlConnection, ConnectError> {
+    let tls = match params.tls.mode {
+        TlsMode::Disable => None,
+        // Nothing to read along on this machine, and no name to check.
+        _ if params.hosts().all(|(host, _)| is_socket(host)) => None,
+        _ => Some(Tls::new(&params.tls, access, CUSTOM).await?),
     };
-    let (mut channel, agreed) = route.log_in(stream, &params.database).await?;
-    let greeting = set_up(&mut channel, agreed, params.read_only).await?;
-    let status = Arc::new(Status::default());
-    let (packets, writer) = channel.split(status.clone());
-    Ok(MySqlConnection::new(
-        packets,
-        writer,
-        agreed,
-        route,
-        status,
-        greeting,
-        params.read_only,
-    ))
+    let mut failed = None;
+    for (host, port) in params.hosts() {
+        let door = Door {
+            params,
+            access,
+            transport: &transport,
+            target: target(host, port),
+            host,
+            tls: tls.as_ref().filter(|_| !is_socket(host)),
+        };
+        match door.enter().await {
+            // Only a host that isn't there makes the next one worth trying.
+            Err(error) if error.kind == ConnectErrorKind::Unreachable => failed = Some(error),
+            result => return result,
+        }
+    }
+    Err(failed.unwrap_or_else(|| ConnectError::invalid("The connection has no host.")))
+}
+
+fn is_socket(host: &str) -> bool {
+    host.starts_with('/')
 }
 
 fn target(host: &str, port: u16) -> Target {
-    match host.starts_with('/') {
+    match is_socket(host) {
         true => Target::Unix(Path::new(host).to_owned()),
         false => Target::Tcp {
             host: host.to_owned(),
             port,
         },
+    }
+}
+
+/// One of the hosts, and all it takes to get in.
+struct Door<'a> {
+    params: &'a ConnectionParams,
+    access: &'a Access,
+    transport: &'a Arc<dyn Transport>,
+    target: Target,
+    host: &'a str,
+    tls: Option<&'a Tls>,
+}
+
+impl Door<'_> {
+    /// Asks for the password until it is right or the user gives up.
+    async fn enter(&self) -> Result<MySqlConnection, ConnectError> {
+        let limit = self.params.connect_timeout();
+        let user = match self.params.user.is_empty() {
+            true => system_user(),
+            false => self.params.user.clone(),
+        };
+        loop {
+            let used = self.access.credentials().password.clone();
+            let attempt = self.attempt(&user, used.as_ref());
+            let error = match self.access.within(limit, attempt).await {
+                Some(Ok(connection)) => return Ok(connection),
+                Some(Err(error)) => self.explain(error).await,
+                None => ConnectError::unreachable(format!(
+                    "{} didn't answer within {} seconds.",
+                    self.host,
+                    limit.unwrap_or_default().as_secs()
+                )),
+            };
+            if error.kind != ConnectErrorKind::Authentication {
+                return Err(error);
+            }
+            let question = Question::Password {
+                user: user.clone(),
+                refused: used.map(|_| error.message.clone()),
+            };
+            let password = self.access.ask(question).await.ok_or(error)?;
+            self.access.credentials().password = Some(password);
+        }
+    }
+
+    async fn attempt(
+        &self,
+        user: &str,
+        password: Option<&Password>,
+    ) -> Result<MySqlConnection, ConnectError> {
+        let (endpoint, stream) = self.open().await?;
+        let option = self.params.options.get(FETCH_KEY);
+        let mut way_in = WayIn {
+            host: self.host.to_owned(),
+            tls: self.tls.cloned(),
+            user: user.to_owned(),
+            password: password.cloned(),
+            is_socket: is_socket(self.host),
+            trusts_key: is_private(&endpoint) || option.is_some_and(|value| value == "true"),
+        };
+        let database = &self.params.database;
+        let preferred = self.params.tls.mode == TlsMode::Prefer;
+        let result = way_in.log_in(Channel::new(stream), database, preferred);
+        let (endpoint, login) = match result.await {
+            Err(Refusal::Tls(_)) if preferred => {
+                way_in.tls = None;
+                let (endpoint, stream) = self.open().await?;
+                let login = way_in.log_in(Channel::new(stream), database, true);
+                (endpoint, login.await?)
+            }
+            result => (endpoint, result?),
+        };
+        let Login {
+            mut channel,
+            agreed,
+            encryption,
+        } = login;
+        let read_only = self.params.read_only;
+        let mut greeting = set_up(&mut channel, agreed, read_only).await?;
+        if encryption.is_none() {
+            way_in.tls = None;
+        }
+        greeting.info.encryption = encryption;
+        let route = Route {
+            transport: self.transport.clone(),
+            endpoint,
+            way_in,
+        };
+        let status = Arc::new(Status::default());
+        let (packets, writer) = channel.split(status.clone());
+        Ok(MySqlConnection::new(
+            packets, writer, agreed, route, status, greeting, read_only,
+        ))
+    }
+
+    async fn open(&self) -> Result<(Endpoint, BoxIo), ConnectError> {
+        self.transport.open(&self.target).await.map_err(|error| {
+            let port = match &self.target {
+                Target::Tcp { port, .. } => format!(":{port}"),
+                Target::Unix(_) => String::new(),
+            };
+            let error = error.to_string();
+            // The number is of no use to anyone.
+            let reason = error.split(" (os error").next().unwrap_or(&error);
+            ConnectError::unreachable(format!("Couldn't reach {}{port}: {reason}.", self.host))
+        })
+    }
+
+    /// The transport may know better why a stream ended.
+    async fn explain(&self, error: ConnectError) -> ConnectError {
+        if error.kind != ConnectErrorKind::Unreachable {
+            return error;
+        }
+        let problem = self.transport.problem().await;
+        problem.map_or(error, ConnectError::unreachable)
+    }
+}
+
+/// Whether the way there is safe from others without encryption.
+fn is_private(endpoint: &Endpoint) -> bool {
+    match endpoint {
+        Endpoint::Unix(_) | Endpoint::Tunnel(_) => true,
+        Endpoint::Tcp(SocketAddr::V4(address)) => address.ip().is_loopback(),
+        Endpoint::Tcp(SocketAddr::V6(address)) => address.ip().to_canonical().is_loopback(),
     }
 }
 
@@ -226,13 +378,41 @@ fn server_info(version: &str) -> ServerInfo {
             copy: false,
             sessions: true,
         },
+        encryption: None,
     }
+}
+
+/// Why somebody didn't get in.
+enum Refusal {
+    /// The encryption failed. Maybe it goes without.
+    Tls(ConnectError),
+    Other(ConnectError),
+}
+
+impl From<ConnectError> for Refusal {
+    fn from(error: ConnectError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<Refusal> for ConnectError {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Tls(error) | Refusal::Other(error) => error,
+        }
+    }
+}
+
+struct Login {
+    channel: Channel,
+    agreed: Agreed,
+    encryption: Option<Encryption>,
 }
 
 struct Secrets<'a> {
     password: &'a [u8],
     nonce: Vec<u8>,
-    is_local: bool,
+    is_socket: bool,
     is_encrypted: bool,
 }
 
@@ -242,7 +422,7 @@ impl plugins::Context for &Secrets<'_> {
     }
 
     fn is_ipc_transport(&self) -> bool {
-        self.is_local
+        self.is_socket
     }
 
     fn is_tls_transport(&self) -> bool {
@@ -263,25 +443,29 @@ impl Route {
     pub async fn reopen(&self) -> Result<(Channel, Agreed), ConnectError> {
         let stream = self.transport.reopen(&self.endpoint).await;
         let stream = stream.map_err(|error| ConnectError::unreachable(error.to_string()))?;
-        self.log_in(stream, "").await
+        let login = self.way_in.log_in(Channel::new(stream), "", false).await?;
+        Ok((login.channel, login.agreed))
     }
+}
 
+impl WayIn {
+    /// `may_be_plain` goes on without encryption if the server has none.
     async fn log_in(
         &self,
-        stream: BoxIo,
+        mut channel: Channel,
         database: &str,
-    ) -> Result<(Channel, Agreed), ConnectError> {
-        let mut channel = Channel::new(stream);
+        may_be_plain: bool,
+    ) -> Result<Login, Refusal> {
         let greeting = channel.read().await.map_err(hung_up)?;
         if packets::is_error(&greeting) {
-            return Err(refused(&greeting));
+            return Err(refused(&greeting).into());
         }
         let greeting: HandshakePacket<'_> = ParseBuf(&greeting)
             .parse::<HandshakePacket<'_>>(())
             .map(HandshakePacket::into_owned)
             .map_err(|_| no_mysql())?;
         if greeting.protocol_version() != 10 {
-            return Err(no_mysql());
+            return Err(no_mysql().into());
         }
         let offered = greeting.capabilities();
         // MariaDB says so by leaving out a flag that every MySQL has.
@@ -298,7 +482,7 @@ impl Route {
             | CapabilityFlags::CLIENT_DEPRECATE_EOF)
             & offered;
         if !capabilities.contains(CapabilityFlags::CLIENT_PROTOCOL_41) {
-            return Err(ConnectError::unsupported("This server is too old."));
+            return Err(ConnectError::unsupported("This server is too old.").into());
         }
         let extras = match is_maria {
             true => {
@@ -311,25 +495,35 @@ impl Route {
             }
         };
 
-        let is_local = matches!(self.endpoint, Endpoint::Unix(_));
-        let is_encrypted = self.wants_encryption(is_local, offered)?;
-        if is_encrypted {
+        let mut encryption = None;
+        let can_encrypt = offered.contains(CapabilityFlags::CLIENT_SSL);
+        if self.tls.is_some() && !can_encrypt && !may_be_plain {
+            return Err(no_encryption().into());
+        }
+        if let Some(tls) = self.tls.as_ref().filter(|_| can_encrypt) {
             capabilities |= CapabilityFlags::CLIENT_SSL;
+            // The server goes by what it hears first.
+            if !database.is_empty() {
+                capabilities |= CapabilityFlags::CLIENT_CONNECT_WITH_DB;
+            }
             let mut request = Vec::new();
             SslRequest::new(capabilities, MAX_PACKET, UTF8MB4)
                 .with_mariadb_capabilities(extras)
                 .serialize(&mut request);
             channel.reply(&request).await.map_err(hung_up)?;
             let (stream, sequence) = channel.into_inner();
-            let stream = tls::encrypt(stream, &self.host, &self.tls).await?;
-            channel = Channel::resume(stream, sequence);
+            let encrypted = tls.encrypt(stream, &self.host).await;
+            let encrypted = encrypted.map_err(Refusal::Tls)?;
+            channel = Channel::resume(encrypted.stream, sequence);
+            encryption = Some(encrypted.encryption);
         }
+        let is_encrypted = encryption.is_some();
 
         let password = self.password.as_ref().map_or("", Password::reveal);
         let mut secrets = Secrets {
             password: password.as_bytes(),
             nonce: greeting.nonce(),
-            is_local,
+            is_socket: self.is_socket,
             is_encrypted,
         };
         // A method that isn't safe to guess with is only used if the server
@@ -366,8 +560,17 @@ impl Route {
             let packet = channel.read().await.map_err(hung_up)?;
             let answer = match packet.first() {
                 Some(0) => break,
-                Some(0xff) => return Err(refused(&packet)),
-                Some(1) => method.run(&secrets, &packet[1..]).map_err(method_failed)?,
+                Some(0xff) => return Err(refused(&packet).into()),
+                Some(1) => {
+                    // The server doesn't know the password yet, and wants it.
+                    const FULL_LOGIN: &[u8] = &[1, 4];
+                    if matches!(method, plugins::AuthProc::CachingSha2Password(_))
+                        && packet[..] == *FULL_LOGIN
+                    {
+                        self.check_key_is_safe(is_encrypted)?;
+                    }
+                    method.run(&secrets, &packet[1..]).map_err(method_failed)?
+                }
                 Some(0xfe) if packet.len() > 1 => {
                     let request: AuthSwitchRequest<'_> =
                         ParseBuf(&packet).parse(()).map_err(|_| no_mysql())?;
@@ -379,15 +582,20 @@ impl Route {
                         channel.reply(&[]).await.map_err(hung_up)?;
                         continue;
                     }
-                    let is_safe = is_local || is_encrypted;
+                    let is_safe = self.is_socket || is_encrypted;
                     if plugin == AuthPlugin::MysqlClearPassword && !is_safe {
-                        return Err(ConnectError::unsupported(
+                        return Err(ConnectError::new(
+                            ConnectErrorKind::Untrusted,
                             "The server wants the password in plain text, which needs an \
                              encrypted connection.",
-                        ));
+                        )
+                        .into());
                     }
                     if plugin == AuthPlugin::MysqlOldPassword {
-                        return Err(unknown_method(&plugin));
+                        return Err(unknown_method(&plugin).into());
+                    }
+                    if plugin == AuthPlugin::Sha256Password && !password.is_empty() {
+                        self.check_key_is_safe(is_encrypted)?;
                     }
                     method = plugin.init().map_err(|_| unknown_method(&plugin))?;
                     secrets.nonce = request.plugin_data().to_vec();
@@ -395,8 +603,8 @@ impl Route {
                         .run(&secrets, &secrets.nonce)
                         .map_err(method_failed)?
                 }
-                Some(0xfe) => return Err(unknown_method(&AuthPlugin::MysqlOldPassword)),
-                _ => return Err(no_mysql()),
+                Some(0xfe) => return Err(unknown_method(&AuthPlugin::MysqlOldPassword).into()),
+                _ => return Err(no_mysql().into()),
             };
             if let Some(data) = answer.data() {
                 channel.reply(data).await.map_err(hung_up)?;
@@ -406,30 +614,47 @@ impl Route {
             old_ends: !capabilities.contains(CapabilityFlags::CLIENT_DEPRECATE_EOF),
             extended: extras.contains(MariadbCapabilities::MARIADB_CLIENT_EXTENDED_METADATA),
         };
-        Ok((channel, agreed))
+        Ok(Login {
+            channel,
+            agreed,
+            encryption,
+        })
     }
 
-    fn wants_encryption(
-        &self,
-        is_local: bool,
-        offered: CapabilityFlags,
-    ) -> Result<bool, ConnectError> {
-        let can = offered.contains(CapabilityFlags::CLIENT_SSL);
-        match self.tls.mode {
-            TlsMode::Disable => Ok(false),
-            TlsMode::Prefer => Ok(tls::AVAILABLE && can && !is_local),
-            _ if can => Ok(true),
-            _ => Err(ConnectError::unsupported(
-                "The server doesn't offer encrypted connections.",
-            )),
+    /// Without encryption, the password goes out encrypted with a key that the
+    /// server sends along. Nothing proves that the key is the server's, so
+    /// somebody in between could send their own and read the password.
+    fn check_key_is_safe(&self, is_encrypted: bool) -> Result<(), ConnectError> {
+        if is_encrypted || self.is_socket || self.trusts_key {
+            return Ok(());
         }
+        Err(ConnectError::new(
+            ConnectErrorKind::Untrusted,
+            "The password wasn't sent, because this connection isn't encrypted and somebody in \
+             between could learn it. Turn on encryption on the server, or connect through SSH. \
+             If you trust the network, allow “Send password without encryption” in the \
+             connection's settings.",
+        ))
     }
 }
 
 const MAX_PACKET: u32 = 1 << 30;
 const UTF8MB4: u8 = 45;
 
+fn no_encryption() -> ConnectError {
+    ConnectError::new(
+        ConnectErrorKind::Server,
+        "The server doesn't support encryption, but this connection asks for it.",
+    )
+}
+
 fn hung_up(error: std::io::Error) -> ConnectError {
+    // A server that doesn't like the client's certificate says so only after
+    // the handshake.
+    let cause = error.get_ref().and_then(|cause| cause.downcast_ref());
+    if let Some(cause) = cause {
+        return tls::describe(cause, "the server");
+    }
     ConnectError::unreachable(format!("The server broke off: {error}."))
 }
 
@@ -463,9 +688,6 @@ fn method_failed(error: plugins::Error) -> ConnectError {
     )
 }
 
-/// How long stopping a statement may take before we give up on it.
-pub(super) const STOP_TIMEOUT: Duration = crate::runtime::CONNECT_TIMEOUT;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,6 +701,84 @@ mod tests {
         assert_eq!((info.version.as_str(), info.major), ("11.8.10-MariaDB", 11));
         assert!(info.capabilities.sequences);
         assert_eq!(server_info("").major, 0);
+    }
+
+    /// Plays a server without encryption, which wants the password with this
+    /// method. The login ends when it has said everything.
+    async fn meet(method: &str, trusts_key: bool) -> (ConnectError, Vec<u8>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (client, mut server) = tokio::io::duplex(1 << 16);
+        let way_in = WayIn {
+            host: "db.example.com".into(),
+            tls: None,
+            user: "me".into(),
+            password: Some(Password::new("hunter2")),
+            is_socket: false,
+            trusts_key,
+        };
+        let packet = |sequence: u8, body: &[u8]| {
+            let length = u8::try_from(body.len()).unwrap();
+            [&[length, 0, 0, sequence], body].concat()
+        };
+        let mut greeting = b"\x0a8.4.0\0\x01\0\0\x0012345678\0".to_vec();
+        // Every capability except encryption and compression.
+        greeting.extend(0xf7df_u16.to_le_bytes());
+        greeting.extend([45, 2, 0]);
+        greeting.extend(0x01ff_u16.to_le_bytes());
+        greeting.extend([21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        greeting.extend(b"123456789012\0mysql_native_password\0");
+        let serve = async move {
+            server.write_all(&packet(0, &greeting)).await.unwrap();
+            let mut said = Vec::with_capacity(4096);
+            server.read_buf(&mut said).await.unwrap();
+            let switch = format!("\u{fe}{method}\012345678901234567890\0");
+            let switch: Vec<u8> = switch.chars().map(|c| c as u8).collect();
+            server.write_all(&packet(2, &switch)).await.unwrap();
+            said.clear();
+            if method == "caching_sha2_password" {
+                server.read_buf(&mut said).await.unwrap();
+                said.clear();
+                server.write_all(&packet(4, &[1, 4])).await.unwrap();
+            }
+            server.shutdown().await.unwrap();
+            server.read_to_end(&mut said).await.unwrap();
+            said
+        };
+        let login = async {
+            let login = way_in.log_in(Channel::new(Box::new(client)), "", true);
+            let error = login.await.err().unwrap();
+            ConnectError::from(error)
+        };
+        tokio::join!(login, serve)
+    }
+
+    #[tokio::test]
+    async fn a_key_that_anyone_could_have_sent_gets_no_password() {
+        for (method, asks) in [
+            ("caching_sha2_password", [1, 0, 0, 5, 2]),
+            ("sha256_password", [1, 0, 0, 3, 1]),
+        ] {
+            let (error, said) = meet(method, false).await;
+            assert_eq!(error.kind, ConnectErrorKind::Untrusted, "{error}");
+            assert!(error.message.contains("connect through SSH"), "{error}");
+            // Not even the question for the key.
+            assert!(said.is_empty(), "{method}: {said:?}");
+            let (error, said) = meet(method, true).await;
+            assert_eq!(error.kind, ConnectErrorKind::Unreachable, "{error}");
+            assert_eq!(said, asks, "{method}");
+        }
+        let (error, said) = meet("mysql_clear_password", true).await;
+        assert_eq!(error.kind, ConnectErrorKind::Untrusted, "{error}");
+        assert!(said.is_empty(), "{said:?}");
+    }
+
+    #[test]
+    fn knows_what_nobody_can_listen_to() {
+        let tcp = |address: &str| Endpoint::Tcp(address.parse().unwrap());
+        assert!(is_private(&tcp("127.0.0.1:1")) && is_private(&tcp("[::1]:1")));
+        assert!(is_private(&tcp("[::ffff:127.0.0.1]:1")));
+        assert!(is_private(&Endpoint::Tunnel("/tmp/a".into())));
+        assert!(!is_private(&tcp("192.168.0.2:1")) && !is_private(&tcp("[2001:db8::1]:1")));
     }
 
     #[test]

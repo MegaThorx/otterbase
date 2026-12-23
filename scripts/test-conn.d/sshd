@@ -1,0 +1,16 @@
+#!/bin/sh
+# Starts a Postgres that only listens inside the container, and two sshds.
+set -eu
+useradd -m otter && echo otter:otter | chpasswd
+mkdir -p /run/sshd /home/otter/.ssh
+cat /conn/id.pub /conn/id-encrypted.pub >/home/otter/.ssh/authorized_keys
+chown -R otter /home/otter/.ssh && chmod -R go= /home/otter/.ssh
+for port in 22 2222; do
+    ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/key-$port
+    address=127.0.0.1
+    [ $port = 22 ] && address=0.0.0.0
+    /usr/sbin/sshd -f /dev/null -h /etc/ssh/key-$port -o Port=$port -o ListenAddress=$address \
+        -o UsePAM=no -o PidFile=none -o PasswordAuthentication=yes -o MaxStartups=100 \
+        -o KbdInteractiveAuthentication=no -o AllowStreamLocalForwarding=yes
+done
+exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1

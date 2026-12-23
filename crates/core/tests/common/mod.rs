@@ -3,7 +3,8 @@
 #![allow(dead_code, reason = "each test file uses some of these")]
 
 use otterbase_core::{
-    Connection, ConnectionProfile, Core, Query, QueryError, QueryEvent, Rows, Session, parse_url,
+    ConnectError, Connection, ConnectionProfile, Core, Credentials, Prompt, Prompts, Query,
+    QueryError, QueryEvent, Rows, Session, parse_url,
 };
 
 pub fn url() -> Option<String> {
@@ -63,4 +64,47 @@ pub fn run(session: &Session, sql: &str) {
     if let Err(error) = fetch(session, sql) {
         panic!("{error}\n{sql}");
     }
+}
+
+/// The folder of `scripts/test-conn up`, which has servers for encryption and
+/// SSH.
+pub fn test_conn() -> Option<std::path::PathBuf> {
+    let folder = std::env::var_os("OTTERBASE_TEST_CONN");
+    if folder.is_none() {
+        eprintln!("SKIPPED: OTTERBASE_TEST_CONN is not set");
+    }
+    folder.map(Into::into)
+}
+
+/// Opens a connection while `user` answers its questions.
+pub fn open_with(
+    core: &Core,
+    profile: &ConnectionProfile,
+    credentials: Credentials,
+    user: impl Fn(Prompt) + Send + 'static,
+) -> Result<Connection, ConnectError> {
+    let (prompts, asked) = Prompts::new();
+    std::thread::spawn(move || {
+        while let Ok(prompt) = asked.recv_blocking() {
+            user(prompt);
+        }
+    });
+    core.open_with(profile, credentials, Some(prompts))
+        .recv_blocking()
+        .unwrap()
+}
+
+/// A long query stops at once if the cancel request gets through.
+pub fn assert_cancel_works(session: &Session) {
+    let started = std::time::Instant::now();
+    let query = session.execute("select pg_sleep(20)", 1);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    query.cancel();
+    let events = events(&query);
+    assert!(
+        matches!(events.last(), Some(QueryEvent::Failed(error)) if error.code.as_deref() == Some("57014")),
+        "{events:?}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(fetch(session, "select 1").unwrap().len(), 1);
 }

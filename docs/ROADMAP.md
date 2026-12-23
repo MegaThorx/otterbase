@@ -4,8 +4,8 @@ A fast, native desktop client for SQL databases.
 PostgreSQL on Linux first, then MySQL and others. Windows and macOS later.
 
 Status: features and stack are decided. The phase order is a proposal. The frame
-for all features works, with a small part of phase 1: saved connections by URL, a tree of
-schemas and tables, query tabs that survive a restart, streamed results, and cancel.
+for all features works, with part of phase 1: saved connections with encryption, SSH, and the
+system keychain, a tree of schemas and tables, query tabs that survive a restart, streamed results, and cancel.
 
 ## Stack
 
@@ -20,15 +20,15 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Postgres driver | tokio-postgres | MIT or Apache-2.0 | Streaming, COPY, and cancel, on connections we open ourselves |
 | MySQL driver | Our own client on mysql_common | MIT or Apache-2.0 | mysql_common does the login; rows, paging, and cancel are ours, as no permissive client takes our streams |
 | Local storage | SQLite with rusqlite | Public domain, MIT | Connections, history, saved queries, and tabs; never passwords |
+| Encryption | rustls with aws-lc-rs | Apache-2.0, ISC, MIT, and BSD-3-Clause | TLS in Rust |
+| SSH tunnels | The system's OpenSSH | not shipped | Respects `~/.ssh/config`, agents, hardware keys, and jump hosts |
+| Passwords | System keychain, with oo7 on Linux | MIT | KWallet or GNOME Keyring; Windows and macOS to follow |
 
 Planned, not added yet:
 
 | Part | Choice | Why |
 | --- | --- | --- |
-| Encryption | rustls | TLS in Rust |
-| SSH tunnels | The system's OpenSSH | Respects `~/.ssh/config`, agents, hardware keys, and jump hosts |
 | SQL parsing | libpg_query for exact parsing, tree-sitter for half-typed SQL | Autocomplete has to work on incomplete SQL |
-| Passwords | System keychain | KWallet or GNOME Keyring, and the Windows and macOS equivalents |
 
 Alternatives considered: Slint is GPL or its own license; Iced and egui are permissive but
 don't come with an SQL-grade editor and data table; Qt means C++ or a bridge to it.
@@ -74,12 +74,12 @@ Each phase ends with something usable.
 
 ### Phase 1: connect and query
 
-- [ ] 1.1 Saved connections with folders and colors
-- [ ] 1.2 SSL/TLS certificates
-- [ ] 1.3 SSH tunnel and jump hosts
-- [ ] 1.4 Passwords stored in the system keychain
-- [ ] 1.5 Read-only mode and production warnings
-- [ ] 1.9 Open a connection from a pasted database URL
+- [x] 1.1 Saved connections with folders and colors
+- [x] 1.2 SSL/TLS certificates
+- [x] 1.3 SSH tunnel and jump hosts
+- [x] 1.4 Passwords stored in the system keychain
+- [x] 1.5 Read-only mode and production warnings
+- [x] 1.9 Open a connection from a pasted database URL
 - [ ] 2.1 Tree of schemas, tables, views, functions, and more
 - [x] 3.1 Tabs, syntax highlighting, and formatting
 - [x] 3.2 Schema-aware autocomplete
@@ -88,7 +88,7 @@ Each phase ends with something usable.
 - [x] 3.5 Query history
 - [x] 3.8 Manual or automatic commit, with rollback
 - [x] 3.13 Log of every statement the app runs
-- [ ] 4.1 Fast scrolling through large tables
+- [x] 4.1 Fast scrolling through large tables
 - [ ] 9.1 Light and dark themes
 - [x] 9.4 Restore tabs and unsaved work after restart
 
@@ -99,15 +99,15 @@ Each phase ends with something usable.
 - [ ] 2.7 Table and index sizes at a glance
 - [x] 3.6 Saved queries and snippets
 - [x] 3.7 Query parameters
-- [ ] 4.2 Edit, add, and delete rows inline
-- [ ] 4.3 Preview the generated SQL before saving
-- [ ] 4.4 Filter and sort
-- [ ] 4.5 Follow foreign keys to related rows
-- [ ] 4.6 Form view for a single row
-- [ ] 4.7 JSON, array, image, and binary cell viewers
-- [ ] 4.8 Copy rows as INSERT, CSV, JSON, or Markdown
-- [ ] 4.9 Sum, average, and count of selected cells
-- [ ] 4.10 Group and count result rows without writing SQL
+- [x] 4.2 Edit, add, and delete rows inline
+- [x] 4.3 Preview the generated SQL before saving
+- [x] 4.4 Filter and sort
+- [x] 4.5 Follow foreign keys to related rows
+- [x] 4.6 Form view for a single row
+- [x] 4.7 JSON, array, image, and binary cell viewers
+- [x] 4.8 Copy rows as INSERT, CSV, JSON, or Markdown
+- [x] 4.9 Sum, average, and count of selected cells
+- [x] 4.10 Group and count result rows without writing SQL
 - [ ] 6.1 Export to CSV, JSON, SQL, and Excel
 - [ ] 6.2 Import CSV with column mapping
 - [ ] 9.2 Command palette

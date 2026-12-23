@@ -28,6 +28,20 @@ impl RowBatch {
         }
     }
 
+    /// A batch with these rows, up to the first that doesn't fit any more.
+    pub fn from_rows<'a, R>(columns: usize, rows: impl IntoIterator<Item = R>) -> Self
+    where
+        R: IntoIterator<Item = Option<&'a str>>,
+    {
+        let mut batch = Self::new(columns);
+        for row in rows {
+            if !batch.push_row(row.into_iter()) {
+                break;
+            }
+        }
+        batch.finish()
+    }
+
     /// Adds a row. Returns `false`, leaving the batch unchanged, if the row
     /// does not fit.
     pub(crate) fn push_row<'a>(&mut self, cells: impl Iterator<Item = Option<&'a str>>) -> bool {

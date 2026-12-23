@@ -18,7 +18,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use tokio::{runtime::Handle, sync::Mutex};
+use tokio::{
+    runtime::Handle,
+    sync::{Mutex, OwnedMutexGuard},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -103,6 +106,11 @@ impl Session {
         &self.inner.server
     }
 
+    /// The saved connection it belongs to, if it was opened from one.
+    pub fn profile(&self) -> Option<Uuid> {
+        self.inner.context.profile
+    }
+
     pub fn is_read_only(&self) -> bool {
         self.inner.context.read_only
     }
@@ -153,24 +161,75 @@ impl Session {
 
     /// Runs statements of the app itself and collects every row.
     pub async fn fetch(&self, sql: &str) -> Result<Rows, QueryError> {
-        let query = self.run(Request {
-            sql: sql.to_owned(),
-            origin: Origin::App,
-            page: usize::MAX,
-            begin: None,
-        });
-        let events = query.events();
-        let mut rows = Rows::default();
-        while let Ok(event) = events.recv().await {
-            match event {
-                QueryEvent::Columns(columns) => rows = Rows::new(columns),
-                QueryEvent::Rows(batch) => rows.push(batch),
-                QueryEvent::Failed(error) => return Err(error),
-                QueryEvent::Finished { .. } => return Ok(rows),
-                QueryEvent::Paused | QueryEvent::Notice(_) | QueryEvent::StatementDone(_) => {}
-            }
+        collect(self.run(app_request(sql))).await
+    }
+
+    /// Waits until the session is free, then keeps it for several statements,
+    /// between which nothing else runs.
+    pub(crate) async fn exclusive(&self) -> Exclusive {
+        Exclusive {
+            connection: self.inner.connection.clone().lock_owned().await,
+            inner: self.inner.clone(),
         }
-        Err(QueryError::new("The connection was closed."))
+    }
+
+    /// Runs work on the network threads to its end.
+    pub(crate) fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
+        self.inner.context.handle.spawn(work);
+    }
+}
+
+fn app_request(sql: &str) -> Request {
+    Request {
+        sql: sql.to_owned(),
+        origin: Origin::App,
+        page: usize::MAX,
+        begin: None,
+    }
+}
+
+async fn collect(query: Query) -> Result<Rows, QueryError> {
+    let events = query.events();
+    let mut rows = Rows::default();
+    let mut affected = 0;
+    while let Ok(event) = events.recv().await {
+        match event {
+            QueryEvent::Columns(columns) => rows = Rows::new(columns),
+            QueryEvent::Rows(batch) => rows.push(batch),
+            QueryEvent::Failed(error) => return Err(error),
+            QueryEvent::StatementDone(done) => affected = done.rows,
+            QueryEvent::Finished { .. } => {
+                rows.set_affected(affected);
+                return Ok(rows);
+            }
+            QueryEvent::Paused | QueryEvent::Notice(_) => {}
+        }
+    }
+    Err(QueryError::new("The connection was closed."))
+}
+
+/// A session that nobody else can use for as long as this lives.
+pub(crate) struct Exclusive {
+    inner: Arc<Inner>,
+    connection: OwnedMutexGuard<Box<dyn DriverConnection>>,
+}
+
+impl Exclusive {
+    pub fn dialect(&self) -> &'static dyn crate::Dialect {
+        self.inner.driver.dialect()
+    }
+
+    pub fn transaction(&self) -> TransactionState {
+        self.inner.status.transaction()
+    }
+
+    /// Like [`Session::fetch`].
+    pub async fn fetch(&mut self, sql: &str) -> Result<Rows, QueryError> {
+        let request = app_request(sql);
+        let (query, output) = query::channel(request.page);
+        let run = self.inner.run(&mut **self.connection, request, output);
+        let (_, rows) = tokio::join!(run, collect(query));
+        rows
     }
 }
 

@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use gpui_kit::{
-    App, AppContext as _, Entity, EventEmitter, SharedString, Window,
+    App, AppContext as _, Entity, EntityId, EventEmitter, SharedString, Window,
     base::dock::{DockPlacement, PanelView},
     component::{WindowExt as _, button::ButtonVariant, dock::panel_handle},
 };
@@ -158,6 +158,12 @@ pub fn active<T: Document>(cx: &App) -> Option<Entity<T>> {
     tab.read(cx).content()?.downcast()
 }
 
+/// Tells one tab from another. `None` if there is no active one.
+pub fn active_tab(cx: &App) -> Option<EntityId> {
+    let documents = super::documents(cx).read(cx);
+    documents.active.as_ref().map(Entity::entity_id)
+}
+
 pub(super) fn close_active(window: &mut Window, cx: &mut App) {
     let active = super::documents(cx).read(cx).active.clone();
     if let Some(tab) = active {
@@ -195,7 +201,7 @@ fn remove(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
 }
 
 /// What quitting would lose, a sentence for each tab.
-fn unkept(cx: &App) -> Vec<SharedString> {
+pub fn unkept(cx: &App) -> Vec<SharedString> {
     let tabs = super::documents(cx).read(cx).tabs.iter();
     let contents = tabs.filter_map(|tab| tab.read(cx).content());
     contents

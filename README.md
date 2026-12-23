@@ -11,13 +11,14 @@ cargo run --release
 
 Add a connection with a URL such as `postgres://user@localhost:5432/database`. Or set
 `OTTERBASE_URL` to open one at start without saving it. Ctrl+Enter runs the selection, or
-everything if nothing is selected. Ctrl+F2 cancels.
+the statement at the cursor if nothing is selected. Ctrl+F2 cancels.
 
 Connections, history, and open tabs are kept in `~/.local/share/otterbase`, or in the folder
-`OTTERBASE_DATA_DIR` names. Passwords aren't saved; Otterbase asks again after a restart.
+`OTTERBASE_DATA_DIR` names. Passwords are kept in the system keychain, until Otterbase quits, or not at
+all, as each connection says. Only Linux has a keychain so far, through the Secret Service.
 
-Encrypted connections aren't supported yet: a URL with `sslmode=require` is refused, and
-any other connection is unencrypted. Only use databases on your own machine or a trusted network.
+A connection is encrypted if the server offers it. For databases outside your own machine or a
+trusted network, choose “Verify the authority and the host” in its settings.
 
 ## Layout
 

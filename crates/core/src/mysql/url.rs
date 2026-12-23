@@ -6,6 +6,10 @@ use crate::{ConnectError, ConnectionParams, HostPort, Password, TlsMode, TlsSett
 
 pub(super) const PORT: u16 = 3306;
 
+/// In [`ConnectionParams::options`]: `true` sends the password to a server
+/// that can't prove who it is, see [`connect`](super::connect).
+pub(super) const FETCH_KEY: &str = "get_server_public_key";
+
 /// Reads `mysql://user:password@host:port,host/database?option=value`. No
 /// error quotes any of it, as the password can be anywhere if it holds an
 /// unescaped `@` or `/`.

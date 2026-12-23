@@ -27,11 +27,15 @@ scripts/limit cargo clippy --workspace --all-targets -- -D warnings
 export OTTERBASE_TEST_URL=$(scripts/test-db up)
 export OTTERBASE_TEST_MYSQL_URL=$(scripts/test-db up mysql)
 export OTTERBASE_TEST_MARIADB_URL=$(scripts/test-db up mariadb)
+export OTTERBASE_TEST_CONN=$(scripts/test-conn up)
 scripts/limit cargo test --workspace
 ```
 
 Tests of a server whose variable isn't set are skipped. The containers are shared by
-everybody on the machine, so only stop one (`scripts/test-db down mysql`) that you started.
+everybody on the machine, so only stop those that you started (`scripts/test-db down mysql`).
+
+`scripts/test-conn` starts servers with encryption and SSH, with certificates and keys made for
+the occasion. `scripts/test-conn down` removes them.
 
 Anything visible is also tried in the real window and looked at in a screenshot:
 
@@ -42,5 +46,9 @@ scripts/hidden '(sleep 2; echo "click label:Run"; sleep 1; shot /tmp/run.png; ec
 
 The driver's commands (`click`, `key`, `type`, `scroll`, `drag`, `find`) are described in
 the `driver` module of the `gpui-kit` crate. Its own `screenshot` doesn't work on Linux; use `shot`.
+
+The hidden display has no keychain. To try one, build the mock with
+`cargo build -p otterbase-store --example mock_keychain` and start it first in the same
+`scripts/hidden` command.
 
 A feature is ticked in [ROADMAP.md](ROADMAP.md) only when it works in the real app and has tests.
