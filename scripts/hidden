@@ -15,7 +15,29 @@ home=$(mktemp -d "${TMPDIR:-/tmp}/otterbase-hidden.XXXXXX")
 trap 'rm -rf "$home"' EXIT INT TERM
 mkdir -p "$home/config" "$home/data" "$home/state"
 export XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_STATE_HOME="$home/state"
+# Its own bus starts the same services as the desktop's, except keychains: those
+# would use the real folders. crates/store/examples/mock_keychain.rs is one to try.
+mkdir "$home/services"
+for service in /usr/share/dbus-1/services/*.service; do
+    case "$service" in
+    *[Ss]ecret* | *keyring* | *kwallet*) ;;
+    *) ln -s "$service" "$home/services/" ;;
+    esac
+done
+cat >"$home/bus.conf" <<EOF
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=$home</listen>
+  <auth>EXTERNAL</auth>
+  <servicedir>$home/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
 export OTTERBASE_COMMAND="$*" OTTERBASE_HIDDEN=inner KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
 unset WAYLAND_DISPLAY DISPLAY
-"$here/limit" timeout "${HIDDEN_TIMEOUT:-90}" dbus-run-session kwin_wayland --virtual \
+"$here/limit" timeout "${HIDDEN_TIMEOUT:-90}" dbus-run-session --config-file="$home/bus.conf" -- kwin_wayland --virtual \
     --width 1400 --height 900 --socket "otterbase-$$" --exit-with-session "$here/hidden"
