@@ -1,0 +1,175 @@
+//! Any job as plain data.
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Backup, BackupTools, Control, Export, Generate, Import, JobError, Restore, RunSql, Running,
+    Source, is_archive,
+};
+use crate::{Connection, dialect::Risk, dialect::risks};
+
+/// Work that can be saved, and run on any connection it fits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Job {
+    RunSql(RunSql),
+    Export(Export),
+    Import(Import),
+    Backup(Backup),
+    Restore(Restore),
+    Generate(Generate),
+}
+
+/// What a job did, in words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    pub summary: String,
+    /// What the user should know, although it worked.
+    pub notes: Vec<String>,
+    /// Some of it was left out because of errors.
+    pub is_partial: bool,
+}
+
+impl Job {
+    /// What is wrong with the job itself.
+    pub fn problem(&self, connection: &Connection) -> Option<String> {
+        match self {
+            Self::RunSql(job) => job.problem(),
+            Self::Export(job) => job.problem(),
+            Self::Import(job) => job.problem(connection.dialect()),
+            Self::Backup(job) => job.problem(),
+            Self::Restore(job) => job.problem(),
+            Self::Generate(job) => job.problem(),
+        }
+    }
+
+    /// The SQL that a user should agree to before it runs. This reads files.
+    pub fn sql(&self, connection: &Connection, control: &Control) -> Result<String, JobError> {
+        let dialect = connection.dialect();
+        Ok(match self {
+            Self::RunSql(job) => job.sql.read()?,
+            Self::Export(job) => {
+                let queries = job.sources.iter().filter_map(|source| match source {
+                    Source::Query { sql, .. } => Some(sql.as_str()),
+                    Source::Table { .. } => None,
+                });
+                queries.collect::<Vec<_>>().join(";\n")
+            }
+            Self::Import(job) => job.statements(dialect).join(";\n"),
+            Self::Backup(_) => String::new(),
+            Self::Restore(job) => match is_archive(&job.file)? {
+                true => {
+                    let tools: &dyn BackupTools = super::backup::tools(connection)?;
+                    let folder = job.programs.as_deref();
+                    let archive = tools.contents(&job.file, folder, control)?;
+                    job.statements(&archive, dialect).join(";\n")
+                }
+                // Such a file can hold anything, and may be too long to look
+                // at in advance.
+                false => "drop schema restored".into(),
+            },
+            Self::Generate(job) => job.statements(dialect).join(";\n"),
+        })
+    }
+
+    /// The worst that can happen to what is there, judged by the text alone.
+    pub fn risk(&self, connection: &Connection, control: &Control) -> Result<Risk, JobError> {
+        let sql = self.sql(connection, control)?;
+        let found = risks(connection.dialect(), &sql).into_iter();
+        Ok(found.map(|(_, risk)| risk).max().unwrap_or(Risk::Reads))
+    }
+
+    pub fn start(self, connection: Connection) -> Running<Report> {
+        Running::start(move |control| self.run(&connection, control))
+    }
+
+    pub fn run(&self, connection: &Connection, control: &Control) -> Result<Report, JobError> {
+        let mut report = Report::default();
+        report.summary = match self {
+            Self::RunSql(job) => {
+                let ran = job.run(connection, control)?;
+                let statements = count(ran.statements, "statement");
+                format!("{statements} run, {} returned", count(ran.rows, "row"))
+            }
+            Self::Export(job) => {
+                let done = job.run(connection, control)?;
+                report.notes = done.notes;
+                format!("{} exported", count(done.rows, "row"))
+            }
+            Self::Import(job) => {
+                let done = job.run(connection, control)?;
+                report.notes = done.notes;
+                report.is_partial = done.bad > 0;
+                let mut summary = format!("{} imported", count(done.written, "row"));
+                if done.skipped > 0 {
+                    summary += &format!(", {} there already", done.skipped);
+                }
+                if done.bad > 0 {
+                    summary += &format!(", {} left out", done.bad);
+                }
+                for bad in &done.examples {
+                    report
+                        .notes
+                        .push(format!("Line {}: {}", bad.line, bad.reason));
+                }
+                summary
+            }
+            Self::Backup(job) => {
+                let size = job.run(connection, control)?;
+                format!("Backed up, {}", bytes(size))
+            }
+            Self::Restore(job) => {
+                report.notes = job.run(connection, control)?;
+                report.is_partial = !report.notes.is_empty();
+                match report.is_partial {
+                    true => "Restored with errors".into(),
+                    false => "Restored".into(),
+                }
+            }
+            Self::Generate(job) => {
+                format!("{} written", count(job.run(connection, control)?, "row"))
+            }
+        };
+        Ok(report)
+    }
+}
+
+/// `1 row`, `2 rows`.
+fn count(number: u64, what: &str) -> String {
+    let end = if number == 1 { "" } else { "s" };
+    format!("{number} {what}{end}")
+}
+
+/// A size as people read it.
+fn bytes(size: u64) -> String {
+    let mut size = size as f64;
+    for unit in ["bytes", "kB", "MB", "GB"] {
+        if size < 1000.0 {
+            return match unit {
+                "bytes" => format!("{size} {unit}"),
+                _ => format!("{size:.1} {unit}"),
+            };
+        }
+        size /= 1000.0;
+    }
+    format!("{size:.1} TB")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jobs_are_plain_data() {
+        let text = r#"{"backup": {"target": "/tmp/a", "schemas": ["public"]}}"#;
+        let job: Job = serde_json::from_str(text).unwrap();
+        let Job::Backup(backup) = &job else {
+            panic!("{job:?}")
+        };
+        assert!(backup.owners && backup.jobs == 1);
+        let again = serde_json::to_string(&job).unwrap();
+        assert_eq!(serde_json::from_str::<Job>(&again).unwrap(), job);
+        assert_eq!(bytes(999), "999 bytes");
+        assert_eq!(bytes(1_234_567), "1.2 MB");
+    }
+}

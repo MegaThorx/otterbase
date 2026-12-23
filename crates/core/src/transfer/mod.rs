@@ -12,7 +12,9 @@ mod define;
 mod error;
 mod export;
 mod file;
+mod generate;
 mod import;
+mod job;
 mod plain;
 pub mod read;
 mod script;
@@ -30,10 +32,12 @@ pub use export::{
     JsonShape, Source, Target, export_loaded, is_folder, suggest_name,
 };
 pub use file::{Compression, Output, open_input};
+pub use generate::{ColumnPlan, Generate, Generator, Spread};
 pub use import::{
     BadRow, Commit, DateOrder, FileColumn, Guess, Import, ImportMode, Imported, Mapping, NewColumn,
     NewTable, OnError, ValueOptions, Wanted, convert, guess, keep_json, match_columns, tidy_name,
 };
+pub use job::{Job, Report};
 pub use script::{Ran, RunSql, Sql};
 
 /// By the name of the file.

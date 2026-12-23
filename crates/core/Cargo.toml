@@ -16,7 +16,7 @@ encoding_rs = "0.8"
 fallible-iterator = "0.2"
 flate2 = "1"
 futures-util = "0.3"
-jiff.workspace = true
+jiff = { workspace = true, features = ["serde"] }
 num-bigint = "0.4"
 pkcs8 = { version = "0.10", features = ["encryption", "3des", "pem", "std"] }
 postgres-protocol = "0.6"
