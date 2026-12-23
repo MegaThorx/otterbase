@@ -9,7 +9,7 @@ use std::{
 };
 
 use calamine::{Data, Reader, Xlsx, open_workbook};
-use common::{block_on, open, run};
+use common::{block_on, fetch, open, run};
 use otterbase_core::{
     Connection, Session,
     catalog::ObjectName,
@@ -232,4 +232,66 @@ fn odd_queries() {
         message.contains("“long” in row 2 has 32768 characters"),
         "{message}"
     );
+}
+
+#[test]
+fn sql_that_creates_its_tables() {
+    let Some((_core, connection)) = open(|_| {}) else {
+        return;
+    };
+    let session = session(&connection);
+    let fill = "drop schema if exists transfer_define cascade; create schema transfer_define; ";
+    run(
+        &session,
+        &format!(
+            "{fill} create type transfer_define.mood as enum ('ok', 'sad'); \
+             create type transfer_define.unused as enum ('x'); \
+             create table transfer_define.unused_table (id int); \
+             create table transfer_define.b (id serial primary key, name text unique); \
+             create table transfer_define.a (id int generated always as identity primary key, \
+             b int references transfer_define.b, mood transfer_define.mood default 'ok', \
+             twice int generated always as (b * 2) stored); \
+             create function transfer_define.refuse() returns trigger language plpgsql as \
+             $$ begin raise 'no'; end $$; \
+             insert into transfer_define.b (name) values ('x'), ('y'); \
+             insert into transfer_define.a (b) values (2), (1); \
+             create trigger refuse before insert on transfer_define.a for each row \
+             when (new.b = 1) execute function transfer_define.refuse()"
+        ),
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a.sql");
+    let table = |name| Source::table(ObjectName::new("transfer_define", name));
+    let export = Export {
+        // The first one refers to the second.
+        sources: vec![table("a"), table("b")],
+        format: ExportFormat::Sql(InsertOptions {
+            definitions: true,
+            ..InsertOptions::default()
+        }),
+        compression: Compression::None,
+        target: Target::File(path.clone()),
+        if_exists: IfExists::Fail,
+    };
+    export.start(connection.clone()).result_blocking().unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(!text.contains("unused"), "{text}");
+    run(&session, fill);
+    run(&session, &text);
+    let found = fetch(
+        &session,
+        "select id, b, mood, twice from transfer_define.a order by id",
+    );
+    let found = found.unwrap();
+    assert_eq!(found.len(), 2, "{text}");
+    run(
+        &session,
+        "insert into transfer_define.b (name) values ('z')",
+    );
+    let next = "insert into transfer_define.a (b) values (3) returning id";
+    let next = fetch(&session, next).unwrap();
+    assert_eq!(next.iter().next().unwrap().string(0).as_deref(), Some("3"));
+    let refused = fetch(&session, "insert into transfer_define.a (b) values (1)");
+    assert!(refused.is_err(), "the trigger is there: {text}");
+    run(&session, "drop schema transfer_define cascade");
 }

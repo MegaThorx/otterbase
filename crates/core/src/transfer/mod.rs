@@ -7,6 +7,7 @@
 //! the job, takes back what isn't finished, and leaves no half files behind.
 
 mod control;
+mod define;
 mod error;
 mod export;
 mod file;

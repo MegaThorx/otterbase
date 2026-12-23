@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub use super::text::CsvOptions;
 use super::{
     Compression, Control, JobError, Output, Running,
+    define::{Definitions, definitions},
     file::{Finished, copy_scratch, scratch},
     xlsx::{MAX_ROWS, Sheet, Workbook},
 };
@@ -15,6 +16,7 @@ use crate::{
         Filter, Format, OutputColumn, RowWriter, Sort, SqlTarget, TableColumn, TableDetails,
         TableQuery,
     },
+    ddl::Script,
     dialect::Isolation,
 };
 
@@ -107,6 +109,8 @@ pub struct InsertOptions {
     pub rows_per_statement: usize,
     /// All in one transaction, so that running it adds everything or nothing.
     pub transaction: bool,
+    /// Also creates the tables, with all that belongs to them.
+    pub definitions: bool,
 }
 
 impl Default for InsertOptions {
@@ -114,6 +118,7 @@ impl Default for InsertOptions {
         Self {
             rows_per_statement: 100,
             transaction: true,
+            definitions: false,
         }
     }
 }
@@ -237,6 +242,7 @@ impl Export {
             control.wait(session.fetch(&begin))??;
         }
         let mut files = Files::new(self, connection.dialect());
+        files.definitions = self.definitions(connection, control)?;
         if let Some(folder) = is_folder(self)
             && !folder.exists()
         {
@@ -256,6 +262,21 @@ impl Export {
         files.finish()
     }
 
+    fn definitions(
+        &self,
+        connection: &Connection,
+        control: &Control,
+    ) -> Result<Definitions, JobError> {
+        if !matches!(&self.format, ExportFormat::Sql(options) if options.definitions) {
+            return Ok(Definitions::default());
+        }
+        let tables = self.sources.iter().filter_map(|source| match source {
+            Source::Table { table, .. } => Some(table.clone()),
+            Source::Query { .. } => None,
+        });
+        definitions(connection, &tables.collect::<Vec<_>>(), control)
+    }
+
     /// The first `rows` rows of the first source as they would be written.
     /// Excel files are shown as text with tabs.
     pub fn preview(
@@ -273,6 +294,8 @@ impl Export {
         let (columns, dialect) = (std::mem::take(&mut reading.columns), connection.dialect());
         let mut writer = TextWriter::new(&self.format, &columns, &reading.target, dialect);
         let (mut out, mut done) = (String::new(), 0);
+        let definitions = self.definitions(connection, control)?;
+        write_script(&mut out, &definitions.before);
         writer.start(&mut out);
         'rows: while let Some(batch) = reading.next(control)? {
             for row in 0..batch.rows() {
@@ -284,7 +307,17 @@ impl Export {
             }
         }
         writer.finish(&mut out);
+        write_script(&mut out, &definitions.after);
         Ok(out)
+    }
+}
+
+fn write_script(out: &mut String, script: &Script) {
+    if !script.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("{script}\n"));
     }
 }
 
@@ -311,7 +344,7 @@ pub fn export_loaded(
     files.finish()
 }
 
-fn closed() -> JobError {
+pub(super) fn closed() -> JobError {
     JobError::new(super::ErrorKind::Connection, "The connection was closed.")
 }
 
@@ -570,6 +603,7 @@ struct Files<'a> {
     workbook: Option<Workbook>,
     finished: Vec<Finished>,
     names: Vec<String>,
+    definitions: Definitions,
     exported: Exported,
 }
 
@@ -582,6 +616,7 @@ impl<'a> Files<'a> {
             workbook: None,
             finished: Vec::new(),
             names: Vec::new(),
+            definitions: Definitions::default(),
             exported: Exported::default(),
         }
     }
@@ -648,6 +683,9 @@ impl<'a> Files<'a> {
         let in_transaction = matches!(format, ExportFormat::Sql(options) if options.transaction);
         if in_transaction && is_first {
             out.push_str("begin;\n");
+        }
+        if is_first {
+            write_script(&mut out, &self.definitions.before);
         }
         writer.start(&mut out);
         let (mut done, mut cells) = (0, Vec::new());
@@ -725,10 +763,16 @@ impl<'a> Files<'a> {
         if let Some(mut output) = self.open.take() {
             match self.workbook.take() {
                 Some(workbook) => copy_scratch(workbook.finish()?, &mut output)?,
-                None if matches!(&self.job.format, ExportFormat::Sql(o) if o.transaction) => {
-                    output.write(b"commit;\n")?;
+                None => {
+                    let mut end = String::new();
+                    if !self.definitions.after.is_empty() {
+                        end = format!("\n{}\n", self.definitions.after);
+                    }
+                    if matches!(&self.job.format, ExportFormat::Sql(o) if o.transaction) {
+                        end.push_str("commit;\n");
+                    }
+                    output.write(end.as_bytes())?;
                 }
-                None => {}
             }
             self.finished.push(output.finish()?);
         }

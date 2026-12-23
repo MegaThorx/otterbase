@@ -4,6 +4,7 @@ use super::{
 };
 use crate::{
     QueryError, TypeCategory,
+    catalog::ObjectName,
     ddl::DdlWriter,
     dialect::{
         Destruction, Dialect, Keyword, LexRules, Merge, MergeSql, OnConflict, Risk, Shortened,
@@ -261,6 +262,17 @@ impl Dialect for PostgresDialect {
             "42501" => error.message.contains("row-level security"),
             code => code.starts_with("22") || code.starts_with("23"),
         }
+    }
+
+    fn continue_sequence(&self, table: &ObjectName, name: &str) -> Option<String> {
+        let table = self.qualified_name(&table.schema, &table.name);
+        let column = self.quote_identifier(name);
+        Some(format!(
+            "SELECT pg_catalog.setval(pg_catalog.pg_get_serial_sequence({}, {})::regclass, max({column})) \
+             FROM {table} HAVING max({column}) >= 1",
+            self.quote_literal(&table),
+            self.quote_literal(name),
+        ))
     }
 
     fn type_for(&self, kind: ValueKind) -> &'static str {

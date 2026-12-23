@@ -10,7 +10,7 @@ mod split;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{QueryError, TypeCategory, ddl::DdlWriter};
+use crate::{QueryError, TypeCategory, catalog::ObjectName, ddl::DdlWriter};
 
 pub use class::StatementClass;
 pub use lexer::{LexRules, Token, TokenKind, tokens};
@@ -177,6 +177,12 @@ pub trait Dialect: Send + Sync + 'static {
     fn is_row_error(&self, error: &QueryError) -> bool {
         let code = error.code.as_deref().unwrap_or_default();
         code.starts_with("22") || code.starts_with("23")
+    }
+
+    /// Makes the sequence behind a column go on after the highest value in the
+    /// table, once rows came with values of their own.
+    fn continue_sequence(&self, _table: &ObjectName, _column: &str) -> Option<String> {
+        None
     }
 
     /// The usual type for new columns with such values.
