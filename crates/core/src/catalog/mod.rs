@@ -7,6 +7,8 @@
 
 mod objects;
 mod relation;
+mod sizes;
+mod usages;
 
 use std::{fmt, sync::Arc};
 
@@ -14,6 +16,8 @@ use serde::{Deserialize, Serialize};
 
 pub use objects::*;
 pub use relation::*;
+pub use sizes::*;
+pub use usages::*;
 
 /// Which parts of the catalog to read. The list of schemas always comes along.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

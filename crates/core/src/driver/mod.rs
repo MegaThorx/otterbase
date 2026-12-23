@@ -11,7 +11,7 @@ use async_trait::async_trait;
 
 use crate::{
     ColumnInfo, ConnectError, ConnectionParams, Credentials, Password, QueryError,
-    catalog::{Catalog, Introspect},
+    catalog::{Catalog, Introspect, ObjectRef, RelationSize, Usage},
     dialect::Dialect,
     postgres::Postgres,
     session::{Output, Session, Status},
@@ -67,6 +67,14 @@ pub trait Driver: Send + Sync + 'static {
     /// queries.
     async fn introspect(&self, session: &Session, what: &Introspect)
     -> Result<Catalog, QueryError>;
+
+    /// How much space the tables of a schema take up, sorted by name.
+    async fn sizes(&self, session: &Session, schema: &str)
+    -> Result<Vec<RelationSize>, QueryError>;
+
+    /// What in the database uses the object.
+    async fn usages(&self, session: &Session, object: &ObjectRef)
+    -> Result<Vec<Usage>, QueryError>;
 
     /// Fills in the names that a result's own description leaves out.
     async fn resolve_columns(

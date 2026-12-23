@@ -3,6 +3,7 @@
 
 mod class;
 mod lexer;
+mod mentions;
 mod redact;
 mod split;
 
@@ -10,6 +11,7 @@ use crate::{TypeCategory, ddl::DdlWriter};
 
 pub use class::StatementClass;
 pub use lexer::{LexRules, Token, TokenKind, tokens};
+pub use mentions::{Mention, mentions};
 pub use redact::redact;
 pub use split::{Statement, split, statement_at};
 

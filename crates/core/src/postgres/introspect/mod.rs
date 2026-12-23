@@ -5,6 +5,8 @@ mod build;
 mod queries;
 mod scope;
 
+pub(super) use build::{relation_kind, routine_kind, type_kind};
+
 use crate::{
     QueryError, Rows, Session,
     catalog::{Catalog, Introspect},

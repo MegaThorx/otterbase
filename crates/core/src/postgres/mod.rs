@@ -7,15 +7,17 @@ mod dialect;
 mod introspect;
 mod keywords;
 mod run;
+mod sizes;
 mod tap;
 mod url;
+mod usages;
 
 use async_trait::async_trait;
 
 use crate::{
     ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver, DriverConnection,
     Password, QueryError, Session,
-    catalog::{Catalog, Introspect},
+    catalog::{Catalog, Introspect, ObjectRef, RelationSize, Usage},
 };
 
 pub use dialect::PostgresDialect;
@@ -64,6 +66,22 @@ impl Driver for Postgres {
         what: &Introspect,
     ) -> Result<Catalog, QueryError> {
         introspect::introspect(session, what).await
+    }
+
+    async fn sizes(
+        &self,
+        session: &Session,
+        schema: &str,
+    ) -> Result<Vec<RelationSize>, QueryError> {
+        sizes::sizes(session, schema).await
+    }
+
+    async fn usages(
+        &self,
+        session: &Session,
+        object: &ObjectRef,
+    ) -> Result<Vec<Usage>, QueryError> {
+        usages::usages(session, object).await
     }
 
     async fn resolve_columns(

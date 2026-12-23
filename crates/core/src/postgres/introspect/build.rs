@@ -611,7 +611,7 @@ fn dependencies(rows: &crate::Rows) -> HashMap<(char, u32), Vec<ObjectRef>> {
     needs
 }
 
-pub(super) fn relation_kind(code: &str) -> RelationKind {
+pub(in crate::postgres) fn relation_kind(code: &str) -> RelationKind {
     match code {
         "p" => RelationKind::PartitionedTable,
         "v" => RelationKind::View,
@@ -621,7 +621,7 @@ pub(super) fn relation_kind(code: &str) -> RelationKind {
     }
 }
 
-pub(super) fn routine_kind(code: &str) -> RoutineKind {
+pub(in crate::postgres) fn routine_kind(code: &str) -> RoutineKind {
     match code {
         "p" => RoutineKind::Procedure,
         "a" => RoutineKind::Aggregate,
@@ -630,7 +630,7 @@ pub(super) fn routine_kind(code: &str) -> RoutineKind {
     }
 }
 
-pub(super) fn type_kind(code: &str) -> DataTypeKind {
+pub(in crate::postgres) fn type_kind(code: &str) -> DataTypeKind {
     match code {
         "e" => DataTypeKind::Enum,
         "c" => DataTypeKind::Composite,

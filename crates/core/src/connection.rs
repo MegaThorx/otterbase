@@ -5,7 +5,7 @@ use tokio::runtime::Handle;
 use crate::{
     Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionProfile, Credentials,
     Dialect, Driver, QueryError, ServerInfo, Session, StatementLog,
-    catalog::{Catalog, Introspect},
+    catalog::{Catalog, Introspect, ObjectRef, RelationSize, Usage},
     driver,
     runtime::{CONNECT_TIMEOUT, Pending},
     session::Context,
@@ -98,6 +98,26 @@ impl Connection {
         Pending::spawn(&self.inner.handle, async move {
             let session = &inner.metadata;
             session.driver().introspect(session, &what).await
+        })
+    }
+
+    /// How much space the tables of a schema take up, sorted by name. The
+    /// server has to look at every file for this.
+    pub fn sizes(&self, schema: &str) -> Pending<Result<Vec<RelationSize>, QueryError>> {
+        let (inner, schema) = (self.inner.clone(), schema.to_owned());
+        Pending::spawn(&self.inner.handle, async move {
+            let session = &inner.metadata;
+            session.driver().sizes(session, &schema).await
+        })
+    }
+
+    /// What in the database uses the object. See
+    /// [`ObjectKind::has_usages`](crate::catalog::ObjectKind::has_usages).
+    pub fn usages(&self, object: &ObjectRef) -> Pending<Result<Vec<Usage>, QueryError>> {
+        let (inner, object) = (self.inner.clone(), object.clone());
+        Pending::spawn(&self.inner.handle, async move {
+            let session = &inner.metadata;
+            session.driver().usages(session, &object).await
         })
     }
 
