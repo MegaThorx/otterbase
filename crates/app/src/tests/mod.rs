@@ -84,6 +84,16 @@ impl TestApp {
     pub fn quit(mut self) -> Store {
         self.update(|window, _| window.remove_window());
         self.cx.quit();
-        self.store
+        self.store.clone()
+    }
+}
+
+/// Work that waits for the store must hear from it while there is an app.
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = self.store.flush().recv_blocking();
+            self.cx.run_until_parked();
+        }
     }
 }

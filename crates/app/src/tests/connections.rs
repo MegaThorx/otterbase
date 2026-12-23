@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     App, Context, Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _,
@@ -14,7 +14,7 @@ use crate::{
     features::query::{self, QueryEditor},
     state::{
         State,
-        connections::{ConnectionState, Connections},
+        connections::{ConnectionState, Connections, ConnectionsEvent},
     },
 };
 
@@ -183,8 +183,12 @@ fn on_production(cx: &mut TestAppContext) {
         return;
     }
     let mut app = TestApp::start(Store::in_memory(), cx);
-    let url = "postgres://scram_user@127.0.0.1:55441/postgres?sslmode=require";
-    let mut profile = ConnectionProfile::new(parse_url(url).unwrap().0);
+    // The name tells its sessions from those of other test runs.
+    let name = Uuid::new_v4();
+    let url = format!(
+        "postgres://scram_user@127.0.0.1:55441/postgres?sslmode=require&application_name={name}"
+    );
+    let mut profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
     profile.name = "Live".into();
     profile.environment = Environment::Production;
     let id = profile.id;
@@ -241,11 +245,24 @@ fn on_production(cx: &mut TestAppContext) {
     app.wait_for_history(id, 3);
     assert!(!app.has_dialog());
 
-    let ends = "select pg_terminate_backend(pid) from pg_stat_activity \
-                where usename = current_user";
-    app.run(ends, id);
-    app.wait(|_, cx| State::global(cx).connections.read(cx).is_reconnecting(id));
+    let ends = format!(
+        "select pg_terminate_backend(pid) from pg_stat_activity \
+         where application_name = '{name}' and pid <> pg_backend_pid()"
+    );
+    // Events, as it can be back before anyone looks.
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = seen.clone();
+    app.update(|_, cx| {
+        let connections = State::global(cx).connections.clone();
+        cx.subscribe(&connections, move |_, event, _| match event {
+            ConnectionsEvent::Closed { lost: true, .. } => events.borrow_mut().push("lost"),
+            ConnectionsEvent::Opened(_) => events.borrow_mut().push("opened"),
+            _ => {}
+        })
+        .detach();
+    });
+    app.run(&ends, id);
     // Without asking for the password again.
-    app.wait(|_, cx| is_open(cx));
+    app.wait(|_, _| *seen.borrow() == ["lost", "opened"]);
     assert!(!app.has_dialog());
 }
