@@ -335,7 +335,7 @@ impl GridView {
                 cx.notify();
             });
         });
-        self.work = Some(("Saving…".into(), work));
+        self.work = Some(("Preparing to save…".into(), work));
         cx.notify();
     }
 

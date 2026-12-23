@@ -379,8 +379,11 @@ impl GridView {
         self.settling = Some(settling);
     }
 
+    /// What the session says after the query. If it isn't what was likely
+    /// before, nobody knows which of the two the values were written with.
     pub fn set_settings(&mut self, settings: Vec<String>) {
-        self.settings = Some(settings);
+        let is_other = self.settings.as_ref().is_some_and(|old| *old != settings);
+        self.settings = (!is_other).then_some(settings);
     }
 
     /// Changed rows can be saved again after the connection was lost.

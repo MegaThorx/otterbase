@@ -306,6 +306,15 @@ fn a_script_that_changes_how_values_are_written_locks_its_rows(cx: &mut TestAppC
     t.run("set datestyle = 'ISO'");
     t.save();
     assert!(t.problem().contains("settings"), "{}", t.problem());
+
+    // If it can't be seen in the text, it is noticed afterwards.
+    t.query(ROWS);
+    t.run("select * from grid_written.t; do $$ begin set datestyle = 'German'; end $$");
+    t.view = t.views().pop().unwrap();
+    t.app.wait(|_, cx| t.view.read(cx).is_resolved());
+    t.set(0, 1, "y");
+    t.save();
+    assert!(t.problem().contains("isn't known"), "{}", t.problem());
 }
 
 #[gpui_kit::test]
