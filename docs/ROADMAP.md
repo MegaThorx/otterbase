@@ -4,8 +4,8 @@ A fast, native desktop client for SQL databases.
 PostgreSQL on Linux first, then MySQL and others. Windows and macOS later.
 
 Status: features and stack are decided. The phase order is a proposal. The frame
-for all features works, with a small part of phase 1: saved connections by URL, a tree of
-schemas and tables, query tabs that survive a restart, streamed results, and cancel.
+for all features works, with part of phase 1: saved connections with encryption, SSH, and the
+system keychain, a tree of schemas and tables, query tabs that survive a restart, streamed results, and cancel.
 
 ## Stack
 
@@ -19,15 +19,15 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Core | Rust library without any interface code | | Shared by the app and the command line mode |
 | Postgres driver | tokio-postgres | MIT or Apache-2.0 | Streaming, COPY, and cancel, on connections we open ourselves |
 | Local storage | SQLite with rusqlite | Public domain, MIT | Connections, history, saved queries, and tabs; never passwords |
+| Encryption | rustls with aws-lc-rs | Apache-2.0, ISC, MIT, and BSD-3-Clause | TLS in Rust |
+| SSH tunnels | The system's OpenSSH | not shipped | Respects `~/.ssh/config`, agents, hardware keys, and jump hosts |
+| Passwords | System keychain, with oo7 on Linux | MIT | KWallet or GNOME Keyring; Windows and macOS to follow |
 
 Planned, not added yet:
 
 | Part | Choice | Why |
 | --- | --- | --- |
-| Encryption | rustls | TLS in Rust |
-| SSH tunnels | The system's OpenSSH | Respects `~/.ssh/config`, agents, hardware keys, and jump hosts |
 | SQL parsing | libpg_query for exact parsing, tree-sitter for half-typed SQL | Autocomplete has to work on incomplete SQL |
-| Passwords | System keychain | KWallet or GNOME Keyring, and the Windows and macOS equivalents |
 
 Alternatives considered: Slint is GPL or its own license; Iced and egui are permissive but
 don't come with an SQL-grade editor and data table; Qt means C++ or a bridge to it.
@@ -73,12 +73,12 @@ Each phase ends with something usable.
 
 ### Phase 1: connect and query
 
-- [ ] 1.1 Saved connections with folders and colors
-- [ ] 1.2 SSL/TLS certificates
-- [ ] 1.3 SSH tunnel and jump hosts
-- [ ] 1.4 Passwords stored in the system keychain
-- [ ] 1.5 Read-only mode and production warnings
-- [ ] 1.9 Open a connection from a pasted database URL
+- [x] 1.1 Saved connections with folders and colors
+- [x] 1.2 SSL/TLS certificates
+- [x] 1.3 SSH tunnel and jump hosts
+- [x] 1.4 Passwords stored in the system keychain
+- [x] 1.5 Read-only mode and production warnings
+- [x] 1.9 Open a connection from a pasted database URL
 - [ ] 2.1 Tree of schemas, tables, views, functions, and more
 - [ ] 3.1 Tabs, syntax highlighting, and formatting
 - [ ] 3.2 Schema-aware autocomplete
