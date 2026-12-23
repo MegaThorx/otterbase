@@ -94,9 +94,6 @@ pub fn register(registry: &mut Registry) {
             active.is_some_and(|editor| editor.read(cx).is_running(cx))
         }),
     );
-    registry.tree_action(
-        TreeAction::new("Open data", "1 open", is_relation, open_data).on_double_click(),
-    );
     registry.tree_action(TreeAction::new(
         "New query",
         "1 open",
@@ -340,10 +337,6 @@ fn in_active(window: &mut Window, cx: &mut App, act: Act) {
     }
 }
 
-fn is_relation(node: &TreeNode, _: &App) -> bool {
-    matches!(node, TreeNode::Object { object, .. } if matches!(object.kind, ObjectKind::Relation(_)))
-}
-
 /// The name as it has to be written in SQL.
 fn quoted(connection: Uuid, object: &ObjectRef, cx: &App) -> Option<String> {
     let connections = State::global(cx).connections.read(cx);
@@ -352,20 +345,6 @@ fn quoted(connection: Uuid, object: &ObjectRef, cx: &App) -> Option<String> {
         ObjectKind::Schema => dialect.identifier(&object.name.schema),
         _ => dialect.qualified_name(&object.name.schema, &object.name.name),
     })
-}
-
-fn open_data(node: &TreeNode, window: &mut Window, cx: &mut App) {
-    if let TreeNode::Object { connection, object } = node
-        && let Some(name) = quoted(*connection, object, cx)
-    {
-        let editor = open(
-            &format!("select * from {name};\n"),
-            Some(*connection),
-            window,
-            cx,
-        );
-        editor.update(cx, QueryEditor::run);
-    }
 }
 
 fn copy_name(node: &TreeNode, _: &mut Window, cx: &mut App) {

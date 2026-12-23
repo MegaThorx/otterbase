@@ -29,6 +29,80 @@ pub trait Dialect: Send + Sync + 'static {
     /// A string literal that is safe whatever the text holds.
     fn quote_literal(&self, text: &str) -> String;
 
+    /// A value next to a column of its own type: in `INSERT`, in `SET`, or
+    /// compared with it. Numbers and booleans can do without quotes. Never
+    /// add a cast to the column's type, because a cast cuts text that is too
+    /// long and rounds numbers without a word.
+    fn literal(&self, _type_name: &str, text: &str) -> String {
+        self.quote_literal(text)
+    }
+
+    /// Text that is exactly what a result shows for this expression, unless it
+    /// is NULL. A cast to text can differ, for example for booleans.
+    fn printed(&self, expression: &str) -> String {
+        format!("cast({expression} as char)")
+    }
+
+    /// Whether a value is NULL as a whole. `is null` alone is also true for
+    /// some values that aren't, such as rows full of NULL.
+    fn is_null(&self, expression: &str, _category: TypeCategory) -> String {
+        format!("{expression} is null")
+    }
+
+    /// Whether `=` works for this type and tells apart all that is shown
+    /// differently. If not, compare what is [`printed`](Self::printed).
+    fn compares_exactly(&self, _type_name: &str) -> bool {
+        false
+    }
+
+    /// Whether the text matches a `LIKE` pattern, ignoring upper and lower
+    /// case. The pattern escapes with a backslash.
+    fn matches_pattern(&self, text: &str, pattern: &str) -> String {
+        format!("lower({text}) like lower({})", self.quote_literal(pattern))
+    }
+
+    /// Whether the text matches a regular expression.
+    fn matches_regex(&self, text: &str, regex: &str) -> String {
+        format!("{text} regexp {}", self.quote_literal(regex))
+    }
+
+    /// Columns every table has that together find one row for as long as nobody
+    /// changes it. Empty if there is nothing like that.
+    fn row_address(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// An expression with the start of a value longer than `limit` bytes, or
+    /// the whole value, and one that tells whether it was cut. `None` for types
+    /// that can't be long.
+    fn shortened(
+        &self,
+        _column: &str,
+        _type_name: &str,
+        _category: TypeCategory,
+        _limit: usize,
+    ) -> Option<Shortened> {
+        None
+    }
+
+    /// Run on a session that only shows tables. It should make the server
+    /// prefer to deliver the first rows soon.
+    fn prepare_browsing(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Run at the start of a transaction that saves changes. It should keep
+    /// the server from waiting for other people's locks forever.
+    fn prepare_saving(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// A query for the settings that change how values are written as text.
+    /// Text read under other settings must not be sent back.
+    fn text_settings(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The statement, limited to some of its rows.
     fn page(&self, select: &str, limit: u64, offset: u64) -> String {
         // The line break keeps a trailing comment from swallowing the limit.
@@ -110,6 +184,13 @@ pub trait Dialect: Send + Sync + 'static {
     fn split(&self, sql: &str) -> Vec<Statement> {
         split(sql, self.lex_rules())
     }
+}
+
+/// See [`Dialect::shortened`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortened {
+    pub value: String,
+    pub is_cut: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

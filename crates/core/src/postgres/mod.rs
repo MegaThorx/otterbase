@@ -18,7 +18,8 @@ use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver,
     DriverConnection, QueryError, Session,
     admin::Administration,
-    catalog::{Catalog, Introspect},
+    catalog::{Catalog, Introspect, ObjectName},
+    data::TableDetails,
     transport::{Target, Transport},
 };
 
@@ -90,5 +91,13 @@ impl Driver for Postgres {
         columns: &mut [ColumnInfo],
     ) -> Result<(), QueryError> {
         columns::resolve(session, columns).await
+    }
+
+    async fn describe_table(
+        &self,
+        session: &Session,
+        table: &ObjectName,
+    ) -> Result<Option<TableDetails>, QueryError> {
+        introspect::describe_table(session, table).await
     }
 }

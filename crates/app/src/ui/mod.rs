@@ -2,7 +2,7 @@
 
 mod dialog;
 mod environment;
-mod grid;
+pub mod grid;
 mod results;
 mod statements;
 mod time;
@@ -13,7 +13,7 @@ use otterbase_core::ConnectionColor;
 pub use dialog::{ask_text, checkbox, dialog_footer, hold_focus};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
 pub use grid::ResultGrid;
-pub use results::Results;
+pub use results::{Results, TableLoad};
 pub use statements::{StatementRow, statement_details, statement_row};
 pub use time::{clock, duration, moment};
 

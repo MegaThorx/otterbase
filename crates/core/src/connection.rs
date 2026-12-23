@@ -5,7 +5,8 @@ use tokio::{runtime::Handle, sync::watch};
 use crate::{
     Access, Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionProfile,
     Credentials, Dialect, Driver, QueryError, ServerInfo, Session, StatementLog,
-    catalog::{Catalog, Introspect},
+    catalog::{Catalog, Introspect, ObjectName},
+    data::TableDetails,
     driver,
     runtime::Pending,
     session::Context,
@@ -176,6 +177,19 @@ impl Connection {
                 .resolve_columns(session, &mut columns)
                 .await?;
             Ok(columns)
+        })
+    }
+
+    /// Reads what is needed to show and change the rows of one table, fresh
+    /// from the server. `None` if there is no such table.
+    pub fn describe_table(
+        &self,
+        table: &ObjectName,
+    ) -> Pending<Result<Option<TableDetails>, QueryError>> {
+        let (inner, table) = (self.inner.clone(), table.clone());
+        Pending::spawn(&self.inner.way.handle, async move {
+            let session = &inner.metadata;
+            session.driver().describe_table(session, &table).await
         })
     }
 }

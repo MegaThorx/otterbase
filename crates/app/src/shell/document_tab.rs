@@ -110,6 +110,12 @@ impl DocumentTab {
         content.is_none_or(|content| content.closing(cx).is_none())
     }
 
+    /// Whether all of it would be there again after a restart.
+    fn is_kept(&self, cx: &App) -> bool {
+        let content = self.content.as_ref();
+        content.is_none_or(|content| content.is_kept(cx))
+    }
+
     fn save_soon(&mut self, cx: &mut Context<Self>) {
         // Waiting anew each time would never save while somebody types on.
         if self.saving.is_some() {
@@ -205,6 +211,16 @@ impl Panel for DocumentTab {
             .gap_1p5()
             .child(Icon::new(icon).xsmall())
             .child(div().max_w(px(220.)).truncate().child(title))
+            .when(!self.is_kept(cx), |this| {
+                this.child(
+                    div()
+                        .size_1p5()
+                        .rounded_full()
+                        .bg(cx.theme().warning)
+                        .id("unsaved")
+                        .aria_label("Not saved"),
+                )
+            })
             .children(color.map(|color| ui::color_dot(color, cx)))
             .children(environment.and_then(ui::environment_tag))
             // The dock's own button closes without asking.
