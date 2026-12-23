@@ -2,7 +2,12 @@ use std::time::Duration;
 
 use gpui_kit::{
     base::dock::{Panel as BasePanel, PanelEvent, PanelInfo, PanelState},
-    component::{ActiveTheme as _, Icon, Sizable as _, dock::Panel, h_flex},
+    component::{
+        ActiveTheme as _, Icon, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        dock::Panel,
+        h_flex,
+    },
     prelude::*,
     *,
 };
@@ -99,7 +104,17 @@ impl DocumentTab {
         State::global(cx).connections.read(cx).profile(id)
     }
 
+    /// Whether nothing gets lost by closing.
+    fn may_close(&self, cx: &App) -> bool {
+        let content = self.content.as_ref();
+        content.is_none_or(|content| content.closing(cx).is_none())
+    }
+
     fn save_soon(&mut self, cx: &mut Context<Self>) {
+        // Waiting anew each time would never save while somebody types on.
+        if self.saving.is_some() {
+            return;
+        }
         self.saving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let _ = this.update(cx, |this, cx| this.save_now(cx));
@@ -140,6 +155,10 @@ impl Focusable for DocumentTab {
 }
 
 impl BasePanel for DocumentTab {
+    fn closable(&self, cx: &App) -> bool {
+        self.may_close(cx)
+    }
+
     fn panel_name(&self) -> &'static str {
         PANEL
     }
@@ -188,6 +207,23 @@ impl Panel for DocumentTab {
             .child(div().max_w(px(220.)).truncate().child(title))
             .children(color.map(|color| ui::color_dot(color, cx)))
             .children(environment.and_then(ui::environment_tag))
+            // The dock's own button closes without asking.
+            .when(!self.may_close(cx), |this| {
+                this.child(
+                    Button::new("close-tab")
+                        .icon(assets::IconName::X)
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            cx.stop_propagation();
+                            let tab = cx.entity();
+                            // It is in use right now.
+                            window.defer(cx, move |window, cx| {
+                                documents::close(&tab, window, cx);
+                            });
+                        })),
+                )
+            })
     }
 
     fn inner_padding(&self, _: &App) -> bool {

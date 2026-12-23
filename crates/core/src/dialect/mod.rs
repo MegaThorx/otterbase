@@ -7,6 +7,8 @@ mod redact;
 mod risk;
 mod split;
 
+use serde::{Deserialize, Serialize};
+
 use crate::TypeCategory;
 
 pub use class::StatementClass;
@@ -62,6 +64,33 @@ pub trait Dialect: Send + Sync + 'static {
         }
     }
 
+    /// How the database keeps a name that is written without quotes.
+    fn fold(&self, name: &str) -> String {
+        name.to_lowercase()
+    }
+
+    /// The statement that starts a transaction.
+    fn begin(&self, isolation: Isolation) -> String {
+        match isolation {
+            Isolation::Default => "begin".to_owned(),
+            level => format!("begin isolation level {}", level.name()),
+        }
+    }
+
+    /// Whether a query certainly changes nothing, so that stopping it halfway
+    /// loses nothing but rows. Any function it calls may write, so the answer
+    /// is no unless all of them are known.
+    fn only_reads(&self, statement: &str) -> bool {
+        let _ = statement;
+        false
+    }
+
+    /// Asks a session where it looks for names without a schema, one per row.
+    /// `None` if there is no such thing.
+    fn search_path_query(&self) -> Option<&'static str> {
+        None
+    }
+
     /// `schema.name`, always quoted.
     fn qualified_name(&self, schema: &str, name: &str) -> String {
         let name = self.quote_identifier(name);
@@ -88,4 +117,35 @@ pub struct Keyword {
     pub word: &'static str,
     /// Can't be used as a name without quotes.
     pub reserved: bool,
+}
+
+/// How much transactions see of each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Isolation {
+    /// Whatever the server is set up for.
+    #[default]
+    Default,
+    ReadCommitted,
+    RepeatableRead,
+    Serializable,
+}
+
+impl Isolation {
+    pub const ALL: [Self; 4] = [
+        Self::Default,
+        Self::ReadCommitted,
+        Self::RepeatableRead,
+        Self::Serializable,
+    ];
+
+    /// As it is written in SQL.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::ReadCommitted => "read committed",
+            Self::RepeatableRead => "repeatable read",
+            Self::Serializable => "serializable",
+        }
+    }
 }

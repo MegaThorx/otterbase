@@ -9,6 +9,8 @@ pub mod jobs;
 pub mod object_tree;
 pub mod query;
 pub mod settings;
+pub mod snippets;
+pub mod statement_log;
 
 use crate::registry::Registry;
 
@@ -21,4 +23,6 @@ pub const ALL: &[fn(&mut Registry)] = &[
     object_tree::register,
     query::register,
     settings::register,
+    snippets::register,
+    statement_log::register,
 ];

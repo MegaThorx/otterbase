@@ -48,7 +48,6 @@ impl SettingRow {
     }
 }
 
-#[allow(dead_code, reason = "no setting is a plain on or off yet")]
 pub fn switch(
     setting: &'static Setting<bool>,
     title: &'static str,

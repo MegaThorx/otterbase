@@ -49,13 +49,15 @@ impl Snippets<'_> {
         })
     }
 
+    /// A connection that isn't saved itself can't be kept, so the snippet then
+    /// belongs to none.
     pub fn save(&self, snippet: &Snippet) -> Reply<()> {
         let snippet = snippet.clone();
         self.0.run(move |db| {
             db.execute(
                 "insert or replace into snippets
                    (id, name, folder, abbreviation, sql, connection_id)
-                 values (?, ?, ?, ?, ?, ?)",
+                 values (?, ?, ?, ?, ?, (select id from connections where id = ?))",
                 params![
                     snippet.id.to_string(),
                     snippet.name,

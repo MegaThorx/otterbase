@@ -221,16 +221,17 @@ fn on_production(cx: &mut TestAppContext) {
 
     let reads = "select 1";
     app.run(reads, id);
-    assert!(!app.has_dialog());
     app.wait_for_history(id, 1);
+    assert!(!app.has_dialog());
 
     // An ordinary change needs a yes.
     let writes = "create temp table guarded ()";
     app.run(writes, id);
-    assert!(app.has_dialog());
+    app.wait(|window, cx| window.has_active_dialog(cx));
     app.press("escape");
     app.wait(|window, cx| !window.has_active_dialog(cx));
     app.run(writes, id);
+    app.wait(|window, cx| window.has_active_dialog(cx));
     app.update(|window, cx| window.click("run-anyway", cx));
     app.wait_for_history(id, 2);
     assert_eq!(app.history(id), [writes, reads]);
@@ -238,6 +239,7 @@ fn on_production(cx: &mut TestAppContext) {
     // One that destroys something needs the name.
     let destroys = "drop table if exists guarded";
     app.run(destroys, id);
+    app.wait(|window, cx| window.has_active_dialog(cx));
     app.press("enter");
     assert!(app.has_dialog());
     app.input("Live");

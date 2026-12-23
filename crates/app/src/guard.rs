@@ -19,8 +19,8 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    Environment,
-    dialect::{Risk, risks},
+    Dialect, Environment,
+    dialect::{Risk, redact, risks},
     driver,
 };
 use uuid::Uuid;
@@ -33,16 +33,24 @@ const SMALL: usize = 64 * 1024;
 const SHOWN: usize = 4;
 const SHOWN_CHARS: usize = 300;
 
-type Risks = Vec<(Range<usize>, Risk)>;
-
-/// Calls `run` right away if `sql` may run on this connection without asking.
-/// Otherwise it asks the user first, and only calls `run` after a yes.
+/// Whether `sql` may run on this connection, after asking the user if need be.
+/// Resolves to no if they decline.
 ///
 /// On production, every change needs a yes, and one that destroys something
 /// needs the name of the connection typed in. On staging, only those that
 /// destroy something need a yes. This is a safety net, not a lock: a query can
 /// still change data through a function it calls. For a lock there is the
 /// read-only mode.
+pub fn allows(connection: Uuid, sql: &str, cx: &mut App) -> Task<bool> {
+    match check(connection, sql, cx) {
+        Verdict::Fine => Task::ready(true),
+        Verdict::Ask(answer) => answer,
+    }
+}
+
+/// Like [`allows`], for code that isn't async: calls `run` right away if there
+/// is nothing to ask, after a yes otherwise, and never after a no.
+#[allow(dead_code, reason = "for features that write, such as the data grid")]
 pub fn confirm<T: 'static>(
     this: &mut T,
     connection: Uuid,
@@ -50,9 +58,27 @@ pub fn confirm<T: 'static>(
     cx: &mut Context<T>,
     run: impl FnOnce(&mut T, &mut Context<T>) + 'static,
 ) {
+    match check(connection, sql, cx) {
+        Verdict::Fine => run(this, cx),
+        Verdict::Ask(answer) => cx
+            .spawn(async move |this, cx| {
+                if answer.await {
+                    let _ = this.update(cx, run);
+                }
+            })
+            .detach(),
+    }
+}
+
+enum Verdict {
+    Fine,
+    Ask(Task<bool>),
+}
+
+fn check(connection: Uuid, sql: &str, cx: &mut App) -> Verdict {
     let connections = State::global(cx).connections.read(cx);
     let Some(profile) = connections.profile(connection) else {
-        return run(this, cx);
+        return Verdict::Fine;
     };
     let environment = profile.environment;
     // An open connection keeps the settings it was opened with.
@@ -64,47 +90,22 @@ pub fn confirm<T: 'static>(
         // A read-only session refuses all of it anyway.
         (dialect, environment, read_only)
     else {
-        return run(this, cx);
+        return Verdict::Fine;
     };
     let name = SharedString::from(profile.name.clone());
-    let ask = move |sql: &str, risks: &Risks| Request::new(environment, name, sql, risks);
     if sql.len() <= SMALL {
-        let Some(request) = ask(sql, &risks(dialect, sql)) else {
-            return run(this, cx);
+        let request = Request::new(environment, name, sql, dialect);
+        return match request {
+            None => Verdict::Fine,
+            Some(request) => Verdict::Ask(request.show(cx)),
         };
-        let answer = request.show(cx);
-        return after(answer, cx, run);
     }
     let sql = sql.to_owned();
-    let read = cx.background_spawn(async move {
-        let risks = risks(dialect, &sql);
-        (sql, risks)
-    });
-    cx.spawn(async move |this, cx| {
-        let (sql, risks) = read.await;
-        let _ = this.update(cx, |this, cx| match ask(&sql, &risks) {
-            None => run(this, cx),
-            Some(request) => {
-                let answer = request.show(cx);
-                after(answer, cx, run);
-            }
-        });
-    })
-    .detach();
-}
-
-fn after<T: 'static>(
-    answer: Receiver<()>,
-    cx: &mut Context<T>,
-    run: impl FnOnce(&mut T, &mut Context<T>) + 'static,
-) {
-    cx.spawn(async move |this, cx| {
-        // An error means that the dialog was closed.
-        if answer.recv().await.is_ok() {
-            let _ = this.update(cx, run);
-        }
-    })
-    .detach();
+    let read = cx.background_spawn(async move { Request::new(environment, name, &sql, dialect) });
+    Verdict::Ask(cx.spawn(async move |cx| match read.await {
+        None => true,
+        Some(request) => cx.update(|cx| request.show(cx)).await,
+    }))
 }
 
 /// What the dialog says.
@@ -121,7 +122,13 @@ struct Request {
 
 impl Request {
     /// `None` if there is nothing to ask.
-    fn new(environment: Environment, name: SharedString, sql: &str, risks: &Risks) -> Option<Self> {
+    fn new(
+        environment: Environment,
+        name: SharedString,
+        sql: &str,
+        dialect: &dyn Dialect,
+    ) -> Option<Self> {
+        let risks = risks(dialect, sql);
         let least = match environment {
             Environment::Production => Risk::Writes,
             _ => Risk::Destroys(otterbase_core::dialect::Destruction::UpdateAll),
@@ -149,7 +156,10 @@ impl Request {
             1 => format!("Change {place}?"),
             count => format!("Run {count} changes on {place}?"),
         };
-        let quote = |(range, _): &&(Range<usize>, Risk)| shorten(&sql[range.clone()]).into();
+        // Without passwords: someone may look over the user's shoulder.
+        let quote = |(range, _): &&(Range<usize>, Risk)| {
+            shorten(&redact(&sql[range.clone()], dialect.lex_rules())).into()
+        };
         Some(Self {
             environment,
             name,
@@ -165,20 +175,25 @@ impl Request {
         self.environment == Environment::Production && !self.warnings.is_empty()
     }
 
-    /// The receiver gets something if the user agrees. Otherwise it closes.
-    fn show(self, cx: &mut App) -> Receiver<()> {
+    /// Whether the user agrees. The question goes away with the task.
+    fn show(self, cx: &mut App) -> Task<bool> {
         let (yes, answer) = bounded(1);
+        let (open, over) = bounded(1);
         // The caller is being updated right now, and may be drawn by this.
         cx.defer(move |cx| {
             let Some(window) = shell::window(cx) else {
                 return;
             };
-            let _ = window.update(cx, |_, window, cx| self.open(yes, window, cx));
+            let _ = window.update(cx, |_, window, cx| self.open(yes, over, window, cx));
         });
-        answer
+        cx.spawn(async move |_| {
+            let _open: Sender<()> = open;
+            // An error means that the dialog was closed.
+            answer.recv().await.is_ok()
+        })
     }
 
-    fn open(self, yes: Sender<()>, window: &mut Window, cx: &mut App) {
+    fn open(self, yes: Sender<()>, over: Receiver<()>, window: &mut Window, cx: &mut App) {
         let wants_name = self.wants_name();
         let form = cx.new(|cx| Confirmation {
             name: cx.new(|cx| InputState::new(window, cx).placeholder(self.name.clone())),
@@ -186,7 +201,7 @@ impl Request {
             wrong: false,
         });
         let name = form.read(cx).name.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        let dialog = window.open_dialog(cx, move |dialog, _, cx| {
             let (yes, submitted) = (yes.clone(), form.clone());
             dialog
                 .title(form.read(cx).request.title.clone())
@@ -214,6 +229,13 @@ impl Request {
             name.update(cx, |name, cx| name.focus(window, cx));
         }
         ui::hold_focus(window, cx);
+        // It goes away if whoever asked gave up, such as a tab that closed.
+        window
+            .spawn(cx, async move |cx| {
+                let _ = over.recv().await;
+                let _ = cx.update(|window, cx| window.close_dialog_by_id(dialog, cx));
+            })
+            .detach();
     }
 }
 
@@ -296,11 +318,11 @@ impl Render for Confirmation {
 
 #[cfg(test)]
 mod tests {
-    use super::{Environment, Request, SHOWN_CHARS, driver, risks, shorten};
+    use super::{Environment, Request, SHOWN_CHARS, driver, shorten};
 
     fn request(environment: Environment, sql: &str) -> Option<Request> {
         let dialect = driver::by_id("postgres").unwrap().dialect();
-        Request::new(environment, "a".into(), sql, &risks(dialect, sql))
+        Request::new(environment, "a".into(), sql, dialect)
     }
 
     #[test]
@@ -317,6 +339,8 @@ mod tests {
         assert_eq!(drops.warnings.len(), 1);
         assert_eq!(drops.statements[0], "drop table b");
         assert!(!request(Staging, sql).unwrap().wants_name());
+        let secret = request(Production, "alter role a password 'secret'").unwrap();
+        assert!(!secret.statements[0].contains("secret"));
         let many = "delete from a;".repeat(9);
         assert_eq!(request(Staging, &many).unwrap().more, 5);
     }

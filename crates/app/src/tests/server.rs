@@ -52,13 +52,13 @@ fn from_connecting_to_disconnecting(cx: &mut TestAppContext) {
             .catalog(id)
             .is_some_and(|c| !c.schemas.is_empty())
     });
-    let name = ObjectName::new("pg_catalog", "pg_class");
+    let name = ObjectName::new("information_schema", "tables");
     app.update(|_, cx| {
         let known = catalogs.read(cx).catalog(id).unwrap();
-        assert!(!known.schema("pg_catalog").unwrap().loaded);
+        assert!(!known.schema("information_schema").unwrap().loaded);
         catalogs.update(cx, |catalogs, cx| {
-            catalogs.want_schema(id, "pg_catalog", cx);
-            assert!(catalogs.is_reading_schema(id, "pg_catalog"));
+            catalogs.want_schema(id, "information_schema", cx);
+            assert!(catalogs.is_reading_schema(id, "information_schema"));
         });
     });
     app.wait(|_, cx| {

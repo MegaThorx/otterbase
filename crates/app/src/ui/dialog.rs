@@ -1,13 +1,15 @@
+use std::rc::Rc;
+
 use gpui_kit::{
-    App, SharedString, Window,
     component::{
+        WindowExt as _,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         dialog::{DialogAction, DialogClose, DialogFooter},
+        input::{Input, InputState},
     },
-    div,
     prelude::*,
-    px, relative,
+    *,
 };
 
 /// The buttons at the bottom of a dialog with a form. The right one, named
@@ -43,4 +45,41 @@ pub fn hold_focus(window: &mut Window, cx: &mut App) {
             wanted.focus(window, cx);
         }
     });
+}
+
+/// Asks for a line of text, such as a new name. Nothing happens if it is left
+/// empty.
+pub fn ask_text(
+    title: impl Into<SharedString>,
+    text: &str,
+    ok: &'static str,
+    done: impl Fn(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title = title.into();
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(text.to_owned()));
+    let done = Rc::new(done);
+    let shown = input.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let (entered, done) = (input.clone(), done.clone());
+        dialog
+            .title(title.clone())
+            .w(px(420.))
+            .child(Input::new(&input).aria_label(title.clone()))
+            .footer(dialog_footer(ok))
+            .on_ok(move |_, window, cx| {
+                let text = entered.read(cx).value().trim().to_owned();
+                if !text.is_empty() {
+                    done(text, window, cx);
+                }
+                true
+            })
+    });
+    shown.update(cx, |input, cx| {
+        input.focus(window, cx);
+        let end = input.value().len();
+        input.set_selected_range(0..end, cx);
+    });
+    hold_focus(window, cx);
 }

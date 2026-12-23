@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui_kit::TestAppContext;
 use otterbase_store::{Store, StoredDocument};
 use serde_json::json;
@@ -35,6 +37,23 @@ fn tabs_come_back(cx: &mut TestAppContext) {
         let saved = saved.documents().list().recv_blocking().unwrap();
         saved.iter().any(|document| document.state["number"] == 3)
     });
+}
+
+#[gpui_kit::test]
+fn typing_without_a_pause_is_saved(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.press("ctrl-t");
+    let store = app.store.clone();
+    let is_saved = || {
+        let saved = store.documents().list().recv_blocking().unwrap();
+        saved.iter().any(|document| document.text.contains("xxx"))
+    };
+    for _ in 0..60 {
+        app.input("x");
+        app.pass(Duration::from_millis(50));
+    }
+    // Neither closed nor paused, as if it had crashed.
+    assert!(is_saved());
 }
 
 #[gpui_kit::test]

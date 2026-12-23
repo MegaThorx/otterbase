@@ -10,7 +10,7 @@ use async_channel::{Receiver, Sender, unbounded};
 use uuid::Uuid;
 
 /// Entries kept for whoever subscribes late.
-const RECENT: usize = 200;
+const RECENT: usize = 1000;
 /// Longer statements, such as large inserts, are cut in the log.
 const MAX_SQL: usize = 64 << 10;
 

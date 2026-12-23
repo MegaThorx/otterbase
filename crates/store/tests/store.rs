@@ -136,6 +136,16 @@ fn history_can_be_searched_and_read_in_steps() {
         ..HistoryFilter::default()
     });
     assert!(other.is_empty());
+    drop(store.history().delete(found[0].id));
+    drop(store.history().trim(4));
+    let left = list(HistoryFilter::default());
+    let left: Vec<_> = left.iter().map(|entry| entry.sql.as_str()).collect();
+    assert_eq!(left, ["select 9", "select 8", "select 7", "select 6"]);
+    drop(store.history().trim(100));
+    assert_eq!(list(HistoryFilter::default()).len(), 4);
+    drop(store.history().trim(0));
+    assert!(list(HistoryFilter::default()).is_empty());
+    drop(store.history().add(&entry("select 1")));
     drop(store.history().clear());
     assert!(list(HistoryFilter::default()).is_empty());
 }
@@ -158,6 +168,11 @@ fn snippets() {
         store.snippets().list().recv_blocking().unwrap(),
         [snippet.clone()]
     );
+    // A connection that was never saved can't hold it back.
+    snippet.connection_id = Some(Uuid::new_v4());
+    drop(store.snippets().save(&snippet));
+    let saved = store.snippets().list().recv_blocking().unwrap();
+    assert_eq!(saved[0].connection_id, None);
     drop(store.snippets().delete(snippet.id));
     assert!(store.snippets().list().recv_blocking().unwrap().is_empty());
 }

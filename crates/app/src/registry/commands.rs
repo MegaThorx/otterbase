@@ -76,7 +76,6 @@ impl Command {
     }
 
     /// Limits the shortcut to a key context.
-    #[allow(dead_code, reason = "for shortcuts that only make sense in one view")]
     pub const fn context(mut self, context: &'static str) -> Self {
         self.context = Some(context);
         self
