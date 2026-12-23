@@ -1,0 +1,665 @@
+//! The dialog with everything about one connection.
+
+mod choice;
+mod view;
+
+use gpui_kit::{
+    component::{
+        Disableable as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
+        dialog::{DialogAction, DialogClose, DialogFooter},
+        h_flex,
+        input::{InputEvent, InputState},
+        spinner::Spinner,
+    },
+    prelude::*,
+    *,
+};
+use otterbase_core::{
+    ConnectionColor, ConnectionParams, ConnectionProfile, Credentials, Environment, HostPort,
+    Password, Remember, SshSettings, TlsMode, TlsSettings, driver, parse_url,
+};
+use uuid::Uuid;
+
+use super::status::encryption_text;
+use crate::{state::State, ui::ENVIRONMENTS};
+use choice::Choice;
+
+/// What the dialog is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Add,
+    /// It was opened from a URL and isn't in the list yet.
+    Keep,
+    Edit,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    General,
+    Encryption,
+    Ssh,
+    Options,
+}
+
+const PAGES: [(Page, &str); 4] = [
+    (Page::General, "General"),
+    (Page::Encryption, "Encryption"),
+    (Page::Ssh, "SSH tunnel"),
+    (Page::Options, "Options"),
+];
+
+/// How a test went.
+enum Test {
+    Running(#[allow(dead_code, reason = "dropping it stops the test")] Task<()>),
+    Passed(SharedString),
+    Failed(SharedString),
+}
+
+struct ConnectionForm {
+    /// Everything the dialog has no field for stays as it was.
+    profile: ConnectionProfile,
+    page: Page,
+    url: Entity<InputState>,
+    name: Entity<InputState>,
+    host: Entity<InputState>,
+    port: Entity<InputState>,
+    database: Entity<InputState>,
+    user: Entity<InputState>,
+    password: Entity<InputState>,
+    remember: Choice<Remember>,
+    environment: Choice<Environment>,
+    folder: Choice<Option<Uuid>>,
+    color: Option<ConnectionColor>,
+    read_only: bool,
+    tls_mode: Choice<TlsMode>,
+    ca_file: Entity<InputState>,
+    certificate_file: Entity<InputState>,
+    key_file: Entity<InputState>,
+    key_passphrase: Entity<InputState>,
+    crl_file: Entity<InputState>,
+    use_ssh: bool,
+    ssh_host: Entity<InputState>,
+    ssh_port: Entity<InputState>,
+    ssh_user: Entity<InputState>,
+    ssh_key_file: Entity<InputState>,
+    jump_hosts: Entity<InputState>,
+    connect_timeout: Entity<InputState>,
+    keepalive: Entity<InputState>,
+    options: Entity<InputState>,
+    error: Option<SharedString>,
+    test: Option<Test>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Asks for a new connection.
+pub fn add(window: &mut Window, cx: &mut App) {
+    add_to(None, window, cx);
+}
+
+pub fn add_to(folder: Option<Uuid>, window: &mut Window, cx: &mut App) {
+    // As if the user had pasted the shortest URL there is.
+    let Ok((mut params, _)) = parse_url("postgres://") else {
+        return;
+    };
+    params.host = "localhost".into();
+    let mut profile = ConnectionProfile::new(params);
+    profile.name = String::new();
+    profile.folder = folder;
+    if State::global(cx).connections.read(cx).has_keychain() {
+        profile.remember = Remember::Keychain;
+    }
+    show(Purpose::Add, profile, window, cx);
+}
+
+pub fn edit(id: Uuid, window: &mut Window, cx: &mut App) {
+    let connections = State::global(cx).connections.read(cx);
+    let Some(profile) = connections.profile(id).cloned() else {
+        return;
+    };
+    let purpose = match connections.is_temporary(id) {
+        true => Purpose::Keep,
+        false => Purpose::Edit,
+    };
+    show(purpose, profile, window, cx);
+}
+
+/// Opens the dialog with a copy. Its passwords aren't copied.
+pub fn duplicate(id: Uuid, window: &mut Window, cx: &mut App) {
+    let connections = State::global(cx).connections.read(cx);
+    let Some(mut profile) = connections.profile(id).cloned() else {
+        return;
+    };
+    profile.id = Uuid::new_v4();
+    profile.name = format!("{} (copy)", profile.name);
+    show(Purpose::Add, profile, window, cx);
+}
+
+fn show(purpose: Purpose, profile: ConnectionProfile, window: &mut Window, cx: &mut App) {
+    let title = match purpose {
+        Purpose::Add => "Add connection",
+        Purpose::Keep => "Save connection",
+        Purpose::Edit => "Edit connection",
+    };
+    let form = cx.new(|cx| ConnectionForm::new(purpose, profile, window, cx));
+    let start = match purpose {
+        Purpose::Add => form.read(cx).url.clone(),
+        Purpose::Keep | Purpose::Edit => form.read(cx).name.clone(),
+    };
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let submitted = form.clone();
+        dialog
+            .title(title)
+            .w(px(640.))
+            // A stray click must not throw away what was typed.
+            .overlay_closable(false)
+            .child(form.clone())
+            .footer(footer(&form, cx))
+            .on_ok(move |_, _, cx| submitted.update(cx, |form, cx| form.submit(true, cx)))
+    });
+    start.update(cx, |input, cx| input.focus(window, cx));
+    crate::ui::hold_focus(window, cx);
+}
+
+fn footer(form: &Entity<ConnectionForm>, cx: &App) -> DialogFooter {
+    let testing = matches!(form.read(cx).test, Some(Test::Running(_)));
+    let (tested, saved) = (form.clone(), form.clone());
+    DialogFooter::new()
+        .child(
+            h_flex()
+                .flex_1()
+                .gap_2()
+                .child(
+                    Button::new("test")
+                        .label("Test connection")
+                        .outline()
+                        .disabled(testing)
+                        .on_click(move |_, _, cx| tested.update(cx, ConnectionForm::test)),
+                )
+                .when(testing, |this| this.child(Spinner::new())),
+        )
+        // In boxes of their own these don't grow.
+        .child(div().child(DialogClose::new().trigger(|button| button.label("Cancel"))))
+        .child(
+            Button::new("save")
+                .label("Save")
+                .outline()
+                .on_click(move |_, window, cx| {
+                    if saved.update(cx, |form, cx| form.submit(false, cx)) {
+                        window.close_dialog(cx);
+                    }
+                }),
+        )
+        .child(div().child(
+            DialogAction::new().child(Button::new("ok").label("Save and connect").primary()),
+        ))
+}
+
+impl ConnectionForm {
+    fn new(
+        purpose: Purpose,
+        profile: ConnectionProfile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let connections = State::global(cx).connections.clone();
+        let has_keychain = connections.read(cx).has_keychain();
+        let folders = view::folder_choices(connections.read(cx));
+        let url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("postgres://user@localhost:5432/database")
+        });
+        let mut empty = |placeholder: &'static str, secret: bool| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .masked(secret)
+            })
+        };
+        let unchanged = match purpose {
+            Purpose::Add => "Asked for when needed",
+            Purpose::Keep | Purpose::Edit => "Unchanged",
+        };
+        let mut this = Self {
+            page: Page::General,
+            name: empty("Same as the server", false),
+            host: empty("localhost", false),
+            port: empty("5432", false),
+            database: empty("Same as the user", false),
+            user: empty("Your system user", false),
+            password: empty(unchanged, true),
+            ca_file: empty("~/.postgresql/root.crt, if it exists", false),
+            certificate_file: empty("~/.postgresql/postgresql.crt, if it exists", false),
+            key_file: empty("~/.postgresql/postgresql.key, if it exists", false),
+            key_passphrase: empty(unchanged, true),
+            crl_file: empty("~/.postgresql/root.crl, if it exists", false),
+            ssh_host: empty("A host name, or an alias from ~/.ssh/config", false),
+            ssh_port: empty("22", false),
+            ssh_user: empty("As in ~/.ssh/config", false),
+            ssh_key_file: empty("Your agent and the usual keys", false),
+            jump_hosts: empty("user@first.example.com, second.example.com", false),
+            connect_timeout: empty("10", false),
+            keepalive: empty("60", false),
+            options: empty("application_name=reports", false),
+            remember: Choice::new(view::remember_choices(has_keychain), window, cx),
+            environment: Choice::new(
+                ENVIRONMENTS.map(|e| (e, crate::ui::environment_name(e).into())),
+                window,
+                cx,
+            ),
+            folder: Choice::new(folders, window, cx),
+            tls_mode: Choice::new(view::TLS_MODES.map(|(m, t, _)| (m, t.into())), window, cx),
+            color: None,
+            read_only: false,
+            use_ssh: false,
+            error: None,
+            test: None,
+            _subscriptions: vec![
+                cx.subscribe_in(&url, window, |this, url, event, window, cx| {
+                    match event {
+                        InputEvent::Change => this.read_url(window, cx),
+                        // Its parts are in the fields now, and a password in it
+                        // must not stay readable.
+                        InputEvent::Blur if this.error.is_none() => {
+                            url.update(cx, |url, cx| url.set_value("", window, cx));
+                        }
+                        _ => {}
+                    }
+                }),
+            ],
+            url,
+            profile,
+        };
+        let hears = [
+            &this.host,
+            &this.port,
+            &this.database,
+            &this.user,
+            &this.password,
+        ];
+        // An old result says nothing about new values.
+        let more = hears.map(|input| {
+            cx.subscribe(input, |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    (this.test, this.error) = (None, None);
+                    cx.notify();
+                }
+            })
+        });
+        this._subscriptions.extend(more);
+        let choice = this.tls_mode.state().clone();
+        this._subscriptions
+            .push(cx.observe(&choice, |_, _, cx| cx.notify()));
+        this.fill(window, cx);
+        this
+    }
+
+    /// Shows what `self.profile` says.
+    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile = self.profile.clone();
+        let params = &profile.params;
+        let mut set = |input: &Entity<InputState>, value: String| {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        };
+        let number = |number: Option<u32>| number.map_or_else(String::new, |n| n.to_string());
+        let text = |text: &Option<String>| text.clone().unwrap_or_default();
+        set(&self.name, profile.name.clone());
+        let (hosts, ports) = hosts_text(params);
+        set(&self.host, hosts);
+        set(&self.port, ports);
+        set(&self.database, params.database.clone());
+        set(&self.user, params.user.clone());
+        set(&self.ca_file, text(&params.tls.ca_file));
+        set(&self.certificate_file, text(&params.tls.certificate_file));
+        set(&self.key_file, text(&params.tls.key_file));
+        set(&self.crl_file, text(&params.tls.crl_file));
+        let ssh = params.ssh.clone().unwrap_or_default();
+        set(&self.ssh_host, ssh.host.clone());
+        set(&self.ssh_port, number(ssh.port.map(u32::from)));
+        set(&self.ssh_user, text(&ssh.user));
+        set(&self.ssh_key_file, text(&ssh.key_file));
+        set(&self.jump_hosts, ssh.jump_hosts.join(", "));
+        set(&self.connect_timeout, number(params.connect_timeout));
+        set(&self.keepalive, number(params.keepalive));
+        set(&self.options, options_text(params));
+        self.remember.select(profile.remember, window, cx);
+        self.environment.select(profile.environment, window, cx);
+        self.folder.select(profile.folder, window, cx);
+        self.tls_mode.select(params.tls.mode, window, cx);
+        self.color = profile.color;
+        self.read_only = params.read_only;
+        self.use_ssh = params.ssh.is_some();
+        (self.test, self.error) = (None, None);
+        cx.notify();
+    }
+
+    /// Fills the fields as soon as what was pasted makes sense.
+    fn read_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.url.read(cx).value();
+        self.error = None;
+        cx.notify();
+        if url.trim().is_empty() {
+            return;
+        }
+        let (params, credentials) = match parse_url(&url) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                self.error = Some(error.message.into());
+                return;
+            }
+        };
+        // What a URL can't say stays.
+        let mut profile = self.read_look(cx);
+        let ssh = self.read_ssh(cx).ok().flatten();
+        profile.params = ConnectionParams { ssh, ..params };
+        self.profile = profile;
+        self.fill(window, cx);
+        let secrets = [
+            (&self.password, credentials.password),
+            (&self.key_passphrase, credentials.key_passphrase),
+        ];
+        for (input, secret) in secrets {
+            if let Some(secret) = secret {
+                let secret = secret.reveal().to_owned();
+                input.update(cx, |input, cx| input.set_value(secret, window, cx));
+            }
+        }
+    }
+
+    /// Everything that isn't about reaching the server.
+    fn read_look(&self, cx: &App) -> ConnectionProfile {
+        ConnectionProfile {
+            name: self.name.read(cx).value().trim().to_owned(),
+            folder: self.folder.value(cx).flatten(),
+            color: self.color,
+            environment: self.environment.value(cx).unwrap_or_default(),
+            remember: self.remember.value(cx).unwrap_or_default(),
+            ..self.profile.clone()
+        }
+    }
+
+    fn read_ssh(&self, cx: &App) -> Result<Option<SshSettings>, Problem> {
+        if !self.use_ssh {
+            return Ok(None);
+        }
+        let host = text(&self.ssh_host, cx).ok_or(Problem(
+            Page::Ssh,
+            "Enter the SSH server, or turn the tunnel off.",
+        ))?;
+        let port = text(&self.ssh_port, cx).map(|port| port.parse());
+        let port = port.transpose().ok().filter(|port| *port != Some(0));
+        let hops = self.jump_hosts.read(cx).value();
+        let hops = hops.split(',').map(str::trim).filter(|hop| !hop.is_empty());
+        Ok(Some(SshSettings {
+            host,
+            port: port.ok_or(Problem(
+                Page::Ssh,
+                "The SSH port must be a number up to 65535.",
+            ))?,
+            user: text(&self.ssh_user, cx),
+            key_file: text(&self.ssh_key_file, cx),
+            jump_hosts: hops.map(str::to_owned).collect(),
+            ..self.profile.params.ssh.clone().unwrap_or_default()
+        }))
+    }
+
+    fn read(&self, cx: &App) -> Result<(ConnectionProfile, Credentials), Problem> {
+        let mut profile = self.read_look(cx);
+        let seconds = |input: &Entity<InputState>| match text(input, cx) {
+            None => Ok(None),
+            Some(text) => text
+                .parse()
+                .map(Some)
+                .map_err(|_| Problem(Page::Options, "Times must be whole seconds.")),
+        };
+        let hosts = read_hosts(&self.host.read(cx).value(), &self.port.read(cx).value())
+            .map_err(|message| Problem(Page::General, message))?;
+        let mut hosts = hosts.into_iter();
+        let first = hosts.next().unwrap_or_default();
+        let old = &self.profile.params;
+        profile.params = ConnectionParams {
+            driver: old.driver.clone(),
+            host: first.host,
+            port: first.port,
+            fallback_hosts: hosts.collect(),
+            user: text(&self.user, cx).unwrap_or_default(),
+            database: text(&self.database, cx).unwrap_or_default(),
+            tls: TlsSettings {
+                mode: self.tls_mode.value(cx).unwrap_or_default(),
+                ca_file: text(&self.ca_file, cx),
+                crl_file: text(&self.crl_file, cx),
+                certificate_file: text(&self.certificate_file, cx),
+                key_file: text(&self.key_file, cx),
+            },
+            ssh: self.read_ssh(cx)?,
+            read_only: self.read_only,
+            connect_timeout: seconds(&self.connect_timeout)?,
+            keepalive: seconds(&self.keepalive)?,
+            options: read_options(&self.options.read(cx).value())
+                .map_err(|message| Problem(Page::Options, message))?,
+        };
+        if driver::by_id(&profile.params.driver).is_none() {
+            return Err(Problem(
+                Page::General,
+                "This version of Otterbase has no driver for this connection.",
+            ));
+        }
+        if profile.name.is_empty() {
+            profile.name = profile.params.label();
+        }
+        // Spaces at the ends can belong to a password.
+        let secret = |input: &Entity<InputState>| {
+            let value = input.read(cx).value();
+            (!value.is_empty()).then(|| Password::new(value.to_string()))
+        };
+        let credentials = Credentials {
+            password: secret(&self.password),
+            key_passphrase: secret(&self.key_passphrase),
+            ..Credentials::default()
+        };
+        Ok((profile, credentials))
+    }
+
+    /// Like [`Self::read`], but shows the user what is wrong.
+    fn check(&mut self, cx: &mut Context<Self>) -> Option<(ConnectionProfile, Credentials)> {
+        self.error = None;
+        cx.notify();
+        match self.read(cx) {
+            Ok(read) => Some(read),
+            Err(Problem(page, message)) => {
+                self.page = page;
+                self.error = Some(message.into());
+                None
+            }
+        }
+    }
+
+    /// Saves, and connects if wanted. Whether the dialog can close.
+    fn submit(&mut self, connect: bool, cx: &mut Context<Self>) -> bool {
+        let Some((profile, credentials)) = self.check(cx) else {
+            return false;
+        };
+        let id = profile.id;
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| {
+            // New settings only count for a new connection.
+            let differs = connections.profile(id).map(|old| &old.params) != Some(&profile.params);
+            connections.save_with(profile, credentials.clone(), cx);
+            connections.set_active(id, cx);
+            if connect {
+                if differs {
+                    connections.close(id, cx);
+                }
+                connections.open_with(id, credentials, cx);
+            }
+        });
+        true
+    }
+
+    fn test(&mut self, cx: &mut Context<Self>) {
+        let Some((profile, credentials)) = self.check(cx) else {
+            return;
+        };
+        let connections = State::global(cx).connections.clone();
+        let tested = connections.update(cx, |connections, cx| {
+            connections.test(profile, credentials, cx)
+        });
+        let work = cx.spawn(async move |this, cx| {
+            let result = tested.await;
+            let _ = this.update(cx, |this, cx| {
+                this.test = Some(match result {
+                    Ok(connection) => {
+                        let server = connection.server();
+                        let product = connection.driver().name();
+                        Test::Passed(
+                            format!(
+                                "Connected to {product} {}. {}",
+                                server.version,
+                                encryption_text(&connection)
+                            )
+                            .into(),
+                        )
+                    }
+                    Err(error) => Test::Failed(error.message.into()),
+                });
+                cx.notify();
+            });
+        });
+        self.test = Some(Test::Running(work));
+        cx.notify();
+    }
+}
+
+/// A field that can't be used, and the page it is on.
+#[derive(Debug)]
+struct Problem(Page, &'static str);
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let page = PAGES.iter().find(|(page, _)| page == self);
+        f.write_str(page.map_or("", |(_, name)| name))
+    }
+}
+
+/// Without spaces at the ends. `None` if nothing is left.
+fn text(input: &Entity<InputState>, cx: &App) -> Option<String> {
+    let value = input.read(cx).value();
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// Several hosts are written with commas, as in a URL.
+fn hosts_text(params: &ConnectionParams) -> (String, String) {
+    let hosts: Vec<_> = params.hosts().map(|(host, _)| host.to_owned()).collect();
+    let mut ports: Vec<_> = params.hosts().map(|(_, port)| port.to_string()).collect();
+    if ports.iter().all(|port| *port == ports[0]) {
+        ports.truncate(1);
+    }
+    (hosts.join(","), ports.join(","))
+}
+
+fn read_hosts(hosts: &str, ports: &str) -> Result<Vec<HostPort>, &'static str> {
+    let ports: Vec<_> = ports.split(',').map(str::trim).collect();
+    let hosts: Vec<_> = hosts.split(',').map(str::trim).collect();
+    if ports.len() > 1 && ports.len() != hosts.len() {
+        return Err("Enter one port, or as many as there are hosts.");
+    }
+    let host = |(ix, host): (usize, &&str)| {
+        let port = ports.get(ix).or(ports.first()).copied().unwrap_or("");
+        Ok(HostPort {
+            host: match *host {
+                "" => "localhost".to_owned(),
+                host => host.to_owned(),
+            },
+            port: match port {
+                "" => 5432,
+                port => port
+                    .parse()
+                    .ok()
+                    .filter(|port| *port > 0)
+                    .ok_or("The port must be a number up to 65535.")?,
+            },
+        })
+    };
+    hosts.iter().enumerate().map(host).collect()
+}
+
+type Options = std::collections::BTreeMap<String, String>;
+
+/// `key=value`, separated by spaces.
+fn options_text(params: &ConnectionParams) -> String {
+    let quote = |value: &String| match value.contains([' ', '\'', '\\']) || value.is_empty() {
+        true => format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'")),
+        false => value.clone(),
+    };
+    let pairs = params.options.iter();
+    let pairs: Vec<_> = pairs
+        .map(|(key, value)| format!("{key}={}", quote(value)))
+        .collect();
+    pairs.join(" ")
+}
+
+fn read_options(text: &str) -> Result<Options, &'static str> {
+    if text.trim().is_empty() {
+        return Ok(Options::new());
+    }
+    let read = |text: &str| parse_url(&format!("host=localhost {text}")).ok();
+    let unknown = "One of the other parameters isn't known. Write them as name=value.";
+    let (params, credentials) = read(text).ok_or(unknown)?;
+    let (plain, _) = read("").ok_or(unknown)?;
+    let options = params.options.clone();
+    // Whatever has a field of its own would be lost without a word.
+    let expected = ConnectionParams {
+        options: options.clone(),
+        ..plain
+    };
+    match params == expected && credentials == Credentials::default() {
+        true => Ok(options),
+        false => Err("One of the other parameters has a field of its own. Use that instead."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ConnectionParams, HostPort, hosts_text, options_text, parse_url, read_hosts, read_options,
+    };
+
+    #[test]
+    fn hosts_there_and_back() {
+        for (url, hosts, ports) in [
+            ("postgres://h/d", "h", "5432"),
+            ("postgres://a:1,b:2/d", "a,b", "1,2"),
+            ("postgres://a:1,b:1/d", "a,b", "1"),
+        ] {
+            let params = parse_url(url).unwrap().0;
+            assert_eq!(hosts_text(&params), (hosts.into(), ports.into()));
+            let read = read_hosts(hosts, ports).unwrap();
+            let expected = params.hosts().map(|(host, port)| HostPort {
+                host: host.into(),
+                port,
+            });
+            assert_eq!(read, expected.collect::<Vec<_>>());
+        }
+        assert_eq!(read_hosts("", "").unwrap()[0].host, "localhost");
+        for (hosts, ports) in [("a", "x"), ("a", "0"), ("a", "70000"), ("a", "1,2")] {
+            assert!(read_hosts(hosts, ports).is_err(), "{ports}");
+        }
+    }
+
+    #[test]
+    fn options_there_and_back() {
+        let text = r"application_name='it\'s \\ me' options='-c a=b'";
+        let options = read_options(text).unwrap();
+        assert_eq!(options["application_name"], r"it's \ me");
+        let params = ConnectionParams {
+            options,
+            ..ConnectionParams::default()
+        };
+        assert_eq!(options_text(&params), text);
+        assert!(read_options(" ").unwrap().is_empty());
+        for bad in ["sslmode=require", "password=x", "x=1", "application_name"] {
+            assert!(read_options(bad).is_err(), "{bad}");
+        }
+    }
+}

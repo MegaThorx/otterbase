@@ -1,26 +1,41 @@
-//! The saved connections and which of them are open.
+//! The saved connections, their folders, and which of them are open.
 
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use async_channel::{Receiver, Sender, bounded};
-use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
+use gpui_kit::{AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use otterbase_core::{
-    ConnectError, ConnectErrorKind, Connection, ConnectionProfile, Core, Password,
+    ConnectError, ConnectErrorKind, Connection, ConnectionProfile, Core, Credentials, Pending,
+    Prompt, Prompts, Remember,
 };
-use otterbase_store::{SecretKey, SecretKind, Secrets, Store, credentials};
+use otterbase_store::{Folder, SecretError, Store, Vault};
 use uuid::Uuid;
 
 use super::notices;
 
-type Opened = Result<Connection, ConnectError>;
+pub type Opened = Result<Connection, ConnectError>;
+
+/// Seconds to wait before each attempt to get a lost connection back. The last
+/// one follows after about five minutes.
+const RECONNECT_AFTER: [u64; 12] = [0, 1, 2, 5, 10, 20, 30, 30, 45, 45, 60, 60];
 
 pub struct Connections {
     core: Rc<Core>,
     store: Store,
-    secrets: Arc<dyn Secrets>,
+    vault: Vault,
+    /// `None` until it is known.
+    has_keychain: Option<bool>,
     profiles: Vec<ConnectionProfile>,
+    folders: Vec<Folder>,
+    /// Those that aren't in the store.
+    temporary: Vec<Uuid>,
     status: HashMap<Uuid, Status>,
     active: Option<Uuid>,
+    prompts: Prompts,
+    /// Taken by whoever shows them to the user.
+    asked: Option<Receiver<Prompt>>,
+    /// Closes when the last work on the passwords of a connection is done.
+    vault_work: HashMap<Uuid, Receiver<()>>,
 }
 
 /// What isn't in the map is closed.
@@ -32,6 +47,11 @@ enum Status {
     Open {
         connection: Connection,
         _watch: Task<()>,
+    },
+    /// It was open, and nobody asked for it to end.
+    Reconnecting {
+        credentials: Credentials,
+        _work: Task<()>,
     },
     Failed(ConnectError),
 }
@@ -62,15 +82,40 @@ pub enum ConnectionsEvent {
 impl EventEmitter<ConnectionsEvent> for Connections {}
 
 impl Connections {
-    pub(super) fn new(core: Rc<Core>, store: Store, secrets: Arc<dyn Secrets>) -> Self {
+    pub(super) fn new(core: Rc<Core>, store: Store, vault: Vault, cx: &mut Context<Self>) -> Self {
+        let (prompts, asked) = Prompts::new();
+        let probe = vault.clone();
+        let has_keychain = cx.background_spawn(async move { probe.has_keychain() });
+        cx.spawn(async move |this, cx| {
+            let has_keychain = has_keychain.await;
+            let _ = this.update(cx, |this, _| this.has_keychain = Some(has_keychain));
+        })
+        .detach();
         Self {
             core,
             store,
-            secrets,
+            vault,
+            has_keychain: None,
             profiles: Vec::new(),
+            folders: Vec::new(),
+            temporary: Vec::new(),
             status: HashMap::new(),
             active: None,
+            prompts,
+            asked: Some(asked),
+            vault_work: HashMap::new(),
         }
+    }
+
+    /// The questions that come up while connections are opened. There is only
+    /// one receiver.
+    pub fn take_prompts(&mut self) -> Option<Receiver<Prompt>> {
+        self.asked.take()
+    }
+
+    /// Whether this system can keep passwords. Assumed until it is known.
+    pub fn has_keychain(&self) -> bool {
+        self.has_keychain.unwrap_or(true)
     }
 
     fn first(&self) -> Option<Uuid> {
@@ -89,10 +134,17 @@ impl Connections {
     pub fn state(&self, id: Uuid) -> ConnectionState {
         match self.status.get(&id) {
             None => ConnectionState::Closed,
-            Some(Status::Connecting { .. }) => ConnectionState::Connecting,
+            Some(Status::Connecting { .. } | Status::Reconnecting { .. }) => {
+                ConnectionState::Connecting
+            }
             Some(Status::Open { .. }) => ConnectionState::Open,
             Some(Status::Failed(error)) => ConnectionState::Failed(error.clone()),
         }
+    }
+
+    /// Whether it was lost and is being opened again by itself.
+    pub fn is_reconnecting(&self, id: Uuid) -> bool {
+        matches!(self.status.get(&id), Some(Status::Reconnecting { .. }))
     }
 
     pub fn connection(&self, id: Uuid) -> Option<&Connection> {
@@ -116,8 +168,14 @@ impl Connections {
     }
 
     /// Takes over what was saved, at start.
-    pub fn load(&mut self, profiles: Vec<ConnectionProfile>, cx: &mut Context<Self>) {
+    pub fn load(
+        &mut self,
+        profiles: Vec<ConnectionProfile>,
+        folders: Vec<Folder>,
+        cx: &mut Context<Self>,
+    ) {
         self.profiles = profiles;
+        self.folders = folders;
         self.active = self.first();
         cx.emit(ConnectionsEvent::Changed);
     }
@@ -125,14 +183,99 @@ impl Connections {
     /// Adds a connection, or changes one. An open connection keeps its old
     /// settings until it is opened again.
     pub fn save(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        self.save_with(profile, Credentials::default(), cx);
+    }
+
+    /// Like [`Self::save`], with passwords the user typed. They are kept where
+    /// the profile says, and what isn't among them stays as it was.
+    pub fn save_with(
+        &mut self,
+        profile: ConnectionProfile,
+        given: Credentials,
+        cx: &mut Context<Self>,
+    ) {
         notices::report(self.store.connections().save(&profile), cx);
+        self.temporary.retain(|id| *id != profile.id);
+        let (id, name, remember) = (profile.id, profile.name.clone(), profile.remember);
+        let before = self.profile(id).map(|old| old.remember);
         self.put(profile, cx);
+        if given == Credentials::default() && before.is_none_or(|before| before == remember) {
+            return;
+        }
+        let open = self.connection(id).map(Connection::credentials);
+        let moved = self.with_vault(id, cx, move |vault| {
+            let known = match (open, before) {
+                (Some(open), _) => open,
+                (None, Some(before)) => vault.credentials(id, before).0,
+                (None, None) => Credentials::default(),
+            };
+            if let Some(before) = before.filter(|before| *before != remember) {
+                vault.forget(id, before)?;
+            }
+            vault.keep(id, &name, remember, &merge(given, known))
+        });
+        self.report_vault(moved, cx);
+    }
+
+    /// Changes only how long passwords are kept.
+    pub fn set_remember(&mut self, id: Uuid, remember: Remember, cx: &mut Context<Self>) {
+        let profile = self.profile(id).cloned();
+        if let Some(profile) = profile.filter(|profile| profile.remember != remember) {
+            self.save(
+                ConnectionProfile {
+                    remember,
+                    ..profile
+                },
+                cx,
+            );
+        }
+    }
+
+    /// Works with the passwords of one connection on another thread, as a
+    /// keychain can wait for the user. For each connection this happens in
+    /// order, so that an old password never overwrites a new one.
+    fn with_vault<T: Send + 'static>(
+        &mut self,
+        id: Uuid,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Vault) -> T + Send + 'static,
+    ) -> Task<T> {
+        let (done, next) = bounded::<()>(1);
+        let before = self.vault_work.insert(id, next);
+        let vault = self.vault.clone();
+        cx.background_spawn(async move {
+            if let Some(before) = before {
+                let _ = before.recv().await;
+            }
+            let result = work(&vault);
+            drop(done);
+            result
+        })
+    }
+
+    /// Tells the user if passwords couldn't be kept. Whoever has no keychain
+    /// knows that already.
+    fn report_vault(&self, work: Task<Result<(), SecretError>>, cx: &mut Context<Self>) {
+        cx.spawn(async move |_, cx| match work.await {
+            Ok(()) | Err(SecretError::Unavailable) => {}
+            Err(error) => {
+                let title = "The password isn't saved";
+                let message = format!("{error} It is kept until Otterbase quits.");
+                cx.update(|cx| notices::error(title, message, cx));
+            }
+        })
+        .detach();
     }
 
     /// Adds a connection that is gone after this run, such as the one from
     /// `OTTERBASE_URL`.
     pub fn add_temporary(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        self.temporary.push(profile.id);
         self.put(profile, cx);
+    }
+
+    pub fn is_temporary(&self, id: Uuid) -> bool {
+        self.temporary.contains(&id)
     }
 
     fn put(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
@@ -146,26 +289,21 @@ impl Connections {
     /// Forgets a connection and its passwords.
     pub fn remove(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.close(id, cx);
+        self.forget_passwords(id, cx);
         self.profiles.retain(|profile| profile.id != id);
         if self.active == Some(id) {
             self.active = self.first();
         }
         notices::report(self.store.connections().delete(id), cx);
-        let secrets = self.secrets.clone();
-        let removed = cx.background_spawn(async move {
-            [
-                SecretKind::Password,
-                SecretKind::KeyPassphrase,
-                SecretKind::SshPassphrase,
-            ]
-            .into_iter()
-            .try_for_each(|kind| {
-                secrets.remove(SecretKey {
-                    connection: id,
-                    kind,
-                })
-            })
-        });
+        cx.emit(ConnectionsEvent::Changed);
+    }
+
+    /// Removes the passwords of a connection from wherever they are kept.
+    pub fn forget_passwords(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(remember) = self.profile(id).map(|profile| profile.remember) else {
+            return;
+        };
+        let removed = self.with_vault(id, cx, move |vault| vault.forget(id, remember));
         cx.spawn(async move |_, cx| {
             if let Err(error) = removed.await {
                 let title = "The password is still stored";
@@ -173,31 +311,142 @@ impl Connections {
             }
         })
         .detach();
+    }
+
+    /// In the order the user gave them. Those whose parent is gone are at the
+    /// top.
+    pub fn folders(&self) -> impl Iterator<Item = &Folder> {
+        self.folders.iter()
+    }
+
+    pub fn folder(&self, id: Uuid) -> Option<&Folder> {
+        self.folders().find(|folder| folder.id == id)
+    }
+
+    /// The folder this one is in, if there still is one.
+    pub fn parent(&self, folder: &Folder) -> Option<Uuid> {
+        let parent = folder.parent?;
+        self.folder(parent).map(|parent| parent.id)
+    }
+
+    /// Whether `folder` is `ancestor` or somewhere inside it.
+    pub fn is_inside(&self, folder: Uuid, ancestor: Uuid) -> bool {
+        // Bounded, in case a damaged file has folders in a circle.
+        let mut at = Some(folder);
+        for _ in 0..=self.folders.len() {
+            match at {
+                Some(id) if id == ancestor => return true,
+                Some(id) => at = self.folder(id).and_then(|folder| folder.parent),
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// Adds a folder, or renames it.
+    pub fn save_folder(&mut self, folder: Folder, cx: &mut Context<Self>) {
+        notices::report(self.store.connections().save_folder(&folder), cx);
+        match self.folders.iter_mut().find(|old| old.id == folder.id) {
+            Some(old) => *old = folder,
+            None => self.folders.push(folder),
+        }
         cx.emit(ConnectionsEvent::Changed);
     }
 
-    /// Keeps a password, then opens the connection with it.
-    pub fn open_with_password(&mut self, id: Uuid, password: Password, cx: &mut Context<Self>) {
-        let secrets = self.secrets.clone();
-        let key = SecretKey {
-            connection: id,
-            kind: SecretKind::Password,
+    /// Removes a folder. What is in it moves to where the folder was.
+    pub fn remove_folder(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(parent) = self.folder(id).map(|folder| folder.parent) else {
+            return;
         };
-        let stored = cx.background_spawn(async move { secrets.set(key, &password) });
-        cx.spawn(async move |this, cx| {
-            let result = stored.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(()) => drop(this.open(id, cx)),
-                Err(error) => notices::error("The password can't be kept", error.to_string(), cx),
-            });
-        })
-        .detach();
+        let connections = self.store.connections();
+        for folder in self.folders.iter_mut().filter(|f| f.parent == Some(id)) {
+            folder.parent = parent;
+            notices::report(connections.save_folder(folder), cx);
+        }
+        for profile in self.profiles.iter_mut().filter(|p| p.folder == Some(id)) {
+            profile.folder = parent;
+            if !self.temporary.contains(&profile.id) {
+                notices::report(connections.save(profile), cx);
+            }
+        }
+        self.folders.retain(|folder| folder.id != id);
+        notices::report(connections.delete_folder(id), cx);
+        cx.emit(ConnectionsEvent::Changed);
+    }
+
+    /// Puts a connection into a folder, before another connection or at the
+    /// end.
+    pub fn move_connection(
+        &mut self,
+        id: Uuid,
+        folder: Option<Uuid>,
+        before: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.profiles.iter().position(|p| p.id == id) else {
+            return;
+        };
+        if before == Some(id) {
+            return;
+        }
+        let mut profile = self.profiles.remove(at);
+        profile.folder = folder;
+        if !self.is_temporary(id) {
+            notices::report(self.store.connections().save(&profile), cx);
+        }
+        let at = before.and_then(|before| self.profiles.iter().position(|p| p.id == before));
+        self.profiles
+            .insert(at.unwrap_or(self.profiles.len()), profile);
+        let order = self.profiles.iter().map(|profile| profile.id).collect();
+        notices::report(self.store.connections().reorder(order), cx);
+        cx.emit(ConnectionsEvent::Changed);
+    }
+
+    /// Puts a folder into another one, before one of its folders or at the
+    /// end. A folder can't go into itself.
+    pub fn move_folder(
+        &mut self,
+        id: Uuid,
+        parent: Option<Uuid>,
+        before: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        if before == Some(id) || parent.is_some_and(|parent| self.is_inside(parent, id)) {
+            return;
+        }
+        let Some(at) = self.folders.iter().position(|folder| folder.id == id) else {
+            return;
+        };
+        let mut folder = self.folders.remove(at);
+        folder.parent = parent;
+        notices::report(self.store.connections().save_folder(&folder), cx);
+        let at = before.and_then(|before| self.folders.iter().position(|f| f.id == before));
+        self.folders
+            .insert(at.unwrap_or(self.folders.len()), folder);
+        let order = self.folders.iter().map(|folder| folder.id).collect();
+        notices::report(self.store.connections().reorder_folders(order), cx);
+        cx.emit(ConnectionsEvent::Changed);
+    }
+
+    /// Opens a connection with credentials the user just gave, for example in
+    /// a URL. They are kept as the profile says once they turn out right.
+    pub fn open_with(&mut self, id: Uuid, given: Credentials, cx: &mut Context<Self>) {
+        drop(self.start(id, given, cx));
     }
 
     /// Opens a connection, unless it is open already. Everyone who asks gets
     /// the same one. Whoever only wants it open can ignore the receiver:
     /// failures are shown to the user anyway.
     pub fn open(&mut self, id: Uuid, cx: &mut Context<Self>) -> Receiver<Opened> {
+        self.start(id, Credentials::default(), cx)
+    }
+
+    fn start(
+        &mut self,
+        id: Uuid,
+        mut given: Credentials,
+        cx: &mut Context<Self>,
+    ) -> Receiver<Opened> {
         let (tx, rx) = bounded(1);
         match self.status.get_mut(&id) {
             Some(Status::Open { connection, .. }) => {
@@ -208,24 +457,28 @@ impl Connections {
                 waiting.push(tx);
                 return rx;
             }
+            // Someone needs it now, and can answer questions.
+            Some(Status::Reconnecting { credentials, .. }) => {
+                given = merge(given, credentials.clone());
+            }
             Some(Status::Failed(_)) | None => {}
         }
         // Without a profile `tx` is dropped, and whoever waits hears that.
         let Some(profile) = self.profile(id).cloned() else {
             return rx;
         };
-        let secrets = self.secrets.clone();
-        let credentials = cx.background_spawn(async move { credentials(&*secrets, id) });
-        let core = self.core.clone();
+        let remember = profile.remember;
+        let known = self.with_vault(id, cx, move |vault| vault.credentials(id, remember));
+        let (core, prompts) = (self.core.clone(), self.prompts.clone());
         let work = cx.spawn(async move |this, cx| {
-            let result = match credentials.await {
-                Ok(credentials) => {
-                    let pending = core.open(&profile, credentials);
-                    let stopped = |_| Err(server_error("Connecting stopped unexpectedly."));
-                    pending.recv().await.unwrap_or_else(stopped)
-                }
-                Err(error) => Err(server_error(&error.to_string())),
-            };
+            let (known, problem) = known.await;
+            // Whoever has no keychain knows that already.
+            if let Some(problem) = problem.filter(|p| *p != SecretError::Unavailable) {
+                let title = "Saved passwords can't be read";
+                cx.update(|cx| notices::error(title, problem.to_string(), cx));
+            }
+            let pending = core.open_with(&profile, merge(given, known), Some(prompts));
+            let result = opened(pending).await;
             let _ = this.update(cx, |this, cx| this.finish(id, result, cx));
         });
         let connecting = Status::Connecting {
@@ -239,10 +492,13 @@ impl Connections {
 
     fn finish(&mut self, id: Uuid, result: Opened, cx: &mut Context<Self>) {
         let status = match &result {
-            Ok(connection) => Status::Open {
-                connection: connection.clone(),
-                _watch: Self::watch(id, connection, cx),
-            },
+            Ok(connection) => {
+                self.keep_passwords(id, connection, cx);
+                Status::Open {
+                    connection: connection.clone(),
+                    _watch: Self::watch(id, connection, cx),
+                }
+            }
             Err(error) => Status::Failed(error.clone()),
         };
         if let Some(Status::Connecting { waiting, .. }) = self.status.insert(id, status) {
@@ -257,17 +513,71 @@ impl Connections {
         cx.emit(ConnectionsEvent::Changed);
     }
 
-    /// Notices when the server hangs up.
+    /// Now that they have proved to be right.
+    fn keep_passwords(&mut self, id: Uuid, connection: &Connection, cx: &mut Context<Self>) {
+        let Some(profile) = self.profile(id) else {
+            return;
+        };
+        let (name, remember) = (profile.name.clone(), profile.remember);
+        let credentials = connection.credentials();
+        let kept = self.with_vault(id, cx, move |vault| {
+            vault.keep(id, &name, remember, &credentials)
+        });
+        self.report_vault(kept, cx);
+    }
+
+    /// Opens a connection only to see whether it works. The list doesn't
+    /// change, and nothing is kept.
+    pub fn test(
+        &mut self,
+        profile: ConnectionProfile,
+        given: Credentials,
+        cx: &mut Context<Self>,
+    ) -> Task<Opened> {
+        let id = profile.id;
+        let open = self.connection(id).map(Connection::credentials);
+        let known = match (open, self.profile(id).map(|saved| saved.remember)) {
+            (Some(open), _) => Task::ready(open),
+            (None, Some(before)) => {
+                self.with_vault(id, cx, move |vault| vault.credentials(id, before).0)
+            }
+            (None, None) => Task::ready(Credentials::default()),
+        };
+        let (core, prompts) = (self.core.clone(), self.prompts.clone());
+        cx.spawn(async move |_, _| {
+            let known = known.await;
+            opened(core.open_with(&profile, merge(given, known), Some(prompts))).await
+        })
+    }
+
+    /// Notices when the server hangs up, and tries to come back.
     fn watch(id: Uuid, connection: &Connection, cx: &mut Context<Self>) -> Task<()> {
         let metadata = connection.metadata().clone();
+        let connection = connection.clone();
         cx.spawn(async move |this, cx| {
             metadata.closed().await;
-            let _ = this.update(cx, |this, cx| {
-                this.status.remove(&id);
-                cx.emit(ConnectionsEvent::Closed { id, lost: true });
-                cx.emit(ConnectionsEvent::Changed);
-            });
+            let _ = this.update(cx, |this, cx| this.lost(id, &connection, cx));
         })
+    }
+
+    fn lost(&mut self, id: Uuid, connection: &Connection, cx: &mut Context<Self>) {
+        let credentials = connection.credentials();
+        // With the settings it has now, not those it was opened with.
+        let Some(profile) = self.profile(id).cloned() else {
+            return;
+        };
+        let (core, with) = (self.core.clone(), credentials.clone());
+        let work = cx.spawn(async move |this, cx| {
+            let result = reconnect(&core, &profile, with, cx).await;
+            finish_reconnecting(&this, id, result, cx);
+        });
+        let status = Status::Reconnecting {
+            credentials,
+            _work: work,
+        };
+        self.status.insert(id, status);
+        cx.emit(ConnectionsEvent::Closed { id, lost: true });
+        cx.emit(ConnectionsEvent::Changed);
     }
 
     /// Closes a connection, or stops opening it.
@@ -279,6 +589,59 @@ impl Connections {
     }
 }
 
-fn server_error(message: &str) -> ConnectError {
-    ConnectError::new(ConnectErrorKind::Server, message)
+/// What the user just typed goes before what was kept.
+fn merge(given: Credentials, known: Credentials) -> Credentials {
+    let mut ssh = known.ssh;
+    ssh.extend(given.ssh);
+    Credentials {
+        password: given.password.or(known.password),
+        key_passphrase: given.key_passphrase.or(known.key_passphrase),
+        ssh,
+    }
+}
+
+async fn opened(pending: Pending<Opened>) -> Opened {
+    pending.recv().await.unwrap_or_else(|_| {
+        Err(ConnectError::new(
+            ConnectErrorKind::Server,
+            "Connecting stopped unexpectedly.",
+        ))
+    })
+}
+
+/// Tries again and again, without asking the user anything, as nobody may be
+/// there. Statements are never repeated: only the user knows how far they got.
+async fn reconnect(
+    core: &Core,
+    profile: &ConnectionProfile,
+    credentials: Credentials,
+    cx: &mut AsyncApp,
+) -> Opened {
+    let mut result = Err(ConnectError::unreachable("The connection was lost."));
+    for seconds in RECONNECT_AFTER {
+        let pause = Duration::from_secs(seconds).max(Duration::from_millis(300));
+        cx.background_executor().timer(pause).await;
+        result = opened(core.open(profile, credentials.clone())).await;
+        match &result {
+            Err(error)
+                if matches!(
+                    error.kind,
+                    // A server that is starting up says so.
+                    ConnectErrorKind::Unreachable | ConnectErrorKind::Server
+                ) => {}
+            _ => break,
+        }
+    }
+    result
+}
+
+fn finish_reconnecting(
+    connections: &WeakEntity<Connections>,
+    id: Uuid,
+    result: Opened,
+    cx: &mut AsyncApp,
+) {
+    // This runs inside the task that the status holds, which `finish` drops.
+    // That is fine: nothing of it is left to do.
+    let _ = connections.update(cx, |this, cx| this.finish(id, result, cx));
 }

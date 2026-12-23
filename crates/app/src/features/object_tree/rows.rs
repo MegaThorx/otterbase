@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{App, SharedString, assets::IconName, component::tree::TreeItem};
 use otterbase_core::{
-    ConnectionColor,
+    ConnectionColor, Environment,
     catalog::{Catalog, ObjectKind, ObjectName, ObjectRef, RelationKind, Schema},
 };
 use uuid::Uuid;
@@ -13,7 +13,11 @@ use uuid::Uuid;
 use super::is_busy;
 use crate::{
     registry::TreeNode,
-    state::{State, catalogs::Catalogs, connections::ConnectionState},
+    state::{
+        State,
+        catalogs::Catalogs,
+        connections::{ConnectionState, Connections},
+    },
 };
 
 pub type Rows = HashMap<SharedString, Row>;
@@ -25,10 +29,15 @@ pub struct Row {
     pub busy: bool,
     pub muted: bool,
     pub color: Option<ConnectionColor>,
+    pub environment: Option<Environment>,
 }
 
 pub fn connection_id(id: Uuid) -> SharedString {
     id.to_string().into()
+}
+
+pub fn folder_id(id: Uuid) -> SharedString {
+    format!("folder {id}").into()
 }
 
 /// Names can hold any character except this one.
@@ -40,8 +49,60 @@ pub fn build(expanded: &HashSet<SharedString>, cx: &App) -> (Vec<TreeItem>, Rows
     let state = State::global(cx);
     let (connections, catalogs) = (state.connections.read(cx), state.catalogs.read(cx));
     let mut rows = Rows::new();
+    let items = level(None, connections, catalogs, expanded, &mut rows);
+    (items, rows)
+}
+
+/// What is directly in a folder, or outside of all: folders first.
+fn level(
+    parent: Option<Uuid>,
+    connections: &Connections,
+    catalogs: &Catalogs,
+    expanded: &HashSet<SharedString>,
+    rows: &mut Rows,
+) -> Vec<TreeItem> {
     let mut items = Vec::new();
+    for folder in connections.folders() {
+        let id = folder_id(folder.id);
+        // The second check ends a circle, which only a damaged file can have.
+        if connections.parent(folder) != parent || rows.contains_key(&id) {
+            continue;
+        }
+        let open = expanded.contains(&id);
+        rows.insert(
+            id.clone(),
+            Row {
+                node: Some(TreeNode::Folder(folder.id)),
+                icon: match open {
+                    true => IconName::FolderOpen,
+                    false => IconName::Folder,
+                },
+                busy: false,
+                muted: false,
+                color: None,
+                environment: None,
+            },
+        );
+        let mut item = TreeItem::new(id.clone(), folder.name.clone())
+            .folder(true)
+            .expanded(open);
+        if open {
+            let children = level(Some(folder.id), connections, catalogs, expanded, rows);
+            item = match children.is_empty() {
+                true => item.child(note(&id, "Empty", rows)),
+                false => item.children(children),
+            };
+        }
+        items.push(item);
+    }
     for profile in connections.profiles() {
+        // A folder that is gone doesn't hide what was in it.
+        let folder = profile
+            .folder
+            .filter(|id| connections.folder(*id).is_some());
+        if folder != parent {
+            continue;
+        }
         let id = connection_id(profile.id);
         let status = connections.state(profile.id);
         let open = expanded.contains(&id) && !matches!(status, ConnectionState::Failed(_));
@@ -51,12 +112,11 @@ pub fn build(expanded: &HashSet<SharedString>, cx: &App) -> (Vec<TreeItem>, Rows
         if open {
             item = match catalogs.catalog(profile.id) {
                 Some(catalog) if !catalog.schemas.is_empty() => {
-                    let children =
-                        schemas(profile.id, &id, &catalog, catalogs, expanded, &mut rows);
+                    let children = schemas(profile.id, &id, &catalog, catalogs, expanded, rows);
                     item.children(children)
                 }
-                Some(_) => item.child(note(&id, "Reading…", &mut rows)),
-                None if is_busy(&status) => item.child(note(&id, "Connecting…", &mut rows)),
+                Some(_) => item.child(note(&id, "Reading…", rows)),
+                None if is_busy(&status) => item.child(note(&id, "Connecting…", rows)),
                 None => item.expanded(false),
             };
         }
@@ -68,11 +128,12 @@ pub fn build(expanded: &HashSet<SharedString>, cx: &App) -> (Vec<TreeItem>, Rows
                 busy: is_busy(&status),
                 muted: status != ConnectionState::Open,
                 color: profile.color,
+                environment: Some(profile.environment),
             },
         );
         items.push(item);
     }
-    (items, rows)
+    items
 }
 
 fn schemas(
@@ -112,6 +173,7 @@ fn schemas(
                     busy,
                     muted: schema.system,
                     color: None,
+                    environment: None,
                 },
             );
             item
@@ -137,6 +199,7 @@ fn relations(connection: Uuid, parent: &str, schema: &Schema, rows: &mut Rows) -
                 busy: false,
                 muted: false,
                 color: None,
+                environment: None,
             },
         );
         TreeItem::new(id, relation.name.clone())
@@ -154,6 +217,7 @@ fn note(parent: &str, text: &'static str, rows: &mut Rows) -> TreeItem {
             busy: false,
             muted: true,
             color: None,
+            environment: None,
         },
     );
     TreeItem::new(id, text).disabled(true)

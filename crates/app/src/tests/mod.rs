@@ -5,11 +5,11 @@ mod restart;
 mod server;
 mod shell;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{component::Root, test::TestWindowExt as _, *};
 use otterbase_core::Core;
-use otterbase_store::Store;
+use otterbase_store::{MemorySecrets, Store, Vault};
 
 use crate::{shell as window_shell, shell::Workspace};
 
@@ -28,7 +28,9 @@ impl TestApp {
         cx.update(|cx| {
             gpui_kit::init(cx);
             let core = Core::new().expect("network threads");
-            crate::init(core, store.clone(), cx);
+            // Never the keychain of whoever runs the tests.
+            let vault = Vault::new(Arc::new(MemorySecrets::default()));
+            crate::init(core, store.clone(), vault, cx);
         });
         let window = cx.add_window(|window, cx| {
             let workspace = cx.new(|cx| Workspace::new(window, cx));

@@ -1,0 +1,91 @@
+//! Opens a pasted URL at once, without saving anything.
+
+use gpui_kit::{
+    component::{
+        ActiveTheme as _, WindowExt as _,
+        input::{Input, InputState},
+        v_flex,
+    },
+    prelude::*,
+    *,
+};
+use otterbase_core::{ConnectError, ConnectionProfile, driver, parse_url};
+use uuid::Uuid;
+
+use crate::{state::State, ui};
+
+/// Opens a connection that is gone after this run, unless the user saves it.
+pub fn open(url: &str, cx: &mut App) -> Result<Uuid, ConnectError> {
+    let (params, credentials) = parse_url(url)?;
+    let profile = ConnectionProfile::new(params);
+    let id = profile.id;
+    let connections = State::global(cx).connections.clone();
+    connections.update(cx, |connections, cx| {
+        connections.add_temporary(profile, cx);
+        connections.set_active(id, cx);
+        connections.open_with(id, credentials, cx);
+    });
+    Ok(id)
+}
+
+struct QuickOpen {
+    url: Entity<InputState>,
+    error: Option<SharedString>,
+}
+
+pub fn show(window: &mut Window, cx: &mut App) {
+    // Only what is surely meant. Anything else on the clipboard is private.
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| text.len() < 4096 && driver::by_url(text).is_some())
+        .filter(|text| parse_url(text).is_ok());
+    let form = cx.new(|cx| QuickOpen {
+        url: cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("postgres://user@localhost:5432/database")
+                .default_value(copied.unwrap_or_default())
+        }),
+        error: None,
+    });
+    let url = form.read(cx).url.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let submitted = form.clone();
+        dialog
+            .title("Open a database URL")
+            .w(px(560.))
+            .child(form.clone())
+            .footer(ui::dialog_footer("Connect"))
+            .on_ok(move |_, _, cx| {
+                let url = submitted.read(cx).url.read(cx).value();
+                let opened = open(&url, cx);
+                submitted.update(cx, |form, cx| {
+                    form.error = opened.as_ref().err().map(|e| e.message.clone().into());
+                    cx.notify();
+                });
+                opened.is_ok()
+            })
+    });
+    url.update(cx, |url, cx| url.focus(window, cx));
+    ui::hold_focus(window, cx);
+}
+
+impl Render for QuickOpen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .gap_2()
+            .text_sm()
+            .child(Input::new(&self.url).aria_label("Database URL"))
+            .child(div().text_color(theme.muted_foreground).child(
+                "A postgres:// or jdbc:postgresql: URL, or host=… dbname=… The connection \
+                 isn't saved unless you save it later.",
+            ))
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| div().text_color(theme.danger).child(error)),
+            )
+    }
+}

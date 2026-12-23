@@ -1,5 +1,6 @@
 //! The connections and what is in their databases, at the left.
 
+mod drag;
 mod rows;
 
 use std::{collections::HashSet, rc::Rc};
@@ -54,6 +55,8 @@ struct ObjectTree {
     /// What stands behind the items of `tree`, by their id.
     rows: Rc<Rows>,
     expanded: HashSet<SharedString>,
+    /// Folders that were there before. New ones are shown open.
+    seen: HashSet<Uuid>,
     /// Several events often come at once, but one rebuild is enough.
     rebuilding: bool,
 }
@@ -101,6 +104,7 @@ impl Tool for ObjectTree {
             tree,
             rows: Rc::default(),
             expanded: HashSet::new(),
+            seen: HashSet::new(),
             rebuilding: false,
         };
         this.rebuild_soon(cx);
@@ -152,6 +156,11 @@ impl ObjectTree {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.rebuilding = false;
+        for folder in State::global(cx).connections.read(cx).folders() {
+            if self.seen.insert(folder.id) {
+                self.expanded.insert(rows::folder_id(folder.id));
+            }
+        }
         let (items, rows) = rows::build(&self.expanded, cx);
         self.rows = Rc::new(rows);
         self.tree.update(cx, |tree, cx| {
@@ -195,18 +204,22 @@ impl Render for ObjectTree {
         v_flex()
             .size_full()
             .child(
-                div().flex_1().min_h_0().p_1().child(
-                    tree(&self.tree, move |ix, entry, _, _, cx| {
-                        list_item(ix, entry, rows.get(&entry.item().id), cx)
-                    })
-                    .context_menu(move |_, entry, menu, _, cx| {
-                        let row = menu_rows.get(&entry.item().id);
-                        match row.and_then(|row| row.node.as_ref()) {
-                            Some(node) => context_menu(node, menu, cx),
-                            None => menu,
-                        }
-                    }),
-                ),
+                drag::outside(div().id("tree"))
+                    .flex_1()
+                    .min_h_0()
+                    .p_1()
+                    .child(
+                        tree(&self.tree, move |ix, entry, _, _, cx| {
+                            list_item(ix, entry, rows.get(&entry.item().id), cx)
+                        })
+                        .context_menu(move |_, entry, menu, _, cx| {
+                            let row = menu_rows.get(&entry.item().id);
+                            match row.and_then(|row| row.node.as_ref()) {
+                                Some(node) => context_menu(node, menu, cx),
+                                None => menu,
+                            }
+                        }),
+                    ),
             )
             .child(
                 h_flex()
@@ -251,7 +264,7 @@ fn list_item(ix: usize, entry: &TreeEntry, row: Option<&Row>, cx: &App) -> ListI
             .into_any_element(),
     };
     let node = row.node.clone();
-    ListItem::new(ix)
+    let item = ListItem::new(ix)
         .px_1()
         .py_0p5()
         .accessibility_label(label.clone())
@@ -265,6 +278,7 @@ fn list_item(ix: usize, entry: &TreeEntry, row: Option<&Row>, cx: &App) -> ListI
                         .when(row.muted, |this| this.text_color(muted))
                         .child(label),
                 )
+                .children(row.environment.and_then(ui::environment_tag))
                 .children(row.color.map(|color| ui::color_dot(color, cx))),
         )
         .on_click(move |event, window, cx| {
@@ -273,7 +287,8 @@ fn list_item(ix: usize, entry: &TreeEntry, row: Option<&Row>, cx: &App) -> ListI
             {
                 double_click(node, window, cx);
             }
-        })
+        });
+    drag::row(item, row.node.as_ref(), entry.item().label.clone(), cx)
 }
 
 fn double_click(node: &TreeNode, window: &mut Window, cx: &mut App) {

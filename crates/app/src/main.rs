@@ -11,11 +11,12 @@ use std::{sync::Arc, time::Instant};
 
 use gpui_kit::{component::Theme, *};
 use otterbase_core::Core;
-use otterbase_store::{MemorySecrets, Store};
+use otterbase_store::{NoSecrets, Store, Vault};
 use registry::{Registry, commands};
 use shell::Workspace;
 
 fn main() {
+    otterbase_core::transport::askpass::answer_if_asked();
     let started = Instant::now();
     let core = match Core::new() {
         Ok(core) => core,
@@ -46,7 +47,11 @@ fn main() {
             if bench {
                 bench::mark(started, "  toolkit ready");
             }
-            init(core, store, cx);
+            let keychain = match bench {
+                true => Arc::new(NoSecrets),
+                false => otterbase_store::keychain(),
+            };
+            init(core, store, Vault::new(keychain), cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -78,10 +83,10 @@ fn main() {
 }
 
 /// Sets up everything that doesn't need a window.
-fn init(core: Core, store: Store, cx: &mut App) {
+fn init(core: Core, store: Store, vault: Vault, cx: &mut App) {
     cx.set_global(registry());
     commands::bind(cx);
-    state::init(core, store, Arc::new(MemorySecrets::default()), cx);
+    state::init(core, store, vault, cx);
 }
 
 /// Everything the shell and the features bring.

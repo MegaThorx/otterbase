@@ -18,19 +18,26 @@ pub use start::start;
 pub use tool_panel::{focus_tool, register_tool, show_tool};
 pub use workspace::Workspace;
 
-use gpui_kit::{App, Entity, Global, base::dock::DockArea};
+use gpui_kit::{AnyWindowHandle, App, Entity, Global, base::dock::DockArea};
 
 /// The parts of the window that features can reach through the functions of
 /// this module.
 struct Shell {
     dock: Entity<DockArea>,
     documents: Entity<Documents>,
+    window: AnyWindowHandle,
 }
 
 impl Global for Shell {}
 
 pub fn documents(cx: &App) -> Entity<Documents> {
     cx.global::<Shell>().documents.clone()
+}
+
+/// The main window, for code that has none at hand. It can't be updated from
+/// inside its own update, so use `cx.defer`.
+pub fn window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.try_global::<Shell>().map(|shell| shell.window)
 }
 
 fn dock(cx: &App) -> Entity<DockArea> {
