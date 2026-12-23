@@ -802,6 +802,7 @@ impl QueryEditor {
     fn connected(&mut self, session: Session, cx: &mut Context<Self>) {
         self.session = Some(session.clone());
         self.transaction = TransactionState::None;
+        let built_in = session.driver().dialect().vocabulary().built_in;
         self.read_search_path(cx);
         self.watch = cx.spawn(async move |this, cx| {
             session.closed().await;
@@ -831,7 +832,9 @@ impl QueryEditor {
                     };
                     catalogs.read(id, what, cx);
                 }
-                catalogs.want_schema(id, "pg_catalog", cx);
+                if let Some(schema) = built_in {
+                    catalogs.want_schema(id, schema, cx);
+                }
             });
         }
         cx.notify();

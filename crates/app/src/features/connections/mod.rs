@@ -24,7 +24,7 @@ use crate::{
     ui,
 };
 
-const SAMPLE: &str = "select * from pg_catalog.pg_class;\n";
+const SAMPLE: &str = "select * from information_schema.tables;\n";
 
 pub fn register(registry: &mut Registry) {
     registry.command(

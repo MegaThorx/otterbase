@@ -82,7 +82,8 @@ fn sets_path(sql: &str) -> bool {
     let start: String = sql.chars().take(10_000).collect();
     let start = start.to_lowercase();
     let words = ["search_path", "set role", "reset", "discard", "schema"];
-    words.iter().any(|word| start.contains(word))
+    // MySQL switches with `use name`.
+    words.iter().any(|word| start.contains(word)) || start.split_whitespace().any(|w| w == "use")
 }
 
 /// The table a statement is about, or how it starts.

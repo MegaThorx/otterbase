@@ -3,6 +3,8 @@
 mod completion;
 mod editor;
 mod files;
+#[cfg(test)]
+mod mysql_tests;
 mod outcome;
 mod parameters;
 mod placeholders;

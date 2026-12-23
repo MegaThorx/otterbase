@@ -63,7 +63,8 @@ impl CompletionProvider for Provider {
     }
 
     fn is_completion_trigger(&self, _: usize, text: &str, cx: &mut App) -> bool {
-        let typed_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '"' | ' ' | '(');
+        let typed_name =
+            |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '"' | '`' | ' ' | '(');
         SUGGEST.get(cx) && text.chars().count() == 1 && text.chars().all(typed_name)
     }
 }
