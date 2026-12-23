@@ -42,7 +42,7 @@ use crate::{
     guard,
     registry::{Document, DocumentEvent, Saved},
     state::{State, connections::ConnectionsEvent, notices},
-    ui::{self, Results},
+    ui::{self, DraggedObject, Results},
 };
 
 /// How long typing has to pause before the statement at the cursor is looked
@@ -155,7 +155,7 @@ impl Document for QueryEditor {
         });
         let hint = match came_back && end_of(&editor, cx) > 0 {
             true => "Results aren't kept when Otterbase quits. Run the query again to see them.",
-            false => "Press Ctrl+Enter to run the statement at the cursor.",
+            false => "Run a statement to see its result here.",
         };
         let outcome = cx.new(|_| Outcome::new(hint));
         let results = cx.new(|cx| Results::new("", window, cx));
@@ -245,6 +245,15 @@ impl Document for QueryEditor {
             }),
             text: editor.value().to_string(),
         }
+    }
+
+    /// Without a number it gets its own.
+    fn copy(&self, cx: &App) -> Saved {
+        let mut saved = self.save(cx);
+        if let Some(state) = saved.state.as_object_mut() {
+            state.remove("number");
+        }
+        saved
     }
 
     fn title(&self, _: &App) -> SharedString {
@@ -1039,6 +1048,16 @@ impl QueryEditor {
         cx.notify();
     }
 
+    /// Puts the name of a dropped object where the pointer is.
+    fn take_name(&mut self, dragged: &DraggedObject, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            let (offset, _) = editor.index_for_mouse_position(window.mouse_position());
+            let position = editor.text().offset_to_position(offset);
+            editor.set_cursor_position(position, window, cx);
+            editor.insert(dragged.text.clone(), window, cx);
+        });
+    }
+
     fn on_outcome(
         &mut self,
         _: &Entity<Outcome>,
@@ -1150,6 +1169,7 @@ impl Render for QueryEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = div()
             .size_full()
+            .on_drop(cx.listener(Self::take_name))
             .capture_action(cx.listener(|this, _: &IndentInline, _, cx| {
                 let editor = this.editor.clone();
                 if !this.placeholders.is_empty() && this.placeholders.next(&editor, cx) {

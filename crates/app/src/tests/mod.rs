@@ -9,10 +9,36 @@ mod shell;
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{component::Root, test::TestWindowExt as _, *};
-use otterbase_core::Core;
+use otterbase_core::{ConnectionProfile, Core, parse_url};
 use otterbase_store::{MemorySecrets, Secrets, Store, Vault};
 
-use crate::{shell as window_shell, shell::Workspace};
+use crate::{shell as window_shell, shell::Workspace, state::State};
+
+/// Opens a connection to the test server and waits until its schemas are
+/// known. `None` without OTTERBASE_TEST_URL.
+pub fn connect(app: &mut TestApp) -> Option<uuid::Uuid> {
+    let Ok(url) = std::env::var("OTTERBASE_TEST_URL") else {
+        eprintln!("skipped: OTTERBASE_TEST_URL is not set");
+        return None;
+    };
+    let profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+    let id = profile.id;
+    let (connections, catalogs) = app.update(|_, cx| {
+        let state = State::global(cx);
+        (state.connections.clone(), state.catalogs.clone())
+    });
+    app.update(|_, cx| {
+        connections.update(cx, |connections, cx| {
+            connections.save(profile, cx);
+            drop(connections.open(id, cx));
+        });
+    });
+    app.wait(|_, cx| {
+        let catalog = catalogs.read(cx).catalog(id);
+        catalog.is_some_and(|catalog| !catalog.schemas.is_empty())
+    });
+    Some(id)
+}
 
 /// The app with a store that is only kept in memory.
 pub struct TestApp {

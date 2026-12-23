@@ -1,6 +1,10 @@
-use super::keywords::KEYWORDS;
+use super::{
+    ddl::PostgresDdl,
+    keywords::{KEYWORDS, NOT_FOR_FUNCTIONS},
+};
 use crate::{
     QueryError, TypeCategory,
+    ddl::DdlWriter,
     dialect::{
         Destruction, Dialect, Keyword, LexRules, Merge, MergeSql, OnConflict, Risk, Shortened,
         StatementClass, TokenKind, ValueKind, tokens,
@@ -42,6 +46,15 @@ impl Dialect for PostgresDialect {
             true => format!("E'{}'", quoted.replace('\\', "\\\\")),
             false => format!("'{quoted}'"),
         }
+    }
+
+    fn needs_quotes(&self, word: &str) -> bool {
+        self.keyword(word).is_some_and(|keyword| keyword.reserved)
+            || NOT_FOR_FUNCTIONS.binary_search(&word).is_ok()
+    }
+
+    fn ddl(&self) -> Option<&'static dyn DdlWriter> {
+        Some(&PostgresDdl)
     }
 
     fn literal(&self, type_name: &str, text: &str) -> String {
@@ -647,6 +660,7 @@ mod tests {
     #[test]
     fn keywords_are_sorted() {
         assert!(KEYWORDS.is_sorted_by(|a, b| a.word < b.word));
+        assert!(NOT_FOR_FUNCTIONS.is_sorted());
         assert!(DIALECT.keyword("SELECT").unwrap().reserved);
         assert!(DIALECT.keyword("otter").is_none());
     }
@@ -656,8 +670,10 @@ mod tests {
         assert_eq!(DIALECT.quote_identifier("a\"b"), "\"a\"\"b\"");
         assert_eq!(DIALECT.quote_literal("it's"), "'it''s'");
         assert_eq!(DIALECT.quote_literal(r"\'"), r"E'\\'''");
-        assert_eq!(DIALECT.identifier("orders_2"), "orders_2");
-        for name in ["Orders", "select", "2a", "", "a b", "é", "a$"] {
+        for name in ["orders_2", "name", "comment"] {
+            assert_eq!(DIALECT.identifier(name), name);
+        }
+        for name in ["Orders", "select", "values", "2a", "", "a b", "é", "a$"] {
             assert_eq!(DIALECT.identifier(name), format!("\"{name}\""));
         }
         assert_eq!(DIALECT.qualified_name("a.b", "c"), "\"a.b\".\"c\"");

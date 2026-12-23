@@ -1,7 +1,9 @@
 //! Changed rows in the results of query tabs, and what happens to them when
 //! something else goes on in the tab, or when it closes.
 
-use gpui_kit::{Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
+use gpui_kit::{
+    Entity, Focusable as _, TestAppContext, component::WindowExt as _, test::TestWindowExt as _,
+};
 use otterbase_core::{ConnectionProfile, Environment, TransactionState, parse_url};
 
 use super::{
@@ -153,6 +155,45 @@ fn changed_rows_of_a_table_are_asked_about(cx: &mut TestAppContext) {
     assert_eq!(t.unkept(), "");
     t.app.press("ctrl-w");
     assert!(t.is_empty());
+}
+
+#[gpui_kit::test]
+fn changed_rows_are_asked_about_in_every_group(cx: &mut TestAppContext) {
+    let Some(mut t) = start("grid_ask_split", PEOPLE, cx) else {
+        return;
+    };
+    t.query(ROWS);
+    t.set(0, 1, "query");
+    let query = t.view.clone();
+    t.open_table("t");
+    t.set(0, 1, "table");
+    // Moving a tab closes nothing and loses nothing.
+    t.app.press("ctrl-\\");
+    let groups = |t: &mut Tester| t.app.update(|_, cx| shell::shown_contents(cx).len());
+    assert_eq!(groups(&mut t), 2);
+    assert!(!t.is_asked());
+    assert_eq!(t.unkept().lines().count(), 2);
+    // Commands work on the rows of the group that the user is in.
+    t.app.press("ctrl-alt-pagedown");
+    t.app.update(|_, _| {});
+    let current = t.app.update(|_, cx| super::current(cx));
+    assert!(current.is_none_or(|current| current == query));
+    t.app.update(|window, cx| {
+        let rows = query.read(cx).table.focus_handle(cx);
+        rows.focus(window, cx);
+    });
+    t.app
+        .wait(|_, cx| super::current(cx).as_ref() == Some(&query));
+    // Each asks for itself, also as the last tab of its group.
+    t.app.press("ctrl-w");
+    assert!(t.is_asked());
+    t.app.update(|window, cx| window.click("ok", cx));
+    assert_eq!(groups(&mut t), 1);
+    assert_eq!(t.unkept(), "“t” has changed rows that aren't saved.");
+    t.app.press("ctrl-w");
+    assert!(t.is_asked());
+    t.app.press("escape");
+    assert!(t.act(|view, _, cx| view.has_changes(cx)));
 }
 
 #[gpui_kit::test]

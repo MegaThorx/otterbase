@@ -5,11 +5,18 @@ use gpui_kit::{App, Context, Window};
 use otterbase_core::data::NewValue;
 
 use crate::{
-    registry::{Command, Menu, Registry},
-    ui::grid::{self, COPY_NAMES, CopyAs, GRID, GridView, ROWS},
+    registry::{Command, FixedKeys, Menu, Registry},
+    ui::grid::{self, COPY_NAMES, CopyAs, GRID, GridView, KEYS, ROWS},
 };
 
 pub fn register(registry: &mut Registry) {
+    for &(title, keys) in KEYS {
+        registry.fixed_keys(FixedKeys {
+            title,
+            keys,
+            context: ROWS,
+        });
+    }
     let mut add = |command: Command, group, shortcut: &'static str, context| {
         // An empty group leaves the menu to the entries used most.
         let command = match group {

@@ -5,6 +5,7 @@ mod commands;
 mod content;
 mod document_tab;
 mod documents;
+mod groups;
 mod layout;
 mod start;
 mod status_bar;
@@ -15,9 +16,14 @@ pub use commands::register;
 pub use content::Content;
 #[cfg(test)]
 pub use documents::unkept;
-pub use documents::{Documents, active, active_tab, open, show_single};
+pub use documents::{
+    Documents, active, active_tab, contents, find, open, show, show_content, show_single,
+};
+pub use groups::is_split;
+#[cfg(test)]
+pub use groups::shown_contents;
 pub use start::start;
-pub use tool_panel::{focus_tool, register_tool, show_tool};
+pub use tool_panel::{focus_tool, register_tool, show_tool, tool};
 pub use workspace::Workspace;
 
 use gpui_kit::{AnyWindowHandle, App, Entity, Global, base::dock::DockArea};
