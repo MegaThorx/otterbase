@@ -27,6 +27,15 @@ scripts/limit cargo clippy --workspace --all-targets -- -D warnings
 OTTERBASE_TEST_URL=$(scripts/test-db up) scripts/limit cargo test --workspace
 ```
 
+After a change to the catalog or to DDL, also run the tests that create roles and databases,
+against each supported version of PostgreSQL. They are skipped otherwise:
+
+```bash
+export OTTERBASE_TEST_SERVERS=$(scripts/test-servers up)
+scripts/limit cargo test -p otterbase-core
+scripts/test-servers down
+```
+
 Anything visible is also tried in the real window and looked at in a screenshot:
 
 ```bash

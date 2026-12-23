@@ -199,3 +199,59 @@ impl<T: Tool> Render for ToolPanel<T> {
         div().size_full().child(self.tool.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{App, TestAppContext, base::dock::DockPlacement};
+    use otterbase_store::Store;
+
+    use super::{PanelId, SIDES, move_to, shown};
+    use crate::{features::object_tree::ObjectTree, registry::commands, shell, tests::TestApp};
+
+    /// The side it is on, and whether that is open.
+    fn side(cx: &App) -> Option<(DockPlacement, bool)> {
+        let id = PanelId::from(shown::<ObjectTree>(cx)?.entity_id());
+        let dock = shell::dock(cx).read(cx);
+        let mut sides = SIDES.into_iter().filter(|side| {
+            let tree = dock.layout(*side);
+            tree.is_some_and(|tree| tree.find_panel_node(id).is_some())
+        });
+        sides.next().map(|side| (side, dock.is_dock_open(side)))
+    }
+
+    #[gpui_kit::test]
+    fn a_panel_stays_where_it_was_moved(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        assert_eq!(
+            app.update(|_, cx| side(cx)),
+            Some((DockPlacement::Left, true))
+        );
+        app.update(|window, cx| {
+            let id = PanelId::from(shown::<ObjectTree>(cx).unwrap().entity_id());
+            move_to(id, DockPlacement::Right, None, window, cx);
+        });
+        let right = Some((DockPlacement::Right, true));
+        assert_eq!(app.update(|_, cx| side(cx)), right);
+        // The side it left is gone with it.
+        app.update(|_, cx| assert!(!shell::dock(cx).read(cx).has_dock(DockPlacement::Left)));
+
+        let store = app.quit();
+        let mut app = TestApp::start(store, &mut cx.new_app());
+        assert_eq!(app.update(|_, cx| side(cx)), right);
+        // Its command opens that side again.
+        app.update(|window, cx| {
+            shell::dock(cx).update(cx, |dock, cx| {
+                dock.toggle_dock(DockPlacement::Right, window, cx);
+            });
+        });
+        app.update(shell::show_tool::<ObjectTree>);
+        assert_eq!(app.update(|_, cx| side(cx)), right);
+
+        app.update(|window, cx| commands::run("layout.reset", window, cx));
+        assert_eq!(
+            app.update(|_, cx| side(cx)),
+            Some((DockPlacement::Left, true))
+        );
+        app.update(|_, cx| assert!(!shell::dock(cx).read(cx).has_dock(DockPlacement::Right)));
+    }
+}
