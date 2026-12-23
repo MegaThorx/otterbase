@@ -153,6 +153,27 @@ fn passwords_are_where_the_user_wants_them(cx: &mut TestAppContext) {
     app.wait(|_, _| !is_kept());
 }
 
+/// Otherwise the next query could go to another server than the user thinks.
+#[gpui_kit::test]
+fn the_tree_does_not_take_back_the_active_connection(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let (first, second) = (profile("First"), profile("Second"));
+    let (first_id, second_id) = (first.id, second.id);
+    let active = |app: &mut TestApp| app.connections(|connections, _| connections.active());
+    app.connections(|connections, cx| {
+        connections.save(first, cx);
+        connections.save(second, cx);
+        connections.set_active(second_id, cx);
+    });
+    app.press("ctrl-shift-e");
+    app.press("down");
+    app.press("home");
+    assert_eq!(active(&mut app), Some(first_id));
+    app.connections(|connections, cx| connections.set_active(second_id, cx));
+    app.press("ctrl-t");
+    assert_eq!(active(&mut app), Some(second_id));
+}
+
 /// The server asks for a password, the app for a confirmation, and a lost
 /// connection comes back.
 #[gpui_kit::test]

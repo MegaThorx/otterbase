@@ -251,8 +251,8 @@ fn start(window: &mut Window, cx: &mut App) {
         }
         ConnectionsEvent::Closed { id, lost: true } => {
             let title = format!("The connection to {} was lost", name(id, cx));
-            let message = "An open transaction is gone. Otterbase tries to connect again, \
-                           but never repeats a statement.";
+            let message = "If a transaction was open, it is gone. Otterbase tries to connect \
+                           again, but never repeats a statement.";
             notices::error(title, message, cx);
         }
         _ => {}

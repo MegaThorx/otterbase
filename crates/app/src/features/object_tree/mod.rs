@@ -59,6 +59,8 @@ struct ObjectTree {
     seen: HashSet<Uuid>,
     /// Several events often come at once, but one rebuild is enough.
     rebuilding: bool,
+    /// The row whose connection was made the active one last.
+    selected: Option<SharedString>,
 }
 
 impl Tool for ObjectTree {
@@ -90,10 +92,14 @@ impl Tool for ObjectTree {
         cx.subscribe(&tree, Self::on_tree_event).detach();
         // The active connection follows the selection.
         cx.observe(&tree, |this, tree, cx| {
-            let node = tree
-                .read(cx)
-                .selected_item()
-                .and_then(|item| this.node(&item.id));
+            let selected = tree.read(cx).selected_item().map(|item| item.id.clone());
+            // Every rebuild comes here too, and must not take back what was
+            // made active elsewhere.
+            if selected == this.selected {
+                return;
+            }
+            this.selected = selected;
+            let node = this.selected.as_ref().and_then(|id| this.node(id));
             if let Some(id) = node.map(TreeNode::connection) {
                 let connections = State::global(cx).connections.clone();
                 connections.update(cx, |connections, cx| connections.set_active(id, cx));
@@ -106,6 +112,7 @@ impl Tool for ObjectTree {
             expanded: HashSet::new(),
             seen: HashSet::new(),
             rebuilding: false,
+            selected: None,
         };
         this.rebuild_soon(cx);
         this
@@ -163,8 +170,17 @@ impl ObjectTree {
         }
         let (items, rows) = rows::build(&self.expanded, cx);
         self.rows = Rc::new(rows);
+        // The selection follows the active connection, if that changed
+        // elsewhere, such as by going to another tab.
+        let active = State::global(cx).connections.read(cx).active();
+        let selected = self.tree.read(cx).selected_item().map(|i| i.id.clone());
+        let selected = selected.map(|id| match (self.node(&id), active) {
+            (Some(TreeNode::Folder(_)), _) | (None, _) | (_, None) => id,
+            (Some(node), Some(active)) if node.connection() == active => id,
+            (_, Some(active)) => rows::connection_id(active),
+        });
+        self.selected = selected.clone();
         self.tree.update(cx, |tree, cx| {
-            let selected = tree.selected_item().map(|item| item.id.clone());
             tree.set_items(items, cx);
             let selected = selected.and_then(|id| tree.index_of(&id));
             tree.set_selected_index(selected, cx);
