@@ -23,7 +23,10 @@ pub trait Dialect: Send + Sync + 'static {
     /// Every keyword, lower case and sorted.
     fn keywords(&self) -> &'static [Keyword];
 
-    fn vocabulary(&self) -> &'static Vocabulary;
+    /// What completion offers besides keywords and the catalog.
+    fn vocabulary(&self) -> &'static Vocabulary {
+        &Vocabulary::EMPTY
+    }
 
     /// Always quotes, so the result is safe whatever the name holds.
     fn quote_identifier(&self, name: &str) -> String;

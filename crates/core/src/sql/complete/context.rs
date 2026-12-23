@@ -398,7 +398,8 @@ fn wanted(
             "describe" | "desc" if words.len() == 1 => Wanted::Table,
             // In the body of a routine.
             ";" | "begin" | "then" | "else" | "loop"
-                if words.last().is_some_and(|word| word == "create") =>
+                if words.last().is_some_and(|word| word == "create")
+                    && words.iter().any(|word| word == "begin") =>
             {
                 Wanted::Statement
             }

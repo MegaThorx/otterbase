@@ -158,6 +158,19 @@ fn a_query_whose_function_writes_is_never_stopped_halfway() {
                 let kept = cell(session, "select count(*) from kept");
                 assert_eq!(kept, "10000", "{engine}: {sql}");
             }
+
+            // A cancel does stop it. What was written by then only goes away
+            // where there are transactions.
+            run(session, "delete from kept");
+            let query = session.execute("select keep(a), repeat('x', 5000) from t", PAGE);
+            until_paused(&query);
+            query.cancel();
+            failure(&events(&query));
+            let kept: usize = cell(session, "select count(*) from kept").parse().unwrap();
+            match engine {
+                "InnoDB" => assert_eq!(kept, 0),
+                _ => assert!((PAGE..10_000).contains(&kept), "{kept}"),
+            }
         }
     });
 }

@@ -249,12 +249,13 @@ impl Dialect for MySqlDialect {
     }
 }
 
-/// Keywords and types that a parenthesis can follow.
+/// Keywords and types that a parenthesis can follow. Not `lateral`, which can
+/// be the name of a function on MariaDB.
 #[rustfmt::skip]
 const WORDS_BEFORE_PARENTHESIS: &[&str] = &[
     "all", "and", "any", "as", "between", "binary", "by", "case", "char", "decimal", "distinct",
     "div", "else", "except", "exists", "from", "having", "in", "index", "intersect", "is", "join",
-    "key", "lateral", "like", "limit", "mod", "not", "offset", "on", "or", "over", "partition",
+    "key", "like", "limit", "mod", "not", "offset", "on", "or", "over", "partition",
     "regexp", "rlike", "select", "some", "straight_join", "then", "union", "using", "values", "when",
     "where", "xor",
 ];
@@ -476,6 +477,7 @@ mod tests {
         }
         for sql in [
             "select keep(a) from t",
+            "select lateral(a) from t",
             "select keep /* why */ (a) from t",
             "select app.count(a) from t",
             // With the space, it isn't the built-in one.

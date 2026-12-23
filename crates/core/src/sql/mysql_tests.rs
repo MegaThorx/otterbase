@@ -229,6 +229,11 @@ fn completions() {
         &[],
     );
     check_items("use |", &["shop", "`My Data`"], &["shop.", "Orders"]);
+    check_items(
+        "create table t (a int check (case when a then sel|",
+        &[],
+        &["show tables"],
+    );
     check_items("create procedure p() begin sel|", &["select"], &[]);
     check_items(
         "create procedure p() begin select 1; select na| from customers; end",

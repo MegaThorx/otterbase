@@ -6,6 +6,10 @@ use otterbase_core::{
         Catalog, ConstraintKind, ForeignKeyAction, Generated, Introspect, ObjectName, RelationKind,
         RoutineKind, Schemas,
     },
+    sql::{
+        complete::{Request, complete},
+        format::KeywordCase,
+    },
 };
 
 use crate::{
@@ -307,6 +311,20 @@ fn reads_thousands_of_tables() {
             );
             println!("read {TABLES} tables within {elapsed:?} ({name} time)");
             assert!(elapsed.as_secs() < 30);
+            for sql in ["select * from T", "select A from T4999 where "] {
+                let started = Instant::now();
+                let found = complete(&Request {
+                    sql,
+                    offset: sql.len(),
+                    dialect: server.session.driver().dialect(),
+                    catalog: &catalog,
+                    search_path: &["otter_many".into()],
+                    keywords: KeywordCase::Keep,
+                    aliases: true,
+                });
+                assert!(!found.items.is_empty());
+                println!("completed {sql:?} within {:?}", started.elapsed());
+            }
         }
     });
 }

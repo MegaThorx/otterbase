@@ -1,3 +1,8 @@
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+};
+
 use otterbase_core::{ConnectErrorKind, Session, StatementLog, parse_url};
 
 use crate::{
@@ -187,4 +192,41 @@ fn statements_are_logged_without_passwords() {
         assert_eq!(logged.len(), 3);
         assert!(logged.iter().all(|entry| !entry.sql.contains("hunter2")));
     });
+}
+
+/// A server that asks for the password itself doesn't get it unencrypted.
+#[test]
+fn never_sends_the_password_in_plain_text() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let packet = |sequence: u8, body: &[u8]| {
+            let length = u8::try_from(body.len()).unwrap();
+            [&[length, 0, 0, sequence], body].concat()
+        };
+        let mut greeting = b"\x0a8.4.0\0\x01\0\0\012345678\0".to_vec();
+        // Every capability except encryption and compression.
+        greeting.extend(0xf7df_u16.to_le_bytes());
+        greeting.extend([45, 2, 0]);
+        greeting.extend(0x01ff_u16.to_le_bytes());
+        greeting.extend([21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        greeting.extend(b"123456789012\0mysql_native_password\0");
+        stream.write_all(&packet(0, &greeting)).unwrap();
+        let mut said = vec![0; 4096];
+        let length = stream.read(&mut said).unwrap();
+        said.truncate(length);
+        let switch = packet(2, b"\xfemysql_clear_password\0\0");
+        stream.write_all(&switch).unwrap();
+        stream.read_to_end(&mut said).unwrap();
+        said
+    });
+    let core = otterbase_core::Core::new().unwrap();
+    let url = format!("mysql://root:hunter2@127.0.0.1:{port}/");
+    let refused = core.connect(&url).recv_blocking().unwrap();
+    let error = refused.err().unwrap();
+    assert_eq!(error.kind, ConnectErrorKind::Unsupported, "{error}");
+    let said = server.join().unwrap();
+    assert!(said.windows(4).any(|part| part == b"root"));
+    assert!(!said.windows(7).any(|part| part == b"hunter2"));
 }

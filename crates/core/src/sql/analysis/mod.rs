@@ -218,7 +218,10 @@ pub enum ReferenceKind {
 impl Analysis {
     /// Whether two names mean the same thing.
     pub fn same(&self, a: &str, b: &str) -> bool {
-        a == b || (self.ignores_case && a.to_lowercase() == b.to_lowercase())
+        fn lower(name: &str) -> impl Iterator<Item = char> {
+            name.chars().flat_map(char::to_lowercase)
+        }
+        a == b || (self.ignores_case && lower(a).eq(lower(b)))
     }
 
     pub fn scope(&self, id: ScopeId) -> &Scope {
