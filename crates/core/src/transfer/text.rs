@@ -52,7 +52,9 @@ impl CsvOptions {
             }
             match cell {
                 Some(text) => {
-                    let force = self.quote_all || text.is_empty() || *text == self.null;
+                    // Programs take the usual words for NULL as well.
+                    let is_null = matches!(*text, "" | "NULL" | "null" | "\\N");
+                    let force = self.quote_all || is_null || *text == self.null;
                     write_field(out, text, self.delimiter, force);
                 }
                 None => out.push_str(&self.null),

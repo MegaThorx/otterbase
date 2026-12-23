@@ -8,7 +8,8 @@ use std::{
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 
 use super::{
-    CellKind, CsvInput, Encoding, ExcelInput, InputFormat, JsonInput, Sample, XmlInput, json, xml,
+    CellKind, CsvInput, Encoding, ExcelInput, InputFormat, JsonInput, Record, Sample, XmlInput,
+    json, xml,
 };
 use crate::transfer::{JobError, file::Input, open_input};
 
@@ -45,16 +46,36 @@ pub fn detect(path: &Path) -> Result<InputFormat, JobError> {
         return Ok(InputFormat::Xml(XmlInput { row }));
     }
     if is(&[".json", ".jsonl", ".ndjson"]) || (!is_csv && matches!(first, Some('{' | '['))) {
-        let path = match first {
+        let rows = match first {
             Some('{') => json::find_rows(text),
             _ => Vec::new(),
         };
-        return Ok(InputFormat::Json(JsonInput {
-            path,
-            ..JsonInput::default()
-        }));
+        let format = InputFormat::Json(JsonInput {
+            path: rows,
+            flatten: true,
+        });
+        // What can't be read is told when reading it.
+        let is_mixed = super::sample(path, &format, 1000).is_ok_and(|sample| has_mixed(&sample));
+        return Ok(match format {
+            InputFormat::Json(json) if is_mixed => InputFormat::Json(JsonInput {
+                flatten: false,
+                ..json
+            }),
+            format => format,
+        });
     }
     Ok(InputFormat::Csv(csv(text, encoding.name())))
+}
+
+/// Whether a field is an object in one row and something else in another. Its
+/// values would be spread over several columns.
+fn has_mixed(sample: &Sample) -> bool {
+    sample.columns.iter().enumerate().any(|(ix, name)| {
+        let inner = format!("{name}.");
+        let has_value = |(text, kind)| kind != CellKind::Missing && text != "{}";
+        sample.columns.iter().any(|other| other.starts_with(&inner))
+            && sample.rows.iter().any(|row| has_value(row.get(ix)))
+    })
 }
 
 fn head(input: &mut Input, path: &Path) -> Result<Vec<u8>, JobError> {
@@ -142,7 +163,6 @@ fn csv(text: &str, encoding: &str) -> CsvInput {
     let base = CsvInput {
         encoding: Encoding(encoding.to_owned()),
         skip_lines: u64::from(named.is_some()),
-        backslash: text.contains("\\\"") || has_field(text, "\\N"),
         ..CsvInput::default()
     };
     let mut best: Option<(f64, CsvInput)> = None;
@@ -173,6 +193,7 @@ fn csv(text: &str, encoding: &str) -> CsvInput {
         // A single column has nothing to separate it.
         _ => base,
     };
+    options.backslash = text.contains('\\') && has_backslashes(text, &options);
     if let Ok(sample) = parse(text, &options) {
         options.header = has_header(&sample);
         let bare = |wanted: &str| {
@@ -188,11 +209,21 @@ fn csv(text: &str, encoding: &str) -> CsvInput {
     options
 }
 
-fn has_field(text: &str, wanted: &str) -> bool {
-    let is_edge = |c: Option<char>| c.is_none_or(|c| "\r\n\t,;|".contains(c));
-    text.match_indices(wanted).any(|(at, _)| {
-        is_edge(text[..at].chars().next_back()) && is_edge(text[at + wanted.len()..].chars().next())
-    })
+/// Whether a backslash escapes the character after it. A wrong yes changes
+/// values, so it takes proof: rows that fit only that way, or the `\N` of a
+/// file without quotes, as databases write it.
+fn has_backslashes(text: &str, options: &CsvInput) -> bool {
+    let with = CsvInput {
+        backslash: true,
+        ..options.clone()
+    };
+    let (Ok(without), Ok(with)) = (parse(text, options), parse(text, &with)) else {
+        return false;
+    };
+    let cells: Vec<_> = without.rows.iter().flat_map(Record::iter).collect();
+    let has_quotes = cells.iter().any(|(_, kind)| *kind == CellKind::Quoted);
+    let has_null = cells.contains(&("\\N", CellKind::Plain));
+    with.bad.len() < without.bad.len() || (has_null && !has_quotes && options.delimiter == '\t')
 }
 
 /// Reads the text as if it had no header.
@@ -336,6 +367,14 @@ mod tests {
             panic!()
         };
         assert_eq!(nested.path, ["rows"]);
+        let flattens = |text: &[u8]| match detected("a.jsonl", text) {
+            InputFormat::Json(json) => json.flatten,
+            other => panic!("{other:?}"),
+        };
+        assert!(flattens(
+            b"{\"a\": {\"b\": 1}}\n{\"a\": null}\n{\"a\": {}}\n"
+        ));
+        assert!(!flattens(b"{\"a\": {\"b\": 1}}\n{\"a\": [1]}\n"));
         let latin = b"<?xml version='1.0' encoding='iso-8859-1'?><a><b>\xe9</b><b>x</b></a>";
         let InputFormat::Xml(options) = detected("a.xml", latin) else {
             panic!()
