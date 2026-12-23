@@ -120,19 +120,22 @@ fn with_sequences(change: Change<'_>) -> Renames {
                 continue;
             };
             let owner = (
-                names.object(Class::Relation, table),
-                names.column(table, column),
+                (
+                    names.object(Class::Relation, table),
+                    names.column(table, column),
+                ),
+                sequence.identity,
             );
             let known = renames.objects.iter().any(|(object, _)| object.name == old);
             let now = names.object(Class::Relation, &old);
-            let Some(new) = by_owner.get(&(owner, sequence.identity)) else {
+            let Some(new) = by_owner.get(&(owner.0.clone(), owner.1)) else {
                 continue;
             };
-            let taken = |catalog: &Catalog, name: &ObjectName| {
-                let schema = catalog.schema(&name.schema);
-                schema.is_some_and(|schema| schema.sequence(&name.name).is_some())
-            };
-            if !known && *new != now && !taken(change.to, &now) && !taken(change.from, new) {
+            // A column can have several, of which one has the name already.
+            let schema = change.to.schema(&now.schema);
+            let same = schema.and_then(|schema| schema.sequence(&now.name));
+            let stays = same.is_some_and(|same| same.owned_by.as_ref() == Some(&owner.0));
+            if !known && *new != now && !stays {
                 found.push((ObjectRef::new(ObjectKind::Sequence, old), new.clone()));
             }
         }

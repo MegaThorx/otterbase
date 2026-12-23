@@ -5,7 +5,9 @@
 //! directions, from nothing, and to nothing. OTTERBASE_ALTER_CASE runs only
 //! the cases whose name contains it, and shows their scripts.
 
+#[path = "../common/mod.rs"]
 mod common;
+mod random;
 
 use common::{
     catalogs::{comparable, differences, everything, writer},
@@ -17,7 +19,7 @@ use otterbase_core::{
     ddl::{Change, ChangeOptions, Plan, Renames, Warning},
 };
 
-const CASES: &str = include_str!("fixtures/alter.sql");
+const CASES: &str = include_str!("../fixtures/alter.sql");
 
 struct Server {
     _core: Core,
@@ -459,4 +461,110 @@ fn run_cases(url: &str, only: Option<&str>) -> Vec<String> {
         }
     }
     failures
+}
+
+/// OTTERBASE_ALTER_SEED runs one pair, OTTERBASE_ALTER_PAIRS says how many.
+#[test]
+fn random_definitions_become_others() {
+    let number = |name: &str| std::env::var(name).ok().and_then(|text| text.parse().ok());
+    let seed: Option<u64> = number("OTTERBASE_ALTER_SEED");
+    let count = number("OTTERBASE_ALTER_PAIRS").unwrap_or(40);
+    let threads: Vec<_> = own_servers()
+        .into_iter()
+        .enumerate()
+        .map(|(ix, url)| {
+            std::thread::spawn(move || {
+                let server = Server::new(&url, "random");
+                let seeds = match seed {
+                    Some(seed) => seed..seed + 1,
+                    // Each server gets others, which makes for more of them.
+                    None => ix as u64 * 1_000_000..ix as u64 * 1_000_000 + count,
+                };
+                let mut done = 0;
+                let mut failures = Vec::new();
+                for seed in seeds {
+                    match try_random(&server, seed) {
+                        Ok(true) => done += 1,
+                        Ok(false) => {}
+                        Err(error) => failures.push(format!(
+                            "seed {seed} on PostgreSQL {}\n{error}",
+                            server.major
+                        )),
+                    }
+                }
+                eprintln!("PostgreSQL {}: {done} pairs came out right", server.major);
+                (done, failures)
+            })
+        })
+        .collect();
+    let (mut done, mut failures) = (0, Vec::new());
+    for thread in threads {
+        let (some, more) = thread.join().unwrap();
+        done += some;
+        failures.extend(more);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n=== "));
+    if seed.is_none() && !own_servers().is_empty() {
+        let all = count * own_servers().len() as u64;
+        assert!(done > all / 2, "only {done} of {all} got to the end");
+    }
+}
+
+/// False if the rows didn't allow it, and the plan said so.
+fn try_random(server: &Server, seed: u64) -> Result<bool, String> {
+    let mut dice = random::Dice(seed);
+    let from = random::Model::new(&mut dice);
+    let mut to = from.clone();
+    for _ in 0..1 + seed % 9 {
+        to.change(&mut dice, true);
+    }
+    let renames = from.renames(&to);
+    let (old, new) = (from.sql(true), to.sql(false));
+    server.fill(0, &old)?;
+    server.fill(1, &new)?;
+    let before = server.read(0);
+    let target = server.read(1);
+    let plan = server.plan(&before, &target, &renames);
+    let whole = |error: String| format!("{error}\n\nfrom\n{old}\nto\n{new}\nin\n{plan}");
+    let session = &server.databases[0].1;
+    let count = |table: &str| {
+        let rows = fetch(session, &format!("select count(*) from {table}")).unwrap();
+        rows.iter().next().unwrap().text(0).to_owned()
+    };
+    let kept = from.kept(&to);
+    let counts: Vec<_> = kept.iter().map(|(old, _)| count(old)).collect();
+    if let Err(error) = server.play(0, &plan) {
+        let may_fail = plan.steps.iter().any(|step| {
+            error.ends_with(&step.step.sql)
+                && step
+                    .warnings
+                    .iter()
+                    .any(|warning| matches!(warning, Warning::MayFail(_)))
+        });
+        // The class of errors about values, and of rules they break.
+        let is_data = ["(22", "(23"].iter().any(|class| error.contains(class));
+        return match may_fail && is_data {
+            true => Ok(false),
+            false => Err(whole(error)),
+        };
+    }
+    let after = server.read(0);
+    let different = differences(&unordered(&target), &unordered(&after));
+    if !different.is_empty() {
+        return Err(whole(different.join("\n")));
+    }
+    let again = server.plan(&after, &target, &Renames::default());
+    if !again.is_empty() {
+        return Err(whole(format!("Comparing again gives\n{again}")));
+    }
+    if let Some(what) = replaced(&before, &after, &renames, &plan) {
+        return Err(whole(what));
+    }
+    for ((_, new), before) in kept.iter().zip(counts) {
+        let after = count(new);
+        if after != before {
+            return Err(whole(format!("{new} has {after} rows instead of {before}")));
+        }
+    }
+    Ok(true)
 }

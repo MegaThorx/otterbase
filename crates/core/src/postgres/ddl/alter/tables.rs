@@ -6,7 +6,7 @@ use super::super::{
 use super::{
     Alter, Pairs,
     columns::{change_foreign_options, change_parameters},
-    fates::query_text,
+    fates::{ColumnFate, query_text},
     parts::{PartKind, Parts},
 };
 use crate::{catalog::*, ddl::Warning};
@@ -732,9 +732,9 @@ where
         // The server drops it together with the column.
         let goes_along = |kind: PartKind, part: &str, columns: Vec<&String>| {
             !fates.is_remade(name, kind, part)
-                && columns.into_iter().any(|column| {
-                    fates.column(name, column) == Some(super::fates::ColumnFate::Gone)
-                })
+                && columns
+                    .into_iter()
+                    .any(|column| fates.column(name, column) == Some(ColumnFate::Gone))
         };
         let is_key = |constraint: &Constraint| {
             matches!(
@@ -807,31 +807,37 @@ where
                     }
                 }
             }
-            for column in &old.columns {
-                let old_name = id(&self.old_column(name, &column.name));
-                let at = (name.clone(), column.name.clone());
-                if fates.is_dropped_early(name, &column.name) && !column.inherited {
-                    // It comes back with the same values.
-                    let returns = fates.columns.get(&at) == Some(&super::fates::ColumnFate::Again)
-                        && !matches!(
-                            column.generated,
-                            Generated::No
-                                | Generated::IdentityAlways
-                                | Generated::IdentityByDefault
-                        );
-                    let warnings = match returns {
-                        true => Vec::new(),
-                        false => super::columns::losing(column),
-                    };
-                    self.clause_with(format!("DROP COLUMN {old_name}"), warnings);
-                } else if fates.defaults.contains(&at) {
-                    let what = match column.generated {
-                        Generated::Stored(_) => "EXPRESSION",
-                        Generated::IdentityAlways | Generated::IdentityByDefault => "IDENTITY",
-                        _ => "DEFAULT",
-                    };
-                    self.clause(format!("ALTER COLUMN {old_name} DROP {what}"));
-                }
+        }
+        for column in old
+            .columns
+            .iter()
+            .filter(|column| !column.inherited || !keys)
+        {
+            let old_name = id(&self.old_column(name, &column.name));
+            let at = (name.clone(), column.name.clone());
+            let early = fates.is_dropped_early(name, &column.name) && !column.inherited;
+            // Views can use it, but it must not need a function that goes.
+            let is_bound = matches!(&column.generated,
+                Generated::Stored(sql) if fates.touches(sql));
+            if early && keys {
+                // It comes back with the same values.
+                let returns = fates.columns.get(&at) == Some(&ColumnFate::Again)
+                    && !matches!(
+                        column.generated,
+                        Generated::No | Generated::IdentityAlways | Generated::IdentityByDefault
+                    );
+                let warnings = match returns {
+                    true => Vec::new(),
+                    false => super::columns::losing(column),
+                };
+                self.clause_with(format!("DROP COLUMN {old_name}"), warnings);
+            } else if !keys && (fates.defaults.contains(&at) || early && is_bound) {
+                let what = match column.generated {
+                    Generated::Stored(_) => "EXPRESSION",
+                    Generated::IdentityAlways | Generated::IdentityByDefault => "IDENTITY",
+                    _ => "DEFAULT",
+                };
+                self.clause(format!("ALTER COLUMN {old_name} DROP {what}"));
             }
         }
         self.flush(Stage::Drop, &target);

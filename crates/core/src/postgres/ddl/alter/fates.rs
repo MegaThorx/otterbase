@@ -40,6 +40,9 @@ pub struct Fates {
     /// Columns and domains whose default has to go before something else can,
     /// and is set again. The column is empty for a domain.
     pub defaults: HashSet<ColumnName>,
+    /// Columns that go before anything else, since something new has the name
+    /// of their sequence.
+    early: HashSet<ColumnName>,
     /// Parts that are dropped before anything else and added again.
     pub parts: HashSet<Part>,
     /// Checks of domains, the same way.
@@ -77,7 +80,10 @@ impl Fates {
     pub fn is_dropped_early(&self, table: &ObjectName, column: &str) -> bool {
         match self.column(table, column) {
             Some(ColumnFate::Again) => true,
-            Some(ColumnFate::Gone) => column.ends_with(GONE),
+            Some(ColumnFate::Gone) => {
+                let at = (table.clone(), column.to_owned());
+                column.ends_with(GONE) || self.early.contains(&at)
+            }
             _ => false,
         }
     }
@@ -139,8 +145,29 @@ impl Fates {
             fates.compare_table(name, old, new, change.options.major);
             texts.extend(part_texts(name, old));
         }
+        fates.free_sequences(from, change.to);
         fates.follow(from, change, &kept, &tables, &texts);
         fates
+    }
+
+    fn free_sequences(&mut self, from: &Catalog, to: &Catalog) {
+        for schema in &from.schemas {
+            let Some(new) = to.schema(&schema.name) else {
+                continue;
+            };
+            for sequence in &schema.sequences {
+                let name = sequence.name.strip_suffix(GONE).unwrap_or(&sequence.name);
+                let is_taken = new.sequence(name).is_some() || new.relation(name).is_some();
+                let Some(owner) = sequence.owned_by.as_ref().filter(|_| is_taken) else {
+                    continue;
+                };
+                if self.columns.get(owner) == Some(&ColumnFate::Gone) {
+                    self.early.insert(owner.clone());
+                } else if sequence.identity && sequence.name.ends_with(GONE) {
+                    self.defaults.insert(owner.clone());
+                }
+            }
+        }
     }
 
     fn compare_table(&mut self, name: &ObjectName, old: &Relation, new: &Relation, major: u32) {
@@ -391,6 +418,11 @@ impl Fates {
                 self.defaults.insert(at);
             }
         }
+    }
+
+    /// Whether SQL uses something that is dropped.
+    pub fn touches(&self, sql: &str) -> bool {
+        self.touches_objects(&Mentions::of(sql))
     }
 
     fn touches_objects(&self, mentions: &Mentions) -> bool {
