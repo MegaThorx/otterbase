@@ -204,7 +204,10 @@ impl Door<'_> {
                 Target::Tcp { port, .. } => format!(":{port}"),
                 Target::Unix(_) => String::new(),
             };
-            ConnectError::unreachable(format!("Couldn't reach {}{port}: {error}.", self.host))
+            let error = error.to_string();
+            // The number is of no use to anyone.
+            let reason = error.split(" (os error").next().unwrap_or(&error);
+            ConnectError::unreachable(format!("Couldn't reach {}{port}: {reason}.", self.host))
         })
     }
 

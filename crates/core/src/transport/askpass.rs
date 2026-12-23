@@ -230,6 +230,11 @@ mod server {
     fn host_key(text: &str) -> Option<(String, String)> {
         let (_, rest) = text.split_once("authenticity of host '")?;
         let (host, rest) = rest.split_once("' can't be established")?;
+        // The address says nothing new if it is all there is.
+        let host = match host.split_once(" (") {
+            Some((name, address)) if address.strip_suffix(')') == Some(name) => name,
+            _ => host,
+        };
         let line = rest.lines().find(|line| line.contains(" fingerprint is"))?;
         let (kind, fingerprint) = line.split_once(" key fingerprint is")?;
         let fingerprint = fingerprint.trim_matches([':', ' ', '.']);
@@ -249,7 +254,7 @@ mod server {
             let older = text.replace("is: SHA256:abc/d+e", "is SHA256:abc/d+e.");
             for text in [text, &older] {
                 let expected = Question::HostKey {
-                    host: "[127.0.0.1]:2222 ([127.0.0.1]:2222)".into(),
+                    host: "[127.0.0.1]:2222".into(),
                     key: "ED25519 SHA256:abc/d+e".into(),
                 };
                 assert_eq!(question("", text, false), expected);
