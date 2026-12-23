@@ -51,7 +51,8 @@ pub struct Request {
     /// After this many rows the server is made to wait for
     /// [`Query::fetch_more`].
     pub page: usize,
-    /// For committing by hand: what starts a transaction, which is sent ahead of each statement that would run outside of one.
+    /// For committing by hand: what starts a transaction, which is sent ahead
+    /// of each statement that would run outside of one.
     pub begin: Option<String>,
 }
 

@@ -1,7 +1,7 @@
-use super::keywords::KEYWORDS;
+use super::{keywords::KEYWORDS, vocabulary::VOCABULARY};
 use crate::{
     TypeCategory,
-    dialect::{Dialect, Keyword, LexRules, StatementClass, TokenKind, tokens},
+    dialect::{Dialect, Keyword, LexRules, StatementClass, TokenKind, Vocabulary, tokens},
 };
 
 pub struct PostgresDialect;
@@ -16,7 +16,7 @@ pub const RULES: LexRules = LexRules {
     backtick_identifiers: false,
     bracket_identifiers: false,
     routine_bodies: true,
-    mysql_comments: false,
+    mysql: false,
 };
 
 impl Dialect for PostgresDialect {
@@ -26,6 +26,10 @@ impl Dialect for PostgresDialect {
 
     fn keywords(&self) -> &'static [Keyword] {
         KEYWORDS
+    }
+
+    fn vocabulary(&self) -> &'static Vocabulary {
+        &VOCABULARY
     }
 
     fn quote_identifier(&self, name: &str) -> String {

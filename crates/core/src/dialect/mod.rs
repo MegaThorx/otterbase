@@ -5,6 +5,7 @@ mod class;
 mod lexer;
 mod redact;
 mod split;
+mod vocabulary;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,12 +15,15 @@ pub use class::StatementClass;
 pub use lexer::{LexRules, Token, TokenKind, tokens};
 pub use redact::redact;
 pub use split::{Statement, split, statement_at};
+pub use vocabulary::Vocabulary;
 
 pub trait Dialect: Send + Sync + 'static {
     fn lex_rules(&self) -> &'static LexRules;
 
     /// Every keyword, lower case and sorted.
     fn keywords(&self) -> &'static [Keyword];
+
+    fn vocabulary(&self) -> &'static Vocabulary;
 
     /// Always quotes, so the result is safe whatever the name holds.
     fn quote_identifier(&self, name: &str) -> String;

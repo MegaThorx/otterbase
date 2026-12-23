@@ -8,6 +8,7 @@ mod keywords;
 mod run;
 mod tap;
 mod url;
+mod vocabulary;
 
 use async_trait::async_trait;
 

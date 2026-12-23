@@ -25,11 +25,15 @@ pub fn analyze(sql: &str, range: Range<usize>, dialect: &dyn Dialect) -> Analysi
     let mut parser = Parser {
         sql,
         dialect,
+        mysql: dialect.lex_rules().mysql,
         tokens,
         at: 0,
         end: range.end,
         depth: 0,
-        analysis: Analysis::default(),
+        analysis: Analysis {
+            ignores_case: dialect.ignores_case(),
+            ..Analysis::default()
+        },
     };
     parser.statement(None, range.start, true);
     // Whatever is left, such as a second statement without a semicolon.
@@ -54,6 +58,8 @@ pub fn analyze(sql: &str, range: Range<usize>, dialect: &dyn Dialect) -> Analysi
 struct Parser<'a> {
     sql: &'a str,
     dialect: &'a dyn Dialect,
+    /// See [`LexRules::mysql`](crate::dialect::LexRules::mysql).
+    mysql: bool,
     tokens: Vec<Token>,
     at: usize,
     end: usize,
@@ -88,6 +94,46 @@ const CLAUSES: &[&str] = &[
     "natural",
     "into",
     "for",
+];
+
+/// Words of MySQL between the start of a statement and its tables or columns.
+const MODIFIERS: &[&str] = &[
+    "low_priority",
+    "high_priority",
+    "delayed",
+    "quick",
+    "ignore",
+    "distinctrow",
+    "straight_join",
+    "sql_small_result",
+    "sql_big_result",
+    "sql_buffer_result",
+    "sql_cache",
+    "sql_no_cache",
+    "sql_calc_found_rows",
+];
+
+/// Words of MySQL that are only special behind certain others.
+const FOLLOWERS: &[(&str, &[&str])] = &[
+    ("share", &["in"]),
+    ("mode", &["share", "boolean", "language"]),
+    ("boolean", &["in"]),
+    ("language", &["natural"]),
+    ("expansion", &["query"]),
+    ("query", &["with"]),
+    ("rollup", &["with"]),
+];
+
+const UNITS: &[&str] = &[
+    "microsecond",
+    "second",
+    "minute",
+    "hour",
+    "day",
+    "week",
+    "month",
+    "quarter",
+    "year",
 ];
 
 impl Parser<'_> {
@@ -264,9 +310,14 @@ impl Parser<'_> {
             at += 1;
         }
         self.is_at(at, "select")
-            || (self.is_at(at, "with") && !self.is_at(at + 1, "("))
+            || (self.is_at(at, "with")
+                && !self.is_at(at + 1, "(")
+                && !(self.mysql && self.is_any_at(at + 1, &["rollup", "query"])))
             || (self.is_at(at, "values") && self.is_at(at + 1, "("))
             || (self.is_at(at, "insert") && self.is_at(at + 1, "into"))
+            || (self.mysql
+                && self.is_any_at(at, &["insert", "replace"])
+                && self.is_any_at(at + 1, &["into", "ignore", "low_priority", "delayed"]))
             || (self.is_at(at, "delete") && self.is_at(at + 1, "from"))
             || (self.is_at(at, "update") && self.is_name(at + 1) && !self.is_at(at + 1, "set"))
             || (self.is_at(at, "table") && self.is_name(at + 1))
@@ -308,7 +359,10 @@ impl Parser<'_> {
             self.eat(")");
             return first;
         }
-        if self.is("explain") {
+        let explains = self.mysql
+            && self.is_any(&["describe", "desc", "analyze"])
+            && self.starts_query(self.at + 1);
+        if self.is("explain") || explains {
             let id = self.open(ScopeKind::Other, parent, start, correlated);
             self.clause(id, Clause::Other);
             self.at += 1;
@@ -325,6 +379,7 @@ impl Parser<'_> {
             () if self.is("select") => ScopeKind::Select,
             () if self.is("values") => ScopeKind::Values,
             () if self.is("insert") => ScopeKind::Insert,
+            () if self.mysql && self.is("replace") => ScopeKind::Insert,
             () if self.is("update") => ScopeKind::Update,
             () if self.is("delete") => ScopeKind::Delete,
             () if self.is("merge") => ScopeKind::Merge,
@@ -352,12 +407,24 @@ impl Parser<'_> {
                 self.clause(id, Clause::Target);
                 self.at += 1;
                 self.eat("only");
-                self.table(id);
+                self.modifiers();
+                match self.mysql {
+                    true => self.from(id),
+                    false => self.table(id),
+                }
                 self.clauses(id);
             }
             ScopeKind::Delete => {
                 self.clause(id, Clause::Target);
                 self.at += 1;
+                self.modifiers();
+                if self.mysql && !self.is("from") {
+                    // `delete a, b from a join b on …`
+                    self.targets(id);
+                    self.clauses(id);
+                    self.close(id);
+                    return id;
+                }
                 self.eat("from");
                 self.eat("only");
                 self.table(id);
@@ -375,6 +442,27 @@ impl Parser<'_> {
         }
         self.close(id);
         id
+    }
+
+    fn modifiers(&mut self) {
+        while self.mysql && self.is_any(MODIFIERS) {
+            self.at += 1;
+        }
+    }
+
+    /// The names of tables that `from` explains later.
+    fn targets(&mut self, id: ScopeId) {
+        loop {
+            let path = self.path();
+            if !path.is_empty() {
+                self.refer(ReferenceKind::Table, &path, id);
+            }
+            // `a.*`
+            self.eat("*");
+            if !self.eat(",") {
+                break;
+            }
+        }
     }
 
     fn with(&mut self, parent: Option<ScopeId>, start: usize, correlated: bool) -> ScopeId {
@@ -464,6 +552,7 @@ impl Parser<'_> {
     fn insert(&mut self, id: ScopeId) {
         self.clause(id, Clause::Into);
         self.at += 1;
+        self.modifiers();
         self.eat("into");
         self.table(id);
         if self.is("(") && !self.starts_query(self.at) {
@@ -506,6 +595,7 @@ impl Parser<'_> {
                     self.expressions(id, false);
                     self.eat(")");
                 }
+                self.modifiers();
                 self.select_list(id);
             } else if self.is_any(&["from", "using"]) {
                 self.clause(id, Clause::From);
@@ -542,7 +632,29 @@ impl Parser<'_> {
                     self.expressions(id, false);
                     self.eat(")");
                 }
-                self.add_excluded(id);
+                let at = self.before();
+                let name = Name {
+                    text: "excluded".into(),
+                    quoted: false,
+                    range: at..at,
+                };
+                self.add_new_row(id, name);
+            } else if self.mysql && self.is("on") && self.next_is("duplicate") {
+                self.clause(id, Clause::OnConflict);
+                self.at += 2;
+                self.eat("key");
+                if self.is("update") {
+                    self.clause(id, Clause::Set);
+                    self.at += 1;
+                    self.assignments(id);
+                }
+            } else if self.mysql && kind == ScopeKind::Insert && self.is("as") {
+                // `values (…) as new`
+                self.at += 1;
+                if let Some(name) = self.name() {
+                    self.add_new_row(id, name);
+                    self.name_list();
+                }
             } else if self.is("on") {
                 self.condition(id, Clause::On);
             } else if self.is("set") && kind != ScopeKind::Select {
@@ -570,7 +682,7 @@ impl Parser<'_> {
                     true => self.condition(id, Clause::On),
                     false => self.at += 1,
                 }
-            } else if self.is("into") || self.is("for") {
+            } else if self.is("into") || self.is("for") || (self.mysql && self.is("lock")) {
                 self.clause(id, Clause::Other);
                 self.at += 1;
                 self.path();
@@ -590,8 +702,8 @@ impl Parser<'_> {
         self.starts_query(at) && !self.is_at(at, "(") && !self.is_at(at, "values")
     }
 
-    /// `excluded` stands for the row that couldn't be inserted.
-    fn add_excluded(&mut self, id: ScopeId) {
+    /// Names the row that couldn't be inserted.
+    fn add_new_row(&mut self, id: ScopeId, name: Name) {
         let at = self.before();
         let scope = self.scope(id);
         if let Some(Source {
@@ -601,11 +713,7 @@ impl Parser<'_> {
         {
             let source = Source {
                 kind: SourceKind::Table(path.clone()),
-                alias: Some(Name {
-                    text: "excluded".into(),
-                    quoted: false,
-                    range: at..at,
-                }),
+                alias: Some(name),
                 columns: Vec::new(),
                 range: at..at,
             };
@@ -713,6 +821,15 @@ impl Parser<'_> {
                 return (None, OutputValue::Star(name.path.clone()));
             }
         }
+        if self.mysql {
+            // The column is called just like the expression.
+            let name = Name {
+                text: self.sql[span.clone()].to_owned(),
+                quoted: true,
+                range: span,
+            };
+            return (Some(name), OutputValue::Expression(None));
+        }
         // Postgres calls the column after the function or the column inside
         // a cast.
         let cast = (first..end).rev().find(|at| self.is_at(*at, ":"));
@@ -742,7 +859,7 @@ impl Parser<'_> {
                     "natural", "inner", "cross", "left", "right", "full", "outer",
                 ]) {
                     self.at += 1;
-                } else if self.is("join") {
+                } else if self.is("join") || (self.mysql && self.is("straight_join")) {
                     self.at += 1;
                     self.table(id);
                 } else if self.is("on") && !self.next_is("conflict") {
@@ -771,6 +888,7 @@ impl Parser<'_> {
     /// After the condition of a join, the list of tables goes on.
     fn resume_from(&mut self, id: ScopeId) {
         if self.is(",")
+            || (self.mysql && self.is("straight_join"))
             || self.is_any(&["join", "left", "right", "inner", "full", "cross", "natural"])
         {
             self.clause(id, Clause::From);
@@ -820,6 +938,10 @@ impl Parser<'_> {
                 SourceKind::Table(path)
             }
         };
+        if self.mysql && self.is("partition") && self.next_is("(") {
+            self.at += 2;
+            self.close_parenthesis();
+        }
         let explicit = self.eat("as");
         let alias = match self.is_alias(explicit) {
             true => self.name(),
@@ -837,6 +959,18 @@ impl Parser<'_> {
             columns,
             range,
         });
+        // `use index for join (a, b)`
+        while self.mysql
+            && self.is_any(&["use", "force", "ignore"])
+            && self.is_any_at(self.at + 1, &["index", "key"])
+        {
+            while !self.done() && !self.is("(") {
+                self.at += 1;
+            }
+            self.eat("(");
+            self.close_parenthesis();
+            self.eat(",");
+        }
         if self.is("tablesample") {
             self.at += 1;
             self.path();
@@ -916,6 +1050,17 @@ impl Parser<'_> {
                         }
                         value = true;
                     }
+                    // `@name` and `@@session.name`
+                    "@" if self.mysql => {
+                        while self.is("@") {
+                            self.at += 1;
+                        }
+                        self.at += 1;
+                        while self.eat(".") {
+                            self.at += 1;
+                        }
+                        value = true;
+                    }
                     "*" if !value => {
                         self.at += 1;
                         value = true;
@@ -945,6 +1090,14 @@ impl Parser<'_> {
                     }
                     if value {
                         return;
+                    }
+                    // `_utf8mb4 'text'`
+                    if self.mysql
+                        && self.text(at).starts_with('_')
+                        && self.kind(at + 1) == Some(TokenKind::String)
+                    {
+                        self.at += 1;
+                        continue;
                     }
                     self.operand(id);
                     value = true;
@@ -988,7 +1141,13 @@ impl Parser<'_> {
         if self.is("group") {
             return !self.is_at(self.at.wrapping_sub(1), "within");
         }
+        if self.mysql && self.is_any(&["values", "for"]) && self.is_inside_value() {
+            return false;
+        }
         self.is_any(CLAUSES)
+            || (self.mysql && self.is("straight_join"))
+            || (self.mysql && self.is("lock") && self.next_is("in"))
+            || (self.mysql && self.is("set"))
             || (self.is("when") && self.is_any_at(self.at + 1, &["matched"]))
             || (self.is("when") && self.next_is("not") && self.is_at(self.at + 2, "matched"))
             || (self.is("set") && self.is_name(self.at + 1))
@@ -996,6 +1155,13 @@ impl Parser<'_> {
             || (self.is("then")
                 && self.is_any_at(self.at + 1, &["update", "delete", "insert", "do"]))
             || self.starts_statement(self.at)
+    }
+
+    /// Whether something is still missing before the next token, as in
+    /// `a = values(b)`.
+    fn is_inside_value(&self) -> bool {
+        let before = self.at.wrapping_sub(1);
+        self.kind(before) == Some(TokenKind::Symbol) && self.text(before) != ")"
     }
 
     fn is_any_at(&self, at: usize, words: &[&str]) -> bool {
@@ -1037,6 +1203,17 @@ impl Parser<'_> {
             "skip" | "locked" | "nowait" => true,
             // Functions, although they are reserved.
             "left" | "right" => !before("("),
+            // A function, although it is reserved.
+            "values" if self.mysql => true,
+            _ if self.mysql && after("collate") => true,
+            _ if self.mysql && UNITS.contains(&word.as_str()) => {
+                !before("(") && (1..=8).any(|back| at >= back && self.is_at(at - back, "interval"))
+            }
+            _ if self.mysql && FOLLOWERS.iter().any(|(follower, _)| *follower == word) => {
+                let mut followers = FOLLOWERS.iter();
+                followers.any(|(own, words)| *own == word && words.iter().any(|word| after(word)))
+                    || self.is_reserved(at)
+            }
             _ => self.is_reserved(at),
         };
         self.at += usize::from(syntax);
@@ -1064,7 +1241,7 @@ impl Parser<'_> {
             return;
         }
         self.refer(ReferenceKind::Function, &path, id);
-        let cast = matches!(path.as_slice(), [name] if name.text == "cast");
+        let cast = matches!(path.as_slice(), [name] if name.text.eq_ignore_ascii_case("cast"));
         self.arguments(id, cast);
     }
 
@@ -1155,21 +1332,33 @@ impl Parser<'_> {
             if self.is(")") && self.analysis.scope(id).parent.is_some() {
                 return;
             }
+            // `begin select 1; select 2; end`
+            let in_body = self.mysql
+                && creates
+                && at > first
+                && self.is_any_at(at - 1, &[";", "begin", "then", "else", "loop", "do"]);
             if self.starts_query(at)
                 && at > first
                 && (self.is_at(at - 1, "as")
                     || self.is_at(at - 1, "(")
                     || self.is_at(at - 1, "for")
+                    || in_body
                     || !creates)
                 // `grant select on t`, `create trigger … after update on t`
-                && !self.is_any(&["update", "delete", "insert", "table"])
+                && (in_body || !self.is_any(&["update", "delete", "insert", "table"]))
                 && !self.is_at(first, "grant")
                 && !self.is_at(first, "revoke")
             {
                 self.statement(Some(id), self.position(), false);
                 continue;
             }
+            let shown = &["columns", "fields", "index", "indexes", "keys"];
             let names_table = match () {
+                () if self.mysql && at == first && self.is_any(&["describe", "desc"]) => true,
+                () if self.mysql && self.is_at(first, "show") && self.is_any(&["from", "in"]) => {
+                    self.is_any_at(at - 1, shown)
+                }
+                () if self.mysql && self.is_at(first, "lock") => self.is("tables"),
                 () if self.is("table") || self.is("view") => true,
                 () if self.is("truncate") || self.is("copy") || self.is("lock") => {
                     at == first && !self.next_is("table")
@@ -1222,7 +1411,7 @@ impl Parser<'_> {
 }
 
 /// The name inside a quoted identifier, which may lack its end.
-fn unquote(text: &str) -> String {
+pub(crate) fn unquote(text: &str) -> String {
     let start = text.find(['"', '`', '[']).unwrap_or(0);
     let Some(quote) = text[start..].chars().next() else {
         return String::new();

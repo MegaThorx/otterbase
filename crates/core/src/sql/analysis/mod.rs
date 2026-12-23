@@ -33,6 +33,7 @@ mod tests;
 use std::ops::Range;
 
 pub use parser::analyze;
+pub(super) use parser::unquote;
 pub use resolve::{Origin, ResolvedColumn, Resolver, Table};
 
 /// The parts of one statement. Ranges are in bytes of the whole text.
@@ -42,6 +43,8 @@ pub struct Analysis {
     pub scopes: Vec<Scope>,
     /// In the order of the text.
     pub references: Vec<Reference>,
+    /// See [`Dialect::ignores_case`](crate::Dialect::ignores_case).
+    pub ignores_case: bool,
 }
 
 /// An index into [`Analysis::scopes`].
@@ -213,6 +216,11 @@ pub enum ReferenceKind {
 }
 
 impl Analysis {
+    /// Whether two names mean the same thing.
+    pub fn same(&self, a: &str, b: &str) -> bool {
+        a == b || (self.ignores_case && a.to_lowercase() == b.to_lowercase())
+    }
+
     pub fn scope(&self, id: ScopeId) -> &Scope {
         &self.scopes[id.0]
     }
@@ -264,7 +272,7 @@ impl Analysis {
     pub fn source(&self, from: ScopeId, name: &str) -> Option<&Source> {
         self.sources(from)
             .map(|(_, source)| source)
-            .find(|source| source.name() == Some(name))
+            .find(|source| source.name().is_some_and(|own| self.same(own, name)))
     }
 
     /// Every `with` query that can be used in a scope, the closest first.
@@ -281,7 +289,7 @@ impl Analysis {
     }
 
     pub fn cte(&self, from: ScopeId, name: &str) -> Option<&Cte> {
-        self.ctes(from).find(|cte| cte.name.text == name)
+        self.ctes(from).find(|cte| self.same(&cte.name.text, name))
     }
 }
 

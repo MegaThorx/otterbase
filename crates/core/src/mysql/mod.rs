@@ -16,6 +16,7 @@ mod run;
 mod split;
 mod stream;
 mod url;
+mod vocabulary;
 
 use async_trait::async_trait;
 

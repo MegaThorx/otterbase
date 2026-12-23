@@ -10,3 +10,6 @@ pub mod complete;
 pub mod format;
 pub mod fuzzy;
 pub mod params;
+
+#[cfg(test)]
+mod mysql_tests;

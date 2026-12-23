@@ -25,10 +25,12 @@ pub struct LexRules {
     pub bracket_identifiers: bool,
     /// The body of a routine may be `begin … end` with semicolons inside.
     pub routine_bodies: bool,
+    /// The parts that only MySQL and its relatives have, such as `@name`.
+    ///
     /// `/*! code */` is run, so it is a [`TokenKind::Symbol`] and no comment.
     /// Two dashes only start a comment before white space, and only a line
     /// feed ends one.
-    pub mysql_comments: bool,
+    pub mysql: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -109,7 +111,7 @@ impl Lexer<'_> {
                 (TokenKind::Comment, self.line_comment())
             }
             (b'#', _) if rules.hash_comments => (TokenKind::Comment, self.line_comment()),
-            (b'/', Some(b'*')) if rules.mysql_comments && self.is_conditional() => {
+            (b'/', Some(b'*')) if rules.mysql && self.is_conditional() => {
                 (TokenKind::Symbol, self.conditional())
             }
             (b'/', Some(b'*')) => (TokenKind::Comment, self.block_comment()),
@@ -160,14 +162,14 @@ impl Lexer<'_> {
     }
 
     fn line_comment(&mut self) -> bool {
-        let only_line_feed = self.rules.mysql_comments;
+        let only_line_feed = self.rules.mysql;
         self.skip_while(|b| b != b'\n' && (only_line_feed || b != b'\r'));
         true
     }
 
     /// Whether two dashes here start a comment. In MySQL, `1--1` is 2.
     fn dashes_comment(&self) -> bool {
-        !self.rules.mysql_comments || self.peek(2).is_none_or(|b| b <= b' ' || b == 0x7f)
+        !self.rules.mysql || self.peek(2).is_none_or(|b| b <= b' ' || b == 0x7f)
     }
 
     /// Whether the comment here is one whose content MySQL or MariaDB runs.

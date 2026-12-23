@@ -11,49 +11,26 @@ use crate::{
     },
 };
 
-/// Types by the names people write, which aren't those in the catalog.
-const TYPES: &[&str] = &[
-    "bigint",
-    "bigserial",
-    "boolean",
-    "bytea",
-    "char",
-    "date",
-    "double precision",
-    "inet",
-    "integer",
-    "interval",
-    "json",
-    "jsonb",
-    "numeric",
-    "real",
-    "serial",
-    "smallint",
-    "text",
-    "time",
-    "timestamp",
-    "timestamptz",
-    "tsvector",
-    "uuid",
-    "varchar",
-    "xml",
-];
-
-/// Functions with a syntax of their own, which no catalog lists.
-const SPECIAL_FUNCTIONS: &[(&str, &str)] = &[
-    ("coalesce", "(value, …)"),
-    ("greatest", "(value, …)"),
-    ("least", "(value, …)"),
-    ("nullif", "(value, value)"),
-    ("extract", "(field from source)"),
-    ("grouping", "(value, …)"),
-];
-
 impl Found<'_> {
     pub fn collect(&mut self) {
         let qualified = !self.place.qualifier.is_empty();
+        let vocabulary = self.request.dialect.vocabulary();
         match self.place.wanted {
-            Wanted::Statement => self.keywords(phrases::STATEMENTS, 0),
+            Wanted::Statement => {
+                self.keywords(phrases::STATEMENTS, 0);
+                self.keywords(vocabulary.statements, -5);
+            }
+            Wanted::Schema => {
+                for schema in &self.request.catalog.schemas {
+                    let insert = self.quoted(&schema.name);
+                    let candidate = Candidate {
+                        kind: ItemKind::Schema,
+                        name: &schema.name,
+                        weight: if schema.system { -150 } else { 0 },
+                    };
+                    self.add(&candidate, |_, item| item.insert = insert);
+                }
+            }
             Wanted::Source { join } => {
                 self.tables(true);
                 if !qualified {
@@ -95,6 +72,7 @@ impl Found<'_> {
                 if !qualified {
                     self.types();
                     self.keywords(phrases::DEFINITIONS, 100);
+                    self.keywords(vocabulary.definitions, 100);
                     self.all_keywords();
                 }
             }
@@ -116,13 +94,14 @@ impl Found<'_> {
     fn keywords(&mut self, words: &[&str], weight: i32) {
         // Two letters are in most of the phrases somewhere.
         let typed = self.place.typed.to_lowercase();
+        let without = self.request.dialect.vocabulary().without;
         for (ix, word) in words.iter().enumerate() {
             let close = typed.is_empty()
                 || word.starts_with(&typed)
                 || word.split(' ').any(|part| part.starts_with(&typed))
                 || initials(word).starts_with(&typed)
                 || typed.len() > 3;
-            if !close || self.place.quoted {
+            if !close || self.place.quoted || without.contains(word) {
                 continue;
             }
             let name = self.cased(word);
@@ -159,6 +138,20 @@ impl Found<'_> {
         if kind == ScopeKind::Merge {
             return self.keywords(phrases::MERGE, 0);
         }
+        let vocabulary = self.request.dialect.vocabulary();
+        let more: &[&str] = match clause {
+            Clause::From | Clause::Using => vocabulary.after_table,
+            Clause::Values => vocabulary.after_values,
+            Clause::Select
+            | Clause::On
+            | Clause::Where
+            | Clause::Having
+            | Clause::GroupBy
+            | Clause::OrderBy
+            | Clause::Set => vocabulary.operators,
+            _ => &[],
+        };
+        self.keywords(more, -10);
         let lists: &[&[&str]] = match clause {
             Clause::Select => &[phrases::AFTER_SELECT_LIST, phrases::OPERATORS],
             Clause::From => &[phrases::AFTER_TABLE],
@@ -216,7 +209,9 @@ impl Found<'_> {
                 .analysis
                 .sources(scope)
                 .find(|(_, source)| {
-                    source.name() == Some(table.text.as_str())
+                    source
+                        .name()
+                        .is_some_and(|name| resolver.analysis.same(name, &table.text))
                         && (schema.is_empty() || source.alias.is_none())
                 })
                 .and_then(|(id, source)| resolver.columns(id, source));
@@ -378,6 +373,13 @@ impl Found<'_> {
         let Some(source) = scope.sources.first() else {
             return;
         };
+        // `update a join b on … set a.x = 1`
+        let changes_several = self.request.dialect.lex_rules().mysql
+            && scope.kind == ScopeKind::Update
+            && (scope.sources.len() > 1 || !place.qualifier.is_empty());
+        if changes_several {
+            return self.columns();
+        }
         let columns = resolver.columns(place.scope, source).unwrap_or_default();
         // Without those that are assigned already.
         let used: HashSet<&str> = (resolver.analysis.references.iter())
@@ -727,17 +729,22 @@ impl Found<'_> {
             item.cursor = has_arguments.then(|| item.insert.len() - 1);
         };
         let open = self.place.before_parenthesis;
+        let vocabulary = self.request.dialect.vocabulary();
         if !rows && self.place.qualifier.is_empty() {
-            for (name, arguments) in SPECIAL_FUNCTIONS {
+            for (name, arguments) in vocabulary.functions {
                 let candidate = Candidate {
                     kind: ItemKind::Function,
                     name,
-                    weight: -20,
+                    weight: if vocabulary.common.contains(name) {
+                        10
+                    } else {
+                        -20
+                    },
                 };
                 self.add(&candidate, |_, item| {
                     item.detail = (*arguments).to_owned();
                     item.insert.clone_from(&item.label);
-                    cursor(item, true, open);
+                    cursor(item, *arguments != "()", open);
                 });
             }
         }
@@ -773,7 +780,7 @@ impl Found<'_> {
                 }
                 let more = fitting.count();
                 let system = if schema.system { 130 } else { 0 };
-                let common = match COMMON.contains(&first.name.as_str()) {
+                let common = match vocabulary.common.contains(&first.name.as_str()) {
                     true if schema.system => 80,
                     _ => 0,
                 };
@@ -804,8 +811,9 @@ impl Found<'_> {
     }
 
     fn types(&mut self) {
+        let vocabulary = self.request.dialect.vocabulary();
         if self.place.qualifier.is_empty() {
-            for name in TYPES {
+            for name in vocabulary.types {
                 let candidate = Candidate {
                     kind: ItemKind::Type,
                     name,
@@ -819,7 +827,7 @@ impl Found<'_> {
                 // Arrays, and types that belong to tables.
                 if schema.system
                     && (other.name.starts_with('_')
-                        || TYPES.contains(&other.name.as_str())
+                        || vocabulary.types.contains(&other.name.as_str())
                         || other.kind != DataTypeKind::Base)
                 {
                     continue;
@@ -846,68 +854,6 @@ impl Found<'_> {
         });
     }
 }
-
-/// Built-in functions people use a lot, ahead of the thousands of others.
-const COMMON: &[&str] = &[
-    "abs",
-    "age",
-    "array_agg",
-    "array_length",
-    "avg",
-    "ceil",
-    "char_length",
-    "concat",
-    "concat_ws",
-    "count",
-    "date_trunc",
-    "dense_rank",
-    "first_value",
-    "floor",
-    "format",
-    "gen_random_uuid",
-    "generate_series",
-    "json_agg",
-    "json_build_object",
-    "jsonb_agg",
-    "jsonb_array_elements",
-    "jsonb_build_object",
-    "jsonb_set",
-    "lag",
-    "last_value",
-    "lead",
-    "left",
-    "length",
-    "lower",
-    "ltrim",
-    "max",
-    "md5",
-    "min",
-    "now",
-    "position",
-    "random",
-    "rank",
-    "regexp_replace",
-    "replace",
-    "right",
-    "round",
-    "row_number",
-    "row_to_json",
-    "rtrim",
-    "split_part",
-    "string_agg",
-    "strpos",
-    "substr",
-    "sum",
-    "to_char",
-    "to_date",
-    "to_json",
-    "to_jsonb",
-    "to_number",
-    "to_timestamp",
-    "trunc",
-    "unnest",
-    "upper",
-];
 
 fn order(ix: usize) -> i32 {
     i32::try_from(ix.min(40)).unwrap_or(40)

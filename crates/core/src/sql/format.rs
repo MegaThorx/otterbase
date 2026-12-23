@@ -5,7 +5,10 @@ use std::{collections::VecDeque, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
-use crate::dialect::{Dialect, LexRules, Token, TokenKind, tokens};
+use crate::{
+    TypeCategory,
+    dialect::{Dialect, LexRules, Token, TokenKind, tokens},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormatOptions {
@@ -52,6 +55,15 @@ pub fn format(sql: &str, dialect: &dyn Dialect, options: &FormatOptions) -> Opti
     for statement in dialect.split(sql) {
         let to = from + all[from..].partition_point(|token| token.range.end <= statement.end);
         // Semicolons that end nothing belong to the text between statements.
+        let mark = sql[statement.range.end..statement.end].trim();
+        if !matches!(mark, "" | ";") {
+            // Behind `delimiter //`, which tidying could tear apart.
+            let start = all.get(from).map_or(to, |token| token.range.start);
+            source.new_line(&mut out, &all[from]);
+            out.push_str(&sql[start..statement.end]);
+            from = all.partition_point(|token| token.range.start < statement.end);
+            continue;
+        }
         let first =
             from + all[from..to].partition_point(|token| token.range.start < statement.body.start);
         separate(&mut out, &source, &all[from..first]);
@@ -148,7 +160,7 @@ fn lexemes<'a>(sql: &'a str, rules: &'a LexRules) -> impl Iterator<Item = Token>
             token.range.end = next.range.end;
         }
         let start = token.range.start;
-        let length = operator_length(&sql[token.range.clone()]);
+        let length = operator_length(&sql[token.range.clone()], rules);
         for sign in start + length..token.range.end {
             waiting.push_back(Token {
                 range: sign..sign + 1,
@@ -163,7 +175,15 @@ fn lexemes<'a>(sql: &'a str, rules: &'a LexRules) -> impl Iterator<Item = Token>
 /// How much of a row of operator characters is the first operator. As in
 /// Postgres, signs at the end belong to what follows, unless the operator has
 /// one of the characters that no standard operator has.
-fn operator_length(text: &str) -> usize {
+fn operator_length(text: &str, rules: &LexRules) -> usize {
+    if rules.mysql {
+        // These are all there are.
+        let long = [
+            "->>", "<=>", "->", "<=", ">=", "<>", "!=", "<<", ">>", "&&", "||",
+        ];
+        let found = long.iter().find(|operator| text.starts_with(**operator));
+        return found.map_or(1, |operator| operator.len());
+    }
     let signs = text.trim_end_matches(['+', '-']);
     match signs.is_empty() || text.contains(['~', '!', '@', '#', '%', '^', '&', '|', '`', '?']) {
         true if signs.is_empty() => 1,
@@ -185,6 +205,14 @@ fn gap_matters(left: &str, right: &str, left_kind: TokenKind, right_kind: TokenK
 
 /// Writes comments and stray semicolons that stand between statements.
 fn separate(out: &mut String, source: &Source, between: &[Token]) {
+    if let [first, .., last] = between
+        && between.iter().any(|token| token.kind == TokenKind::Word)
+    {
+        // A line like `delimiter //`.
+        source.new_line(out, first);
+        out.push_str(&source.sql[first.range.start..last.range.end]);
+        return;
+    }
     for token in between {
         source.new_line(out, token);
         out.push_str(source.text(token));
@@ -237,8 +265,8 @@ impl<'a> Source<'a> {
             .map(|atom| atom.lower.as_str());
         let layout = match words.next() {
             Some(
-                "select" | "with" | "insert" | "update" | "delete" | "merge" | "values" | "("
-                | "explain",
+                "select" | "with" | "insert" | "replace" | "update" | "delete" | "merge" | "values"
+                | "(" | "explain",
             ) => Layout::Query,
             Some("create") => {
                 let mut words = words.skip_while(|word| {
@@ -340,13 +368,24 @@ impl<'a> Source<'a> {
                 {
                     (Kind::Value, 4)
                 }
+                // `@name` and `@@name`
+                (TokenKind::Symbol, "@") if self.dialect.lex_rules().mysql => {
+                    let signs = 1 + usize::from(glued(1) && next(1) == Some("@"));
+                    match glued(signs) {
+                        true => (Kind::Value, signs + 1),
+                        false => (Kind::Other, 1),
+                    }
+                }
                 (TokenKind::Symbol, _) if is_operator(text) => {
                     let mut count = 1;
                     while glued(count) && next(count).is_some_and(is_operator) {
                         count += 1;
                     }
                     let run = token.range.start..tokens[ix + count - 1].range.end;
-                    (Kind::Operator, operator_length(&self.sql[run]))
+                    (
+                        Kind::Operator,
+                        operator_length(&self.sql[run], self.dialect.lex_rules()),
+                    )
                 }
                 (TokenKind::Symbol, _) => (Kind::Other, 1),
                 _ => (Kind::Value, 1),
@@ -368,12 +407,22 @@ impl<'a> Source<'a> {
                 glued: gap.is_empty(),
                 own_line: gap.contains('\n'),
                 keyword: false,
+                spaced: false,
                 string: token.kind == TokenKind::String,
             });
             ix += count;
         }
         self.mark_keywords(&mut atoms, case);
         atoms
+    }
+
+    /// Whether a reserved word is a function or type of MySQL.
+    fn names_function(&self, word: &str) -> bool {
+        self.dialect.lex_rules().mysql
+            && (matches!(
+                word,
+                "if" | "char" | "convert" | "database" | "insert" | "mod" | "repeat" | "schema"
+            ) || self.dialect.type_category(word) != TypeCategory::Other)
     }
 
     fn mark_keywords(&self, atoms: &mut [Atom], case: KeywordCase) {
@@ -396,7 +445,11 @@ impl<'a> Source<'a> {
             let word = atoms[ix].lower.clone();
             let reserved = self.dialect.keyword(&word).is_some_and(|k| k.reserved);
             if near.is_keyword(&word, reserved) {
+                // `a = values(b)`
+                let is_function =
+                    self.names_function(&word) || (word == "values" && is_operator(near.before));
                 atoms[ix].keyword = true;
+                atoms[ix].spaced = takes_space(&word) && !is_function;
                 match case {
                     KeywordCase::Keep => {}
                     KeywordCase::Upper => atoms[ix].text = word.to_ascii_uppercase(),
@@ -446,6 +499,8 @@ struct Atom {
     own_line: bool,
     /// Not just by name, but also by where it stands.
     keyword: bool,
+    /// A keyword with a space between it and a parenthesis.
+    spaced: bool,
     string: bool,
 }
 
@@ -540,7 +595,7 @@ impl Near<'_> {
             "key" => matches!(self.before, "primary" | "foreign" | "no" | "conflict"),
             "cascade" | "restrict" => !matches!(self.before, "," | "select" | "("),
             "nothing" => self.before == "do",
-            "conflict" => self.before == "on",
+            "conflict" | "duplicate" => self.before == "on",
             "matched" => matches!(self.before, "when" | "not"),
             "nulls" => matches!(self.after, "first" | "last" | "not" | "distinct"),
             "first" | "last" => matches!(self.before, "nulls" | "fetch"),
@@ -750,7 +805,7 @@ impl Printer<'_> {
             | (_, Kind::Dot | Kind::Colon | Kind::Other) => !b.glued,
             (Kind::Cast, _) | (_, Kind::Cast) => false,
             (_, Kind::OpenBracket) => !b.glued,
-            (Kind::Word, Kind::Open) => match a.keyword && takes_space(&a.lower) {
+            (Kind::Word, Kind::Open) => match a.spaced {
                 true => true,
                 false => !b.glued,
             },
@@ -1064,6 +1119,9 @@ impl Printer<'_> {
         first: bool,
     ) -> Option<(Clause, usize)> {
         let word = |ahead: usize| self.word(nodes, at + ahead);
+        let after_operator = at.checked_sub(1).is_some_and(
+            |at| matches!(&nodes[at], Node::Atom(ix) if self.atoms[*ix].kind == Kind::Operator),
+        );
         let found = match word(0) {
             "select" => (
                 Clause::List,
@@ -1079,7 +1137,8 @@ impl Printer<'_> {
                 Clause::Between,
                 1 + usize::from(matches!(word(1), "all" | "distinct")),
             ),
-            "values" => (Clause::List, 1),
+            // `a = values(b)`
+            "values" if !after_operator => (Clause::List, 1),
             "set" if !matches!(before, "update" | "delete" | "then") => (Clause::List, 1),
             "insert" | "update" | "delete" | "merge"
                 if !matches!(before, "for" | "do" | "then" | "key") =>
@@ -1090,9 +1149,12 @@ impl Printer<'_> {
                 (Clause::With, 1 + usize::from(word(1) == "recursive"))
             }
             "on" if word(1) == "conflict" => (Clause::Other, 2),
+            "on" if word(1) == "duplicate" && word(3) == "update" => (Clause::List, 4),
+            "lock" if word(1) == "in" => (Clause::Other, 2),
             "using" => (Clause::Join, 1),
             "when" => (Clause::Other, 1),
             "join" => (Clause::Join, 1),
+            "straight_join" if before != "select" => (Clause::Join, 1),
             "left" | "right" | "full" | "inner" | "cross" | "natural" => {
                 let words = (1..4).find(|ahead| word(*ahead) == "join")?;
                 (Clause::Join, words + 1)

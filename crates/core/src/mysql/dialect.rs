@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 
-use super::{keywords::KEYWORDS, split};
+use super::{keywords::KEYWORDS, split, vocabulary::VOCABULARY};
 use crate::{
     TypeCategory,
     dialect::{
-        Dialect, Isolation, Keyword, LexRules, Statement, StatementClass, Token, TokenKind, tokens,
+        Dialect, Isolation, Keyword, LexRules, Statement, StatementClass, Token, TokenKind,
+        Vocabulary, tokens,
     },
 };
 
@@ -21,7 +22,7 @@ pub(super) const RULES: LexRules = LexRules {
     backtick_identifiers: true,
     bracket_identifiers: false,
     routine_bodies: true,
-    mysql_comments: true,
+    mysql: true,
 };
 
 impl MySqlDialect {
@@ -46,6 +47,10 @@ impl Dialect for MySqlDialect {
 
     fn keywords(&self) -> &'static [Keyword] {
         KEYWORDS
+    }
+
+    fn vocabulary(&self) -> &'static Vocabulary {
+        &VOCABULARY
     }
 
     fn quote_identifier(&self, name: &str) -> String {
