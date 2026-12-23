@@ -601,6 +601,100 @@ where {filter}"
 /// What relations, routines, and types need to exist, as far as it isn't part
 /// of the database itself. Sources are `r`, `f`, or `t` and a number, targets
 /// the same with their names.
+/// Everything that depends on the objects within the scope, by class and
+/// number, with the objects themselves and the parents of tables.
+///
+/// What only has a foreign key, a check, or the like that depends on them is a
+/// leaf (`l`): what depends on that in turn isn't affected.
+pub(super) fn dependents(scope: &Scope) -> String {
+    let (relations, routines, types) = (&scope.relations, &scope.routines, &scope.types);
+    let sequences = &scope.sequences;
+    format!(
+        "\
+with recursive seeds (class, id) as (
+  select 'r', c.oid from pg_catalog.pg_class c
+  join pg_catalog.pg_namespace n on n.oid = c.relnamespace where {RELATION_KINDS} and {relations}
+  union all
+  select 'r', c.oid from pg_catalog.pg_class c
+  join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+  left join pg_catalog.pg_class t on false
+  where c.relkind = 'S' and {sequences}
+  union all
+  select 'f', p.oid from pg_catalog.pg_proc p
+  join pg_catalog.pg_namespace n on n.oid = p.pronamespace where {routines}
+  union all
+  select 't', t.oid from pg_catalog.pg_type t
+  join pg_catalog.pg_namespace n on n.oid = t.typnamespace where {types}
+), found (class, id, leaf) as (
+  select class, id, false from seeds
+  union
+  select next.class, next.id, next.leaf
+  from found f cross join lateral (
+    -- Tables get what their parents have.
+    select 'r', i.inhrelid, false
+    from pg_catalog.pg_inherits i join pg_catalog.pg_class k on k.oid = i.inhrelid
+    where f.class = 'r' and i.inhparent = f.id and k.relkind in ('r', 'p', 'f')
+    union all
+    -- A table has a type of the same name, and each type one for arrays.
+    select 't', y.oid, false from pg_catalog.pg_type y
+    where f.class = 'r' and y.typrelid = f.id
+       or f.class = 't' and y.typelem = f.id and y.typcategory = 'A'
+    union all
+    select 't', g.rngmultitypid, false from pg_catalog.pg_range g
+    where f.class = 't' and g.rngtypid = f.id
+    union all
+    select x.class, x.id, x.leaf
+    from pg_catalog.pg_depend d
+    cross join lateral (
+      select 'r', w.ev_class, w.rulename <> '_RETURN' from pg_catalog.pg_rewrite w
+      where d.classid = 'pg_catalog.pg_rewrite'::regclass and w.oid = d.objid
+      union all
+      select case c.relkind when 'c' then 't' else 'r' end,
+             case c.relkind when 'c' then c.reltype else c.oid end, false
+      from pg_catalog.pg_class c
+      where d.classid = 'pg_catalog.pg_class'::regclass and c.oid = d.objid
+        and c.relkind in ('r', 'p', 'v', 'm', 'f', 'c')
+      union all
+      select 'r', i.indrelid, true from pg_catalog.pg_index i
+      where d.classid = 'pg_catalog.pg_class'::regclass and i.indexrelid = d.objid
+      union all
+      select 'f', p.oid, false from pg_catalog.pg_proc p
+      where d.classid = 'pg_catalog.pg_proc'::regclass and p.oid = d.objid
+      union all
+      select 't', y.oid, false from pg_catalog.pg_type y
+      where d.classid = 'pg_catalog.pg_type'::regclass and y.oid = d.objid
+      union all
+      select case when o.contypid <> 0 then 't' else 'r' end,
+             case when o.contypid <> 0 then o.contypid else o.conrelid end, true
+      from pg_catalog.pg_constraint o
+      where d.classid = 'pg_catalog.pg_constraint'::regclass and o.oid = d.objid
+      union all
+      select 'r', a.adrelid, false from pg_catalog.pg_attrdef a
+      where d.classid = 'pg_catalog.pg_attrdef'::regclass and a.oid = d.objid
+      union all
+      select 'r', g.tgrelid, true from pg_catalog.pg_trigger g
+      where d.classid = 'pg_catalog.pg_trigger'::regclass and g.oid = d.objid
+      union all
+      select 'r', p.polrelid, true from pg_catalog.pg_policy p
+      where d.classid = 'pg_catalog.pg_policy'::regclass and p.oid = d.objid
+      union all
+      select 'r', e.stxrelid, true from pg_catalog.pg_statistic_ext e
+      where d.classid = 'pg_catalog.pg_statistic_ext'::regclass and e.oid = d.objid
+    ) x (class, id, leaf)
+    where d.refobjid = f.id and d.refclassid = case f.class
+            when 'r' then 'pg_catalog.pg_class'::regclass
+            when 'f' then 'pg_catalog.pg_proc'::regclass
+            else 'pg_catalog.pg_type'::regclass end
+      and d.deptype in ('n', 'a', 'i')
+  ) next (class, id, leaf)
+  where not f.leaf and next.id >= 16384
+)
+select distinct class, id from found
+union
+select 'r', i.inhparent from pg_catalog.pg_inherits i join seeds s on s.id = i.inhrelid"
+    )
+}
+
 pub(super) fn dependencies(scope: &Scope) -> String {
     let multirange = match scope.major {
         ..14 => "",

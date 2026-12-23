@@ -33,6 +33,10 @@ pub struct Introspect {
     /// Of the schemas, only read this object and what its DDL needs. Such a
     /// catalog is for looking at that object: don't merge it into another.
     pub only: Option<ObjectRef>,
+    /// Together with `only`: also read everything that depends on that object,
+    /// directly or through others, so that a [`Change`](crate::ddl::Change)
+    /// can deal with it.
+    pub dependents: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -64,6 +68,16 @@ impl Introspect {
             server_objects: !in_schema,
             definitions: true,
             only: in_schema.then(|| object.clone()),
+            dependents: false,
+        }
+    }
+
+    /// One object with everything that a change of it can affect.
+    pub fn with_dependents(object: &ObjectRef) -> Self {
+        Self {
+            schemas: Schemas::User,
+            dependents: true,
+            ..Self::object(object)
         }
     }
 }

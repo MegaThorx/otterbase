@@ -8,6 +8,8 @@
 //! [`Introspect::definitions`]: crate::catalog::Introspect::definitions
 //! [`Introspect::object`]: crate::catalog::Introspect::object
 
+mod apply;
+mod design;
 mod plan;
 
 use std::fmt;
@@ -16,6 +18,8 @@ use crate::catalog::{
     Catalog, Column, Constraint, ForeignKey, Index, ObjectName, ObjectRef, Policy,
 };
 
+pub use apply::{Applied, Apply, ApplyError, ApplyEvent, Baseline, apply};
+pub use design::{DesignColumn, Problem, TableDesign, same_objects};
 pub use plan::{Change, ChangeOptions, Plan, PlanStep, Renames, Warning};
 
 /// Writes DDL for one kind of database. Get it from
@@ -41,6 +45,24 @@ pub trait DdlWriter: Send + Sync + 'static {
     /// Turns one state into the other, with as little as possible. `None` if
     /// this isn't supported.
     fn alter(&self, _change: Change<'_>) -> Option<Plan> {
+        None
+    }
+
+    /// The catalog as it is once these have their new names, also inside of
+    /// definitions.
+    fn rename(&self, catalog: &Catalog, _renames: &Renames) -> Catalog {
+        catalog.clone()
+    }
+
+    /// The statement that keeps others from changing the definition of an
+    /// object until the end of the transaction, if there is one for it.
+    fn lock(&self, _object: &ObjectRef) -> Option<String> {
+        None
+    }
+
+    /// The statement that lets a transaction see names the way a new session
+    /// does, after the catalog was read on it.
+    fn usual_names(&self) -> Option<&'static str> {
         None
     }
 

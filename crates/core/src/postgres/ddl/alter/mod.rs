@@ -63,6 +63,12 @@ fn reference(node: &Node) -> ObjectRef {
     }
 }
 
+pub(super) fn rename(catalog: &Catalog, renames: &Renames) -> Catalog {
+    let mut names = Names::new(renames);
+    names.complete(catalog);
+    names.project(catalog)
+}
+
 pub(super) fn alter(change: Change<'_>) -> Plan {
     let renames = with_sequences(change);
     let mut names = Names::new(&renames);
@@ -530,7 +536,9 @@ where
     fn new_relation(&mut self, schema: &'a Schema, relation: &'a Relation) {
         let name = name_of(schema, relation);
         let is_there = |target: &ObjectName| {
-            *target == name || {
+            // Of a table that wasn't read, nothing is known to change.
+            let is_unknown = |catalog: &Catalog| catalog.relation(target).is_none();
+            *target == name || is_unknown(self.from) && is_unknown(self.to) || {
                 let key = (Class::Relation, target.clone(), String::new());
                 self.from.relation(target).is_some() && self.stays(&key)
             }
@@ -667,8 +675,8 @@ fn pairs<'x, T>(
     for old in left {
         let at = right.iter().position(|new| {
             // One that takes the name of another has to wait until that is
-            // gone, so both are made again.
-            !all.contains(name(new)) && same(old, new) && !is_remade(old)
+            // gone, so both are made again. Nor can a name be taken away.
+            !name(new).is_empty() && !all.contains(name(new)) && same(old, new) && !is_remade(old)
         });
         match at {
             Some(at) => pairs.kept.push((old, right.remove(at))),

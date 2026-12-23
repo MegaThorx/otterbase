@@ -65,7 +65,16 @@ pub(super) async fn introspect(
         .await?;
     let major = session.server().major;
     let schemas = read(session, &queries::schemas()).await?;
-    let contents = match Scope::new(what, major, session.driver().dialect()) {
+    let mut scope = Scope::new(what, major, session.driver().dialect());
+    if let (Some(start), true) = (&scope, what.dependents && what.only.is_some()) {
+        let found = read(session, &queries::dependents(start)).await?;
+        let of = |class: &str| -> Vec<u32> {
+            let rows = found.iter().filter(|row| row.text(0) == class);
+            rows.filter_map(|row| row.parse(1)).collect()
+        };
+        scope = Some(Scope::found(&of("r"), &of("f"), &of("t"), major));
+    }
+    let contents = match scope {
         Some(scope) => Some(contents(session, &scope).await?),
         None => None,
     };

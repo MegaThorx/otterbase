@@ -18,6 +18,7 @@ pub fn everything(connection: &Connection) -> Catalog {
             server_objects: true,
             definitions: true,
             only: None,
+            dependents: false,
         },
     )
 }

@@ -269,11 +269,7 @@ impl<'a> Writer<'a> {
             if constraint.inherited && shape != Shape::Own || by_hand && is_key(constraint) {
                 continue;
             }
-            let line = format!(
-                "CONSTRAINT {} {}",
-                id(&constraint.name),
-                constraint.definition
-            );
+            let line = named(&constraint.name, &constraint.definition);
             // `CREATE TABLE` would count a constraint as checked.
             match !constraint.validated || deferred && !is_key(constraint) {
                 true => later.push((Stage::Complete, line)),
@@ -281,7 +277,7 @@ impl<'a> Writer<'a> {
             }
         }
         for key in relation.foreign_keys.iter().filter(|key| !key.inherited) {
-            let line = format!("CONSTRAINT {} {}", id(&key.name), key.definition);
+            let line = named(&key.name, &key.definition);
             match (self.single || self.inline_keys.contains(name)) && key.validated {
                 true => lines.push(line),
                 false => later.push((Stage::ForeignKeys, line)),
@@ -528,11 +524,8 @@ impl<'a> Writer<'a> {
         let attached = relation.partition_of.is_some()
             && shape(relation, &self.parents(relation)) == Shape::Own;
         for constraint in relation.constraints.iter().filter(|c| by_hand && is_key(c)) {
-            let (name, definition) = (id(&constraint.name), &constraint.definition);
-            self.write(
-                Stage::Keys,
-                format!("ALTER TABLE {table} ADD CONSTRAINT {name} {definition}"),
-            );
+            let line = named(&constraint.name, &constraint.definition);
+            self.write(Stage::Keys, format!("ALTER TABLE {table} ADD {line}"));
         }
         for index in &relation.indexes {
             let full = qualified(&ObjectName::new(schema.name.clone(), index.name.clone()));
@@ -587,7 +580,7 @@ impl<'a> Writer<'a> {
         let table = qualified(name);
         let constraints = relation.constraints.iter().map(|c| (&c.name, &c.comment));
         let keys = relation.foreign_keys.iter().map(|k| (&k.name, &k.comment));
-        for (constraint, comment) in constraints.chain(keys) {
+        for (constraint, comment) in constraints.chain(keys).filter(|(name, _)| !name.is_empty()) {
             let target = format!("CONSTRAINT {} ON {table}", id(constraint));
             self.comment(Stage::Comments, &target, comment.as_deref());
         }
@@ -912,4 +905,13 @@ pub(super) fn policy(policy: &Policy, table: &str) -> String {
         sql += &format!("\n    WITH CHECK {}", wrapped(check));
     }
     sql
+}
+
+/// A constraint as it stands in `CREATE TABLE`. The name can be left to the
+/// server.
+pub(super) fn named(name: &str, definition: &str) -> String {
+    match name.is_empty() {
+        true => definition.to_owned(),
+        false => format!("CONSTRAINT {} {definition}", id(name)),
+    }
 }

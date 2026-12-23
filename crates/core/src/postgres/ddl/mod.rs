@@ -19,7 +19,10 @@ use super::PostgresDialect;
 use crate::{
     Dialect as _,
     catalog::*,
-    ddl::{Change, DdlWriter, Options, Part, Plan, PlanStep, RoutineHeader, Script, Step, Warning},
+    ddl::{
+        Change, DdlWriter, Options, Part, Plan, PlanStep, Renames, RoutineHeader, Script, Step,
+        Warning,
+    },
     dialect::{TokenKind, tokens},
 };
 
@@ -108,6 +111,24 @@ impl DdlWriter for PostgresDdl {
 
     fn alter(&self, change: Change<'_>) -> Option<Plan> {
         Some(alter::alter(change))
+    }
+
+    fn rename(&self, catalog: &Catalog, renames: &Renames) -> Catalog {
+        alter::rename(catalog, renames)
+    }
+
+    fn lock(&self, object: &ObjectRef) -> Option<String> {
+        let is_table = matches!(
+            object.kind,
+            ObjectKind::Relation(RelationKind::Table | RelationKind::PartitionedTable)
+        );
+        // Reading and changing rows goes on until the first real change.
+        let mode = "SHARE UPDATE EXCLUSIVE MODE";
+        is_table.then(|| format!("LOCK TABLE {} IN {mode}", qualified(&object.name)))
+    }
+
+    fn usual_names(&self) -> Option<&'static str> {
+        Some("RESET search_path; RESET jit")
     }
 
     fn define(&self, part: Part<'_>) -> String {

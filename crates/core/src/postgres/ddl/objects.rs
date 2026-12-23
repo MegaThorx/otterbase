@@ -188,7 +188,7 @@ fn domain(name: &str, domain: Option<&Domain>) -> String {
         sql += " NOT NULL";
     }
     for (check, definition) in &domain.checks {
-        sql += &format!("\n    CONSTRAINT {} {definition}", id(check));
+        sql += &format!("\n    {}", super::relation::named(check, definition));
     }
     sql
 }
