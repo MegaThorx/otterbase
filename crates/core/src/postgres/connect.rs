@@ -124,12 +124,15 @@ fn connect_error(error: tokio_postgres::Error) -> ConnectError {
         SqlState::INVALID_PASSWORD,
         SqlState::INVALID_AUTHORIZATION_SPECIFICATION,
     ];
-    let message = describe(&error).message;
+    let mut message = describe(&error).message;
     let kind = match error.code() {
         Some(code) if refused.contains(code) => ConnectErrorKind::Authentication,
         Some(_) => ConnectErrorKind::Server,
         // The only problem found before the server answers is a missing password.
-        None if message.contains("password missing") => ConnectErrorKind::Authentication,
+        None if message.contains("password missing") => {
+            message = "The server asks for a password.".into();
+            ConnectErrorKind::Authentication
+        }
         None => ConnectErrorKind::Unreachable,
     };
     ConnectError::new(kind, message)
