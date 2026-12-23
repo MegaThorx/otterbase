@@ -68,9 +68,9 @@ pub fn extension(bytes: &[u8]) -> &'static str {
 }
 
 /// Bytes in one line of hex.
-pub const PER_LINE: usize = 16;
+pub const PER_LINE: usize = 8;
 
-/// `00000010  48 65 6c 6c 6f …  Hello…`
+/// `00000008  48 65 6c 6c 6f …  Hello…`. Short enough for the side panel.
 pub fn hex_line(bytes: &[u8], line: usize) -> String {
     let start = line * PER_LINE;
     let bytes = &bytes[start..bytes.len().min(start + PER_LINE)];
@@ -79,9 +79,6 @@ pub fn hex_line(bytes: &[u8], line: usize) -> String {
         match bytes.get(ix) {
             Some(byte) => out.push_str(&format!("{byte:02x} ")),
             None => out.push_str("   "),
-        }
-        if ix == PER_LINE / 2 - 1 {
-            out.push(' ');
         }
     }
     out.push(' ');
@@ -127,10 +124,13 @@ mod tests {
         let bytes = b"Hello, otter!\x00\xff...";
         assert_eq!(
             hex_line(bytes, 0),
-            "00000000  48 65 6c 6c 6f 2c 20 6f  74 74 65 72 21 00 ff 2e  Hello, otter!..."
+            "00000000  48 65 6c 6c 6f 2c 20 6f  Hello, o"
         );
-        assert_eq!(hex_line(bytes, 0).len(), hex_line(bytes, 1).len() + 14);
-        assert!(hex_line(bytes, 1).ends_with(" .."));
+        assert_eq!(
+            hex_line(bytes, 1),
+            "00000008  74 74 65 72 21 00 ff 2e  tter!..."
+        );
+        assert_eq!(hex_line(bytes, 2), "00000010  2e 2e                    ..");
     }
 
     #[test]

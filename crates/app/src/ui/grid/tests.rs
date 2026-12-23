@@ -709,6 +709,75 @@ fn the_panel_shows_and_changes_values(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn arrays_are_changed_item_by_item(cx: &mut TestAppContext) {
+    let sql = "create table t (id int primary key, tags text[]);
+        insert into t values (1, '{x,\"a, b\",\"\"}')";
+    let Some(mut t) = table("grid_items", sql, cx) else {
+        return;
+    };
+    t.select(0, 1);
+    t.app.press("f3");
+    let panel = t.act(|view, _, _| view.panel.clone());
+    let click = |t: &mut Tester, name: &'static str, ix: usize| {
+        t.app
+            .update(|window, cx| window.click(ElementId::from((name, ix)), cx));
+    };
+    click(&mut t, "item-null", 0);
+    click(&mut t, "item-down", 0);
+    t.app
+        .update(|window, cx| window.click(ElementId::from("item-add"), cx));
+    t.app.update(|window, cx| {
+        let item = panel.read(cx).item(3);
+        item.update(cx, |item, cx| item.set_value("say \"hi\"", window, cx));
+    });
+    t.app.press("ctrl-s");
+    t.idle();
+    assert_eq!(t.problem(), "");
+    assert_eq!(
+        t.sql("select array_to_json(tags) from t"),
+        [Some(r#"["a, b",null,"","say \"hi\""]"#.into())]
+    );
+}
+
+#[gpui_kit::test]
+fn what_cannot_be_changed_is_explained(cx: &mut TestAppContext) {
+    let sql = "create table t (id int primary key, n int check (n > 0), twice int generated always as (n * 2) stored);
+        insert into t values (1, 1), (2, 2);
+        create view v as select * from t";
+    let Some(mut t) = table("grid_refused", sql, cx) else {
+        return;
+    };
+    // The server's answer is shown, and the changes stay.
+    t.set(0, 1, "5");
+    t.set(1, 1, "-1");
+    t.save();
+    assert!(t.problem().contains("t_n_check"), "{}", t.problem());
+    assert_eq!(t.cells(), ["1|5|2", "2|-1|4"]);
+    assert_eq!(
+        t.sql("select n from t order by id"),
+        [Some("1".into()), Some("2".into())]
+    );
+    t.act(|view, _, cx| view.discard(cx));
+    t.set(0, 2, "7");
+    assert!(t.status().contains("computes"), "{}", t.status());
+    assert_eq!(t.cells(), ["1|1|2", "2|2|4"]);
+
+    let why = |t: &mut Tester| {
+        t.act(|view, _, cx| view.why_fixed(cx))
+            .unwrap_or_default()
+            .to_string()
+    };
+    t.open_table("v");
+    assert!(why(&mut t).contains("is a view"), "{}", why(&mut t));
+    t.query("select n from $.t");
+    assert!(why(&mut t).contains("key of t: id"), "{}", why(&mut t));
+    t.query("select 1 as one");
+    assert!(why(&mut t).contains("no table"), "{}", why(&mut t));
+    t.query("select a.id, b.id as other from $.t a, $.t b");
+    assert!(!why(&mut t).is_empty());
+}
+
+#[gpui_kit::test]
 fn cells_are_copied_in_many_formats(cx: &mut TestAppContext) {
     let sql = "create table t (id int primary key, name text, n numeric, d numeric generated always as (n * 2) stored);
         insert into t values (1, 'O''Hara', 1.50), (2, null, 2)";

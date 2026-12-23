@@ -1,7 +1,9 @@
 use gpui_kit::{
     component::resizable::{h_resizable, resizable_panel},
     component::table::{DataTable, TableEvent, TableState},
-    component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex},
+    component::{
+        ActiveTheme as _, FocusableExt as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    },
     prelude::*,
     *,
 };
@@ -623,11 +625,15 @@ impl Render for GridView {
         }
         let has_rows = !self.model(cx).columns.is_empty() && self.grid(cx).message().is_empty();
         let message = self.grid(cx).message().clone();
+        // A selected cell already shows where the keyboard is.
+        let has_ring = self.grid(cx).selection.head().is_none();
         let table = match message.is_empty() {
-            true => div()
-                .id("grid-rows")
-                .size_full()
-                .child(DataTable::new(&self.table).bordered(false).small()),
+            true => div().id("grid-rows").size_full().child(
+                DataTable::new(&self.table)
+                    .bordered(false)
+                    .focus_ring(has_ring)
+                    .small(),
+            ),
             false => div()
                 .id("grid-message")
                 .track_focus(&self.table.focus_handle(cx))

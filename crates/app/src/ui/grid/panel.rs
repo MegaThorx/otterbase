@@ -364,16 +364,18 @@ impl Panel {
         let value = text.unwrap_or_default().to_owned();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("NULL")
+                .placeholder(item_hint(text.is_none()))
                 .default_value(value)
         });
-        cx.subscribe(&input, |this, input, event, cx| {
+        cx.subscribe_in(&input, window, |this, input, event, window, cx| {
             if matches!(event, InputEvent::Change) {
                 this.items_changed = true;
-                for item in &mut this.items {
-                    if item.input == input {
-                        item.is_null = false;
-                    }
+                let item = this.items.iter_mut().find(|item| item.input == *input);
+                if let Some(item) = item.filter(|item| item.is_null) {
+                    item.is_null = false;
+                    input.update(cx, |input, cx| {
+                        input.set_placeholder(item_hint(false), window, cx);
+                    });
                 }
                 cx.notify();
             }
@@ -994,7 +996,7 @@ impl Panel {
                         .collect::<Vec<_>>()
                 })
                 .h_full()
-                .min_w(px(600.)),
+                .min_w(px(330.)),
             )
     }
 
@@ -1025,11 +1027,7 @@ impl Panel {
                         Input::new(&item.input)
                             .small()
                             .readonly(is_locked)
-                            .aria_label("Item")
-                            .when(!item.is_null, |input| {
-                                // Empty text shouldn't look like NULL.
-                                input
-                            }),
+                            .aria_label("Item"),
                     ),
                 )
                 .when(!is_locked, |line| {
@@ -1044,6 +1042,7 @@ impl Panel {
                                     item.is_null = true;
                                     item.input.update(cx, |input, cx| {
                                         input.set_value("", window, cx);
+                                        input.set_placeholder(item_hint(true), window, cx);
                                     });
                                     this.items_changed = true;
                                     cx.notify();
@@ -1345,6 +1344,11 @@ impl Panel {
         self.fields[column].input.clone()
     }
 
+    #[cfg(test)]
+    pub fn item(&self, ix: usize) -> Entity<InputState> {
+        self.items[ix].input.clone()
+    }
+
     pub fn show_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shows_row = true;
         self.fill_form(window, cx);
@@ -1412,6 +1416,14 @@ impl Render for Panel {
                 ),
             )
             .child(div().flex_1().min_h_0().child(content))
+    }
+}
+
+/// Shown in an item without text, so that empty text doesn't look like NULL.
+fn item_hint(is_null: bool) -> &'static str {
+    match is_null {
+        true => "NULL",
+        false => "Empty text",
     }
 }
 

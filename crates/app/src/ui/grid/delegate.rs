@@ -52,6 +52,8 @@ pub struct ResultGrid {
     pub version: u64,
     /// The left button is down since a cell, a row number, or nothing.
     pub is_dragging: bool,
+    /// Whether a column's menu was opened and the pointer hasn't come back since.
+    has_header_menu: bool,
     /// The columns are new, so their widths should fit the first rows.
     pub needs_fit: bool,
     /// Set while the server holds more rows back.
@@ -71,6 +73,7 @@ impl ResultGrid {
             editor: None,
             version: 0,
             is_dragging: false,
+            has_header_menu: false,
             needs_fit: false,
             more: None,
             message: SharedString::default(),
@@ -290,11 +293,27 @@ impl ResultGrid {
             .when(self.selection.touches_column(place), |header| {
                 header.bg(theme.accent)
             })
-            .tooltip(move |window, cx| {
-                let lines = lines.clone();
-                Tooltip::element(move |_, _| div().children(lines.iter().cloned()))
-                    .build(window, cx)
+            // The menu opens where the tooltip would be.
+            .when(!self.has_header_menu, |header| {
+                header.tooltip(move |window, cx| {
+                    let lines = lines.clone();
+                    Tooltip::element(move |_, _| div().children(lines.iter().cloned()))
+                        .build(window, cx)
+                })
             })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|table, _, _, cx| {
+                    table.delegate_mut().has_header_menu = true;
+                    cx.notify();
+                }),
+            )
+            .on_hover(cx.listener(|table, is_over: &bool, _, cx| {
+                if *is_over && table.delegate().has_header_menu {
+                    table.delegate_mut().has_header_menu = false;
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |table, event: &ClickEvent, _, cx| {
                 let modifiers = event.modifiers();
                 let grid = table.delegate_mut();
