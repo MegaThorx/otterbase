@@ -44,6 +44,12 @@ pub trait Document: Render + Focusable + EventEmitter<DocumentEvent> + Sized {
         true
     }
 
+    /// What quitting would interrupt, in a sentence, though nothing of the tab
+    /// itself is lost.
+    fn interrupted(&self, _: &App) -> Option<SharedString> {
+        None
+    }
+
     /// The connection it works with, which becomes the active one.
     fn connection(&self) -> Option<Uuid> {
         None

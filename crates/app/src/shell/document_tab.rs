@@ -251,7 +251,17 @@ impl Panel for DocumentTab {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> PopupMenu {
-        groups::tab_menu(&cx.entity(), menu, cx)
+        let own = cx.entity_id().into();
+        // This one is in use right now, so it can't be read like the others.
+        let title = |id| match id == own {
+            true => self.content.as_ref().map(|content| content.title(cx)),
+            false => documents::by_panel(id, cx)?
+                .read(cx)
+                .content()
+                .map(|content| content.title(cx)),
+        };
+        let menu = groups::tab_menu(&cx.entity(), menu, cx);
+        groups::list_tabs(own, title, menu, cx)
     }
 
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {

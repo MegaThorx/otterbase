@@ -583,6 +583,39 @@ fn sent(app: &mut TestApp, connection: Uuid) -> Vec<String> {
 }
 
 #[gpui_kit::test]
+fn quitting_asks_while_something_changes(cx: &mut TestAppContext) {
+    let Some((mut app, _)) = connected(cx) else {
+        return;
+    };
+    let editor = tab(&mut app, "");
+    for (sql, asks) in [
+        ("select pg_sleep(60)", false),
+        ("create temp table a as select 1 from pg_sleep(60)", true),
+    ] {
+        app.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let state = editor.editor.clone();
+                state.update(cx, |state, cx| state.set_value(sql.to_owned(), window, cx));
+                editor.run_part(What::All, cx);
+            });
+        });
+        let running = editor.clone();
+        app.wait(move |_, cx| running.read(cx).outcome.read(cx).is_busy());
+        let text = app.update(|_, cx| shell::unkept(cx).join(""));
+        assert_eq!(text.contains("It will be stopped"), asks, "{text}");
+        if asks {
+            app.press("ctrl-q");
+            assert!(app.update(|window, cx| window.has_active_dialog(cx)));
+            app.press("escape");
+        }
+        app.update(|_, cx| editor.update(cx, |editor, cx| editor.cancel(cx)));
+        let stopped = editor.clone();
+        app.wait(move |_, cx| !stopped.read(cx).is_busy(cx));
+        assert!(app.update(|_, cx| shell::unkept(cx).is_empty()));
+    }
+}
+
+#[gpui_kit::test]
 fn production_is_asked_about_first(cx: &mut TestAppContext) {
     let Some((mut app, plain)) = connected(cx) else {
         return;

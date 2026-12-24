@@ -635,7 +635,7 @@ fn start(id: Uuid, task: MaintenanceTask, target: Option<MaintenanceTarget>, cx:
         }
         let done = title.clone();
         cx.update(|cx| {
-            jobs::start(title, cx, async move |job, cx| {
+            let job = jobs::start(title, cx, async move |job, cx| {
                 job.report(None, "starting", cx);
                 let open = || async {
                     let closed = || QueryError::new("The connection was closed.");
@@ -710,6 +710,7 @@ fn start(id: Uuid, task: MaintenanceTask, target: Option<MaintenanceTarget>, cx:
                 });
                 Ok::<_, QueryError>(())
             });
+            jobs::ask_before_quitting(job, cx);
         });
     })
     .detach();

@@ -382,6 +382,7 @@ fn start(
 }
 
 fn attach(id: u64, job: u64, cx: &mut App) {
+    jobs::ask_before_quitting(job, cx);
     log(cx).update(cx, |log, cx| {
         log.change(id, cx, |entry| entry.job = Some(job));
     });

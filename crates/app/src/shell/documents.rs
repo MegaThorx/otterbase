@@ -312,14 +312,18 @@ fn remove(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
     super::dock(cx).update(cx, |dock, cx| dock.remove_panel(tab, window, cx));
 }
 
-/// What quitting would lose, a sentence for each tab.
+/// What quitting would lose or interrupt, a sentence for each tab and job.
 pub fn unkept(cx: &App) -> Vec<SharedString> {
     let tabs = super::documents(cx).read(cx).tabs.iter();
     let contents = tabs.filter_map(|tab| tab.read(cx).content());
-    contents
-        .filter(|content| !content.is_kept(cx))
-        .filter_map(|content| content.closing(cx))
-        .collect()
+    let lost = contents.filter_map(|content| match content.is_kept(cx) {
+        true => content.interrupted(cx),
+        false => content.closing(cx),
+    });
+    let jobs = State::global(cx).jobs.read(cx).running().iter();
+    let jobs = jobs.filter(|job| job.asks);
+    let jobs = jobs.map(|job| format!("“{}” is still running. It will be stopped.", job.title));
+    lost.chain(jobs.map(Into::into)).collect()
 }
 
 /// Whether the app may quit right now. If not, the user is asked, and `quit`

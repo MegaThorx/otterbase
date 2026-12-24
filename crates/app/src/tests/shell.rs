@@ -91,7 +91,13 @@ fn jobs_report_and_can_be_stopped(cx: &mut TestAppContext) {
         assert_eq!(running[0].detail, "halfway");
         assert_eq!(running[0].progress, Some(0.5));
     });
+    // Quitting only asks about those that say so.
+    assert!(app.update(|_, cx| crate::shell::unkept(cx).is_empty()));
+    app.update(|_, cx| jobs::ask_before_quitting(id, cx));
+    let asked = app.update(|_, cx| crate::shell::unkept(cx));
+    assert_eq!(asked, ["“Waiting” is still running. It will be stopped."]);
     app.update(|_, cx| jobs.update(cx, |jobs, cx| jobs.cancel(id, cx)));
+    assert!(app.update(|_, cx| crate::shell::unkept(cx).is_empty()));
     assert!(app.update(|_, cx| jobs.read(cx).running().is_empty()));
     app.update(|_, cx| jobs::start("Failing", cx, async |_, _| Err::<(), _>("no")));
     assert!(app.update(|_, cx| jobs.read(cx).running().is_empty()));

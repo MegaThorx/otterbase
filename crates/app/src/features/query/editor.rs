@@ -18,7 +18,7 @@ use otterbase_core::{
     Dialect, Session, TransactionState,
     catalog::{Introspect, Schemas},
     data::text_settings,
-    dialect::{Isolation, Statement, statement_at},
+    dialect::{Isolation, Statement, risks, statement_at},
     driver,
     sql::{
         comment::toggle_comment,
@@ -79,6 +79,8 @@ pub struct QueryEditor {
     /// Gets a run ready: asks for parameters, opens the session, and so on.
     /// Dropping it stops that.
     pub(super) preparing: Option<Task<()>>,
+    /// Whether the last run has statements that change something.
+    changes: bool,
     /// Notices when the server hangs up.
     watch: Task<()>,
     pub(super) manual_commit: bool,
@@ -233,6 +235,7 @@ impl Document for QueryEditor {
             connection: saved.connection,
             session: None,
             preparing: None,
+            changes: false,
             watch: Task::ready(()),
             manual_commit: state["manual_commit"]
                 .as_bool()
@@ -343,6 +346,16 @@ impl Document for QueryEditor {
 
     fn is_kept(&self, cx: &App) -> bool {
         self.transaction == TransactionState::None && !self.outcome.read(cx).is_unsaved(cx)
+    }
+
+    fn interrupted(&self, cx: &App) -> Option<SharedString> {
+        let title = self.plain_title();
+        (self.changes && self.outcome.read(cx).is_busy()).then(|| {
+            format!(
+                "“{title}” is still running a statement that changes something. It will be stopped."
+            )
+            .into()
+        })
     }
 }
 
@@ -1135,11 +1148,16 @@ impl QueryEditor {
             return None;
         }
 
+        let dialect = this.read_with(cx, |this, cx| this.dialect(cx)).ok()?;
+        let sql = prepared.filled.sql.clone();
+        let changes = cx.background_spawn(async move { !risks(dialect, &sql).is_empty() });
+        let changes = changes.await;
         let session = Self::session(this, cx).await?;
         Self::settle(this, cx).await?;
         let started = window.update(cx, |_, window, cx| {
             this.update(cx, |this, cx| {
                 this.session_runs(&prepared.filled.sql, cx);
+                this.changes = changes;
                 let page = PAGE_ROWS.get(cx) as usize;
                 let begin = this.begin(cx);
                 this.outcome.update(cx, |outcome, cx| {

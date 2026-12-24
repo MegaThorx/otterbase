@@ -25,6 +25,8 @@ pub struct Job {
     pub detail: SharedString,
     /// Between 0 and 1, if it is known.
     pub progress: Option<f32>,
+    /// Quitting asks first. See [`ask_before_quitting`].
+    pub asks: bool,
     /// Dropping it stops the job.
     _work: Task<()>,
 }
@@ -90,11 +92,22 @@ pub fn start<E: Display>(
             title,
             detail: SharedString::default(),
             progress: None,
+            asks: false,
             _work: task,
         });
         cx.emit(JobsEvent::Changed);
         id
     })
+}
+
+/// For a job that would leave something half done, or for nothing.
+pub fn ask_before_quitting(id: u64, cx: &mut App) {
+    let jobs = State::global(cx).jobs.clone();
+    jobs.update(cx, |jobs, _| {
+        if let Some(job) = jobs.running.iter_mut().find(|job| job.id == id) {
+            job.asks = true;
+        }
+    });
 }
 
 impl Jobs {

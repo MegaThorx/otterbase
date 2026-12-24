@@ -342,12 +342,15 @@ pub struct CopyArgs {
     #[arg(long)]
     pub skip_errors: bool,
 
+    /// Leaves out the indexes
     #[arg(long)]
     pub no_indexes: bool,
 
+    /// Leaves out the foreign keys
     #[arg(long)]
     pub no_foreign_keys: bool,
 
+    /// Leaves out the comments
     #[arg(long)]
     pub no_comments: bool,
 

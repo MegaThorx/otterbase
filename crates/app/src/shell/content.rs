@@ -23,6 +23,7 @@ trait AnyDocument {
     fn icon(&self, cx: &App) -> IconName;
     fn closing(&self, cx: &App) -> Option<SharedString>;
     fn is_kept(&self, cx: &App) -> bool;
+    fn interrupted(&self, cx: &App) -> Option<SharedString>;
     fn connection(&self, cx: &App) -> Option<Uuid>;
     fn focus_handle(&self, cx: &App) -> FocusHandle;
     fn on_change(&self, cx: &mut App, changed: OnChange) -> Subscription;
@@ -59,6 +60,10 @@ impl<T: Document> AnyDocument for Entity<T> {
 
     fn is_kept(&self, cx: &App) -> bool {
         self.read(cx).is_kept(cx)
+    }
+
+    fn interrupted(&self, cx: &App) -> Option<SharedString> {
+        self.read(cx).interrupted(cx)
     }
 
     fn connection(&self, cx: &App) -> Option<Uuid> {
@@ -111,6 +116,10 @@ impl Content {
 
     pub fn closing(&self, cx: &App) -> Option<SharedString> {
         self.0.closing(cx)
+    }
+
+    pub fn interrupted(&self, cx: &App) -> Option<SharedString> {
+        self.0.interrupted(cx)
     }
 
     pub fn is_kept(&self, cx: &App) -> bool {

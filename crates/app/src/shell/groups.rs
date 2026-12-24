@@ -2,7 +2,7 @@
 //! without the mouse. Dragging tabs is what the dock does by itself.
 
 use gpui_kit::{
-    App, Entity, Window,
+    App, Entity, SharedString, Window,
     base::{
         Placement,
         dock::{DockArea, DockLayout, DockPlacement, InsertTarget, NodeId, PaneRef, PanelId},
@@ -264,4 +264,24 @@ pub(super) fn tab_menu(tab: &Entity<DocumentTab>, menu: PopupMenu, cx: &App) -> 
         .item(entry("Split right", Placement::Right))
         .item(entry("Split down", Placement::Bottom));
     zoom_entry(tab.entity_id().into(), menu, cx)
+}
+
+/// All tabs of a group by name, for when they don't fit next to each other.
+/// The toolkit has a list too, but calls each of them “Unnamed”.
+pub(super) fn list_tabs(
+    of: PanelId,
+    title: impl Fn(PanelId) -> Option<SharedString>,
+    menu: PopupMenu,
+    cx: &App,
+) -> PopupMenu {
+    let groups = groups(cx).into_iter();
+    let mut groups = groups.filter(|(_, tabs, _)| tabs.contains(&of));
+    let Some((_, tabs, _)) = groups.next().filter(|(_, tabs, _)| tabs.len() > 1) else {
+        return menu;
+    };
+    tabs.into_iter().fold(menu.separator(), |menu, id| {
+        let title = title(id).unwrap_or_else(|| "Unknown".into());
+        let item = PopupMenuItem::new(title).checked(id == of);
+        menu.item(item.on_click(move |_, window, cx| show(id, window, cx)))
+    })
 }
