@@ -408,6 +408,7 @@ impl Rename {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (muted, mono) = (theme.muted_foreground, theme.mono_font_family.clone());
+        let mark = theme.selection;
         let rows = places.iter().zip(chosen).enumerate();
         let rows = rows.map(|(ix, (place, chosen))| {
             let kind = if in_tab { "tab" } else { "routine" };
@@ -443,7 +444,13 @@ impl Rename {
                         .min_w_0()
                         .truncate()
                         .font_family(mono.clone())
-                        .child(place.text.clone()),
+                        .child(StyledText::new(place.text.clone()).with_highlights([(
+                            place.mark.clone(),
+                            HighlightStyle {
+                                background_color: Some(mark),
+                                ..Default::default()
+                            },
+                        )])),
                 )
                 .when(!place.is_certain, |this| {
                     this.child(
@@ -670,5 +677,48 @@ mod tests {
         assert!(body.contains("count(b.x)"), "{body}");
         assert!(body.contains(&format!("{schema}.g(n - 1)")), "{body}");
         fetch(&mut app, id, &format!("drop schema {schema} cascade"));
+    }
+
+    /// Names without a schema mean the first one on the path.
+    #[gpui_kit::test]
+    fn keeps_to_the_right_schema(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let Some(id) = tests::connect(&mut app) else {
+            return;
+        };
+        let one = format!("assist_{}", Uuid::new_v4().simple());
+        let two = format!("assist_{}", Uuid::new_v4().simple());
+        let body = |schema: &str| {
+            format!("language plpgsql as $$ begin perform 1 from {schema}otters; end $$")
+        };
+        let make = format!(
+            "create schema {one}; create schema {two};
+             create table {one}.otters (id int); create table {two}.otters (id int);
+             create function {one}.plain() returns void {};
+             create function {one}.path() returns void set search_path = {one} {};
+             create function {one}.full() returns void {}",
+            body(""),
+            body(""),
+            body(&format!("{two}.")),
+        );
+        fetch(&mut app, id, &make);
+        let connection = app.update(|_, cx| {
+            let connections = State::global(cx).connections.read(cx);
+            connections.connection(id).unwrap().clone()
+        });
+        let table = ObjectKind::Relation(Default::default());
+        let object = ObjectRef::new(table, ObjectName::new(two.clone(), "otters"));
+        let certain = |path: &[&String]| {
+            let path = path.iter().map(|name| (*name).clone()).collect();
+            let found = connection.routines_naming(&object, path).recv_blocking();
+            let found = found.unwrap().unwrap().into_iter();
+            // Others use the same server.
+            let found = found.filter(|text| text.routine.name.schema == one);
+            let found = found.filter(|text| text.places.iter().any(|place| place.is_certain));
+            found.map(|text| text.routine.name.name).collect::<Vec<_>>()
+        };
+        assert_eq!(certain(&[&one, &two]), ["full"]);
+        assert_eq!(certain(&[&two, &one]), ["full", "plain"]);
+        fetch(&mut app, id, &format!("drop schema {one}, {two} cascade"));
     }
 }

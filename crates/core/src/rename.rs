@@ -8,7 +8,7 @@ use std::{collections::HashSet, ops::Range};
 
 use crate::{
     Connection, QueryError,
-    catalog::{Catalog, Evidence, Introspect, ObjectKind, ObjectRef},
+    catalog::{Catalog, Evidence, Introspect, ObjectKind, ObjectRef, Schemas},
     dialect::{Dialect, Statement, TokenKind, mentions, tokens},
     runtime::Pending,
     sql::navigate::{Script, Symbol, apply},
@@ -22,6 +22,8 @@ pub struct Place {
     pub line: usize,
     /// The whole line, without the space around it.
     pub text: String,
+    /// The name in this line.
+    pub mark: Range<usize>,
     /// Whether it means the object for sure. The others can be a variable, a
     /// column of another table, or part of a string.
     pub is_certain: bool,
@@ -58,6 +60,19 @@ impl RoutineText {
     }
 }
 
+/// The line around a place, without the space around it, and the place in it.
+fn line_of(text: &str, range: &Range<usize>) -> (String, Range<usize>) {
+    let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
+    let end = text[range.end..].find('\n');
+    let end = end.map_or(text.len(), |at| at + range.end);
+    let line = &text[start..end];
+    let start = start + line.len() - line.trim_start().len();
+    (
+        line.trim().to_owned(),
+        range.start - start..range.end - start,
+    )
+}
+
 /// Where an open script names the object.
 pub fn places(script: &Script, object: &ObjectRef) -> Vec<Place> {
     let schema = schema_of(object);
@@ -67,6 +82,13 @@ pub fn places(script: &Script, object: &ObjectRef) -> Vec<Place> {
         return Vec::new();
     }
     let names = script.names_like(name);
+    // One of these could have something with the same name.
+    let before = script.search_path.iter();
+    let mut before = before.take_while(|name| **name != object.name.schema);
+    let knows_path = before.all(|name| {
+        let schema = script.catalog.schema(name);
+        schema.is_some_and(|schema| schema.loaded)
+    });
     let alone: Vec<_> = tokens(script.sql, script.dialect.lex_rules())
         .filter(|token| token.kind != TokenKind::Comment)
         .map(|token| token.range)
@@ -79,11 +101,15 @@ pub fn places(script: &Script, object: &ObjectRef) -> Vec<Place> {
             Some(Symbol::Local(_) | Symbol::Object(_) | Symbol::Parameter(_)) => return None,
             Some(Symbol::Unknown(..)) | None => is_plain(script, object, &alone, &mention.range),
         };
+        let has_schema =
+            !object.kind.is_part() && script.sql[..mention.range.start].trim_end().ends_with('.');
+        let (text, mark) = line_of(script.sql, &mention.range);
         Some(Place {
             range: mention.range,
             line: mention.line,
-            text: mention.text,
-            is_certain,
+            text,
+            mark,
+            is_certain: is_certain && (knows_path || has_schema),
         })
     });
     found.collect()
@@ -153,6 +179,11 @@ fn routine_text(
     let tag = definition[body.start + 1..].find('$')? + 2;
     let body = body.start + tag..body.end.checked_sub(tag)?;
     let sql = readable(definition.get(body.clone())?, dialect);
+    // With a path of its own, only names with a schema are clear.
+    let sets_path = tokens(&definition[..body.start], rules)
+        .filter(|token| token.kind == TokenKind::Word)
+        .any(|token| definition[token.range].eq_ignore_ascii_case("search_path"));
+    let path = if sets_path { &[] } else { path };
     let statements = statements(&sql, dialect);
     let script = Script {
         sql: &sql,
@@ -172,12 +203,7 @@ fn routine_text(
         place.range = place.range.start + body.start..place.range.end + body.start;
         place.line += lines_before;
         place.is_certain &= !several;
-        let start = definition[..place.range.start]
-            .rfind('\n')
-            .map_or(0, |at| at + 1);
-        let end = definition[place.range.end..].find('\n');
-        let end = end.map_or(definition.len(), |at| at + place.range.end);
-        place.text = definition[start..end].trim().to_owned();
+        (place.text, place.mark) = line_of(&definition, &place.range);
     }
     if places.is_empty() {
         return None;
@@ -317,7 +343,15 @@ impl Connection {
                 routines.push(object.clone());
             }
             routines.dedup();
-            let what = Introspect::schema(object.name.schema.clone());
+            // Whatever comes first on the path hides the rest.
+            let mut schemas = path.clone();
+            if !schemas.contains(&object.name.schema) {
+                schemas.push(object.name.schema.clone());
+            }
+            let what = Introspect {
+                schemas: Schemas::Named(schemas),
+                ..Introspect::default()
+            };
             let catalog = this.introspect(what).recv().await;
             let catalog = catalog.map_err(|_| gone())??;
             let mut found = Vec::new();
