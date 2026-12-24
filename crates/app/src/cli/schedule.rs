@@ -42,8 +42,8 @@ pub fn execute(command: &ScheduleCommand, quiet: bool) -> Result<u8, Failure> {
                 .map_err(|problem| Failure::new(code::PROGRAM, problem))?;
             if !quiet {
                 let active = list.iter().filter(|job| !job.is_paused).count();
-                let active = ui::count(active, "job starts", "jobs start");
-                tell(format_args!("{active} by themselves."));
+                let active = ui::count(active, "job starts by itself", "jobs start by themselves");
+                tell(format_args!("{active}."));
             }
             Ok(0)
         }
