@@ -508,14 +508,7 @@ impl ModelDocument {
             DiagramEvent::Changed => self.look_changed(cx),
             DiagramEvent::Open(_) => {
                 if let Some(editing) = &self.editing {
-                    let form = editing.sheet.read(cx).form.clone();
-                    window.defer(cx, move |window, cx| {
-                        form.update(cx, |form, cx| {
-                            form.model.page = Page::Table;
-                            form.refresh(window, cx);
-                            form.focus_first(window, cx);
-                        });
-                    });
+                    focus_name(&editing.sheet, window, cx);
                 }
             }
             DiagramEvent::Draw { from, to } => {
@@ -654,14 +647,7 @@ impl ModelDocument {
         self.edit(&name, window, cx);
         // Its name comes first.
         if let Some(editing) = &self.editing {
-            let form = editing.sheet.read(cx).form.clone();
-            window.defer(cx, move |window, cx| {
-                form.update(cx, |form, cx| {
-                    form.model.page = Page::Table;
-                    form.refresh(window, cx);
-                    form.focus_first(window, cx);
-                });
-            });
+            focus_name(&editing.sheet, window, cx);
         }
     }
 
@@ -801,6 +787,25 @@ impl ModelDocument {
         let connection = self.connection;
         window.defer(cx, move |window, cx| {
             query::open(&script.to_string(), connection, window, cx);
+        });
+    }
+
+    fn add_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let done = move |name: String, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let _ = this.change(
+                    |model| {
+                        model.add_schema(&name);
+                        Ok(())
+                    },
+                    window,
+                    cx,
+                );
+            });
+        };
+        window.defer(cx, move |window, cx| {
+            ui::ask_text("Name of the new schema", "", "Add", done, window, cx);
         });
     }
 
@@ -950,7 +955,8 @@ impl ModelDocument {
                     })
                 }
             };
-            menu.item(item("Show the whole script", Self::open_script))
+            menu.item(item("Add a schema…", Self::add_schema))
+                .item(item("Show the whole script", Self::open_script))
                 .separator()
                 .item(item("Save as…", Self::save_file_as))
                 .when(!has_file, |menu| menu.item(item("Rename…", Self::rename)))
@@ -1012,11 +1018,30 @@ impl ModelDocument {
         Some(
             v_flex()
                 .size_full()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.view.focus_handle(cx).focus(window, cx);
+                    }
+                }))
                 .child(bar)
                 .children(self.strip(editing.problems.clone(), cx))
                 .child(div().flex_1().min_h_0().child(editing.sheet.clone())),
         )
     }
+}
+
+/// To the name of a table, once the diagram has had the focus.
+fn focus_name(sheet: &Entity<Sheet>, window: &mut Window, cx: &mut App) {
+    let form = sheet.read(cx).form.clone();
+    window.defer(cx, move |window, cx| {
+        window.defer(cx, move |window, cx| {
+            form.update(cx, |form, cx| {
+                form.model.page = Page::Table;
+                form.refresh(window, cx);
+                form.focus_first(window, cx);
+            });
+        });
+    });
 }
 
 /// `base` with a table as it was designed, and with the look of now.

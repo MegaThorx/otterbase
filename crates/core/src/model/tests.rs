@@ -178,3 +178,12 @@ fn a_table_that_exists_is_no_name_for_a_new_one() {
     design.name.name = "orders".into();
     assert!(model.changed(None, &design).is_err());
 }
+
+#[test]
+fn the_usual_schema_is_there_already() {
+    let mut model = Model::new("postgres", "public");
+    let design = model.draft("public");
+    model = model.changed(None, &design).unwrap();
+    let script = model.script().unwrap().to_string();
+    assert!(script.contains("SCHEMA IF NOT EXISTS public"), "{script}");
+}

@@ -319,10 +319,23 @@ fn both_sides_follow(variable: &str, cx: &mut TestAppContext) {
             .relation(&ObjectName::new(schema.clone(), "orders"));
         assert!(orders.unwrap().column("paid").is_some());
     });
-    t.sql("drop schema $s cascade");
+    t.sql(match variable {
+        "OTTERBASE_TEST_URL" => "drop schema $s cascade",
+        _ => "drop schema $s",
+    });
 }
 
 #[gpui_kit::test]
 fn follows_postgres(cx: &mut TestAppContext) {
     both_sides_follow("OTTERBASE_TEST_URL", cx);
+}
+
+#[gpui_kit::test]
+fn follows_mysql(cx: &mut TestAppContext) {
+    both_sides_follow("OTTERBASE_TEST_MYSQL_URL", cx);
+}
+
+#[gpui_kit::test]
+fn follows_mariadb(cx: &mut TestAppContext) {
+    both_sides_follow("OTTERBASE_TEST_MARIADB_URL", cx);
 }

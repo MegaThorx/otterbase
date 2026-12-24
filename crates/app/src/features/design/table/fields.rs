@@ -1338,6 +1338,10 @@ fn table_fields(model: &Model) -> Vec<Field<Model>> {
         )
         .placeholder("As in the database"),
     ];
+    if model.connection.is_none() {
+        // Whoever creates it decides, and each database has its own.
+        fields.retain(|field| !matches!(field.id.as_ref(), "table owner" | "table space"));
+    }
     if !model.exists() {
         fields.push(
             Field::text(

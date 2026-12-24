@@ -165,7 +165,7 @@ impl Model {
             let schema = self.catalog.schema(schema);
             schema.is_some_and(|schema| schema.relation(name).is_some())
         };
-        design.name.name = unused("table", is_taken);
+        design.name.name = unused("new_table", is_taken);
         design.names = vec!["id".into()];
         let key = design.table.columns[0].name.clone();
         design.table.columns[0].nullable = false;
