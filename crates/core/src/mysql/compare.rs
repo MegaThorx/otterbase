@@ -190,13 +190,13 @@ impl RowDialect for MySqlRows {
             .map(|(to, from)| format!("t.{to} = s.{from}"))
             .collect();
         format!(
-            "update {table} as t join {stage} as s on {on} set {}",
+            "update {table} as t, {stage} as s set {} where {on}",
             set.join(", ")
         )
     }
 
     fn delete(&self, table: &str, stage: &str, on: &str) -> String {
-        format!("delete t from {table} as t join {stage} as s on {on}")
+        format!("delete t from {table} as t, {stage} as s where {on}")
     }
 
     fn pause_keys(&self) -> Option<(&'static str, &'static str)> {
