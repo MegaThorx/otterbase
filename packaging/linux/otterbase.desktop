@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Otterbase
+GenericName=SQL Client
+Comment=Query and edit databases
+Exec=otterbase
+Icon=otterbase
+Terminal=false
+Categories=Development;Database;
+Keywords=SQL;PostgreSQL;MySQL;MariaDB;database;
+StartupNotify=true
+StartupWMClass=otterbase

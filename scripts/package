@@ -1,0 +1,99 @@
+#!/bin/sh
+# scripts/package: builds Otterbase for the system it runs on, and packs it into
+# target/packages:
+#   Linux     a .tar.gz with an entry for the menu, icons, and install.sh
+#   macOS     a .dmg with Otterbase.app
+#   Windows   a .zip, from the Git Bash
+# With BINARIES=FOLDER it packs the programs in there and builds nothing, and
+# with SYSTEM=Linux|Darwin|Windows it packs for another system, as far as that
+# goes without its tools. Nothing is signed for real and nothing is uploaded.
+set -eu
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+system=${SYSTEM:-$(uname -s)}
+machine=${MACHINE:-$(uname -m)}
+out=target/packages
+mkdir -p "$out"
+
+build() {
+    [ -n "${BINARIES:-}" ] && return
+    cargo build --release --locked "$@"
+    BINARIES=${CARGO_TARGET_DIR:-target}/release
+}
+
+case $system in
+Linux)
+    build -p otterbase
+    name=otterbase-$version-linux-$machine
+    folder=$out/$name
+    rm -rf "$folder" "$folder.tar.gz"
+    install -Dm755 "$BINARIES/otterbase" "$folder/bin/otterbase"
+    install -Dm644 packaging/linux/otterbase.desktop \
+        "$folder/share/applications/otterbase.desktop"
+    for size in 16 24 32 48 64 128 256 512; do
+        install -Dm644 assets/icon/$size.png \
+            "$folder/share/icons/hicolor/${size}x$size/apps/otterbase.png"
+    done
+    install -Dm644 assets/icon/otterbase.svg \
+        "$folder/share/icons/hicolor/scalable/apps/otterbase.svg"
+    install -Dm755 packaging/linux/install.sh "$folder/install.sh"
+    tar -C "$out" --owner=0 --group=0 -czf "$folder.tar.gz" "$name"
+    rm -rf "$folder"
+    echo "$folder.tar.gz"
+    ;;
+Darwin)
+    export MACOSX_DEPLOYMENT_TARGET=11.0
+    build -p otterbase
+    name=otterbase-$version-macos-$machine
+    folder=$out/$name
+    app=$folder/Otterbase.app
+    rm -rf "$folder" "$folder.dmg"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cp "$BINARIES/otterbase" "$app/Contents/MacOS/otterbase"
+    cp assets/icon/otterbase.icns "$app/Contents/Resources/otterbase.icns"
+    sed "s/VERSION/$version/" packaging/macos/Info.plist >"$app/Contents/Info.plist"
+    ln -s /Applications "$folder/Applications"
+    if ! command -v hdiutil >/dev/null; then
+        echo "$app (only macOS can sign it and make a .dmg)"
+        exit
+    fi
+    plutil -lint "$app/Contents/Info.plist"
+    # SIGNING: "-" only says that nothing was changed since. For people outside,
+    # use the name of a Developer ID certificate with
+    #   --options runtime --timestamp
+    # and after `hdiutil`, send the .dmg to Apple:
+    #   xcrun notarytool submit "$folder.dmg" --keychain-profile NAME --wait
+    #   xcrun stapler staple "$folder.dmg"
+    codesign --force --sign - "$app"
+    codesign --verify --strict "$app"
+    hdiutil create -quiet -volname Otterbase -srcfolder "$folder" -format UDZO "$folder.dmg"
+    rm -rf "$folder"
+    echo "$folder.dmg"
+    ;;
+Windows | MINGW* | MSYS*)
+    # So that it needs no other package of Microsoft's.
+    export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
+    build -p otterbase -p otterbase-console
+    name=otterbase-$version-windows-$machine
+    folder=$out/$name
+    rm -rf "$folder" "$folder.zip"
+    mkdir -p "$folder"
+    cp "$BINARIES/otterbase.exe" "$folder/otterbase.exe"
+    cp "$BINARIES/otterbase-console.exe" "$folder/otterbase.com"
+    sed 's/$/\r/' packaging/windows/README.txt >"$folder/README.txt"
+    # SIGNING: with a certificate for code, sign both programs here:
+    #   signtool sign /fd SHA256 /tr TIMESTAMP-SERVER /td SHA256 \
+    #       "$folder/otterbase.exe" "$folder/otterbase.com"
+    case $system in
+    Windows) (cd "$out" && zip -qr "$name.zip" "$name") ;;
+    # The tar of Windows can write .zip, that of Git can't.
+    *) (cd "$out" && "$SYSTEMROOT/System32/tar.exe" -a -cf "$name.zip" "$name") ;;
+    esac
+    rm -rf "$folder"
+    echo "$folder.zip"
+    ;;
+*)
+    echo "There is no package for $system yet." >&2
+    exit 2
+    ;;
+esac
