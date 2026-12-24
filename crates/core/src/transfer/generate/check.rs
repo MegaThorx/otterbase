@@ -31,8 +31,11 @@ enum Part {
 /// Reads conditions such as `CHECK ((a > 0) AND (a <= 5))`. What it doesn't
 /// understand is left out, and the server has the last word anyway.
 pub fn rules(definition: &str) -> Vec<(String, Rule)> {
-    let parts = parts(definition);
-    let is = |part: &Part, word: &str| matches!(part, Part::Name(name) if name == word);
+    let parts = spread(parts(definition));
+    let is = |part: &Part, word: &str| match part {
+        Part::Name(name) => name.eq_ignore_ascii_case(word),
+        _ => false,
+    };
     if parts
         .iter()
         .any(|part| ["OR", "NOT", "CASE"].iter().any(|word| is(part, word)))
@@ -43,8 +46,37 @@ pub fn rules(definition: &str) -> Vec<(String, Rule)> {
     clauses.filter_map(rule).collect()
 }
 
+/// Turns `a between 1 and 5` into `a >= 1 and a <= 5`.
+fn spread(parts: Vec<Part>) -> Vec<Part> {
+    let mut out: Vec<Part> = Vec::with_capacity(parts.len());
+    let mut upper = None;
+    for part in parts {
+        match (&part, &upper) {
+            (Part::Name(word), _) if word == "between" => {
+                upper = out.last().cloned();
+                out.push(Part::Sign(">=".into()));
+            }
+            (Part::Name(word), Some(_)) if word == "and" => {
+                out.push(part);
+                out.extend(upper.take());
+                out.push(Part::Sign("<=".into()));
+            }
+            _ => out.push(part),
+        }
+    }
+    out
+}
+
 fn rule(clause: &[Part]) -> Option<(String, Rule)> {
     use Part::{Name, Number, Sign, Text};
+    let choices = |items: &[Part]| {
+        let items = items.iter().filter_map(|item| match item {
+            Text(text) => Some(text.clone()),
+            Number(number) => Some(number.to_string()),
+            _ => None,
+        });
+        Rule::OneOf(items.collect())
+    };
     let number = |part: &Part| match part {
         Number(number) => Some(*number),
         Text(text) => text.parse().ok(),
@@ -59,12 +91,18 @@ fn rule(clause: &[Part]) -> Option<(String, Rule)> {
             Sign(open),
             items @ ..,
         ] if sign == "=" && any == "ANY" && array == "ARRAY" && open == "[" => {
-            let items = items.iter().filter_map(|item| match item {
-                Text(text) => Some(text.clone()),
-                Number(number) => Some(number.to_string()),
-                _ => None,
-            });
-            Some((name.clone(), Rule::OneOf(items.collect())))
+            Some((name.clone(), choices(items)))
+        }
+        [Name(name), Name(word), items @ ..] if word == "in" => {
+            Some((name.clone(), choices(items)))
+        }
+        [Name(function), Name(name), Sign(comma), Text(regex)]
+            if function == "regexp_like" && comma == "," =>
+        {
+            Some((name.clone(), Rule::Matches(regex.clone())))
+        }
+        [Name(name), Name(word), Text(regex)] if word == "regexp" => {
+            Some((name.clone(), Rule::Matches(regex.clone())))
         }
         [Name(function), Name(name), Sign(sign), limit]
             if ["length", "char_length", "character_length"].contains(&function.as_str()) =>
@@ -100,16 +138,22 @@ fn rule(clause: &[Part]) -> Option<(String, Rule)> {
 /// The definition without parentheses and casts.
 fn parts(definition: &str) -> Vec<Part> {
     let text = definition.strip_prefix("CHECK").unwrap_or(definition);
+    // MySQL's way to write names comes with its own way to write texts.
+    let has_escapes = text.contains('`');
     let mut parts = Vec::new();
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
         let length = |fits: fn(char) -> bool| rest.find(|c| !fits(c)).unwrap_or(rest.len());
         match first {
-            '\'' | '"' => {
+            '\'' | '"' | '`' => {
                 let mut inner = String::new();
                 let mut chars = rest[1..].char_indices().peekable();
                 let mut end = rest.len();
                 while let Some((at, c)) = chars.next() {
+                    if c == '\\' && has_escapes && first == '\'' {
+                        inner.extend(chars.next().map(|(_, escaped)| escaped));
+                        continue;
+                    }
                     let mut is_doubled = || chars.next_if(|(_, next)| *next == first).is_some();
                     if c != first || is_doubled() {
                         inner.push(c);
@@ -119,7 +163,7 @@ fn parts(definition: &str) -> Vec<Part> {
                     }
                 }
                 parts.push(match first {
-                    '"' => Part::Name(inner),
+                    '"' | '`' => Part::Name(inner),
                     _ => Part::Text(inner),
                 });
                 rest = &rest[end..];
@@ -131,8 +175,12 @@ fn parts(definition: &str) -> Vec<Part> {
             }
             c if c.is_alphabetic() || c == '_' => {
                 let end = length(|c| c.is_alphanumeric() || c == '_' || c == '$');
-                parts.push(Part::Name(rest[..end].to_owned()));
+                let word = &rest[..end];
                 rest = &rest[end..];
+                // The `_utf8mb4` in `_utf8mb4'text'`.
+                if !(word.starts_with('_') && rest.starts_with('\'')) {
+                    parts.push(Part::Name(word.to_owned()));
+                }
             }
             ':' if rest.starts_with("::") => rest = after_cast(&rest[2..]),
             '(' | ')' => rest = &rest[1..],
@@ -206,6 +254,29 @@ mod tests {
             of("code", Rule::Matches("^[A-Z]{2}$".into()))
         );
         assert_eq!(rules("CHECK (((a > 0) OR (b > 0)))"), []);
+        // MySQL and MariaDB.
+        assert_eq!(
+            rules("CHECK ((`A b` between 1 and 5) and (`c` > 0))"),
+            [
+                ("A b".to_owned(), above(1.0, true)),
+                ("A b".to_owned(), below(5.0, true)),
+                ("c".to_owned(), above(0.0, false))
+            ]
+        );
+        let items = ["new", "it's"].map(str::to_owned).to_vec();
+        for list in [
+            r"CHECK ((`status` in (_utf8mb4'new',_utf8mb4'it\'s')))",
+            r"CHECK (`status` in ('new','it\'s'))",
+        ] {
+            assert_eq!(one(list), of("status", Rule::OneOf(items.clone())));
+        }
+        for regex in [
+            r"CHECK (regexp_like(`code`,_utf8mb4'^\\d$'))",
+            r"CHECK (`code` regexp '^\\d$')",
+        ] {
+            assert_eq!(one(regex), of("code", Rule::Matches(r"^\d$".into())));
+        }
+        assert_eq!(rules("CHECK ((`f` <> 3) or (`f` is null))"), []);
         assert_eq!(rules("CHECK ((ends > starts))"), []);
     }
 }

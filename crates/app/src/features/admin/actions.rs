@@ -78,7 +78,7 @@ fn ended(message: &str) -> String {
 pub fn how_they_count(connection: &Connection) -> &'static str {
     match connection.capabilities().transactional_ddl {
         true => "in one transaction",
-        false => "each counts at once",
+        false => "each takes effect at once",
     }
 }
 

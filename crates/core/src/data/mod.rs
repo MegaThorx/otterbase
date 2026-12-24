@@ -23,6 +23,7 @@ mod save;
 mod select;
 mod table;
 mod write;
+mod zone;
 
 pub use aggregate::{Summarizer, Summary};
 pub use array::{ArrayText, ArrayValue, parse_array, write_array};
@@ -36,3 +37,4 @@ pub use table::{
     Change, EditTarget, Known, Locator, NewValue, Reference, TableDetails, reads_table_once,
 };
 pub use write::{Format, OutputColumn, RowWriter, SqlTarget};
+pub(crate) use zone::{split_offset, to_utc};

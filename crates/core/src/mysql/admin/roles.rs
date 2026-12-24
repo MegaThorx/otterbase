@@ -473,11 +473,12 @@ pub async fn grantable(session: &Session, kind: GrantKind) -> Result<Vec<GrantOb
     let sql = match kind {
         GrantKind::Schema => format!(
             "select '', schema_name, null from information_schema.schemata
-where schema_name not in {own} order by 2"
+where schema_name not in {own} order by schema_name in ('mysql', 'sys'), 2"
         ),
         GrantKind::Table => format!(
             "select table_schema, table_name, null from information_schema.tables
-where table_schema not in {own} and table_type <> 'SEQUENCE' order by 1, 2"
+where table_schema not in {own} and table_type <> 'SEQUENCE'
+order by table_schema in ('mysql', 'sys'), 1, 2"
         ),
         GrantKind::Column => "select table_schema, table_name, column_name
 from information_schema.columns

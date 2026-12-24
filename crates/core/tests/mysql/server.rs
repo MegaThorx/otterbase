@@ -37,12 +37,27 @@ impl Drop for Server {
 
 /// Runs a test on every server there is.
 pub fn each(name: &str, test: impl Fn(&Server)) {
-    for variable in ["OTTERBASE_TEST_MYSQL_URL", "OTTERBASE_TEST_MARIADB_URL"] {
-        let Ok(url) = std::env::var(variable) else {
-            eprintln!("SKIPPED: {variable} is not set");
-            continue;
-        };
-        eprintln!("{variable}");
+    each_of(&SERVERS, name, test);
+}
+
+/// Also on those that take rows in bulk, which MySQL doesn't by default.
+pub fn each_and_bulk(name: &str, test: impl Fn(&Server)) {
+    let [mysql, maria] = SERVERS;
+    each_of(&[mysql, maria, "OTTERBASE_TEST_ADMIN_MYSQL"], name, test);
+}
+
+const SERVERS: [&str; 2] = ["OTTERBASE_TEST_MYSQL_URL", "OTTERBASE_TEST_MARIADB_URL"];
+
+fn each_of(variables: &[&str], name: &str, test: impl Fn(&Server)) {
+    let mut urls = Vec::new();
+    for variable in variables {
+        match std::env::var(variable) {
+            Ok(found) => urls.extend(found.split_whitespace().map(str::to_owned)),
+            Err(_) => eprintln!("SKIPPED: {variable} is not set"),
+        }
+    }
+    for url in urls {
+        eprintln!("on {url}");
         let core = Core::new().unwrap();
         let database = format!("otter_{name}");
         let session = core.connect(&url).recv_blocking().unwrap().unwrap();

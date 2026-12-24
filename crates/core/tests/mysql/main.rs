@@ -11,6 +11,7 @@ mod encryption;
 mod read_only;
 mod runs;
 mod server;
+mod transfer;
 mod usages;
 mod values;
 mod watching;

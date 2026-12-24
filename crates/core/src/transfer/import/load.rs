@@ -99,6 +99,11 @@ pub struct Place {
     pub overrides_identity: bool,
     /// Rows can't be copied into the table directly.
     pub needs_insert: bool,
+    /// The table can't take anything back, not even half a statement.
+    pub is_final: bool,
+    /// A row could be mistaken for another one because of a unique key that
+    /// isn't the one asked for.
+    pub is_ambiguous: bool,
 }
 
 pub struct Loader<'a> {
@@ -111,6 +116,12 @@ pub struct Loader<'a> {
     merge: Option<MergeSql>,
     /// The start of an `INSERT`, if nothing better works.
     insert: String,
+    /// What follows its values.
+    ending: String,
+    /// Changes one row at a time, and adds it if there is none.
+    one_by_one: Option<OneByOne>,
+    counts_all: bool,
+    is_final: bool,
     types: Vec<String>,
     commits: bool,
     written: u64,
@@ -118,8 +129,18 @@ pub struct Loader<'a> {
     committed: u64,
 }
 
+struct OneByOne {
+    /// Quoted.
+    table: String,
+    columns: Vec<String>,
+    /// For each column, whether it finds the row.
+    is_key: Vec<bool>,
+}
+
 /// Why rows weren't sent.
 enum Failure {
+    /// The server takes nothing in bulk.
+    NoBulk(QueryError),
     /// Without some of them, it could work. The first bad one is known if the
     /// database says so.
     Rows(Option<usize>, QueryError),
@@ -164,7 +185,7 @@ impl<'a> Loader<'a> {
         let merge = Merge {
             table: &table,
             columns: &columns,
-            on_conflict,
+            on_conflict: on_conflict.clone(),
             overrides_identity: place.overrides_identity,
         };
         let merge = if is_direct {
@@ -172,16 +193,32 @@ impl<'a> Loader<'a> {
         } else {
             dialect.merge(&merge)
         };
-        if merge.is_none() && !only_adds {
+        let ending = match &merge {
+            Some(_) => None,
+            None => dialect.insert_ending(&on_conflict, &columns),
+        };
+        if merge.is_none() && ending.is_none() && !only_adds {
             return Err(JobError::invalid(
                 "Skipping or changing rows isn't supported for this database.",
             ));
         }
         let copy = match &merge {
             Some(merge) => dialect.bulk_load(&merge.table, &merge.columns),
-            None if is_direct => dialect.bulk_load(&table, &columns),
+            None if is_direct
+                && !place.is_final
+                && place.types.iter().all(|name| dialect.bulk_takes(name)) =>
+            {
+                dialect.bulk_load(&table, &columns)
+            }
             None => None,
         };
+        let is_key = columns.iter().map(|name| key.contains(name)).collect();
+        let counts_all = matches!(place.on_conflict, Conflict::Update(_));
+        let one_by_one = place.is_ambiguous.then(|| OneByOne {
+            table: table.clone(),
+            columns: columns.clone(),
+            is_key,
+        });
         let loader = Self {
             session,
             control,
@@ -189,6 +226,10 @@ impl<'a> Loader<'a> {
             copy,
             merge,
             insert: format!("insert into {table} ({}) values ", columns.join(", ")),
+            ending: ending.unwrap_or_default(),
+            one_by_one,
+            counts_all,
+            is_final: place.is_final,
             types: place.types,
             commits,
             written: 0,
@@ -226,6 +267,9 @@ impl<'a> Loader<'a> {
         if rows.len() == 0 {
             return Ok(());
         }
+        if self.is_final {
+            return self.load_for_good(rows, refused);
+        }
         if self.commits {
             self.run(&self.dialect.begin(Isolation::Default))?;
         }
@@ -245,6 +289,7 @@ impl<'a> Loader<'a> {
                     continue;
                 }
                 Err(Failure::Job(error)) => return Err(error),
+                Err(Failure::NoBulk(error)) => return Err(error.into()),
                 Err(Failure::Rows(bad, error)) => (bad, error),
             };
             let bad = bad.filter(|bad| part.contains(bad));
@@ -271,35 +316,71 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
+    /// Without a way back, only single rows are all or nothing.
+    fn load_for_good(&mut self, rows: &mut Rows, refused: &mut OnRefused) -> Result<(), JobError> {
+        for row in 0..rows.len() {
+            match self.send(rows, row..row + 1) {
+                Ok(0) => self.skipped += 1,
+                Ok(written) => self.written += written,
+                Err(Failure::Job(error)) => return Err(error),
+                Err(Failure::NoBulk(error)) => return Err(error.into()),
+                Err(Failure::Rows(_, error)) => refused(Refused {
+                    row,
+                    line: rows.lines[row],
+                    error: error.message,
+                })?,
+            }
+            self.committed = self.written;
+        }
+        rows.clear();
+        Ok(())
+    }
+
     /// Sends some rows, all or none.
-    fn attempt(&self, rows: &Rows, part: Range<usize>) -> Result<u64, Failure> {
+    fn attempt(&mut self, rows: &Rows, part: Range<usize>) -> Result<u64, Failure> {
         self.run("savepoint otterbase_batch")?;
         let sent = self.send(rows, part);
         match &sent {
             Ok(_) => self.run("release savepoint otterbase_batch")?,
             Err(Failure::Rows(..)) => self.run("rollback to savepoint otterbase_batch")?,
-            Err(Failure::Job(_)) => 0,
+            Err(Failure::Job(_) | Failure::NoBulk(_)) => 0,
         };
         sent
     }
 
-    fn failure(&self, error: CopyError, part: &Range<usize>) -> Failure {
+    fn failure(&self, mut error: CopyError, part: &Range<usize>) -> Failure {
         if self.session.is_closed() {
             return Failure::Job(JobError::new(ErrorKind::Connection, error.error.message));
         }
+        if self.dialect.refuses_bulk(&error.error) {
+            return Failure::NoBulk(error.error);
+        }
         if !self.dialect.is_row_error(&error.error) {
             return Failure::Job(error.error.into());
+        }
+        if let Some((row, message)) = self.dialect.row_of(&error.error) {
+            error.row = error.row.or(Some(row));
+            error.error.message = message;
         }
         let bad = error.row.and_then(|row| usize::try_from(row).ok());
         let bad = bad.map(|row| part.start + row.saturating_sub(1));
         Failure::Rows(bad, error.error)
     }
 
-    fn send(&self, rows: &Rows, part: Range<usize>) -> Result<u64, Failure> {
+    fn send(&mut self, rows: &Rows, part: Range<usize>) -> Result<u64, Failure> {
         let Some(copy) = &self.copy else {
-            return self.send_inserts(rows, part);
+            return match &self.one_by_one {
+                Some(single) => self.send_singly(single, rows, part),
+                None => self.send_inserts(rows, part),
+            };
         };
-        let copied = self.send_copy(copy, rows, &part)?;
+        let copied = match self.send_copy(copy, rows, &part) {
+            Err(Failure::NoBulk(_)) if self.merge.is_none() => {
+                self.copy = None;
+                return self.send(rows, part);
+            }
+            copied => copied?,
+        };
         let Some(merge) = &self.merge else {
             return Ok(copied);
         };
@@ -334,6 +415,7 @@ impl<'a> Loader<'a> {
     fn send_inserts(&self, rows: &Rows, part: Range<usize>) -> Result<u64, Failure> {
         const MAX_SQL: usize = 512 * 1024;
         let mut sql = self.insert.clone();
+        let mut first = part.start;
         let mut written = 0;
         for row in part.clone() {
             let value = |column: usize| match rows.get(row, column) {
@@ -346,12 +428,59 @@ impl<'a> Loader<'a> {
                 sql.push_str(", ");
                 continue;
             }
+            sql.push_str(&self.ending);
             let result = self.control.wait(self.session.fetch(&sql))?;
-            let done = result.map_err(|error| self.failure(error.into(), &part))?;
-            written += done.affected();
+            let done = result.map_err(|error| self.failure(error.into(), &(first..part.end)))?;
+            written += match self.counts_all {
+                true => (row + 1 - first) as u64,
+                false => done.affected(),
+            };
             sql.truncate(self.insert.len());
+            first = row + 1;
         }
         Ok(written)
+    }
+
+    fn send_singly(
+        &self,
+        single: &OneByOne,
+        rows: &Rows,
+        part: Range<usize>,
+    ) -> Result<u64, Failure> {
+        let OneByOne {
+            table,
+            columns,
+            is_key,
+        } = single;
+        for row in part.clone() {
+            let value = |column: usize| match rows.get(row, column) {
+                Some(text) => self.dialect.literal(&self.types[column], text),
+                None => "null".into(),
+            };
+            let values: Vec<_> = (0..rows.columns).map(value).collect();
+            let pairs = |of_key: bool| {
+                let all = columns.iter().zip(&values).zip(is_key);
+                let wanted = all.filter(move |(_, is_key)| **is_key == of_key);
+                wanted.map(|((name, value), _)| format!("{name} = {value}"))
+            };
+            let found = pairs(true).collect::<Vec<_>>().join(" and ");
+            let changed = pairs(false).collect::<Vec<_>>().join(", ");
+            let mut statements = Vec::new();
+            if !changed.is_empty() {
+                statements.push(format!("update {table} set {changed} where {found}"));
+            }
+            statements.push(format!(
+                "insert into {table} ({}) select {} from dual \
+                 where not exists (select 1 from {table} where {found})",
+                columns.join(", "),
+                values.join(", ")
+            ));
+            for sql in statements {
+                let result = self.control.wait(self.session.fetch(&sql))?;
+                result.map_err(|error| self.failure(error.into(), &(row..row + 1)))?;
+            }
+        }
+        Ok(part.len() as u64)
     }
 }
 

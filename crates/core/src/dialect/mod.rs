@@ -239,12 +239,48 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Whether that also works for values of this type.
+    fn bulk_takes(&self, _type_name: &str) -> bool {
+        true
+    }
+
+    /// Whether the server doesn't allow that at all, so that inserting is all
+    /// there is.
+    fn refuses_bulk(&self, _error: &QueryError) -> bool {
+        false
+    }
+
     /// Adds one row to what [`bulk_load`](Dialect::bulk_load) reads.
     fn bulk_row(&self, _row: &[Option<&str>], _out: &mut Vec<u8>) {}
 
     /// How rows get into a table that may have some of them already, or that
     /// takes no rows in bulk. `None` if this database can't.
     fn merge(&self, _merge: &Merge) -> Option<MergeSql> {
+        None
+    }
+
+    /// What follows the values of an `INSERT` for rows that may be there
+    /// already. `None` if this database needs a [`merge`](Dialect::merge). It
+    /// finds rows by any unique key, whichever is asked for. The names must be
+    /// quoted already.
+    fn insert_ending(&self, _on_conflict: &OnConflict, _columns: &[String]) -> Option<String> {
+        None
+    }
+
+    /// The statement that makes a session refuse values that don't fit, and
+    /// keep the others exactly as they are.
+    fn prepare_loading(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The statement that empties a table and can be taken back.
+    fn clear_table(&self, table: &str) -> String {
+        format!("truncate table {table}")
+    }
+
+    /// Which row of a statement an error is about, counted from 1, and the
+    /// message without it, if the server only says so in there.
+    fn row_of(&self, _error: &QueryError) -> Option<(u64, String)> {
         None
     }
 

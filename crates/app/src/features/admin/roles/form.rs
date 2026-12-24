@@ -390,7 +390,7 @@ impl Render for RoleForm {
         };
         let several = (self.statements.len() > 1
             && !self.link.connection.capabilities().transactional_ddl)
-            .then_some("Each statement counts at once. If one fails, those before it stay.");
+            .then_some("Each statement takes effect at once. If one fails, those before it stay.");
         let rules = self.link.connection.dialect().lex_rules();
         let sql = redact(&self.statements.join(";\n"), rules).into_owned();
         let had_password = self

@@ -374,7 +374,7 @@ fn server_info(version: &str) -> ServerInfo {
             domains: false,
             extensions: false,
             row_policies: false,
-            copy: false,
+            copy: true,
             roles: true,
             sessions: true,
             monitoring: true,
@@ -483,6 +483,8 @@ impl WayIn {
             | CapabilityFlags::CLIENT_PLUGIN_AUTH
             | CapabilityFlags::CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA
             | CapabilityFlags::CLIENT_CONNECT_ATTRS
+            // For rows in bulk. No file of this computer is ever sent.
+            | CapabilityFlags::CLIENT_LOCAL_FILES
             | CapabilityFlags::CLIENT_DEPRECATE_EOF)
             & offered;
         if !capabilities.contains(CapabilityFlags::CLIENT_PROTOCOL_41) {

@@ -23,13 +23,13 @@ use self::{
 use super::{
     Commit, Control, JobError, Running,
     import::{
-        describe,
+        clear, describe,
         load::{Conflict, Loader, Place, Rows},
         open,
     },
 };
 use crate::{
-    Connection, Dialect, Session,
+    Connection, Dialect, Session, TypeCategory,
     catalog::{ConstraintKind, Generated, ObjectName},
     data::TableDetails,
     dialect::Isolation,
@@ -132,7 +132,7 @@ impl Generate {
         let table = dialect.qualified_name(&self.table.schema, &self.table.name);
         let mut statements = Vec::new();
         if self.truncate {
-            statements.push(format!("truncate table {table}"));
+            statements.push(clear(dialect, &table, self.commit));
         }
         let names: Vec<_> = self
             .written()
@@ -180,12 +180,15 @@ impl Generate {
             control.wait(session.fetch(sql))??;
             Ok(())
         };
+        if let Some(sql) = dialect.prepare_loading() {
+            run(sql)?;
+        }
         run(&dialect.begin(Isolation::Default))?;
         // Before anything is removed that others may refer to.
         let mut maker = self.maker(connection, &session, control)?;
         if self.truncate {
             let table = dialect.qualified_name(&self.table.schema, &self.table.name);
-            run(&format!("truncate table {table}"))?;
+            run(&clear(dialect, &table, self.commit))?;
         }
         let in_one = self.commit == Commit::AtEnd;
         if !in_one {
@@ -206,6 +209,8 @@ impl Generate {
             on_conflict: Conflict::Fail,
             overrides_identity: self.written().any(is_always),
             needs_insert: details.relation.row_security,
+            is_final: details.is_final,
+            is_ambiguous: false,
         };
         let mut rows = Rows::new(place.columns.len());
         let mut loader = Loader::new(&session, control, place, !in_one)?;
@@ -314,6 +319,13 @@ impl Generate {
                 attempt: 0,
                 text: String::new(),
                 is_null: false,
+                writes: match (&plan.generator, column.category) {
+                    (Generator::Boolean { .. }, TypeCategory::Number) => Writes::Digits,
+                    (Generator::DateTime { .. }, _) if is_moment(&column.type_name) => {
+                        Writes::Moments
+                    }
+                    _ => Writes::Plain,
+                },
                 name: plan.column.clone(),
             });
         }
@@ -332,6 +344,7 @@ impl Generate {
         );
         keys.sort();
         keys.dedup();
+        let ignores_case = connection.dialect().ignores_case();
         let mut watched = Vec::new();
         for names in keys {
             let places: Option<Vec<usize>> = names
@@ -362,7 +375,8 @@ impl Generate {
                     }
                     made.unique = true;
                     // Text that gets cut may no longer be different.
-                    if distinct >= self.rows && made.max.is_none() {
+                    let is_mixed = ignores_case && matches!(made.ready, Ready::Pattern(_));
+                    if distinct >= self.rows && made.max.is_none() && !is_mixed {
                         continue;
                     }
                 }
@@ -373,6 +387,7 @@ impl Generate {
             seed: self.seed,
             columns,
             keys: watched,
+            ignores_case,
         })
     }
 }
@@ -427,6 +442,21 @@ struct Made {
     attempt: u64,
     text: String,
     is_null: bool,
+    writes: Writes,
+}
+
+enum Writes {
+    Plain,
+    /// 1 and 0 for true and false.
+    Digits,
+    /// Some hours don't exist where the clock is set forward, so it is UTC.
+    Moments,
+}
+
+/// MySQL's `timestamp`, which the time zone of the session has a say in.
+fn is_moment(type_name: &str) -> bool {
+    let rest = type_name.strip_prefix("timestamp");
+    rest.is_some_and(|rest| !rest.contains(" time zone"))
 }
 
 struct Maker {
@@ -434,6 +464,8 @@ struct Maker {
     columns: Vec<Made>,
     /// The columns of each key that must not repeat, and what was there.
     keys: Vec<(Vec<usize>, HashSet<u64>)>,
+    /// `A` and `a` are the same in a key.
+    ignores_case: bool,
 }
 
 impl Made {
@@ -453,6 +485,14 @@ impl Made {
             text: &mut self.text,
         };
         self.is_null = is_null || !self.ready.write(&mut spot);
+        match self.writes {
+            Writes::Plain => {}
+            Writes::Digits => {
+                let is_true = self.text == "true";
+                self.text.replace_range(.., if is_true { "1" } else { "0" });
+            }
+            Writes::Moments => self.text.push_str("+00:00"),
+        }
         if let Some(max) = self.max
             && let Some((end, _)) = self.text.char_indices().nth(max)
         {
@@ -477,7 +517,11 @@ impl Maker {
             if made.is_null {
                 return None;
             }
-            hash = Random::new(hash, key(&made.text), 0, 0).next();
+            let text = match self.ignores_case {
+                true => key(&made.text.to_lowercase()),
+                false => key(&made.text),
+            };
+            hash = Random::new(hash, text, 0, 0).next();
         }
         Some(hash)
     }
