@@ -27,6 +27,7 @@ pub use backup::{
 };
 pub use control::{Control, Progress, Running, stop_all};
 pub use error::{ErrorKind, JobError};
+pub(crate) use export::closed;
 pub use export::{
     CsvOptions, ExcelOptions, Export, ExportFormat, Exported, IfExists, InsertOptions, JsonOptions,
     JsonShape, Source, Target, export_loaded, is_folder, preview_loaded, suggest_name,

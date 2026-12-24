@@ -188,6 +188,26 @@ impl Connection {
         self.inner.way.open_session().await
     }
 
+    /// The same server through the same tunnel, but another database of it.
+    pub(crate) async fn to_database(&self, name: &str) -> Result<Self, ConnectError> {
+        let known = &self.inner.way;
+        let mut profile = known.profile.clone();
+        name.clone_into(&mut profile.params.database);
+        let way = Arc::new(Way {
+            profile,
+            driver: known.driver,
+            access: known.access.clone(),
+            transport: known.transport.clone(),
+            log: known.log.clone(),
+            handle: known.handle.clone(),
+            metadata: OnceCell::new(),
+        });
+        let metadata = way.metadata().await?.clone();
+        Ok(Self {
+            inner: Arc::new(Inner { way, metadata }),
+        })
+    }
+
     /// Prepares the database's own command line program, such as `psql`, to
     /// connect the way this connection does. Only looks into `folder` for it,
     /// if there is one. `None` if there is no such program. With `read_only`,

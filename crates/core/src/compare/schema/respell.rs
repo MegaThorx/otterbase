@@ -1,6 +1,6 @@
 //! Gives schemas another name, wherever they are named.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use crate::{
     Dialect,
@@ -50,9 +50,37 @@ impl Catalog {
     }
 }
 
-struct Speller<'a> {
-    names: &'a [(String, String)],
-    dialect: &'static dyn Dialect,
+/// Every name that stands in front of a dot, but not behind one.
+pub fn qualifiers(sql: &str, dialect: &dyn Dialect) -> Vec<(String, Range<usize>)> {
+    let found: Vec<_> = tokens(sql, dialect.lex_rules())
+        .filter(|token| token.kind != TokenKind::Comment)
+        .collect();
+    let text = |ix: usize| found.get(ix).map_or("", |token| &sql[token.range.clone()]);
+    let mut names = Vec::new();
+    for (ix, token) in found.iter().enumerate() {
+        let is_first = ix == 0 || text(ix - 1) != ".";
+        if !is_first || text(ix + 1) != "." {
+            continue;
+        }
+        let written = text(ix);
+        let name = match token.kind {
+            TokenKind::Word => written.to_owned(),
+            TokenKind::QuotedIdentifier => {
+                let quote = &written[..1];
+                let inner = written.get(1..written.len().max(2) - 1).unwrap_or_default();
+                inner.replace(&quote.repeat(2), quote)
+            }
+            _ => continue,
+        };
+        names.push((name, token.range.clone()));
+    }
+    names
+}
+
+/// Changes the names of schemas in SQL.
+pub struct Speller<'a> {
+    pub names: &'a [(String, String)],
+    pub dialect: &'static dyn Dialect,
 }
 
 impl Speller<'_> {
@@ -76,29 +104,17 @@ impl Speller<'_> {
     }
 
     /// Changes `old.` in front of a name.
-    fn text(&self, sql: &mut String) {
-        let found: Vec<_> = tokens(sql, self.dialect.lex_rules())
-            .filter(|token| token.kind != TokenKind::Comment)
-            .collect();
+    pub fn text(&self, sql: &mut String) {
+        let same = sql.clone();
+        self.text_like(sql, &same);
+    }
+
+    /// Finds the names in `read`, where they have the same places.
+    pub fn text_like(&self, sql: &mut String, read: &str) {
         let mut edits = Vec::new();
-        for (ix, token) in found.iter().enumerate() {
-            let text = |ix: usize| found.get(ix).map_or("", |token| &sql[token.range.clone()]);
-            let is_first = ix == 0 || text(ix - 1) != ".";
-            if !is_first || text(ix + 1) != "." {
-                continue;
-            }
-            let written = text(ix);
-            let name = match token.kind {
-                TokenKind::Word => written.to_owned(),
-                TokenKind::QuotedIdentifier => {
-                    let quote = &written[..1];
-                    let inner = written.get(1..written.len().max(2) - 1).unwrap_or_default();
-                    inner.replace(&quote.repeat(2), quote)
-                }
-                _ => continue,
-            };
+        for (name, range) in qualifiers(read, self.dialect) {
             if let Some(new) = self.find(&name) {
-                edits.push((token.range.clone(), self.dialect.quote_identifier(new)));
+                edits.push((range, self.dialect.quote_identifier(new)));
             }
         }
         for (range, new) in edits.into_iter().rev() {

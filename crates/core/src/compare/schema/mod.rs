@@ -7,7 +7,7 @@
 mod choose;
 mod lines;
 mod parts;
-mod respell;
+pub(super) mod respell;
 mod suggest;
 
 use std::{collections::BTreeMap, sync::Arc};
