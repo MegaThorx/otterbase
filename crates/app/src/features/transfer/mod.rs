@@ -5,7 +5,7 @@ mod export;
 mod generate;
 mod import;
 mod panel;
-mod parts;
+pub mod parts;
 mod run;
 
 use gpui_kit::{App, Window};

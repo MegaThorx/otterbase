@@ -14,6 +14,7 @@ pub mod jobs;
 pub mod object;
 pub mod object_tree;
 pub mod query;
+pub mod schedule;
 pub mod settings;
 pub mod shortcuts;
 pub mod sizes;
@@ -40,6 +41,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     object::register,
     object_tree::register,
     query::register,
+    schedule::register,
     settings::register,
     shortcuts::register,
     sizes::register,

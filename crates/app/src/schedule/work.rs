@@ -47,6 +47,8 @@ pub struct Work {
     pub job: Job,
     /// All that will run, as the user gets to see it.
     pub sql: String,
+    /// What counts for the risk. The same, unless that is too much to show.
+    pub counted: String,
     pub need: Option<Need>,
     /// Stands for all of this; see [`fingerprint`].
     pub mark: String,
@@ -71,6 +73,7 @@ impl Work {
         let sql = job.sql(connection, control)?;
         let found = risks(connection.dialect(), &sql).into_iter();
         let risk = found.map(|(_, risk)| risk).max().unwrap_or(Risk::Reads);
+        let counted = sql.clone();
         let sql = match &job {
             // Nobody can look at all of it. Its checksum stands for it.
             Job::Restore(restore) if !is_archive(&restore.file)? => format!(
@@ -86,6 +89,7 @@ impl Work {
             mark: fingerprint(step, &profile.params, &sql),
             job,
             sql,
+            counted,
         })
     }
 

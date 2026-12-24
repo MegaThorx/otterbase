@@ -126,6 +126,11 @@ impl Connections {
         self.asked.take()
     }
 
+    /// For passwords that belong to no connection.
+    pub fn vault(&self) -> Vault {
+        self.vault.clone()
+    }
+
     /// Whether this system can keep passwords. Assumed until it is known.
     pub fn has_keychain(&self) -> bool {
         self.has_keychain.unwrap_or(true)

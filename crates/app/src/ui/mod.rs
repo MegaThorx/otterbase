@@ -18,7 +18,7 @@ use otterbase_core::ConnectionColor;
 
 pub use chart::{ChartView, chart_theme, series_color};
 pub use choice::Choice;
-pub use dialog::{ask_text, checkbox, dialog_footer, hold_focus};
+pub use dialog::{ask_text, checkbox, dialog_footer, dialog_footer_with, hold_focus};
 pub use dragged::{DragPreview, DraggedObject};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
 pub use grid::ResultGrid;

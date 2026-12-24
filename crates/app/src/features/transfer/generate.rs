@@ -296,13 +296,15 @@ pub fn show(connection: Uuid, table: ObjectName, window: &mut Window, cx: &mut A
     let form = cx.new(|cx| GenerateForm::new(connection, table, window, cx));
     let start = form.read(cx).rows.clone();
     window.open_dialog(cx, move |dialog, _, _| {
-        let submitted = form.clone();
+        let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title(title.clone())
             .w(px(1080.))
             .overlay_closable(false)
             .child(form.clone())
-            .footer(ui::dialog_footer("Add rows"))
+            .footer(run::footer("Add rows", move |cx| {
+                scheduled.update(cx, GenerateForm::submit)
+            }))
             .on_ok(move |_, _, cx| submitted.update(cx, GenerateForm::submit))
     });
     start.update(cx, |rows, cx| {

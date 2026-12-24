@@ -331,10 +331,13 @@ impl Runner<'_> {
                 return Err(Broken::new(code::REFUSED, message));
             }
             Some(_) if work.wants_consent(step) => {
+                let name = &connection.profile().name;
+                let why = match &step.agreed {
+                    Some(_) => "this step does something else now than what you agreed to",
+                    None => "you didn't agree to this step yet",
+                };
                 let message = format!(
-                    "“{}” is protected, and what this step does isn't what you agreed to. Open \
-                     the job and save it to look at it again.",
-                    connection.profile().name
+                    "“{name}” is protected, and {why}. Open the job and save it to look at it."
                 );
                 return Err(Broken::new(code::REFUSED, message));
             }
