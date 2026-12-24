@@ -772,6 +772,7 @@ impl ImportForm {
             .found
             .as_ref()
             .is_some_and(|found| matches!(found.format, InputFormat::Json(_)));
+        let dynamic = ui::dialect(self.connection, cx).is_some_and(|d| d.has_dynamic_types());
         match &line.goes {
             Goes::Known(choice) => {
                 let name = choice.value(cx).flatten()?;
@@ -780,6 +781,7 @@ impl ImportForm {
                     type_name: column.type_name.clone(),
                     category: column.category,
                     from_json,
+                    dynamic,
                 };
                 Some((name, wanted))
             }
@@ -800,6 +802,7 @@ impl ImportForm {
                     type_name: written,
                     category: category(kind),
                     from_json,
+                    dynamic,
                 };
                 wanted
                     .then(|| Some((parts::text(name, cx)?, type_name)))

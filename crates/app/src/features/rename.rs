@@ -965,6 +965,44 @@ mod tests {
         fetch(&mut app, id, &format!("drop schema {one}, {two} cascade"));
     }
 
+    /// Needs no server. Views follow by themselves, and open tabs along with it.
+    #[gpui_kit::test]
+    fn renames_in_a_database_file(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.db");
+        std::fs::write(&path, "").unwrap();
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let params = otterbase_core::parse_url(path.to_str().unwrap()).unwrap().0;
+        let id = tests::connect_to(&mut app, otterbase_core::ConnectionProfile::new(params));
+        let make = "create table otters (id integer primary key, weight real);
+            create table dens (id integer primary key, otter_id int references otters);
+            create view heavy as select id from otters where weight > 10;
+            insert into otters values (1, 12)";
+        fetch(&mut app, id, make);
+        let sql = "select o.weight from otters o; select 'otters'";
+        let tab = app.update(|window, cx| query::open(sql, Some(id), window, cx));
+        let mut rename = |kind, detail: Option<&str>, new: &str| {
+            let object = ObjectRef::new(kind, ObjectName::new("main", "otters"));
+            let object = match detail {
+                Some(detail) => object.with_detail(detail),
+                None => object,
+            };
+            let form = app.update(|window, cx| start(id, object, window, cx));
+            let form = form.unwrap();
+            app.wait(|_, cx| matches!(form.read(cx).search, Search::Done));
+            app.input(new);
+            app.press("enter");
+            app.wait(|window, cx| !window.has_active_dialog(cx));
+        };
+        rename(ObjectKind::Column, Some("weight"), "mass");
+        rename(ObjectKind::Relation(Default::default()), None, "sea otters");
+        assert_eq!(fetch(&mut app, id, "select id from heavy"), ["1"]);
+        let key = "select \"table\" from pragma_foreign_key_list('dens')";
+        assert_eq!(fetch(&mut app, id, key), ["sea otters"]);
+        let text = app.update(|_, cx| tab.read(cx).editor.read(cx).value().to_string());
+        assert_eq!(text, "select o.mass from \"sea otters\" o; select 'otters'");
+    }
+
     /// There, a plan does it step by step.
     fn renames_by_plan(variable: &str, cx: &mut TestAppContext) {
         let Ok(url) = std::env::var(variable) else {

@@ -168,7 +168,14 @@ impl Work {
             self.own(sql).await?;
         }
         for group in self.plan.transactions() {
-            if self.plan.steps[group.start].alone {
+            let first = &self.plan.steps[group.start];
+            if first.alone && first.session && self.for_session().is_none() {
+                // Changes nothing yet, and what follows can still be compared
+                // in the transaction that does.
+                self.step(group.start).await?;
+                continue;
+            }
+            if first.alone {
                 if let Some(baseline) = baseline.take() {
                     self.begin().await?;
                     self.compare(&baseline).await?;
@@ -207,7 +214,8 @@ impl Work {
     }
 
     async fn begin(&self) -> Result<(), ApplyError> {
-        self.own("begin").await?;
+        let begin = self.session.driver().dialect().begin_writing();
+        self.own(begin).await?;
         if let (Some(prepare), None) = (
             self.session.driver().dialect().prepare_saving(),
             self.for_session(),
@@ -318,15 +326,22 @@ impl Work {
             state.0 = Some(query);
         }
         let mut result = Err(QueryError::new("The connection was closed."));
+        let mut found = 0;
         while let Ok(event) = events.recv().await {
             match event {
                 QueryEvent::Failed(error) => result = Err(error),
                 QueryEvent::Finished { .. } => result = Ok(()),
+                QueryEvent::Rows(batch) => found += batch.rows(),
                 _ => {}
             }
         }
         if let Ok(mut state) = self.stop.state.lock() {
             state.0 = None;
+        }
+        if let (Ok(()), Some(message)) = (&result, &self.plan.steps[ix].must_be_empty)
+            && found > 0
+        {
+            result = Err(QueryError::new(message));
         }
         match result {
             Ok(()) => Ok(()),

@@ -309,6 +309,7 @@ fn column(row: Row<'_>) -> Column {
 fn constraint(row: Row<'_>) -> Constraint {
     Constraint {
         name: row.text(1).to_owned(),
+        unnamed: false,
         kind: match row.text(2) {
             "p" => ConstraintKind::PrimaryKey,
             "u" => ConstraintKind::Unique,
@@ -328,6 +329,7 @@ fn constraint(row: Row<'_>) -> Constraint {
 fn foreign_key(row: Row<'_>) -> ForeignKey {
     ForeignKey {
         name: row.text(1).to_owned(),
+        unnamed: false,
         columns: array(row.text(3)),
         definition: row.text(4).to_owned(),
         deferrable: row.bool(5),

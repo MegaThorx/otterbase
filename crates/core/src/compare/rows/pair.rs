@@ -122,8 +122,8 @@ impl TablePair {
                 notes.push(format!("{} is computed and not compared.", a.name));
                 continue;
             }
-            let now_shape = now_rows.shape(&a.type_name, a.category);
-            let wanted_shape = wanted_rows.shape(&b.type_name, b.category);
+            let now_shape = now_rows.column_shape(&now.relation, a);
+            let wanted_shape = wanted_rows.column_shape(&wanted.relation, b);
             let Some(meaning) = now_shape.meaning(&wanted_shape) else {
                 notes.push(format!(
                     "{} is not compared, since {} and {} have nothing in common.",
@@ -205,7 +205,12 @@ impl TablePair {
         };
         let mut fine = now.keys.iter().filter(|key| key.iter().all(usable));
         let found = fine.clone().find(on_both).or_else(|| fine.next());
-        found.cloned().ok_or_else(|| {
+        // SQLite allows NULL in most primary keys, so they aren't among those
+        // that surely find a row. Two rows that are the same there are noticed
+        // while reading.
+        let primary = now.relation.primary_key().map(|key| &key.columns);
+        let primary = primary.filter(|key| !key.is_empty() && key.iter().all(usable));
+        found.or(primary).cloned().ok_or_else(|| {
             JobError::invalid(format!(
                 "{table} has no key that both sides share. Choose the columns that find a row."
             ))
@@ -281,6 +286,7 @@ impl Paired {
             }
             Shape::Bytes { max, .. } => max.unwrap_or(u64::MAX),
             Shape::Own { .. } => 1024,
+            Shape::Loose { .. } => u64::MAX,
             _ => 64,
         };
         let sizes = self

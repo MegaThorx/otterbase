@@ -15,6 +15,8 @@ pub enum ErrorKind {
     Database,
     /// A file can't be read or written.
     File,
+    /// Whoever read what this writes is gone, as after `| head`.
+    Closed,
     /// The rows themselves are the problem.
     Data,
     /// A program that is needed is missing or failed.
@@ -62,8 +64,12 @@ impl JobError {
             io::ErrorKind::ReadOnlyFilesystem => "that place is read-only.".to_owned(),
             _ => format!("{error}."),
         };
+        let kind = match error.kind() {
+            io::ErrorKind::BrokenPipe => ErrorKind::Closed,
+            _ => ErrorKind::File,
+        };
         Self::new(
-            ErrorKind::File,
+            kind,
             format!("{} can't be {doing}: {reason}", path.display()),
         )
     }

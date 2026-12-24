@@ -1,4 +1,4 @@
-use std::{borrow::Cow, path::PathBuf, sync::Arc};
+use std::{any::Any, borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
 
 use tokio::{
     runtime::Handle,
@@ -6,17 +6,20 @@ use tokio::{
 };
 
 use crate::{
-    Access, Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionProfile,
-    Credentials, Dialect, Driver, QueryError, ServerInfo, Session, StatementLog,
+    Access, Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionParams,
+    ConnectionProfile, Credentials, Dialect, Driver, QueryError, ServerInfo, Session, StatementLog,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     client::{Client, ClientError},
     data::TableDetails,
     ddl::DdlWriter,
-    driver,
+    driver::{self, Outside},
     runtime::Pending,
     session::Context,
     transport::{self, Transport},
 };
+
+/// How often to look whether others changed a file.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// A saved connection that is open.
 ///
@@ -36,6 +39,9 @@ struct Inner {
 /// Everything needed to open another session.
 pub(crate) struct Way {
     profile: ConnectionProfile,
+    /// What sessions really open with. See [`Driver::hold`].
+    params: ConnectionParams,
+    _held: Option<Box<dyn Any + Send + Sync>>,
     driver: &'static dyn Driver,
     access: Arc<Access>,
     /// Shared by all sessions, so that there is only one tunnel.
@@ -67,8 +73,14 @@ impl Way {
         let access = Arc::new(access);
         let targets = driver.targets(&profile.params);
         let transport = transport::for_params(&profile.params, targets, access.clone(), stop)?;
+        let (params, held) = match driver.hold(&profile.params) {
+            Some((params, held)) => (params, Some(held)),
+            None => (profile.params.clone(), None),
+        };
         Ok(Self {
             profile,
+            params,
+            _held: held,
             driver,
             access,
             transport,
@@ -114,7 +126,7 @@ impl Way {
         options: Option<&str>,
     ) -> Result<Session, ConnectError> {
         self.transport.prepare().await?;
-        let mut params = Cow::Borrowed(&self.profile.params);
+        let mut params = Cow::Borrowed(&self.params);
         if let Some(options) = options {
             let all = params.to_mut().options.entry("options".into()).or_default();
             *all = format!("{all} {options}");
@@ -183,6 +195,18 @@ impl Connection {
         self.inner.metadata.driver()
     }
 
+    /// See [`Driver::same_file`].
+    pub(crate) fn same_file(&self, other: &Self, schema: &str) -> Option<String> {
+        let (own, others) = (&self.inner.way.params, &other.inner.way.params);
+        let is_same = self.driver().id() == other.driver().id();
+        is_same.then(|| self.driver().same_file(own, others, schema))?
+    }
+
+    /// Whether this is the same connection.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner.way, &other.inner.way)
+    }
+
     pub fn dialect(&self) -> &'static dyn Dialect {
         self.driver().dialect()
     }
@@ -223,8 +247,13 @@ impl Connection {
         let known = &self.inner.way;
         let mut profile = known.profile.clone();
         name.clone_into(&mut profile.params.database);
+        // Only databases in memory are held, and those have no others.
+        let mut params = known.params.clone();
+        name.clone_into(&mut params.database);
         let way = Arc::new(Way {
             profile,
+            params,
+            _held: None,
             driver: known.driver,
             access: known.access.clone(),
             transport: known.transport.clone(),
@@ -261,6 +290,26 @@ impl Connection {
                 .prepare(&connection, folder.as_deref(), read_only)
                 .await
         }))
+    }
+
+    /// Tells what others do to the database, for as long as the receiver is
+    /// kept. `None` if nobody can notice.
+    pub fn watch(&self) -> Option<async_channel::Receiver<Outside>> {
+        let way = &self.inner.way;
+        let mut watcher = way.driver.watcher(&way.params)?;
+        let (tell, told) = async_channel::bounded(1);
+        let session = self.inner.metadata.clone();
+        way.handle.spawn(async move {
+            while !tell.is_closed() && !session.is_closed() {
+                if let Some(outside) = watcher.look(&session).await
+                    && tell.send(outside).await.is_err()
+                {
+                    break;
+                }
+                tokio::time::sleep(LOOK_EVERY).await;
+            }
+        });
+        Some(told)
     }
 
     /// Reads parts of the catalog. Dropping the result cancels the queries.

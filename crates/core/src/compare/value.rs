@@ -10,7 +10,12 @@ use std::{borrow::Cow, cmp::Ordering, fmt::Write as _};
 
 use serde_json::value::RawValue;
 
-use crate::data::{Decimal, instant};
+use super::loose;
+use crate::{
+    Cell, Storage, Stored,
+    data::{Decimal, instant},
+    sqlite::value::Affinity,
+};
 
 /// What a column can hold.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,6 +81,71 @@ pub enum Shape {
         driver: &'static str,
         name: String,
     },
+    /// Takes values of any kind, whatever its type says.
+    Loose {
+        affinity: Affinity,
+        /// What the type is meant for, if there is one.
+        meant: Option<Box<Shape>>,
+    },
+}
+
+/// A value with its kind, if the column doesn't say that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Value<'a> {
+    pub text: Cow<'a, str>,
+    pub storage: Option<Storage>,
+}
+
+impl<'a> Value<'a> {
+    pub fn new(text: impl Into<Cow<'a, str>>, storage: Option<Storage>) -> Self {
+        Self {
+            text: text.into(),
+            storage,
+        }
+    }
+
+    /// `None` for NULL.
+    pub fn of(cell: Cell<'a>) -> Option<Self> {
+        Some(Self::new(cell.text?, cell.storage))
+    }
+
+    pub fn into_stored(self) -> Stored {
+        Stored {
+            text: self.text.into_owned(),
+            storage: self.storage,
+        }
+    }
+
+    pub fn cell(&self) -> Cell<'_> {
+        Cell {
+            text: Some(&self.text),
+            storage: self.storage,
+        }
+    }
+}
+
+impl<'a> From<&'a str> for Value<'a> {
+    fn from(text: &'a str) -> Self {
+        Self::new(text, None)
+    }
+}
+
+impl<'a> From<&'a Value<'_>> for Value<'a> {
+    fn from(value: &'a Value<'_>) -> Self {
+        Self::new(&*value.text, value.storage)
+    }
+}
+
+impl From<String> for Value<'_> {
+    fn from(text: String) -> Self {
+        Self::new(text, None)
+    }
+}
+
+impl<'a> From<&'a Stored> for Value<'a> {
+    fn from(value: &'a Stored) -> Self {
+        Self::new(value.text.as_str(), value.storage)
+    }
 }
 
 /// How two columns are compared.
@@ -98,6 +168,10 @@ pub enum Meaning {
     Uuid,
     /// As it is written.
     Raw,
+    /// As a column would store it, down to its kind.
+    Stored {
+        affinity: Affinity,
+    },
 }
 
 impl Shape {
@@ -106,6 +180,13 @@ impl Shape {
         use Shape::*;
         let is_number = |shape: &Self| matches!(shape, Boolean | Whole { .. } | Decimal { .. });
         Some(match (self, other) {
+            // What the first one makes of it, as that is where it would go.
+            (Loose { affinity, .. }, Loose { .. }) => Meaning::Stored {
+                affinity: *affinity,
+            },
+            (Loose { meant, .. }, other) | (other, Loose { meant, .. }) => {
+                loose::meaning(meant.as_deref(), other)?
+            }
             (Float { single: a, .. }, Float { single: b, .. }) => {
                 Meaning::Float { single: *a || *b }
             }
@@ -134,6 +215,20 @@ impl Shape {
         })
     }
 
+    /// What a column is for, even if it takes anything else, too.
+    pub fn meant(&self) -> &Self {
+        const TEXT: Shape = Shape::Text {
+            chars: None,
+            bytes: None,
+            padded: false,
+            nul: true,
+        };
+        match self {
+            Self::Loose { meant, .. } => meant.as_deref().unwrap_or(&TEXT),
+            shape => shape,
+        }
+    }
+
     /// Whether rows can be put in the same order by it on every server.
     pub fn has_order(&self) -> bool {
         !matches!(self, Self::Json { .. })
@@ -141,12 +236,24 @@ impl Shape {
 }
 
 impl Meaning {
-    pub fn same(self, a: &str, b: &str) -> bool {
+    pub fn same<'a, 'b>(self, a: impl Into<Value<'a>>, b: impl Into<Value<'b>>) -> bool {
+        let (a, b) = (a.into(), b.into());
         a == b || self.canonical(a) == self.canonical(b)
     }
 
     /// The one way to write this value. What makes no sense stays as it is.
-    pub fn canonical(self, text: &str) -> Cow<'_, str> {
+    pub fn canonical<'a>(self, value: impl Into<Value<'a>>) -> Value<'a> {
+        let value = value.into();
+        match (value.storage, value.text) {
+            (Some(storage), text) => {
+                loose::canonical(self, Value::new(text, value.storage), storage)
+            }
+            (None, Cow::Borrowed(text)) => Value::new(self.canonical_text(text), None),
+            (None, Cow::Owned(text)) => self.canonical_text(&text).into_owned().into(),
+        }
+    }
+
+    pub(super) fn canonical_text(self, text: &str) -> Cow<'_, str> {
         match self {
             Self::Number => number(text),
             Self::Float { single } => match float(text, single) {
@@ -154,7 +261,7 @@ impl Meaning {
                 None => Cow::Borrowed(text),
             },
             Self::Text { padded: true } => Cow::Borrowed(text.trim_end_matches(' ')),
-            Self::Text { padded: false } | Self::Raw => Cow::Borrowed(text),
+            Self::Text { padded: false } | Self::Raw | Self::Stored { .. } => Cow::Borrowed(text),
             Self::Bytes => Cow::Owned(digits_of(text).to_ascii_lowercase()),
             Self::Bits { number: true } => match text.trim_start_matches('0') {
                 "" => Cow::Borrowed("0"),
@@ -172,7 +279,19 @@ impl Meaning {
     }
 
     /// Which of two canonical values comes first. `None` if that can't be said.
-    pub fn order(self, a: &str, b: &str) -> Option<Ordering> {
+    pub fn order<'a, 'b>(
+        self,
+        a: impl Into<Value<'a>>,
+        b: impl Into<Value<'b>>,
+    ) -> Option<Ordering> {
+        let (a, b) = (a.into(), b.into());
+        if a.storage.is_some() || b.storage.is_some() {
+            return match a == b {
+                true => Some(Ordering::Equal),
+                false => loose::order(self, &a, &b),
+            };
+        }
+        let (a, b) = (&*a.text, &*b.text);
         Some(match self {
             _ if a == b => Ordering::Equal,
             Self::Number => order_numbers(a, b),
@@ -191,7 +310,7 @@ impl Meaning {
     }
 }
 
-fn number(text: &str) -> Cow<'_, str> {
+pub(super) fn number(text: &str) -> Cow<'_, str> {
     match text {
         "t" | "true" => return Cow::Borrowed("1"),
         "f" | "false" => return Cow::Borrowed("0"),
@@ -255,7 +374,7 @@ fn order_numbers(a: &str, b: &str) -> Ordering {
 }
 
 /// `-0` is 0.
-fn float(text: &str, single: bool) -> Option<f64> {
+pub(super) fn float(text: &str, single: bool) -> Option<f64> {
     let number: f64 = match text {
         "t" | "true" => 1.0,
         "f" | "false" => 0.0,
@@ -416,7 +535,7 @@ fn json_loses(text: &str) -> Option<bool> {
 }
 
 /// Whether a float shows the same digits again.
-fn keeps(exact: &str, single: bool) -> bool {
+pub(super) fn keeps(exact: &str, single: bool) -> bool {
     let shown = match single {
         true => exact.parse::<f32>().map(|number| number.to_string()),
         false => exact.parse::<f64>().map(|number| number.to_string()),
@@ -426,7 +545,24 @@ fn keeps(exact: &str, single: bool) -> bool {
 
 /// The value as a column of the shape `to` reads it, without losing anything.
 /// The error says why there is no way, and goes on after the value.
-pub fn fit<'a>(text: &'a str, from: &Shape, to: &Shape) -> Result<Cow<'a, str>, String> {
+pub fn fit<'a>(value: impl Into<Value<'a>>, from: &Shape, to: &Shape) -> Result<Value<'a>, String> {
+    let value = value.into();
+    match (from, to) {
+        (_, Shape::Loose { affinity, .. }) => loose::fit_into(value, from, *affinity),
+        (Shape::Loose { .. }, _) => loose::fit_out_of(value, to),
+        _ => match value.text {
+            Cow::Borrowed(text) => Ok(Value::new(fit_plain(text, from, to)?, None)),
+            Cow::Owned(text) => Ok(fit_plain(&text, from, to)?.into_owned().into()),
+        },
+    }
+}
+
+/// The same where the columns say what a value is.
+pub(super) fn fit_plain<'a>(
+    text: &'a str,
+    from: &Shape,
+    to: &Shape,
+) -> Result<Cow<'a, str>, String> {
     let too_long = |max: u64, what: &str| Err(format!("is longer than {max} {what}"));
     let no_such = || Err("can't be written in this type".to_owned());
     match to {
@@ -639,6 +775,7 @@ pub fn fit<'a>(text: &'a str, from: &Shape, to: &Shape) -> Result<Cow<'a, str>, 
                 false => Err("isn't a UUID".into()),
             }
         }
+        Shape::Loose { .. } => no_such(),
         Shape::Own { .. } => match from == to || matches!(from, Shape::Text { .. }) {
             true => Ok(Cow::Borrowed(text)),
             false => no_such(),
@@ -771,11 +908,15 @@ mod tests {
         let ordered = |meaning: Meaning, values: &[&str]| {
             let values: Vec<_> = values
                 .iter()
-                .map(|value| meaning.canonical(value))
+                .map(|value| meaning.canonical_text(value))
                 .collect();
             for (at, a) in values.iter().enumerate() {
                 for (other, b) in values.iter().enumerate() {
-                    assert_eq!(meaning.order(a, b), Some(at.cmp(&other)), "{a} and {b}");
+                    assert_eq!(
+                        meaning.order(&**a, &**b),
+                        Some(at.cmp(&other)),
+                        "{a} and {b}"
+                    );
                 }
             }
         };
@@ -969,7 +1110,7 @@ mod tests {
             ("{a}", &TEXT, &json(true), Err("valid JSON")),
             ("x", &TEXT, &Shape::Uuid, Err("UUID")),
         ] {
-            match (fit(text, from, to), wanted) {
+            match (fit(text, from, to).map(|value| value.text), wanted) {
                 (Ok(value), Ok(wanted)) => assert_eq!(value, wanted, "{text} for {to:?}"),
                 (Err(error), Err(wanted)) if error.contains(wanted) => {}
                 (result, _) => panic!("{text} from {from:?} to {to:?}: {result:?}"),

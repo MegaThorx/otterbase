@@ -32,7 +32,6 @@ use crate::{
     Connection, Dialect, Session, TypeCategory,
     catalog::{ConstraintKind, Generated, ObjectName},
     data::TableDetails,
-    dialect::Isolation,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,7 +188,7 @@ impl Generate {
         if let Some(sql) = dialect.prepare_loading() {
             run(sql)?;
         }
-        run(&dialect.begin(Isolation::Default))?;
+        run(dialect.begin_writing())?;
         // Before anything is removed that others may refer to.
         let mut maker = self.maker(connection, &session, control)?;
         if self.truncate {
@@ -327,7 +326,10 @@ impl Generate {
                 is_null: false,
                 writes: match (&plan.generator, column.category) {
                     (Generator::Boolean { .. }, TypeCategory::Number) => Writes::Digits,
-                    (Generator::DateTime { .. }, _) if is_moment(&column.type_name) => {
+                    (Generator::DateTime { .. }, _)
+                        if is_moment(&column.type_name)
+                            && !connection.dialect().has_dynamic_types() =>
+                    {
                         Writes::Moments
                     }
                     _ => Writes::Plain,

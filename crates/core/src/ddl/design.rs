@@ -300,7 +300,7 @@ impl TableDesign {
         }
     }
 
-    pub fn problems(&self) -> Vec<Problem> {
+    pub fn problems(&self, ddl: &dyn DdlWriter) -> Vec<Problem> {
         let mut problems = Vec::new();
         if self.name.name.trim().is_empty() {
             problems.push(Problem::NoName);
@@ -311,7 +311,7 @@ impl TableDesign {
             } else if self.names[..ix].contains(name) {
                 problems.push(Problem::ColumnTwice(ix));
             }
-            if column.type_name.trim().is_empty() {
+            if column.type_name.trim().is_empty() && !ddl.features().untyped_columns {
                 problems.push(Problem::ColumnWithoutType(ix));
             }
         }
@@ -371,6 +371,8 @@ impl TableDesign {
             }
         }
         problems.extend(self.in_use());
+        let own = ddl.problems(&self.table, &|key| self.name_of(key).to_owned());
+        problems.extend(own.into_iter().map(Problem::Part));
         problems
     }
 
@@ -427,7 +429,8 @@ impl TableDesign {
             .unwrap_or_default();
         for column in &mut table.columns {
             // Neither can ever be empty.
-            if key.contains(&column.name) || is_identity(column) {
+            let is_key = key.contains(&column.name) || is_identity(column);
+            if is_key && !(ddl.features().nullable_keys && self.exists(&column.name)) {
                 column.nullable = false;
             }
             if column.nullable {

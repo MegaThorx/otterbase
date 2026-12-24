@@ -8,7 +8,7 @@ mod view;
 
 use gpui_kit::{App, AppContext as _, AsyncApp, Window};
 use otterbase_core::{
-    QueryError, Session,
+    QueryError, RowBatch, Session,
     admin::{ExplainOptions, Plan, Tip},
     dialect::redact,
 };
@@ -98,6 +98,13 @@ impl Explained {
     }
 }
 
+/// A row of what the server says about a statement, which is mostly a single
+/// text.
+pub fn line(batch: &RowBatch, row: usize) -> String {
+    let cells = (0..batch.columns()).map(|column| batch.cell(row, column).unwrap_or_default());
+    cells.collect::<Vec<_>>().join("\t")
+}
+
 /// Shows a plan in a tab of its own, so that it can be compared with the one
 /// after a change.
 pub fn open(explained: Explained, window: &mut Window, cx: &mut App) {
@@ -140,7 +147,11 @@ pub fn open_generic(
                 session.fetch(before).await?;
             }
             let rows = session.fetch(&explain).await?;
-            let lines: Vec<_> = rows.iter().map(|row| row.text(0).to_owned()).collect();
+            let batches = rows.into_batches();
+            let lines = batches
+                .iter()
+                .flat_map(|batch| (0..batch.rows()).map(|row| line(batch, row)));
+            let lines: Vec<_> = lines.collect();
             Explained::read(connection, &session, sql, lines.join("\n"), cx).await
         };
         let explained: Result<Explained, QueryError> = explained.await;

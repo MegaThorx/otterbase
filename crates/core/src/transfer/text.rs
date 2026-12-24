@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::Cell;
 use crate::data::{OutputColumn, delimited::write_field};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,16 +47,16 @@ impl CsvOptions {
     }
 
     /// Adds one row.
-    pub fn row(&self, out: &mut String, cells: &[Option<&str>]) {
+    pub fn row<'c, C: Into<Cell<'c>> + Copy>(&self, out: &mut String, cells: &[C]) {
         for (ix, cell) in cells.iter().enumerate() {
             if ix > 0 {
                 out.push(self.delimiter);
             }
-            match cell {
+            match (*cell).into().text {
                 Some(text) => {
                     // Programs take the usual words for NULL as well.
-                    let is_null = matches!(*text, "" | "NULL" | "null" | "\\N");
-                    let force = self.quote_all || is_null || *text == self.null;
+                    let is_null = matches!(text, "" | "NULL" | "null" | "\\N");
+                    let force = self.quote_all || is_null || text == self.null;
                     write_field(out, text, self.delimiter, force);
                 }
                 None => out.push_str(&self.null),

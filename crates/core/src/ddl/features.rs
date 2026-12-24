@@ -39,8 +39,31 @@ pub struct Features {
     pub idle_indexes: bool,
     /// Columns that are numbered do so with a sequence of their own.
     pub identity: bool,
-    /// Columns can go to another place, or be left out of `SELECT *`.
+    /// Columns can go to another place.
     pub column_order: bool,
+    /// Columns can be left out of `SELECT *`.
+    pub hidden_columns: bool,
+    /// A primary key alone doesn't keep its columns from being NULL.
+    pub nullable_keys: bool,
+    /// Schemas can be created and dropped, and tables go from one to another.
+    pub schemas: bool,
+    /// Emptying a table deletes row by row, so that triggers run.
+    pub empties_by_delete: bool,
+    /// Functions and procedures.
+    pub routines: bool,
+    /// Indexes can carry columns that they don't sort by.
+    pub included_columns: bool,
+    /// Foreign keys can wait for the end of a transaction.
+    pub deferrable_foreign_keys: bool,
+    /// Keys and checks can go without a name for good.
+    pub unnamed_constraints: bool,
+    /// The usual type for a key that is a number.
+    pub key_type: &'static str,
+    /// Columns don't need a type.
+    pub untyped_columns: bool,
+    /// Words in [`Relation::options`](crate::catalog::Relation::options) that a
+    /// table either has or hasn't, each with what it means.
+    pub table_options: &'static [(&'static str, &'static str)],
     /// Columns of views have defaults and comments of their own, instead of those
     /// of the tables.
     pub view_columns: bool,

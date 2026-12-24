@@ -46,6 +46,7 @@ impl BackupTools for MySqlTools {
             left_out: "Accounts belong to the server, so they aren't in it.",
             takes_back: false,
             runs_scripts: true,
+            copies_file: false,
         }
     }
 

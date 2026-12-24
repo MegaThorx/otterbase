@@ -9,7 +9,7 @@ use super::{
     spool::RowState,
 };
 use crate::{
-    Connection, Dialect,
+    Connection, Dialect, Stored,
     compare::{dialect::RowDialect, value::fit},
     data::TableDetails,
     dialect::Isolation,
@@ -24,7 +24,7 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    fn literal(&self, ix: usize, cell: Option<&str>, is_new: bool) -> Result<String, JobError> {
+    fn literal(&self, ix: usize, cell: Option<&Stored>, is_new: bool) -> Result<String, JobError> {
         let column = &self.pair.columns[ix];
         let Some(text) = cell else {
             return Ok("NULL".into());
@@ -35,16 +35,22 @@ impl Writer<'_> {
             &column.now_shape
         };
         match fit(text, from, &column.now_shape) {
-            Ok(text) => Ok(self.dialect.literal(&column.now_type, &text)),
+            Ok(value) => Ok(match value.storage {
+                Some(storage) => {
+                    let text = &value.text;
+                    self.dialect.stored_literal(&column.now_type, text, storage)
+                }
+                None => self.dialect.literal(&column.now_type, &value.text),
+            }),
             Err(why) => Err(JobError::data(format!("{} {why}", column.now))),
         }
     }
 
-    fn find(&self, now: &[Option<String>]) -> Result<String, JobError> {
+    fn find(&self, now: &[Option<Stored>]) -> Result<String, JobError> {
         let mut parts = Vec::new();
         for (ix, column) in self.pair.key().iter().enumerate() {
             let name = self.dialect.quote_identifier(&column.now);
-            parts.push(match now[ix].as_deref() {
+            parts.push(match now[ix].as_ref() {
                 None => format!("{name} IS NULL"),
                 text => {
                     let value = self.literal(ix, text, false)?;
@@ -150,7 +156,7 @@ impl Sync {
             let sql = match state {
                 RowState::Missing => {
                     let values = row.wanted.iter().enumerate();
-                    let values = values.map(|(ix, cell)| writer.literal(ix, cell.as_deref(), true));
+                    let values = values.map(|(ix, cell)| writer.literal(ix, cell.as_ref(), true));
                     let values = values.collect::<Result<Vec<_>, _>>().map_err(failed)?;
                     pending.push(format!("({})", values.join(", ")));
                     if pending.len() < ROWS_AT_ONCE {
@@ -163,7 +169,7 @@ impl Sync {
                     let mut set = Vec::new();
                     for ix in pair.keys..pair.columns.len() {
                         if row.changed[ix] {
-                            let value = writer.literal(ix, row.wanted[ix].as_deref(), true);
+                            let value = writer.literal(ix, row.wanted[ix].as_ref(), true);
                             set.push(format!("{} = {}", names[ix], value.map_err(failed)?));
                         }
                     }

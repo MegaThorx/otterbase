@@ -26,6 +26,7 @@ use crate::{
 
 /// Where the program of each driver is looked for. Empty for the usual places.
 static PROGRAMS: Setting<String> = Setting::new("terminal.programs", String::new());
+static SQLITE_PROGRAMS: Setting<String> = Setting::new("terminal.programs.sqlite", String::new());
 static MYSQL_PROGRAMS: Setting<String> = Setting::new("terminal.programs.mysql", String::new());
 const USUAL: &str = "Where this command line program is. Empty to look in the usual places.";
 
@@ -76,6 +77,9 @@ pub fn register(registry: &mut Registry) {
     registry.setting(SettingRow::new("Terminal", |_| {
         text(&MYSQL_PROGRAMS, "Folder of mysql or mariadb", USUAL)
     }));
+    registry.setting(SettingRow::new("Terminal", |_| {
+        text(&SQLITE_PROGRAMS, "Folder of sqlite3", USUAL)
+    }));
 }
 
 fn active(cx: &App) -> Option<Uuid> {
@@ -98,6 +102,7 @@ fn programs(connection: Uuid, cx: &App) -> Option<PathBuf> {
     let connections = State::global(cx).connections.read(cx);
     let folder = match connections.profile(connection)?.params.driver.as_str() {
         "mysql" => MYSQL_PROGRAMS.get(cx),
+        "sqlite" => SQLITE_PROGRAMS.get(cx),
         _ => PROGRAMS.get(cx),
     };
     (!folder.is_empty()).then(|| folder.into())

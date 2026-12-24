@@ -123,12 +123,13 @@ impl Core {
     }
 }
 
-/// Reads a database URL, or one of the other forms a driver knows. What it returns first can be saved, the credentials
-/// can't.
+/// Reads a database URL, or one of the other forms a driver knows. What it
+/// returns first can be saved, the credentials can't.
 pub fn parse_url(url: &str) -> Result<(crate::ConnectionParams, Credentials), ConnectError> {
     let driver = driver::by_url(url).ok_or_else(|| {
         ConnectError::invalid(
-            "This isn't a database URL. Use a form such as postgres://user@host:5432/database.",
+            "This isn't a database URL. Use a form such as postgres://user@host:5432/database, \
+             or the path of a database file.",
         )
     })?;
     driver.parse_url(url.trim())

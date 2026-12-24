@@ -19,6 +19,7 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Core | Rust library without any interface code | | Shared by the app and the command line mode |
 | Postgres driver | tokio-postgres | MIT or Apache-2.0 | Streaming, COPY, and cancel, on connections we open ourselves |
 | MySQL driver | Our own client on mysql_common | MIT or Apache-2.0 | mysql_common does the login; rows, paging, and cancel are ours, as no permissive client takes our streams |
+| SQLite driver | SQLite 3.54.1 with rusqlite, compiled in | Public domain, MIT | No server, so each session has a thread of its own |
 | Local storage | SQLite with rusqlite | Public domain, MIT | Connections, history, saved queries, and tabs; never passwords |
 | Encryption | rustls with aws-lc-rs | Apache-2.0, ISC, MIT, and BSD-3-Clause | TLS in Rust |
 | SSH tunnels | The system's OpenSSH | not shipped | Respects `~/.ssh/config`, agents, hardware keys, and jump hosts |
@@ -69,6 +70,11 @@ display on the development machine, 2026-12-23:
 In a schema with 5,000 tables, the table designer opens in 50 ms, or in 550 ms for a table that all
 others refer to (2026-12-24). Comparing two such schemas takes 0.2 to 0.6 s on another thread; the
 example `alter` of the core measures it.
+
+SQLite, a table of 5 million rows and 6 columns in a file of 507 MB (two runs on 2026-12-24, with other
+builds running): the first 10,000 rows are on screen after 22 and 35 ms. All of them take 4.3 and
+4.8 s, and 940 MB of memory. Jumping around in them keeps a frame busy for 3.5 and 4.4 ms. A query
+that would never end stops 15 and 6 ms after Cancel.
 
 For tables of 1 million rows (2026-12-24, servers in containers): comparing takes 2 to 4 s, changing
 300,000 rows 5 to 10 s, and copying with a second comparison at the end 7 to 29 s. All of it stays
@@ -185,7 +191,8 @@ Each phase ends with something usable.
 ### Later
 
 - [ ] Windows and macOS builds. All is written, but it hasn't run on a real computer yet, see below
-- [ ] More databases
+- [x] SQLite, with everything of phases 1 to 5 that it has
+- [ ] Other databases, such as SQL Server and Oracle
 
 ## Known constraints
 
@@ -264,6 +271,56 @@ These work differently:
 - Text in version comments, such as `/*!80000 … */`, isn't checked while typing.
 - The server is only asked about statements that can do nothing but calculate, as preparing the
   others can already run functions.
+
+## On SQLite
+
+These have no equivalent, so Otterbase doesn't offer them there: roles, sessions, locks, the server
+dashboard, the slowest queries, routines, events, sequences, types, comments, materialized views, and
+partitions. Encrypted databases, such as those of SQLCipher, can't be opened.
+
+These work differently:
+
+- Plans only name the steps. SQLite neither guesses nor measures how long they take.
+- A change that `alter table` can't do copies the table. The dialog says so and shows all of the SQL.
+  SQLite refuses a few, such as renaming something that a broken view names.
+- Renaming a column also renames it in the result of the views that show it. Views can't be renamed.
+- Changing only the kind of a value, from `5` to `'5'`, takes SQL. The grid shows both the same.
+- `regexp` works in Otterbase, but other programs may not have it. `like` ignores the case of A to Z only.
+- A backup is a copy of the database or SQL. A copy replaces all of `main` when it is restored, and
+  attached databases are backed up one at a time. If something is there already, the window asks
+  again, and the command line mode wants `--clean`. SQL leaves out rows of FTS tables that don't keep
+  their text.
+- JSON files don't tell blobs from text in columns without a type. Numbers with more digits than SQLite
+  keeps are refused in an import.
+- Mistakes are marked one at a time for each statement, as SQLite stops at the first. There are no quick
+  fixes for them.
+- Switching write-ahead logging off again isn't offered.
+- Comparing definitions leaves out attached databases that only one side has, as a script can't create
+  a file. `sqlite3` dumps virtual tables by writing into the list of all tables, which scripts for
+  comparing can't do. If only the `on conflict` part of a column or key is different, it is only noted.
+- Comparing rows needs a key. Tables without one take the columns that you choose. Triggers can't be kept
+  from running, so that option is missing.
+- Changes by other programs are noticed within a second or two. Tables that are open then offer to be
+  read again; they never do so by themselves.
+- Copying gives other databases the types below. Computed columns arrive as plain ones, and rules, indexes
+  on expressions, virtual tables, and collations such as `nocase` stay behind. So do comments on the way
+  into a file. All of it is said for each table.
+
+| From another database | In SQLite | From SQLite | In another database |
+|---|---|---|---|
+| Whole numbers | `integer` | `integer`, `bigint`, … | `bigint` |
+| `numeric`, `decimal` | `decimal(p,s)`, at most 15 digits are kept | `decimal(p,s)`, `numeric` | the same |
+| `real`, `double` | `real` | `real`, `float`, `double` | `double precision` |
+| `boolean` | `boolean`, as 0 and 1 | `boolean` | `boolean`, `tinyint(1)` |
+| Text, `enum`, bits, arrays, own types | `text`, or with its length | `text`, `varchar(n)` | `text` or `longtext`, `varchar(n)` |
+| `bytea`, `blob` | `blob` | `blob` | `bytea`, `longblob` |
+| `date`, `time` | the same, as text | `date`, `time` | the same |
+| Moments | `datetime`, as text; with a time zone in UTC and `+00:00` | `datetime` | `timestamp`, `datetime(6)` |
+| `json`, `uuid` | `text` | `json`, `uuid` | the same, or text |
+| | | no type | text, with a note |
+
+A value that its new type can't hold is reported with its row, such as a blob in a text column, or more
+than 15 digits in a number.
 
 ## Not selected
 

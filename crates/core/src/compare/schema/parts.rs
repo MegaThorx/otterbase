@@ -5,7 +5,7 @@ use std::fmt::Debug;
 use super::{Entry, State};
 use crate::{
     catalog::*,
-    ddl::{Features, Options},
+    ddl::{DdlWriter, Features, Options},
 };
 
 /// A part of an object, or one of its settings, that isn't the same.
@@ -33,15 +33,21 @@ pub(super) fn compare(
     now: Side,
     wanted: Side,
     include: Options,
-    features: Features,
+    ddl: Option<&dyn DdlWriter>,
 ) -> (Vec<PartDiff>, Vec<&'static str>) {
     let mut found = Found {
         parts: Vec::new(),
         include,
     };
     let mut notes = Vec::new();
+    let features = ddl.map(DdlWriter::features).unwrap_or_default();
     match (now.0, wanted.0) {
         (Entry::Relation(old), Entry::Relation(new)) => {
+            notes.extend(ddl.and_then(|ddl| ddl.unseen(old, new)));
+            let is_same = ddl.and_then(|ddl| ddl.is_same(old, new));
+            if is_same == Some(true) {
+                return (Vec::new(), notes);
+            }
             found.relation(&bare(old, include, features), &bare(new, include, features));
             let owned = |sequences: &[&Sequence]| -> Vec<Sequence> {
                 let sequences = sequences.iter().map(|s| bare_sequence(s, include));
@@ -53,6 +59,16 @@ pub(super) fn compare(
                     true => found.other("Order of the columns"),
                     false => notes.push(ORDER),
                 }
+            }
+            if let (Some(false), Some(ddl)) = (is_same, ddl) {
+                let mut parts = std::mem::take(&mut found.parts);
+                parts.retain(|part| {
+                    part.now.is_empty()
+                        || part.now == part.wanted
+                        || !ddl.is_same_text(&part.now, &part.wanted)
+                });
+                found.parts = parts;
+                found.rest(&false, &true);
             }
         }
         (Entry::Routine(old), Entry::Routine(new)) => found.routine(old, new),

@@ -93,6 +93,50 @@ fn offers(entry: &Entry) -> HashSet<String> {
     found
 }
 
+/// Whether something that uses an object would notice what the object loses. A
+/// foreign key only needs its columns and the key on them, and a table that is
+/// drawn in for nothing could be one that goes, with all of its rows.
+fn notices(user: &Entry, key: &Key, old: &Entry, new: Option<&Entry>) -> bool {
+    let Some(new) = new else { return true };
+    let lost = &offers(old) - &offers(new);
+    if lost.is_empty() {
+        return false;
+    }
+    let (Entry::Relation(user), Entry::Relation(old)) = (user, old) else {
+        return true;
+    };
+    let is_more = |lost: &String| lost.starts_with("kind ") || lost.starts_with("partitions ");
+    let uses_it = user.depends_on.iter().any(|need| key_of(need) == *key);
+    if uses_it || user.kind != RelationKind::Table || lost.iter().any(is_more) {
+        return true;
+    }
+    let mut keys = user.foreign_keys.iter().filter(|k| k.references == key.1);
+    keys.any(|foreign| {
+        let columns = match (foreign.referenced_columns.as_slice(), old.primary_key()) {
+            ([], Some(primary)) => &primary.columns,
+            _ => &foreign.referenced_columns,
+        };
+        let is_needed = |name: &str| columns.iter().any(|c| c.eq_ignore_ascii_case(name));
+        let is_lost = |what: String| lost.contains(&what);
+        let loses_column = old.columns.iter().any(|column| {
+            is_needed(&column.name)
+                && is_lost(format!("column {} {}", column.name, column.type_name))
+        });
+        let mut constraints = old.constraints.iter();
+        let mut indexes = old.indexes.iter();
+        loses_column
+            || columns.is_empty()
+            || constraints.any(|c| {
+                c.columns.iter().all(|name| is_needed(name))
+                    && is_lost(format!("key {:?}", c.columns))
+            })
+            || indexes.any(|index| {
+                index.columns.iter().flatten().all(|name| is_needed(name))
+                    && is_lost(format!("index {:?}", index.columns))
+            })
+    })
+}
+
 impl SchemaDiff {
     /// Adds what the chosen objects can't do without. Objects that are the
     /// same on both sides are left out.
@@ -219,9 +263,10 @@ impl SchemaDiff {
                     }
                 }
             }
-            let loses = new.is_none_or(|(_, new)| !offers(old).is_subset(&offers(new)));
-            if loses {
-                for user in users.get(&key).into_iter().flatten() {
+            let new = new.map(|(_, new)| new);
+            for user in users.get(&key).into_iter().flatten() {
+                let entry = now.get(user).map(|(_, entry)| entry);
+                if entry.is_none_or(|entry| notices(entry, &key, old, new)) {
                     add(user.clone(), Reason::Uses(item.object.clone()));
                 }
             }

@@ -244,6 +244,9 @@ impl Setup {
 
 impl Drop for Setup {
     fn drop(&mut self) {
+        if self.schema == "main" {
+            return;
+        }
         for schema in [self.schema.clone(), format!("{}_other", self.schema)] {
             let sql = match self.is_mysql {
                 true => format!("drop database if exists {schema}"),
@@ -352,4 +355,80 @@ fn follows_mysql(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn follows_mariadb(cx: &mut TestAppContext) {
     both_sides_follow("OTTERBASE_TEST_MARIADB_URL", cx);
+}
+
+/// Needs no server.
+#[gpui_kit::test]
+fn follows_a_database_file(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a.db");
+    std::fs::write(&path, "").unwrap();
+    let url = path.to_str().unwrap();
+    let core = Core::new().unwrap();
+    let session = core.connect(url).recv_blocking().unwrap().unwrap();
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let params = parse_url(url).unwrap().0;
+    let id = connect_to(&mut app, ConnectionProfile::new(params));
+    let mut t = Setup {
+        app,
+        id,
+        session,
+        schema: "main".into(),
+        is_mysql: true,
+        _core: core,
+    };
+    t.sql(
+        "create table customers (id integer primary key, name text not null);
+         create table orders (id integer primary key,
+            customer_id int not null references customers);
+         create index by_customer on orders (customer_id);
+         insert into customers values (1, 'Ada'), (2, 'Bob'); insert into orders values (7, 2)",
+    );
+    t.app
+        .update(|window, cx| of_database(id, What::Schema("main".into()), window, cx));
+    let tab = active(&mut t.app);
+    assert_eq!(tables(&mut t.app, &tab), ["customers", "orders"]);
+    let compare = |t: &mut Setup| {
+        t.app
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.compare_with(id, window, cx)));
+        t.differences(&tab)
+    };
+    assert_eq!(compare(&mut t), []);
+
+    t.app
+        .update(|window, cx| tab.update(cx, |tab, cx| tab.end_compare(window, cx)));
+    t.app.update(|_, cx| {
+        let view = tab.read(cx).view.clone();
+        let customers = ObjectName::new("main", "customers");
+        view.update(cx, |view, cx| view.reveal(&customers, cx));
+    });
+    sheet(&mut t.app, &tab, "name name", |model| {
+        model.design.names[1] = "full_name".into();
+    });
+    run(&mut t.app, "model.table");
+    sheet(&mut t.app, &tab, "name", |model| {
+        model.design.name.name = "parts".into();
+    });
+    let changed = [
+        ("customers".into(), Side::Different),
+        ("parts".into(), Side::Missing),
+    ];
+    assert_eq!(compare(&mut t), changed);
+    let compared = t.app.update(|_, cx| tab.read(cx).compare.clone().unwrap());
+    t.app.update(|window, cx| {
+        compared.update(cx, |compare, cx| compare.change_database(window, cx));
+    });
+    t.app.wait(|window, cx| window.has_active_dialog(cx));
+    t.app.update(|window, cx| window.click("ok", cx));
+    t.app.wait(|_, cx| compared.read(cx).is_running(cx));
+    t.app.wait(|_, cx| !compared.read(cx).is_running(cx));
+    assert_eq!(t.differences(&tab), []);
+    // Nothing went missing, and everything still belongs together.
+    t.sql(
+        "create table proof (a check (a));
+         insert into proof select count(*) = 2 and max(full_name) = 'Bob' from customers;
+         insert into proof select count(*) = 1 from orders join customers c on c.id = customer_id;
+         insert into proof select count(*) = 0 from pragma_foreign_key_check;
+         drop table proof; insert into parts (id) values (1)",
+    );
 }

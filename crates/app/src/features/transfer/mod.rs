@@ -271,10 +271,11 @@ fn tables(catalog: &Catalog) -> Vec<ObjectName> {
     let tables = schemas.flat_map(|schema| {
         let relations = schema.relations.iter();
         let tables = relations.filter(|relation| {
-            !matches!(
-                relation.kind,
-                RelationKind::View | RelationKind::MaterializedView
-            )
+            relation.extension.is_none()
+                && !matches!(
+                    relation.kind,
+                    RelationKind::View | RelationKind::MaterializedView
+                )
         });
         tables.map(|table| ObjectName::new(&schema.name, &table.name))
     });
@@ -285,6 +286,7 @@ fn names(catalog: &Catalog, schema: &str) -> Vec<ObjectName> {
     let relations = catalog.schema(schema).map(|schema| &schema.relations);
     let relations = relations.into_iter().flatten();
     relations
+        .filter(|relation| relation.extension.is_none())
         .map(|relation| ObjectName::new(schema, &relation.name))
         .collect()
 }

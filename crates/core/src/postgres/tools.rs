@@ -49,6 +49,7 @@ impl BackupTools for PgTools {
             left_out: "Roles belong to the server, so they aren't in it.",
             takes_back: true,
             runs_scripts: false,
+            copies_file: false,
         }
     }
 

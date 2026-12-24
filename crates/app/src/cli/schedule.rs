@@ -6,7 +6,7 @@ use otterbase_core::Core;
 use otterbase_store::{RunState, Schedule, ScheduleRun, Store, StoreError, Vault, data_dir};
 use uuid::Uuid;
 
-use super::{Failure, args::ScheduleCommand, print};
+use super::{Failure, args::ScheduleCommand, print, tell};
 use crate::{
     schedule::{
         Runner, code, lock_folder, next_run,
@@ -43,7 +43,7 @@ pub fn execute(command: &ScheduleCommand, quiet: bool) -> Result<u8, Failure> {
             if !quiet {
                 let active = list.iter().filter(|job| !job.is_paused).count();
                 let active = ui::count(active, "job starts", "jobs start");
-                eprintln!("{active} by themselves.");
+                tell(format_args!("{active} by themselves."));
             }
             Ok(0)
         }
@@ -73,7 +73,7 @@ pub fn execute(command: &ScheduleCommand, quiet: bool) -> Result<u8, Failure> {
                 RunState::Failed => Err(Failure::new(ended.code, ended.summary)),
                 _ => {
                     if !quiet {
-                        eprintln!("{}", ended.summary);
+                        tell(&ended.summary);
                     }
                     Ok(ended.code)
                 }

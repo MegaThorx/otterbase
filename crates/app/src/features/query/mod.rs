@@ -98,7 +98,7 @@ pub fn register(registry: &mut Registry) {
         })
         .menu(Menu::Query, "2 plan")
         .shortcut("secondary-alt-e")
-        .enabled(can_explain),
+        .enabled(can_measure),
     );
     register_text(registry);
     register_names(registry);
@@ -352,6 +352,11 @@ fn register_settings(registry: &mut Registry) {
 fn can_explain(cx: &App) -> bool {
     let editor = shell::active::<QueryEditor>(cx);
     editor.is_some_and(|editor| editor.read(cx).can_explain(cx))
+}
+
+fn can_measure(cx: &App) -> bool {
+    let editor = shell::active::<QueryEditor>(cx);
+    editor.is_some_and(|editor| editor.read(cx).can_measure(cx))
 }
 
 /// One switch for each check.

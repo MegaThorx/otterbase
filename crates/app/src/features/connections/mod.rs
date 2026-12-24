@@ -1,5 +1,6 @@
 //! The list of connections: adding, changing, opening, and closing them.
 
+mod files;
 mod folders;
 mod form;
 mod prompts;
@@ -10,7 +11,7 @@ use gpui_kit::{
     App, Window,
     component::{button::ButtonVariant, dialog::DialogButtonProps},
 };
-use otterbase_core::Remember;
+use otterbase_core::{ConnectionParams, Remember};
 use uuid::Uuid;
 
 use crate::{
@@ -24,8 +25,6 @@ use crate::{
     },
 };
 
-const SAMPLE: &str = "select * from information_schema.tables;\n";
-
 pub fn register(registry: &mut Registry) {
     registry.command(
         Command::new("connection.add", "Add connection…", form::add)
@@ -37,6 +36,19 @@ pub fn register(registry: &mut Registry) {
             .menu(Menu::Connection, "1 list")
             .shortcut("secondary-shift-o"),
     );
+    registry.command(
+        Command::new(
+            "connection.open_file",
+            "Open a database file…",
+            files::choose,
+        )
+        .menu(Menu::Connection, "1 list"),
+    );
+    registry.command(
+        Command::new("connection.new_file", "New database file…", files::create)
+            .menu(Menu::Connection, "1 list"),
+    );
+    registry.on_files(files::open);
     registry.command(
         Command::new("connection.add_folder", "New folder…", |window, cx| {
             folders::add(None, window, cx);
@@ -255,10 +267,23 @@ fn start(window: &mut Window, cx: &mut App) {
                            again, but never repeats a statement.";
             notices::error(title, message, cx);
         }
+        ConnectionsEvent::Opened(id) => {
+            let connections = State::global(cx).connections.read(cx);
+            let file = connections
+                .profile(id)
+                .map(|profile| profile.params.file.clone());
+            let file = file.filter(|file| !file.is_empty() && file != ConnectionParams::IN_MEMORY);
+            if let Some(file) = file {
+                files::remember(&file, cx);
+            }
+        }
         _ => {}
     })
     .detach();
     open_from_environment(window, cx);
+    for text in crate::cli::to_open() {
+        files::open_text(&text, window, cx);
+    }
 }
 
 /// `OTTERBASE_URL` opens a connection at start, without saving it.
@@ -269,7 +294,7 @@ fn open_from_environment(window: &mut Window, cx: &mut App) {
     }
     match quick::open(&url, cx) {
         Ok(id) if shell::documents(cx).read(cx).is_empty() => {
-            query::open(SAMPLE, Some(id), window, cx);
+            query::open(files::sample(&url), Some(id), window, cx);
         }
         Ok(_) => {}
         Err(error) => notices::error("OTTERBASE_URL can't be used", error.message, cx),

@@ -6,7 +6,10 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use crate::transfer::{ErrorKind, JobError};
+use crate::{
+    Storage, Stored,
+    transfer::{ErrorKind, JobError},
+};
 
 /// What is different about a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,11 +32,27 @@ impl RowState {
 pub struct RowDiff {
     pub state: RowState,
     /// Empty for [`RowState::Missing`].
-    pub now: Vec<Option<String>>,
+    pub now: Vec<Option<Stored>>,
     /// Empty for [`RowState::Extra`].
-    pub wanted: Vec<Option<String>>,
+    pub wanted: Vec<Option<Stored>>,
     /// For [`RowState::Different`], which columns are.
     pub changed: Vec<bool>,
+}
+
+impl RowDiff {
+    /// What the two values of a column are, if they read the same but aren't.
+    pub fn kinds(&self, column: usize) -> Option<[Option<&'static str>; 2]> {
+        let value = |cells: &'_ [Option<Stored>]| cells.get(column)?.clone();
+        let (now, wanted) = (value(&self.now)?, value(&self.wanted)?);
+        let is_changed = self.changed.get(column) == Some(&true);
+        let kind = |value: Stored| {
+            value.storage.map(|storage| match storage {
+                Storage::BrokenText => "invalid text",
+                storage => storage.name(),
+            })
+        };
+        (is_changed && now.text == wanted.text).then(|| [kind(now), kind(wanted)])
+    }
 }
 
 fn failed(error: io::Error) -> JobError {
@@ -59,12 +78,16 @@ pub(super) struct Writer {
     buffer: Vec<u8>,
 }
 
-fn write_cells(cells: &[Option<String>], out: &mut Vec<u8>) {
+/// For a value whose kind its column says.
+const UNKNOWN: u8 = u8::MAX;
+
+fn write_cells(cells: &[Option<Stored>], out: &mut Vec<u8>) {
     out.extend((cells.len() as u32).to_le_bytes());
     for cell in cells {
         match cell {
             Some(text) => {
                 out.extend((text.len() as u32).to_le_bytes());
+                out.push(text.storage.map_or(UNKNOWN, |storage| storage as u8));
                 out.extend(text.as_bytes());
             }
             None => out.extend(u32::MAX.to_le_bytes()),
@@ -136,16 +159,22 @@ impl Cells<'_> {
         Some(u32::from_le_bytes(*number))
     }
 
-    fn list(&mut self) -> Option<Vec<Option<String>>> {
+    fn list(&mut self) -> Option<Vec<Option<Stored>>> {
         let count = self.number()?;
         let cells = (0..count).map(|_| {
             let length = self.number()?;
             if length == u32::MAX {
                 return Some(None);
             }
-            let (text, rest) = self.0.split_at_checked(length as usize)?;
+            let (kind, rest) = self.0.split_first()?;
+            let storage = match *kind {
+                UNKNOWN => None,
+                kind => Some(Storage::read(kind)?),
+            };
+            let (text, rest) = rest.split_at_checked(length as usize)?;
             self.0 = rest;
-            Some(Some(String::from_utf8(text.to_vec()).ok()?))
+            let text = String::from_utf8(text.to_vec()).ok()?;
+            Some(Some(Stored { text, storage }))
         });
         cells.collect()
     }
@@ -226,7 +255,8 @@ mod tests {
 
     #[test]
     fn rows_come_back_as_they_were() {
-        let text = |text: &str| Some(text.to_owned());
+        let text = |text: &str| Some(Stored::from(text));
+        let blob = || Some(Stored::new("0x00", Some(Storage::Blob)));
         let mut writer = Writer::new().unwrap();
         let rows: Vec<_> = (0..2000)
             .map(|ix| RowDiff {
@@ -237,7 +267,7 @@ mod tests {
                 },
                 wanted: match ix % 3 {
                     2 => Vec::new(),
-                    _ => vec![text(""), text(&"x".repeat(ix)), None],
+                    _ => vec![blob(), text(&"x".repeat(ix)), None],
                 },
                 changed: if ix % 3 == 1 {
                     vec![true, false, true]

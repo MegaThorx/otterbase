@@ -27,6 +27,7 @@ use super::{
         IfTable, ImportArgs, OnConflict, OutputArgs, PartArgs, RestoreArgs, RunArgs, SnapshotArgs,
         SyncArgs,
     },
+    tell,
 };
 
 /// `schema.table`, with quotes around names that hold a point. The schema is
@@ -338,7 +339,7 @@ pub fn import(
                         from: from.clone(),
                         to,
                     }),
-                    None => eprintln!("The table has no column for “{from}”."),
+                    None => tell(format_args!("The table has no column for “{from}”.")),
                 }
             }
             if columns.is_empty() {
@@ -508,6 +509,10 @@ pub fn restore(
     let tools = connection.driver().backup_tools();
     let takes_back = tools.is_none_or(|tools| tools.terms().takes_back);
     let mut items = (!args.items.is_empty()).then(|| args.items.clone());
+    if !args.table.is_empty() && connection.driver().is_file() {
+        let why = "A copy of a database can only be restored as a whole.";
+        return Err(Failure::usage(why));
+    }
     if !args.table.is_empty() {
         let archive = super::contents(connection.driver(), args, control)?;
         let mut found = Vec::new();

@@ -42,6 +42,7 @@ cat >"$home/bus.conf" <<EOF
 EOF
 export OTTERBASE_COMMAND="$*" OTTERBASE_HIDDEN=inner KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
 unset WAYLAND_DISPLAY DISPLAY
-"$here/limit" timeout "${HIDDEN_TIMEOUT:-90}" dbus-run-session --config-file="$home/bus.conf" -- \
-    kwin_wayland --virtual --no-lockscreen \
+# It would lock itself together with the desktop, and pictures would show that.
+# The lock of the desktop itself isn't touched.
+"$here/limit" timeout "${HIDDEN_TIMEOUT:-90}" dbus-run-session --config-file="$home/bus.conf" -- kwin_wayland --virtual --no-lockscreen \
     --width "${HIDDEN_WIDTH:-1400}" --height "${HIDDEN_HEIGHT:-900}" --socket "otterbase-$$" --exit-with-session "$here/hidden"

@@ -29,7 +29,23 @@ pub fn code_block(code: SharedString, cx: &App) -> impl IntoElement + use<> {
 
 /// A line above a view about something that isn't as it should be.
 pub fn banner(text: impl Into<SharedString>, is_error: bool, cx: &App) -> AnyElement {
+    banner_with(
+        text,
+        is_error,
+        None::<gpui_kit::component::button::Button>,
+        cx,
+    )
+}
+
+/// The same with something to do about it.
+pub fn banner_with(
+    text: impl Into<SharedString>,
+    is_error: bool,
+    action: impl Into<Option<gpui_kit::component::button::Button>>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
+    let action = action.into();
     let (color, icon) = match is_error {
         true => (theme.danger, IconName::CircleX),
         false => (theme.info, IconName::Info),
@@ -39,7 +55,10 @@ pub fn banner(text: impl Into<SharedString>, is_error: bool, cx: &App) -> AnyEle
         .px_3()
         .py_1p5()
         .gap_2()
-        .items_start()
+        .map(|this| match action.is_some() {
+            true => this.items_center(),
+            false => this.items_start(),
+        })
         .text_sm()
         .bg(color.opacity(0.1))
         .border_b_1()
@@ -51,6 +70,7 @@ pub fn banner(text: impl Into<SharedString>, is_error: bool, cx: &App) -> AnyEle
                 .text_color(color),
         )
         .child(div().flex_1().min_w_0().child(text.into()))
+        .children(action)
         .into_any_element()
 }
 

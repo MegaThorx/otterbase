@@ -83,6 +83,10 @@ struct Inner {
 }
 
 impl Session {
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub(crate) fn new(
         driver: &'static dyn Driver,
         connection: Box<dyn DriverConnection>,
@@ -249,7 +253,14 @@ impl Exclusive {
         let request = app_request(sql);
         let (query, output) = query::channel(request.page);
         let run = self.inner.run(&mut **self.connection, request, output);
-        let (_, rows) = tokio::join!(run, collect(query));
+        // A job on a thread of its own may be the one that waits here.
+        let mut both = std::pin::pin!(async { tokio::join!(run, collect(query)) });
+        let handle = &self.inner.context.handle;
+        let (_, rows) = std::future::poll_fn(|cx| {
+            let _runtime = handle.enter();
+            both.as_mut().poll(cx)
+        })
+        .await;
         rows
     }
 }
@@ -301,10 +312,12 @@ impl Inner {
                     return output.emit(QueryEvent::Failed(error)).await;
                 }
             }
-            // Stopping it would break an open transaction, and take back what
-            // its functions have written.
+            // For most, stopping it would break an open transaction, and take
+            // back what its functions have written.
+            let keeps_transaction = self.driver.dialect().stopping_keeps_transaction()
+                || self.status.transaction() == TransactionState::None;
             let can_stop = class == StatementClass::Query
-                && self.status.transaction() == TransactionState::None
+                && keeps_transaction
                 && self.driver.dialect().only_reads(text);
             output.start_statement(Ending {
                 more_statements: ix + 1 < statements.len(),

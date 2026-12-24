@@ -31,6 +31,8 @@ pub struct LexRules {
     /// Two dashes only start a comment before white space, and only a line
     /// feed ends one.
     pub mysql: bool,
+    /// The words that only SQLite has, such as `insert or ignore`.
+    pub sqlite: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

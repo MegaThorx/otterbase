@@ -254,11 +254,15 @@ impl CompareSchemas {
             true => SchemaPair::by_name(&now.catalog, &wanted.catalog),
             false => self.schemas.clone(),
         };
-        // Where a schema is a database, a script fills one that is called
-        // something else.
+        wanted
+            .notes
+            .extend(SchemaPair::keep_possible(&mut pairs, connection.dialect()));
+        // Where a script can't choose the schema that it fills, that one is
+        // called something else.
         if let (Wanted::Script(_), [only], [pair]) =
             (&self.wanted, &wanted.catalog.schemas[..], &mut pairs[..])
-            && connection.capabilities().schemas_are_databases
+            && (connection.capabilities().schemas_are_databases
+                || connection.driver().workbench().is_some())
         {
             pair.wanted = Some(only.name.clone());
         }
@@ -342,7 +346,9 @@ impl CompareSchemas {
 
     /// What will run on the job's own connection.
     pub fn sql(&self, connection: &Connection, control: &Control) -> Result<String, JobError> {
-        if let Wanted::Script(path) = &self.wanted {
+        if let Wanted::Script(path) = &self.wanted
+            && connection.driver().workbench().is_none()
+        {
             // What differs shows only once the script was tried out.
             let now = self.now(connection, control)?;
             let mut sql = self
@@ -392,6 +398,8 @@ impl CompareSchemas {
         let (different, extra) = (different.count(), extra.count());
         if self.then == Then::Report {
             for item in diff.items() {
+                let own = item.notes.iter();
+                notes.extend(own.map(|note| format!("{}: {note}", called(&item.object))));
                 let what = match item.state {
                     State::Same => continue,
                     State::Missing => "is missing",
@@ -764,7 +772,12 @@ impl TakeSnapshot {
         if let Some(name) = missing {
             return Err(JobError::invalid(format!("There is no schema {name}.")));
         }
-        let snapshot = Snapshot::new(&loaded, &connection.profile().params.database);
+        let params = &connection.profile().params;
+        let snapshot = match params.is_file() {
+            // Without the folders that it is in.
+            true => Snapshot::new(&loaded, &params.label()),
+            false => Snapshot::new(&loaded, &params.database),
+        };
         snapshot.write(&self.path, self.if_exists)?;
         let count = snapshot.catalog.schemas.len();
         let end = if count == 1 { "" } else { "s" };

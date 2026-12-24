@@ -438,6 +438,7 @@ fn server_info(version: &str) -> ServerInfo {
     let mut next = || parts.next().unwrap_or(0);
     let (major, minor): (u32, u32) = (next(), next());
     ServerInfo {
+        is_protected: false,
         version: match is_maria {
             true => format!("{number}-MariaDB"),
             false => number.to_owned(),
@@ -450,6 +451,7 @@ fn server_info(version: &str) -> ServerInfo {
             transactions: true,
             transactional_ddl: false,
             explain: true,
+            measured_plans: true,
             materialized_views: false,
             partitions: true,
             functions: true,
@@ -466,6 +468,7 @@ fn server_info(version: &str) -> ServerInfo {
             monitoring: true,
             statement_statistics: true,
             maintenance: true,
+            settings: false,
             value_search: true,
         },
         encryption: None,

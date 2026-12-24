@@ -1,5 +1,7 @@
 //! The search itself, as a job on a session of its own.
 
+use std::time::Duration;
+
 use gpui_kit::{App, AsyncApp, WeakEntity};
 use otterbase_core::{
     ConnectError, Connection, QueryError, Session,
@@ -77,7 +79,16 @@ async fn work(
             continue;
         };
         tell(view, ix, Fate::Searching, Vec::new(), cx)?;
-        let (fate, hits) = match session.fetch(&query.sql).await {
+        // Most servers stop by themselves, a file has nobody who does. Giving
+        // up on a query cancels it.
+        let limit = search.time_per_table + Duration::from_secs(1);
+        let late = async {
+            cx.background_executor().timer(limit).await;
+            let seconds = search.time_per_table.as_secs();
+            Err(QueryError::new(format!("Took longer than {seconds} s.")))
+        };
+        let answer = futures_lite::future::or(session.fetch(&query.sql), late).await;
+        let (fate, hits) = match answer {
             Ok(rows) => {
                 let hits: Vec<_> = rows.iter().map(|row| query.hit(&table.name, row)).collect();
                 (Fate::Found(hits.len()), hits)

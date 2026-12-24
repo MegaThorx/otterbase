@@ -57,10 +57,9 @@ impl GridView {
                     let RowId::Read(number) = row else {
                         return None;
                     };
-                    let values = locator.iter().map(|(name, column)| {
-                        let value = model.original(*number, *column);
-                        (name.clone(), value.map(str::to_owned))
-                    });
+                    let values = locator
+                        .iter()
+                        .map(|(name, column)| (name.clone(), model.stored(*number, *column)));
                     let filter = finder.locate(&values.collect::<Vec<_>>(), dialect);
                     Some(format!(
                         "select {ix} as ix, {value} as shape from {table} where {filter}"

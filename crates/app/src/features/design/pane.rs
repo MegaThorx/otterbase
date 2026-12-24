@@ -73,7 +73,7 @@ fn shown(plan: &Plan) -> Vec<Shown> {
         let names: Vec<_> = recreated.iter().map(|o| o.name.to_string()).collect();
         all.push(Shown {
             level: Level::Note,
-            text: "Dropped and created again, with owner, comments, and rights.".into(),
+            text: "Dropped and created again, with everything that belongs to it.".into(),
             about: names.join(", ").into(),
         });
     }

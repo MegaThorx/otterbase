@@ -1,6 +1,6 @@
 //! Makes the new tables and sends the rows.
 
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
 use super::{CopyPlan, OnMisfit, PlannedColumn, PlannedTable};
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
     compare::{
         dialect::RowDialect,
         rows::{Stream, TablePair, compare, open, orphans, prepare, rows},
-        value::fit,
+        value::{Value, fit},
     },
     data::TableDetails,
     dialect::Isolation,
@@ -38,6 +38,11 @@ struct Work<'a> {
     plan: &'a CopyPlan,
     session: &'a Session,
     source: &'a Session,
+    /// Tables in the file that is written, by where their rows go, and what
+    /// `session` calls them. Nobody else can read them now.
+    own: HashMap<ObjectName, ObjectName>,
+    /// Their rows, from before anything changed.
+    kept: RefCell<HashMap<ObjectName, Stream>>,
     control: &'a Control,
     dialect: &'static dyn Dialect,
     rows: &'static dyn RowDialect,
@@ -55,11 +60,48 @@ impl Work<'_> {
         let rows = self.control.wait(self.session.fetch(sql))??;
         let count = rows.iter().next().and_then(|row| row.string(0));
         let count = count.and_then(|count| count.parse().ok());
-        count.ok_or_else(|| JobError::data("The server didn't count the rows."))
+        count.ok_or_else(|| JobError::data("The database didn't count the rows."))
     }
 
     fn name(&self, name: &ObjectName) -> String {
         self.dialect.qualified_name(&name.schema, &name.name)
+    }
+
+    /// The query for all rows of a table.
+    fn read(&self, table: &PlannedTable) -> Result<Stream, JobError> {
+        let own = self.own.get(&table.to);
+        let (session, name) = match own {
+            Some(name) => (self.session, name),
+            None => (self.source, &table.from),
+        };
+        let from = session.driver().dialect();
+        let from_rows = rows(from)?;
+        let columns = table.columns.iter().filter(|column| column.is_copied);
+        let read = columns
+            .map(|column| from_rows.read(&from.quote_identifier(&column.from), &column.from_shape));
+        let sql = format!(
+            "select {} from {}",
+            read.collect::<Vec<_>>().join(", "),
+            from.qualified_name(&name.schema, &name.name)
+        );
+        let stream = Stream::start(session, sql);
+        match own {
+            Some(_) => stream.keep(self.control),
+            None => Ok(stream),
+        }
+    }
+
+    /// Puts the rows aside that would be locked, or gone, later on.
+    fn keep_own(&self) -> Result<(), JobError> {
+        for table in &self.plan.tables {
+            if self.own.contains_key(&table.to) {
+                self.control
+                    .progress(|progress| progress.step = format!("Reading {}", table.from));
+                let stream = self.read(table).map_err(|e| e.during(&table.from))?;
+                self.kept.borrow_mut().insert(table.to.clone(), stream);
+            }
+        }
+        Ok(())
     }
 
     /// Reads a table and writes it to `place`.
@@ -74,22 +116,16 @@ impl Work<'_> {
             progress.rows = 0;
             progress.thousandths = None;
         });
-        let from = self.source.driver().dialect();
-        let from_rows = rows(from)?;
         let columns: Vec<_> = table
             .columns
             .iter()
             .filter(|column| column.is_copied)
             .collect();
-        let read = columns
-            .iter()
-            .map(|column| from_rows.read(&from.quote_identifier(&column.from), &column.from_shape));
-        let sql = format!(
-            "select {} from {}",
-            read.collect::<Vec<_>>().join(", "),
-            from.qualified_name(&table.from.schema, &table.from.name)
-        );
-        let mut stream = Stream::start(self.source, sql);
+        let kept = self.kept.borrow_mut().remove(&table.to);
+        let mut stream = match kept {
+            Some(stream) => stream,
+            None => self.read(table)?,
+        };
         let is_always = columns.iter().any(|column| {
             let there = table.relation.column(&column.to);
             there.is_some_and(|there| there.generated == crate::catalog::Generated::IdentityAlways)
@@ -154,10 +190,10 @@ impl Work<'_> {
             };
             let mut problem = None;
             for (ix, column) in columns.iter().enumerate() {
-                match stream.cell(ix) {
+                match Value::of(stream.value(ix)) {
                     None => batch.cell(None),
-                    Some(text) => match fit(text, &column.from_shape, &column.to_shape) {
-                        Ok(value) => batch.cell(Some(&value)),
+                    Some(value) => match fit(value, &column.from_shape, &column.to_shape) {
+                        Ok(value) => batch.stored_cell(value.cell()),
                         Err(why) => {
                             problem = Some(format!("{} {why}", column.from));
                             break;
@@ -214,9 +250,10 @@ impl Work<'_> {
             ));
             return Ok(());
         }
+        let own = self.own.get(&table.to);
         let pair = TablePair {
             now: place.clone(),
-            wanted: table.from.clone(),
+            wanted: own.unwrap_or(&table.from).clone(),
             key: key.iter().map(|ix| copied[*ix].to.clone()).collect(),
             columns: copied
                 .iter()
@@ -225,7 +262,12 @@ impl Work<'_> {
             without: Vec::new(),
         };
         let paired = pair.of_copy(table);
-        let diff = compare(paired, self.session, self.source, self.control)
+        let wanted = if own.is_some() {
+            self.session
+        } else {
+            self.source
+        };
+        let diff = compare(paired, self.session, wanted, self.control)
             .map_err(|error| error.during(format!("Comparing {}", table.to)))?;
         match diff.rows.count(None) == bad {
             true => Ok(()),
@@ -325,6 +367,25 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// Says which rows are in the way of foreign keys, as the database itself
+    /// only says that there are some.
+    fn check_keys(&self) -> Result<(), JobError> {
+        for table in &self.plan.tables {
+            for key in &table.relation.foreign_keys {
+                let count = self.count(&orphans(&table.to, key, self.dialect))?;
+                if count > 0 {
+                    let rows = if count == 1 { "row" } else { "rows" };
+                    return Err(JobError::data(format!(
+                        "{count} {rows} of {} would refer to rows of {} that aren't there, so \
+                         nothing was copied.",
+                        table.to, key.references
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn number_on(&self) -> Result<(), JobError> {
         for table in &self.plan.tables {
             for column in &table.numbered {
@@ -390,7 +451,23 @@ impl CopyPlan {
         control: &Control,
     ) -> Result<Copied, JobError> {
         let dialect = to.dialect();
-        let (source, session) = (open(from, control)?, open(to, control)?);
+        let session = open(to, control)?;
+        let own: HashMap<_, _> = self
+            .tables
+            .iter()
+            .filter_map(|table| {
+                let schema = to.same_file(from, &table.from.schema)?;
+                Some((
+                    table.to.clone(),
+                    ObjectName::new(schema, table.from.name.clone()),
+                ))
+            })
+            .collect();
+        let is_own = own.len() == self.tables.len();
+        let source = match is_own {
+            true => session.clone(),
+            false => open(from, control)?,
+        };
         let key_bytes = u64::from(u16::MAX);
         prepare(&source, key_bytes, control)?;
         prepare(&session, key_bytes, control)?;
@@ -398,6 +475,8 @@ impl CopyPlan {
             plan: self,
             session: &session,
             source: &source,
+            own,
+            kept: RefCell::default(),
             control,
             dialect,
             rows: rows(dialect)?,
@@ -405,8 +484,10 @@ impl CopyPlan {
         if let Some(strict) = work.rows.strict() {
             work.run(strict)?;
         }
-        let begin = from.dialect().begin(Isolation::RepeatableRead);
-        control.wait(source.fetch(&begin))??;
+        if !is_own {
+            let begin = from.dialect().begin(Isolation::RepeatableRead);
+            control.wait(source.fetch(&begin))??;
+        }
         let mut done = Copied::default();
         match self.is_one_transaction {
             true => self.at_once(&work, &mut done)?,
@@ -418,7 +499,13 @@ impl CopyPlan {
     /// All in one transaction, so that an error takes back everything.
     fn at_once(&self, work: &Work, done: &mut Copied) -> Result<(), JobError> {
         let (before, after) = self.create(work.dialect);
-        work.run(&work.dialect.begin(Isolation::Default))?;
+        work.run(work.dialect.begin_writing())?;
+        let mut checks_keys = false;
+        if let Some((defer, is_on)) = work.rows.defer_keys() {
+            work.run(defer)?;
+            checks_keys = work.count(is_on)? == 1;
+        }
+        work.keep_own()?;
         for table in self.tables.iter().rev().filter(|table| table.drops_table) {
             work.run(&format!("DROP TABLE {}", work.name(&table.to)))
                 .map_err(|error| error.during(&table.to))?;
@@ -435,6 +522,9 @@ impl CopyPlan {
                 .map_err(|error| error.during(&step.object.name))?;
         }
         work.number_on()?;
+        if checks_keys {
+            work.check_keys()?;
+        }
         work.run("commit")?;
         Ok(())
     }

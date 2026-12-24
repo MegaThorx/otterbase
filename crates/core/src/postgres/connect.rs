@@ -498,6 +498,7 @@ fn server_info(connection: &Connection<Tap, BoundStream<Tap>>) -> ServerInfo {
         .and_then(|major| major.parse().ok())
         .unwrap_or_default();
     ServerInfo {
+        is_protected: false,
         version: version.to_owned(),
         major,
         capabilities: Capabilities {
@@ -507,6 +508,7 @@ fn server_info(connection: &Connection<Tap, BoundStream<Tap>>) -> ServerInfo {
             transactions: true,
             transactional_ddl: true,
             explain: true,
+            measured_plans: true,
             materialized_views: true,
             partitions: major >= 10,
             functions: true,
@@ -523,6 +525,7 @@ fn server_info(connection: &Connection<Tap, BoundStream<Tap>>) -> ServerInfo {
             monitoring: true,
             statement_statistics: true,
             maintenance: true,
+            settings: false,
             value_search: true,
         },
         encryption: None,

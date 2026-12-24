@@ -61,8 +61,8 @@ impl Driver for MySql {
         &["mysql", "mariadb"]
     }
 
-    fn default_port(&self) -> u16 {
-        url::PORT
+    fn default_port(&self) -> Option<u16> {
+        Some(url::PORT)
     }
 
     fn shows_all_databases(&self) -> bool {

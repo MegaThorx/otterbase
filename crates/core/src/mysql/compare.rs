@@ -206,6 +206,10 @@ impl RowDialect for MySqlRows {
         ))
     }
 
+    fn index_table(&self, table: &ObjectName) -> String {
+        MySqlDialect.qualified_name(&table.schema, &table.name)
+    }
+
     fn product(&self, version: &str) -> &'static str {
         match version.contains("MariaDB") {
             true => "MariaDB",
@@ -243,6 +247,7 @@ impl RowDialect for MySqlRows {
             _ => "longtext".into(),
         };
         mapped.name = match shape {
+            Shape::Loose { .. } => return self.type_for(shape.meant(), labels, role),
             Shape::Boolean => "tinyint(1)".into(),
             Shape::Whole { min, max } => {
                 let unsigned = if *min >= 0 && *max > i128::from(i64::MAX) {
@@ -361,7 +366,12 @@ impl RowDialect for MySqlRows {
             .and_then(|rest| rest.strip_suffix(')'))
             .unwrap_or(default);
         let lower = bare.to_ascii_lowercase();
-        if let Some(rest) = bare.strip_prefix('\'') {
+        // MySQL puts the character set before texts in expressions.
+        let quoted = match lower.starts_with("_utf8") {
+            true => bare.find('\'').map_or(bare, |at| &bare[at..]),
+            false => bare,
+        };
+        if let Some(rest) = quoted.strip_prefix('\'') {
             let mut value = String::new();
             let mut chars = rest.chars();
             loop {
@@ -489,6 +499,7 @@ mod tests {
         for (text, wanted) in [
             ("'a''b\\'c\\\\'", value("a'b'c\\")),
             ("('x')", value("x")),
+            ("(_utf8mb4'it\\'s')", value("it's")),
             ("b'101'", value("101")),
             ("-1.50", value("-1.50")),
             ("NULL", Some(KnownDefault::Null)),

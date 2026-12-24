@@ -36,6 +36,9 @@ pub struct Grammar {
     pub bare_functions: &'static [&'static str],
     /// Functions that are part of the language, so no catalog lists them.
     pub special_functions: &'static [&'static str],
+    /// The database itself finds the mistakes, so only warnings are of use,
+    /// and only about statements that are understood.
+    pub only_warnings: bool,
     /// The language is that of MySQL or MariaDB, with these rules.
     pub mysql: Option<MySqlRules>,
 }
@@ -196,9 +199,12 @@ pub fn check(
     }
     let mut problems = match parse::parse(statement, dialect, grammar) {
         Ok(tree) => bind::check(statement, &tree, dialect, grammar, known),
+        Err(_) if grammar.only_warnings => Vec::new(),
         Err(_) => syntax::check(statement, dialect, grammar),
     };
-    problems.retain(|problem| !off.contains(&problem.kind.check()));
+    problems.retain(|problem| {
+        !off.contains(&problem.kind.check()) && !(grammar.only_warnings && problem.kind.is_error())
+    });
     problems.sort_by_key(|problem| (problem.range.start, problem.range.end));
     problems.dedup();
     problems

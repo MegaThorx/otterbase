@@ -62,8 +62,8 @@ impl Driver for Postgres {
         url::recognizes(url)
     }
 
-    fn default_port(&self) -> u16 {
-        5432
+    fn default_port(&self) -> Option<u16> {
+        Some(5432)
     }
 
     fn dialect(&self) -> &'static dyn Dialect {

@@ -38,6 +38,7 @@ crates/core/src
   transport/   byte streams: direct, through SSH, encrypted with TLS
   postgres/    the first driver, including introspection and administration
   mysql/       MySQL and MariaDB, with its own client for the network protocol
+  sqlite/      SQLite, compiled in, with a thread for each session
 crates/store
   migrations/  one file per change
   src/         one file per table: connections, history, snippets, documents, ...
@@ -384,7 +385,8 @@ always the side that changes, and `Other` is the one that is only read.
   until somebody accepts it, it is one object less and one more. Servers whose `is_same_ddl` is
   false, such as MySQL and MariaDB, are only compared.
 - `Loaded` is a side: a connection, a `Snapshot` in a file, or a script. A script has to be run to
-  be understood, so `Scratch` makes a database for it and drops it again in any case.
+  be understood, so `Scratch` makes a database for it and drops it again in any case. A driver with a
+  `Workbench` needs no server for that: SQLite runs scripts in memory, without access to any file.
 - `rows` compares tables of any size with little memory. Both servers send their rows in the order
   of the key, and `RowDialect` writes that order so that all of them agree on it, whatever their
   collations. The client checks the order as it reads and stops if a server breaks it. Values are
@@ -394,6 +396,12 @@ always the side that changes, and `Other` is the one that is only read.
 - `copy` finds a type for each column, lists what can't come along, and says for each row what
   doesn't fit. Nothing is changed silently. On PostgreSQL all of it is one transaction. MySQL and
   MariaDB fill tables under other names and rename them at the end. Then both sides are compared.
+- A column of SQLite is a `Shape::Loose`: what its type means, and how it stores values (`Affinity`).
+  Its values keep their kinds all the way (`loose.rs`). Between two files, `5` and `'5'` differ, and the
+  same column written another way doesn't. Next to a server, a value counts as what the type means.
+- While a file is written, no other session can read it, not even through another connection or an
+  attached database. `Driver::same_file` finds such tables. The session that writes reads them itself,
+  before anything changes, and keeps the rows in a temporary file.
 
 `ui/diff` shows differences as a tree and two texts side by side, for any feature that has some.
 
@@ -516,6 +524,12 @@ Open streams only through `transport::for_params`, and use `Transport::reopen` f
 request, so that both take the same way. Values are passed on as the server's own text.
 Names for messages come from `ConnectionParams`, never from the URL, which can hold a password.
 
+A database that is a file has no host, port, or password: `Driver::is_file` says so, and
+`ConnectionParams::file` has the path. `file_endings`, `starts_file`, and `create_file` do the rest
+for the app. Look at a file that could be a database only through `driver::read_start` and
+`driver::by_file`; see [SQLite](#sqlite) for the reason. `Driver::watcher` tells what other
+programs do to it.
+
 `copy_in` and `copy_out` move many rows at once, and `Driver::backup_tools` knows the programs for
 backups. Both are optional.
 
@@ -532,6 +546,8 @@ For MySQL and MariaDB, `mysql/client.rs` does it with the door that backups use.
 the server at a private socket until the program is in, and logs in on the real one itself. So the
 program needs no password and never sees one. The user's option files count in the terminal, as
 for `psql`, but where to connect is an argument and comes after them.
+
+For SQLite, `sqlite/client.rs` only has to name the file, and opens it with the same settings.
 
 ### Encryption and SSH
 
@@ -581,6 +597,33 @@ work differently from Postgres:
 - A function and a procedure can have the same name and arguments, so `Schema::routine` wants
   the kind.
 - `Driver::default_schema` is the database of the connection, where Postgres means `public`.
+
+### SQLite
+
+SQLite 3.54.1 is a part of the program, through `rusqlite` with `bundled`. JSON, FTS3 to FTS5, R*Tree,
+`dbstat`, `stat4`, and `soundex` are on. `regexp` is ours. Extensions can't be loaded.
+
+- **Never open a database file yourself**, not even to read a few bytes. On Linux, closing it lets
+  go of all locks that this program has on it, in the middle of the transactions of other sessions.
+  `sqlite::is_database` asks SQLite instead.
+- Every call blocks, so each session has a thread (`worker.rs`), and rows come through a pipe that
+  holds a few batches. Cancel is `sqlite3_interrupt`, and also ends the wait for a lock.
+- A result that nobody reads on would lock the file for others. After 0.3 s, outside of a
+  transaction, the next rows go to an unnamed temporary file, and then the statement is ended. If
+  more is wanted, it runs again and skips what is known, as long as nobody has written since.
+- Any column can hold values of any kind, so rows carry the kind of each (`Stored`, `Storage`). Pass
+  it on when a value is copied, saved, or written: `5` and `'5'` are different.
+- `Dialect::examines_freely`: SQLite compiles what is typed and says what is wrong. The shared checks
+  only add warnings (`Grammar::only_warnings`).
+- `alter table` does little. `sqlite/ddl` tries a change in an empty copy in memory (`scratch.rs`),
+  edits the text of the definitions so that comments and spelling stay, and makes the table again
+  the way sqlite.org describes where it has to. It counts rows and broken references before and
+  after, in the same transaction, and takes all of it back if they differ.
+- `.backup` and `.restore` are statements of our own (`copy.rs`), so that a copy of the whole
+  database goes through the session, the log, and the guard like anything else.
+- `watch.rs` looks at the size and time of the files each second, and only then asks for
+  `data_version` and `schema_version`. A connection whose file was deleted or replaced is closed, as
+  whatever it writes would be lost.
 
 ### Catalog
 
@@ -852,6 +895,9 @@ where it runs:
 - MySQL and MariaDB: `crates/core/tests/mysql`, where each test runs on both, and
   `mysql_tests.rs` or `tests/mysql.rs` next to the features of the app. Backups need the programs of both in
   `OTTERBASE_TEST_MYSQL_TOOLS`.
+- SQLite: `crates/core/tests/sqlite` and `sqlite_tests.rs` in the app. They need no server and always
+  run. `rebuild.rs` makes random tables and changes them at random, there and back, and compares every
+  row and definition. `OTTERBASE_TEST_SEEDS=0..5000` runs more of them.
 - A million rows: `crates/core/tests/million.rs` also checks the memory of its process. It takes
   about a minute in a debug build.
 - Store: `crates/store/tests`, on a temporary folder or `Store::in_memory()`.

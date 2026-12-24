@@ -19,8 +19,9 @@ use gpui_kit::{
 };
 use otterbase_core::{
     Connection,
-    catalog::{Introspect, ObjectName},
+    catalog::{Introspect, ObjectKind, ObjectName, RelationKind},
     compare::{Copy, CopyPlan, CopyTable, CopyTables, IfThere, OnMisfit, Other, PlannedTable},
+    driver,
     transfer::{Control, Job, JobError, Running},
 };
 use serde::{Deserialize, Serialize};
@@ -239,6 +240,19 @@ impl Document for CopyPage {
         // It is the one that changes.
         self.kept.to.connection.or(self.kept.from.connection)
     }
+}
+
+/// Whether tables can have comments there, as far as it is known.
+fn has_comments(side: &Entity<Side>, cx: &App) -> bool {
+    let connections = State::global(cx).connections.read(cx);
+    let profile = side
+        .read(cx)
+        .connection(cx)
+        .and_then(|id| connections.profile(id));
+    let driver = profile.and_then(|profile| driver::by_id(&profile.params.driver));
+    driver
+        .and_then(|driver| driver.dialect().ddl())
+        .is_none_or(|ddl| ddl.has_comment(ObjectKind::Relation(RelationKind::Table)))
 }
 
 impl CopyPage {
@@ -577,6 +591,12 @@ impl CopyPage {
                 |k| &mut k.verify,
             ),
         ];
+        let has_comments = [&self.from, &self.to]
+            .into_iter()
+            .all(|side| has_comments(side, cx));
+        let boxes = boxes
+            .into_iter()
+            .filter(|(id, ..)| *id != "comments" || has_comments);
         let boxes = boxes.map(|(id, label, is_on, field)| {
             Checkbox::new(id)
                 .accessibility_label(label)
@@ -587,6 +607,7 @@ impl CopyPage {
                     this.changed(cx);
                 }))
         });
+        let boxes: Vec<_> = boxes.collect();
         let choice = |label: &'static str, field: AnyElement| {
             h_flex()
                 .gap_2()
@@ -633,7 +654,7 @@ impl CopyPage {
                 .text_color(muted)
                 .child(div().max_w(px(480.)).child(
                     "Copies tables with their rows, keys, and indexes to another schema or \
-                     another database, also from PostgreSQL to MySQL or MariaDB and back.",
+                     another database, also of another kind.",
                 ))
                 .into_any_element();
         };
@@ -661,7 +682,7 @@ impl CopyPage {
                 columns.find(|column| column.from == line.column)
             });
             let warning = match column {
-                Some(column) if !column.is_copied => Some("The server there computes it."),
+                Some(column) if !column.is_copied => Some("The database there computes it."),
                 Some(column) if column.is_narrower => Some("Not every value fits."),
                 _ => None,
             };

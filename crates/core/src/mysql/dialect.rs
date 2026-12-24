@@ -34,6 +34,7 @@ pub(super) const RULES: LexRules = LexRules {
     bracket_identifiers: false,
     routine_bodies: true,
     mysql: true,
+    sqlite: false,
 };
 
 /// The type without its length, and the rest behind it.

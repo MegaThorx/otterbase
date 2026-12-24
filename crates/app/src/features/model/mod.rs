@@ -140,6 +140,7 @@ fn new(window: &mut Window, cx: &mut App) {
         // yet for others.
         let schema = match driver.as_str() {
             "postgres" => "public",
+            "sqlite" => "main",
             _ => "app",
         };
         open(Model::new(&driver, schema), Some(name), window, cx);

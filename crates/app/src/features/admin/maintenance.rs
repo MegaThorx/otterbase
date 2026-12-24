@@ -37,6 +37,7 @@ pub struct Maintenance {
     is_filtered: bool,
     has_hidden: bool,
     since: Option<String>,
+    counts_uses: bool,
     is_standby: bool,
     /// Every table that this user may look after.
     all: Rc<Vec<ObjectName>>,
@@ -197,6 +198,7 @@ impl Maintenance {
             is_filtered: false,
             has_hidden: false,
             since: None,
+            counts_uses: true,
             is_standby: false,
             all: Rc::default(),
             tables,
@@ -223,11 +225,23 @@ impl Maintenance {
         if tables.iter().all(|table| table.engine.is_empty()) {
             hidden.push("Engine");
         }
+        if tables.iter().all(|table| table.hides_analyze) {
+            hidden.push("Last analyze");
+        }
+        if tables.iter().all(|table| table.bloat_bytes.is_none()) {
+            hidden.push("Wasted, about");
+        }
         self.tables.hide(&hidden, cx);
         self.tables.set_rows(tables, cx);
-        let has_uses = report.indexes.iter().any(|index| index.used.is_some());
-        let hidden: &[_] = if has_uses { &[] } else { &["Last use"] };
-        self.indexes.hide(hidden, cx);
+        let mut hidden = Vec::new();
+        if report.indexes.iter().all(|index| index.used.is_none()) {
+            hidden.push("Last use");
+        }
+        self.counts_uses = report.indexes.iter().any(|index| index.scans.is_some());
+        if !self.counts_uses {
+            hidden.push("Uses");
+        }
+        self.indexes.hide(&hidden, cx);
         self.indexes.set_rows(report.indexes, cx);
     }
 
@@ -341,10 +355,16 @@ pub const VACUUM: MaintenanceTask = MaintenanceTask::Vacuum {
 };
 
 /// What can be done with all tables at once.
-const EVERYTHING: [(&str, MaintenanceTask); 4] = [
+const EVERYTHING: [(&str, MaintenanceTask); 5] = [
     ("Vacuum…", VACUUM),
     ("Analyze…", MaintenanceTask::Analyze),
     ("Optimize…", MaintenanceTask::Optimize),
+    (
+        "Rebuild indexes…",
+        MaintenanceTask::Reindex {
+            concurrently: false,
+        },
+    ),
     ("Check…", CHECK),
 ];
 
@@ -546,9 +566,22 @@ impl Render for Options {
             | MaintenanceTask::Optimize
             | MaintenanceTask::Repair => Vec::new(),
         };
+        // Not every server knows all of them.
+        let options = options.into_iter().filter(|(_, _, is_on, change)| {
+            let with = |on| {
+                let mut task = self.task.clone();
+                change(&mut task, on);
+                statement(self.connection, &task, self.target.as_ref(), cx)
+            };
+            with(*is_on) != with(!is_on)
+        });
+        let options: Vec<_> = options.collect();
         let theme = cx.theme();
         let sql = statement(self.connection, &self.task, self.target.as_ref(), cx);
-        let blocks = self.task.blocks();
+        let connections = State::global(cx).connections.read(cx);
+        let admin = connections.connection(self.connection);
+        let admin = admin.and_then(|open| open.driver().administration());
+        let blocks = admin.and_then(|admin| admin.maintenance_blocks(&self.task));
         v_flex()
             .gap_3()
             .children(options.into_iter().map(|(id, label, is_on, change)| {
@@ -631,13 +664,17 @@ fn start(id: Uuid, task: MaintenanceTask, target: Option<MaintenanceTarget>, cx:
                 let events = query.events();
                 let mut problem = None;
                 let mut warnings = Vec::new();
-                let mut answer = Rows::default();
+                let mut answers = Vec::new();
                 while let Ok(event) = events.recv().await {
                     match event {
                         QueryEvent::Failed(error) => problem = Some(error),
                         QueryEvent::Notice(notice) => warnings.push(notice.message),
-                        QueryEvent::Columns(columns) => answer = Rows::new(columns),
-                        QueryEvent::Rows(batch) => answer.push(batch),
+                        QueryEvent::Columns(columns) => answers.push(Rows::new(columns)),
+                        QueryEvent::Rows(batch) => {
+                            if let Some(answer) = answers.last_mut() {
+                                answer.push(batch);
+                            }
+                        }
                         QueryEvent::Paused => query.fetch_more(),
                         _ => {}
                     }
@@ -647,11 +684,15 @@ fn start(id: Uuid, task: MaintenanceTask, target: Option<MaintenanceTarget>, cx:
                 if let Some(error) = problem {
                     return Err(error);
                 }
-                let report = admin.maintenance_report(&answer);
-                if !report.problems.is_empty() {
-                    return Err(QueryError::new(report.problems.join("\n")));
+                let mut problems = Vec::new();
+                for answer in &answers {
+                    let report = admin.maintenance_report(answer);
+                    problems.extend(report.problems);
+                    warnings.extend(report.notes);
                 }
-                warnings.extend(report.notes);
+                if !problems.is_empty() {
+                    return Err(QueryError::new(problems.join("\n")));
+                }
                 cx.update(|cx| {
                     // Such as tables that were skipped.
                     notices::info(format!("{done} is done"), warnings.join("\n"), cx);
@@ -686,6 +727,7 @@ impl Render for Maintenance {
             |since| format!("Uses of indexes are counted since {since}. "),
         );
         let note = match self.shows_indexes {
+            true if !self.counts_uses => terms.indexes_note.to_owned(),
             true => {
                 since
                     + terms.indexes_note

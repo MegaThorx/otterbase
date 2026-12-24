@@ -11,6 +11,8 @@ mod status;
 mod tools;
 mod tree_actions;
 
+use std::path::PathBuf;
+
 use gpui_kit::{App, Global, Window};
 
 pub use commands::{Command, FixedKeys, Menu, RunCommand};
@@ -34,7 +36,11 @@ pub struct Registry {
     pub settings: Vec<SettingRow>,
     pub status: Vec<StatusItem>,
     pub starts: Vec<Start>,
+    /// What happens to files that are dropped on the window.
+    pub files: Vec<OpenFiles>,
 }
+
+pub type OpenFiles = fn(&[PathBuf], &mut Window, &mut App);
 
 impl Global for Registry {}
 
@@ -86,6 +92,10 @@ impl Registry {
 
     pub fn on_start(&mut self, start: Start) {
         self.starts.push(start);
+    }
+
+    pub fn on_files(&mut self, open: OpenFiles) {
+        self.files.push(open);
     }
 }
 
