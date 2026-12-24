@@ -711,12 +711,19 @@ impl Connections {
         })
     }
 
-    /// Notices when the server hangs up, and tries to come back.
+    /// Notices when the server hangs up, and tries to come back. Until then,
+    /// it keeps what the user is asked for once the password has changed.
     fn watch(id: Uuid, connection: &Connection, cx: &mut Context<Self>) -> Task<()> {
         let metadata = connection.metadata().clone();
         let connection = connection.clone();
         cx.spawn(async move |this, cx| {
-            metadata.closed().await;
+            let learned = connection.learned();
+            let keep = async {
+                while learned.recv().await.is_ok() {
+                    let _ = this.update(cx, |this, cx| this.keep_passwords(id, &connection, cx));
+                }
+            };
+            futures_lite::future::or(metadata.closed(), keep).await;
             let _ = this.update(cx, |this, cx| this.lost(id, &connection, cx));
         })
     }

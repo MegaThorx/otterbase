@@ -3,7 +3,10 @@
 
 use std::{
     fmt,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -123,6 +126,9 @@ pub struct Access {
     prompts: Option<Prompts>,
     /// Questions the user is looking at right now.
     waiting: watch::Sender<usize>,
+    /// Whether the user gave an answer that no session was opened with yet.
+    is_new: AtomicBool,
+    learned: (Sender<()>, Receiver<()>),
 }
 
 impl Access {
@@ -132,7 +138,22 @@ impl Access {
             credentials: Mutex::new(credentials),
             prompts,
             waiting: watch::Sender::new(0),
+            is_new: AtomicBool::new(false),
+            learned: bounded(1),
         }
+    }
+
+    /// A session was opened, so the answers were right.
+    pub fn proved(&self) {
+        if self.is_new.swap(false, Ordering::Relaxed) {
+            // If it is full, somebody is about to look anyway.
+            let _ = self.learned.0.try_send(());
+        }
+    }
+
+    /// Gets something each time that answers have proved to be right.
+    pub fn learned(&self) -> Receiver<()> {
+        self.learned.1.clone()
     }
 
     pub fn credentials(&self) -> MutexGuard<'_, Credentials> {
@@ -160,7 +181,9 @@ impl Access {
         };
         prompts.to.try_send(prompt).ok()?;
         let _waiting = Waiting::start(&self.waiting);
-        answer.recv().await.ok()
+        let answer = answer.recv().await.ok()?;
+        self.is_new.store(true, Ordering::Relaxed);
+        Some(answer)
     }
 
     /// Runs `work` for at most this long, or `None`. The time the user takes

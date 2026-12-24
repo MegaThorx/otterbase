@@ -124,6 +124,7 @@ impl Way {
             .driver
             .connect(params, &self.access, self.transport.clone())
             .await?;
+        self.access.proved();
         let context = Context {
             profile: Some(self.profile.id),
             label: params.label(),
@@ -159,6 +160,12 @@ impl Connection {
     /// connection with the same settings can be opened with these.
     pub fn credentials(&self) -> Credentials {
         self.inner.way.access.credentials().clone()
+    }
+
+    /// Gets something each time that [`Self::credentials`] have changed, as a
+    /// later session needed others, and have proved to be right.
+    pub fn learned(&self) -> async_channel::Receiver<()> {
+        self.inner.way.access.learned()
     }
 
     /// `user@host/database`.

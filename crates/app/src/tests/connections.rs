@@ -557,6 +557,58 @@ fn on_production_with_mysql(cx: &mut TestAppContext) {
     asks_on_production(MYSQL, "do sleep(0)", end, cx);
 }
 
+/// A session that is opened later needs the new one, and so does the next
+/// time.
+#[gpui_kit::test]
+fn a_password_that_changed_meanwhile_is_kept(cx: &mut TestAppContext) {
+    let Ok(url) = std::env::var("OTTERBASE_TEST_MYSQL_URL") else {
+        eprintln!("SKIPPED: OTTERBASE_TEST_MYSQL_URL is not set");
+        return;
+    };
+    let keychain = Arc::new(MemorySecrets::default());
+    let mut app = TestApp::start_with(Store::in_memory(), keychain.clone(), cx);
+    let core = Core::new().unwrap();
+    let root = block_on(core.connect(&url).recv()).unwrap().unwrap();
+    let run = |sql: &str| block_on(root.fetch(sql)).unwrap();
+    run("drop user if exists app_changing");
+    run("create user app_changing identified by 'old'");
+
+    let mut profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+    profile.params.user = "app_changing".into();
+    profile.params.database = String::new();
+    profile.remember = Remember::Keychain;
+    let id = profile.id;
+    let key = SecretKey {
+        connection: id,
+        kind: SecretKind::Password,
+    };
+    let given = Credentials::password(Some(Password::new("old")));
+    app.connections(|connections, cx| {
+        connections.save_with(profile, given, cx);
+        drop(connections.open(id, cx));
+    });
+    app.wait(|_, cx| {
+        let connections = State::global(cx).connections.read(cx);
+        connections.state(id) == ConnectionState::Open
+    });
+    let kept = || {
+        let kept = keychain.get(key).unwrap();
+        kept.map(|kept| kept.reveal().to_owned())
+    };
+    app.wait(|_, _| kept().is_some_and(|kept| kept.contains("old")));
+    run("alter user app_changing identified by 'new'");
+    let session = app.connections(|connections, _| {
+        let connection = connections.connection(id).unwrap();
+        connection.open_session()
+    });
+    app.wait(|window, cx| window.has_active_dialog(cx));
+    app.input("new");
+    app.press("enter");
+    block_on(session.recv()).unwrap().unwrap();
+    app.wait(|_, _| kept().is_some_and(|kept| kept.contains("new")));
+    run("drop user app_changing");
+}
+
 /// Both servers have the same user with the same password, so a password that
 /// went to the wrong one would let us in without a question.
 #[gpui_kit::test]
