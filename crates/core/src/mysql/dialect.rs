@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::{
     ddl::{MARIADB, MYSQL, account},
-    functions,
+    functions, grammar,
     keywords::KEYWORDS,
     split,
     vocabulary::VOCABULARY,
@@ -15,6 +15,7 @@ use crate::{
         Destruction, Dialect, Isolation, Keyword, LexRules, OnConflict, Risk, Shortened, Statement,
         StatementClass, Token, TokenKind, ValueKind, Vocabulary, tokens,
     },
+    sql::check::Grammar,
 };
 
 pub struct MySqlDialect;
@@ -417,6 +418,31 @@ impl Dialect for MySqlDialect {
 
     fn default_search_path_query(&self) -> Option<&'static str> {
         self.search_path_query()
+    }
+
+    fn grammar(&self, server: Option<&ServerInfo>) -> Option<&'static Grammar> {
+        Some(grammar::of(server))
+    }
+
+    /// A list of names could be cut, so its length is set for this query.
+    /// MariaDB takes that for a comment, and has room for more.
+    fn names_query(&self, names: &[&str]) -> Option<String> {
+        let names: Vec<_> = names.iter().map(|name| self.quote_literal(name)).collect();
+        let names = names.join(", ");
+        Some(format!(
+            "\
+select /*+ set_var(group_concat_max_len = 1000000) */ 'schema', schema_name, '', ''
+from information_schema.schemata where schema_name in ({names})
+union all
+select 'relation', c.table_schema, c.table_name,
+    group_concat(c.column_name order by c.ordinal_position separator ',')
+from information_schema.columns c
+where c.table_name in ({names})
+group by c.table_schema, c.table_name
+union all
+select 'routine', routine_schema, routine_name, ''
+from information_schema.routines where routine_name in ({names})"
+        ))
     }
 
     fn look_in(&self, path: &[String]) -> Option<String> {

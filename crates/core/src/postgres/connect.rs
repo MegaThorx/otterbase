@@ -526,6 +526,8 @@ fn server_info(connection: &Connection<Tap, BoundStream<Tap>>) -> ServerInfo {
             value_search: true,
         },
         encryption: None,
+        exact_table_names: true,
+        full_grouping: true,
     }
 }
 

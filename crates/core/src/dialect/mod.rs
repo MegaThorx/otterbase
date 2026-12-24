@@ -405,9 +405,10 @@ pub trait Dialect: Send + Sync + 'static {
         ix.ok().map(|ix| keywords[ix])
     }
 
-    /// What [`check`](crate::sql::check::check) has to know. `None` if it can't
-    /// judge the SQL of this database.
-    fn grammar(&self) -> Option<&'static crate::sql::check::Grammar> {
+    /// What [`check`](crate::sql::check::check) has to know, also about the
+    /// server if there is one. `None` if it can't judge the SQL of this
+    /// database.
+    fn grammar(&self, _server: Option<&ServerInfo>) -> Option<&'static crate::sql::check::Grammar> {
         None
     }
 

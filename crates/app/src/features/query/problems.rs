@@ -24,7 +24,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    Dialect, Session,
+    Dialect, ServerInfo, Session,
     catalog::{Catalog, Introspect, Schemas},
     dialect::Statement,
     sql::{
@@ -185,6 +185,8 @@ pub(super) struct Facts {
     pub path: Option<Arc<[String]>>,
     pub touched: Touched,
     pub off: HashSet<Check>,
+    /// `None` without a connection.
+    pub server: Option<ServerInfo>,
 }
 
 impl Facts {
@@ -202,7 +204,7 @@ impl Facts {
             off: self.off.clone(),
             grammar: self
                 .dialect
-                .grammar()
+                .grammar(self.server.as_ref())
                 .map_or(0, |of| std::ptr::from_ref(of).addr()),
         };
         let mut old = {
@@ -217,6 +219,7 @@ impl Facts {
             catalog: self.catalog.as_deref(),
             search_path: self.path.as_deref(),
             touched: &touched,
+            server: self.server.as_ref(),
         };
         let mut new: HashMap<String, Arc<Vec<Found>>> = HashMap::new();
         let mut found = Vec::new();
@@ -385,6 +388,10 @@ impl QueryEditor {
             path: self.path_known.then(|| self.search_path.clone()),
             touched,
             off: switched_off(cx),
+            server: connection.and_then(|id| {
+                let open = state.connections.read(cx).connection(id)?;
+                Some(open.server().clone())
+            }),
         }
     }
 
@@ -891,6 +898,7 @@ pub(super) fn fixes_at(facts: &Facts, sql: &str, range: Range<usize>) -> Vec<Fix
         catalog: facts.catalog.as_deref(),
         search_path: facts.path.as_deref(),
         touched: &touched,
+        server: facts.server.as_ref(),
     };
     let mut fixes = Vec::new();
     for statement in &statements {

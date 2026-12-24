@@ -10,6 +10,8 @@ pub enum Statement {
     Insert(Box<Insert>),
     Update(Box<Update>),
     Delete(Box<Delete>),
+    /// `update` and `delete` of MySQL, which can have several tables.
+    Modify(Box<Modify>),
 }
 
 #[derive(Debug, Default)]
@@ -109,6 +111,8 @@ pub struct Join {
 #[derive(Debug)]
 pub enum Condition {
     Cross,
+    /// `a join b` without any, which MySQL allows.
+    Missing,
     Natural,
     On(Expr),
     Using(Vec<Name>),
@@ -123,6 +127,7 @@ pub struct Insert {
     /// `None` for `default values`.
     pub rows: Option<Query>,
     pub conflict: Option<Conflict>,
+    pub duplicate: Option<Duplicate>,
     pub returning: Vec<Output>,
 }
 
@@ -132,6 +137,31 @@ pub struct Conflict {
     pub target: Vec<Expr>,
     pub set: Vec<Assignment>,
     pub condition: Option<Expr>,
+}
+
+/// `on duplicate key update`
+#[derive(Debug)]
+pub struct Duplicate {
+    /// What the new row and its columns are called.
+    pub row: Option<(Name, Vec<Name>)>,
+    pub set: Vec<(Vec<Name>, Expr)>,
+}
+
+#[derive(Debug)]
+pub struct Modify {
+    pub with: With,
+    pub word: Range<usize>,
+    /// The tables that rows are deleted from, if not from the only one.
+    pub targets: Vec<Vec<Name>>,
+    pub from: Vec<From>,
+    /// Empty for `delete`.
+    pub set: Vec<(Vec<Name>, Expr)>,
+    pub condition: Option<Expr>,
+    pub order: Vec<Expr>,
+    pub limit: Option<Expr>,
+    /// Where a `where` would go.
+    pub end: usize,
+    pub returning: Vec<Output>,
 }
 
 #[derive(Debug)]

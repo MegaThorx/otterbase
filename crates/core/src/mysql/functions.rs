@@ -15,7 +15,7 @@ const HARMLESS: &[&str] = &[
     "cos", "cot", "count", "crc32", "crc32c", "crosses", "cume_dist", "curdate", "current_date",
     "current_role", "current_time", "current_timestamp", "current_user", "curtime", "database",
     "date", "date_add", "date_format", "date_sub", "datediff", "day", "dayname", "dayofmonth",
-    "dayofweek", "dayofyear", "decode", "decode_histogram", "decode_oracle", "degrees",
+    "dayofweek", "dayofyear", "decode", "decode_histogram", "decode_oracle", "default", "degrees",
     "dense_rank", "des_decrypt", "des_encrypt", "dimension", "disjoint", "distance", "elt",
     "encode", "endpoint", "envelope", "equals", "exp", "export_set", "exteriorring", "extract",
     "extractvalue", "field", "find_in_set", "first_value", "floor", "format", "format_bytes",
@@ -24,7 +24,7 @@ const HARMLESS: &[&str] = &[
     "geometrycollection", "geometrycollectionfromtext", "geometryfromtext", "geometryfromwkb",
     "geometryn", "geometrytype", "geomfromtext", "geomfromwkb", "get_format", "glength",
     "greatest", "group_concat", "grouping", "gtid_subset", "gtid_subtract", "hex", "hour",
-    "icu_version", "if", "ifnull", "inet6_aton", "inet6_ntoa", "inet_aton", "inet_ntoa",
+    "icu_version", "if", "ifnull", "inet6_aton", "inet6_ntoa", "inet_aton", "inet_ntoa", "insert",
     "instr", "interiorringn", "intersects", "interval", "is_free_lock", "is_ipv4",
     "is_ipv4_compat", "is_ipv4_mapped", "is_ipv6", "is_used_lock", "is_uuid", "isclosed",
     "isempty", "isnull", "isring", "issimple", "json_array", "json_array_append",
@@ -106,8 +106,8 @@ pub(super) fn is_built_in(name: &str) -> bool {
     is_harmless(name) || OTHERS.binary_search(&name).is_ok()
 }
 
-pub(super) fn all() -> impl Iterator<Item = &'static str> {
-    HARMLESS.iter().chain(OTHERS).copied()
+pub(super) fn all() -> Vec<&'static str> {
+    HARMLESS.iter().chain(OTHERS).copied().collect()
 }
 
 #[cfg(test)]

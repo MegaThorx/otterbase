@@ -5,7 +5,7 @@ use super::{
     vocabulary::VOCABULARY,
 };
 use crate::{
-    QueryError, TypeCategory,
+    QueryError, ServerInfo, TypeCategory,
     catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
     ddl::DdlWriter,
     dialect::{
@@ -344,7 +344,7 @@ impl Dialect for PostgresDialect {
         }
     }
 
-    fn grammar(&self) -> Option<&'static Grammar> {
+    fn grammar(&self, _server: Option<&ServerInfo>) -> Option<&'static Grammar> {
         Some(&GRAMMAR)
     }
 

@@ -1171,6 +1171,15 @@ impl Parser<'_> {
                         self.at += 1;
                         continue;
                     }
+                    // MariaDB's `next value for numbers`
+                    if self.mysql
+                        && self.is_any(&["next", "previous"])
+                        && self.is_at(at + 1, "value")
+                        && self.is_at(at + 2, "for")
+                    {
+                        self.at += 3;
+                        continue;
+                    }
                     self.operand(id);
                     value = true;
                 }

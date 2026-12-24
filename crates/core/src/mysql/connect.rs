@@ -362,7 +362,7 @@ async fn set_up(
         .map_err(rejected)?;
     let sql = format!(
         "select version(), connection_id(), {IDENTITY}, @@session.sql_mode, \
-                       @@session.wait_timeout"
+                       @@session.wait_timeout, @@lower_case_table_names"
     );
     let rows = query(channel, &sql, agreed.old_ends)
         .await
@@ -373,6 +373,7 @@ async fn set_up(
         .map(|cell| cell.unwrap_or_default());
     let mut next = || cells.next().unwrap_or_default();
     let (version, id, identity, modes, idle) = (next(), next(), next(), next(), next());
+    let folding = next();
 
     let readable = MySqlDialect.quote_literal(&readable_modes(&modes));
     execute(channel, &format!("set session sql_mode = {readable}"))
@@ -392,7 +393,11 @@ async fn set_up(
         })?;
     }
     Ok(Greeting {
-        info: server_info(&version),
+        info: ServerInfo {
+            exact_table_names: folding == "0",
+            full_grouping: modes.contains("ONLY_FULL_GROUP_BY"),
+            ..server_info(&version)
+        },
         id: id.parse().unwrap_or_default(),
         identity,
         modes,
@@ -463,6 +468,8 @@ fn server_info(version: &str) -> ServerInfo {
             value_search: true,
         },
         encryption: None,
+        exact_table_names: true,
+        full_grouping: false,
     }
 }
 

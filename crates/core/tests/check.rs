@@ -39,6 +39,7 @@ fn problems(sql: &str, catalog: &Catalog, dialect: &dyn Dialect, path: &[&str]) 
         catalog: Some(catalog),
         search_path: Some(&path),
         touched: &Touched::default(),
+        server: None,
     };
     check(sql, dialect, &known, &HashSet::new())
 }

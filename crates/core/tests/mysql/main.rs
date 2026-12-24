@@ -7,6 +7,7 @@ mod common;
 mod alter;
 mod backup;
 mod catalog;
+mod checking;
 #[cfg(unix)]
 mod client;
 mod data;

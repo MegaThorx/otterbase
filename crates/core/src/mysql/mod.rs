@@ -16,6 +16,7 @@ mod dialect;
 mod door;
 mod examine;
 mod functions;
+mod grammar;
 mod introspect;
 mod keywords;
 mod packets;

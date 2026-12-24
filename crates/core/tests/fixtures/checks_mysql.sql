@@ -1,0 +1,12 @@
+create table customers (id int primary key auto_increment, name varchar(100), email varchar(100) not null default '', unique key (email));
+create table orders (id int primary key auto_increment, customer_id int, total decimal(10, 2), note text, placed datetime, tags json, fulltext key (note), key by_customer (customer_id), foreign key (customer_id) references customers (id));
+create table items (id int primary key, order_id int, price decimal(10, 2), at_place point);
+create table nodes (id int primary key, parent_id int);
+create table `Odd Table` (`Odd Name` int, plain int, `a``b` int);
+create table settings (`key` varchar(20), value text, year int, month int, status varchar(9), `offset` int, date date, time time);
+create table Mixed (Id int primary key, MixedName text);
+create table parts (id int, n int, primary key (id)) partition by hash (id) partitions 4;
+create table computed (id int primary key, price int, twice int generated always as (price * 2) stored);
+create view big_orders as select id, total, note from orders where total > 100;
+create function twice(x int) returns int deterministic no sql return x * 2;
+create procedure feed(in x int) begin select x; end;

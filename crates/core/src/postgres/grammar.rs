@@ -59,6 +59,7 @@ pub(super) const GRAMMAR: Grammar = Grammar {
         "with",
     ],
     // `oid` was hidden before version 12.
+    mysql: None,
     hidden_columns: &["ctid", "xmin", "xmax", "cmin", "cmax", "tableoid", "oid"],
     bare_functions: &[
         "current_catalog",
