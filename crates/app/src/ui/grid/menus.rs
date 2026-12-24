@@ -98,6 +98,8 @@ pub fn cells(
             }))
             .item(command("Copy", "grid.copy"));
     }
+    // Otherwise a long menu hides its end, even with room left.
+    let menu = menu.max_h(window.viewport_size().height - px(40.));
     let model = &grid.model;
     let row = grid.selection.head().and_then(|(row, _)| model.row_id(row));
     let is_fixed = this.why_fixed(cx).is_some();
