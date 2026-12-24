@@ -582,6 +582,19 @@ impl Planner<'_> {
                 type_name,
                 ..Column::default()
             };
+            // A key could take more, or less, than it did.
+            let is_loose = matches!(pair.from_shape, Shape::Loose { .. });
+            if let Some(name) = column
+                .collation
+                .as_ref()
+                .filter(|_| is_loose && !self.is_same)
+                && !name.eq_ignore_ascii_case("binary")
+            {
+                notes.push(format!(
+                    "{} is no longer compared by {name}, which only SQLite knows.",
+                    column.name
+                ));
+            }
             match &column.generated {
                 Generated::Stored(_) | Generated::Virtual(_) if self.is_same_product => {
                     made.generated = column.generated.clone();

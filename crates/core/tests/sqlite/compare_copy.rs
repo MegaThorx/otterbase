@@ -463,7 +463,12 @@ fn tables_work_as_before() {
         job.if_there = IfThere::Replace;
         let planned = plan(&file.connection, &place.connection, &job).unwrap();
         let said = notes(&planned).join("\n");
-        for part in ["shout is computed", "The rule check", "The index by score"] {
+        for part in [
+            "mail is no longer compared by nocase",
+            "shout is computed",
+            "The rule check",
+            "The index by score",
+        ] {
             assert!(said.contains(part), "{said}");
         }
         let new = format!("insert into {schema}.customers (mail) values ('new')");
