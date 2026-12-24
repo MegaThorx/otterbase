@@ -235,6 +235,40 @@ fn lists_schemas_without_reading_them() {
     assert_eq!(log.len(), 2);
 }
 
+#[test]
+fn waits_a_while_for_what_is_locked() {
+    let Some((_core, connection)) = open(|_| {}) else {
+        return;
+    };
+    let (_other, session) = connect().unwrap();
+    run(
+        &session,
+        "drop schema if exists catalog_locked cascade; create schema catalog_locked; \
+         create table catalog_locked.t (a int); \
+         create view catalog_locked.v as select a from catalog_locked.t",
+    );
+    run(
+        &session,
+        "begin; lock table catalog_locked.t, catalog_locked.v",
+    );
+    let read = || {
+        connection.introspect(Introspect {
+            schemas: Schemas::Named(vec!["catalog_locked".to_owned()]),
+            definitions: true,
+            ..Introspect::default()
+        })
+    };
+    let error = read().recv_blocking().unwrap().unwrap_err();
+    assert_eq!(error.code.as_deref(), Some("55P03"));
+    assert!(error.message.contains("not committed"), "{error:?}");
+    let waiting = read();
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    run(&session, "rollback");
+    let catalog = waiting.recv_blocking().unwrap().unwrap();
+    assert_eq!(catalog.schemas[0].relations.len(), 2);
+    run(&session, "drop schema catalog_locked cascade");
+}
+
 /// Reading must not fail because somebody else drops a table meanwhile.
 #[test]
 fn reads_while_others_create_and_drop() {

@@ -1,7 +1,7 @@
 //! Finds out where an object is used: from what the server keeps track of, and
 //! from the text of routines, which it doesn't look into.
 
-use super::introspect::{read, relation_kind, routine_kind, type_kind};
+use super::introspect::{prepare, read, relation_kind, routine_kind, type_kind};
 use crate::{
     Dialect as _, QueryError, Row, Session, catalog::*, dialect::mentions,
     postgres::PostgresDialect,
@@ -14,9 +14,7 @@ pub(super) async fn usages(
     if !object.kind.has_usages() {
         return Ok(Vec::new());
     }
-    session
-        .fetch("select set_config('search_path', '', false), set_config('jit', 'off', false)")
-        .await?;
+    prepare(session).await?;
     let rows = read(session, &dependencies(object, session.server().major)).await?;
     let mut usages: Vec<_> = rows.iter().filter_map(dependent).collect();
     if let Some(sql) = bodies(object) {
