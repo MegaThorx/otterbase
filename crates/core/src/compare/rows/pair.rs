@@ -205,7 +205,12 @@ impl TablePair {
         };
         let mut fine = now.keys.iter().filter(|key| key.iter().all(usable));
         let found = fine.clone().find(on_both).or_else(|| fine.next());
-        found.cloned().ok_or_else(|| {
+        // SQLite allows NULL in most primary keys, so they aren't among those
+        // that surely find a row. Two rows that are the same there are noticed
+        // while reading.
+        let primary = now.relation.primary_key().map(|key| &key.columns);
+        let primary = primary.filter(|key| !key.is_empty() && key.iter().all(usable));
+        found.or(primary).cloned().ok_or_else(|| {
             JobError::invalid(format!(
                 "{table} has no key that both sides share. Choose the columns that find a row."
             ))

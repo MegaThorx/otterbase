@@ -110,12 +110,13 @@ fn sessions_share_a_database_in_memory_and_connections_dont() {
     assert!(fetch(&session, "select a from t").is_err());
 
     // A path would be taken for the name of another database in memory.
+    let files = if cfg!(windows) { "win32" } else { "unix" };
     let file = File::new("create table f (a)");
     let error = fetch(&second, &format!("attach '{}' as f", file.path)).unwrap_err();
     assert!(error.message.contains("vfs="), "{error}");
     setup(
         &second,
-        &format!("attach 'file:{}?vfs=unix' as f", file.path),
+        &format!("attach 'file:{}?vfs={files}' as f", file.path),
     );
     assert_eq!(one(&second, "select count(*) from f.f"), "0");
 }
@@ -306,6 +307,10 @@ fn notices_what_others_do_to_the_file() {
             ),
             "{own:?}"
         );
+        // Windows doesn't let anybody replace a file that is open.
+        if cfg!(windows) {
+            continue;
+        }
         // Another file takes its place.
         let new = file.folder.path().join("new.db");
         std::fs::write(&new, "").unwrap();

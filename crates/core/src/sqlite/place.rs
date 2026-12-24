@@ -76,6 +76,15 @@ pub(super) fn absolute(path: &str) -> Result<String, ConnectError> {
     })
 }
 
+/// Windows writes `sqlite:///C:/shop.db`, where the last slash isn't a part of
+/// the path.
+fn with_drive(path: &str) -> &str {
+    match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..],
+        _ => path,
+    }
+}
+
 /// Reads `sqlite:///folder/file.db?mode=ro`, `file:…`, `jdbc:sqlite:…`, or a
 /// plain path.
 pub(super) fn parse(text: &str) -> Result<(ConnectionParams, Credentials), ConnectError> {
@@ -103,6 +112,9 @@ pub(super) fn parse(text: &str) -> Result<(ConnectionParams, Credentials), Conne
         .strip_prefix("localhost/")
         .map_or(path.into(), |path| format!("/{path}"));
     let mut path = decode(&path)?;
+    if cfg!(windows) {
+        path = with_drive(&path).to_owned();
+    }
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let (key, value) = (decode(key)?, decode(value)?);
@@ -186,6 +198,28 @@ mod tests {
         parse(text).unwrap().0
     }
 
+    /// With the drive that Windows puts before it.
+    fn full(path: &str) -> String {
+        absolute(path).unwrap()
+    }
+
+    #[test]
+    fn windows_has_drives() {
+        for (path, wanted) in [
+            ("/C:/a.db", "C:/a.db"),
+            ("/a:b", "a:b"),
+            ("/ab:/c", "/ab:/c"),
+        ] {
+            assert_eq!(with_drive(path), wanted);
+        }
+        if cfg!(windows) {
+            for text in ["sqlite:///C:/a%20b.db", "C:\\a b.db", "file:///c:/a%20b.db"] {
+                let file = read(text).file;
+                assert!(file.eq_ignore_ascii_case("C:\\a b.db"), "{text}: {file}");
+            }
+        }
+    }
+
     #[test]
     fn reads_every_usual_form() {
         for text in [
@@ -198,7 +232,7 @@ mod tests {
             "SQLite:///data/my%20shop.db?cache=shared&mode=rwc",
         ] {
             let params = read(text);
-            assert_eq!(params.file, "/data/my shop.db", "{text}");
+            assert_eq!(params.file, full("/data/my shop.db"), "{text}");
             assert_eq!(params.driver, "sqlite");
             assert!(!params.read_only && params.options.is_empty(), "{text}");
         }
@@ -229,13 +263,14 @@ mod tests {
         assert_eq!(
             options,
             [
-                "attach:old=/b.db",
+                &*format!("attach:old={}", full("/b.db")),
                 "busy_timeout=3",
                 "foreign_keys=off",
                 "immutable=true"
             ]
         );
-        assert_eq!(attached(&params).collect::<Vec<_>>(), [("old", "/b.db")]);
+        let file = full("/b.db");
+        assert_eq!(attached(&params).collect::<Vec<_>>(), [("old", &*file)]);
         assert!(parse("sqlite:///a.db?key=secret").is_err());
     }
 

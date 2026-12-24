@@ -385,7 +385,8 @@ always the side that changes, and `Other` is the one that is only read.
   until somebody accepts it, it is one object less and one more. Servers whose `is_same_ddl` is
   false, such as MySQL and MariaDB, are only compared.
 - `Loaded` is a side: a connection, a `Snapshot` in a file, or a script. A script has to be run to
-  be understood, so `Scratch` makes a database for it and drops it again in any case.
+  be understood, so `Scratch` makes a database for it and drops it again in any case. A driver with a
+  `Workbench` needs no server for that: SQLite runs scripts in memory, without access to any file.
 - `rows` compares tables of any size with little memory. Both servers send their rows in the order
   of the key, and `RowDialect` writes that order so that all of them agree on it, whatever their
   collations. The client checks the order as it reads and stops if a server breaks it. Values are
@@ -395,6 +396,12 @@ always the side that changes, and `Other` is the one that is only read.
 - `copy` finds a type for each column, lists what can't come along, and says for each row what
   doesn't fit. Nothing is changed silently. On PostgreSQL all of it is one transaction. MySQL and
   MariaDB fill tables under other names and rename them at the end. Then both sides are compared.
+- A column of SQLite is a `Shape::Loose`: what its type means, and how it stores values (`Affinity`).
+  Its values keep their kinds all the way (`loose.rs`). Between two files, `5` and `'5'` differ, and the
+  same column written another way doesn't. Next to a server, a value counts as what the type means.
+- While a file is written, no other session can read it, not even through another connection or an
+  attached database. `Driver::same_file` finds such tables. The session that writes reads them itself,
+  before anything changes, and keeps the rows in a temporary file.
 
 `ui/diff` shows differences as a tree and two texts side by side, for any feature that has some.
 

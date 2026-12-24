@@ -295,6 +295,29 @@ These work differently:
 - Mistakes are marked one at a time for each statement, as SQLite stops at the first. There are no quick
   fixes for them.
 - Switching write-ahead logging off again isn't offered.
+- Comparing definitions leaves out attached databases that only one side has, as a script can't create
+  a file. `sqlite3` dumps virtual tables by writing into the list of all tables, which scripts for
+  comparing can't do. If only the `on conflict` part of a column or key is different, it is only noted.
+- Comparing rows needs a key. Tables without one take the columns that you choose. Triggers can't be kept
+  from running, so that option is missing.
+- Copying gives other databases the types below. Computed columns arrive as plain ones, and rules, indexes
+  on expressions, and virtual tables stay behind, which is said for each table.
+
+| From another database | In SQLite | From SQLite | In another database |
+|---|---|---|---|
+| Whole numbers | `integer` | `integer`, `bigint`, … | `bigint` |
+| `numeric`, `decimal` | `decimal(p,s)`, at most 15 digits are kept | `decimal(p,s)`, `numeric` | the same |
+| `real`, `double` | `real` | `real`, `float`, `double` | `double precision` |
+| `boolean` | `boolean`, as 0 and 1 | `boolean` | `boolean`, `tinyint(1)` |
+| Text, `enum`, bits, arrays, own types | `text`, or with its length | `text`, `varchar(n)` | the same |
+| `bytea`, `blob` | `blob` | `blob` | `bytea`, `longblob` |
+| `date`, `time` | the same, as text | `date`, `time` | the same |
+| Moments | `datetime`, as text; with a time zone in UTC and `+00:00` | `datetime` | `timestamp`, `datetime(6)` |
+| `json`, `uuid` | `text` | `json`, `uuid` | the same, or text |
+| | | no type | text, with a note |
+
+A value that its new type can't hold is reported with its row, such as a blob in a text column, or more
+than 15 digits in a number.
 - Changes by other programs are noticed within a second or two. Tables that are open then offer to be
   read again; they never do so by themselves.
 

@@ -354,6 +354,34 @@ fn rows_that_refer_to_others_are_looked_after() {
     assert_eq!(exact(&now, "child", &["id"]).len(), 1);
 }
 
+/// Most primary keys can be NULL, even more than once.
+#[test]
+fn primary_keys_without_a_value() {
+    let sql = |rows: &str| {
+        format!(
+            "create table t (a text, b int, c, primary key (a, b)); insert into t values {rows}"
+        )
+    };
+    let now = File::new(&sql(
+        "('x', null, 1), (null, null, 2), ('y', 1, 3), ('z', null, 4)",
+    ));
+    let wanted = File::new(&sql(
+        "('x', null, 5), (null, null, 2), (null, 1, 6), ('y', 1, 3)",
+    ));
+    let find = || compare(&now.connection, &wanted.connection, pair("t", "t"));
+    let diff = find().unwrap();
+    assert_eq!((counts(&diff), diff.same), ([1, 1, 1], 2));
+    sync(&now.connection, vec![diff], SyncOptions::default()).unwrap();
+    assert_eq!(exact(&now, "t", &["a", "b", "c"]).len(), 4);
+    assert!(find().unwrap().is_same());
+    run(&wanted.session(), "insert into t values ('x', null, 7)");
+    let error = find().unwrap_err();
+    assert!(
+        error.message.contains("two rows with a = x, b = NULL"),
+        "{error}"
+    );
+}
+
 /// Tables without a key, others that write at the same time, and rows that
 /// changed since.
 #[test]
