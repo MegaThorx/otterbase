@@ -116,6 +116,12 @@ impl TestApp {
         self.update(|window, cx| window.press(&keys, cx));
     }
 
+    pub fn resize(&mut self, width: f32, height: f32) {
+        let size = size(px(width), px(height));
+        self.cx.simulate_window_resize(self.window, size);
+        self.cx.run_until_parked();
+    }
+
     /// Clicks in the middle of what has this label.
     #[track_caller]
     pub fn click_label(&mut self, label: &str) {

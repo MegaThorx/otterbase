@@ -154,6 +154,7 @@ fn icon() -> Option<Arc<image::RgbaImage>> {
 fn init(core: Core, store: Store, vault: Vault, cx: &mut App) {
     cx.set_global(registry());
     ui::grid::bind(cx);
+    ui::menus::init(cx);
     commands::bind(cx);
     // Above the status bar, where they cover no toolbar and no "Save".
     let notices = &mut Theme::global_mut(cx).notification;

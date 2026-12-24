@@ -636,7 +636,7 @@ impl Privileges {
                                     }),
                             );
                         }
-                        menu.scrollable(true)
+                        menu
                     }),
             )
             .when(owned > 0, |this| {

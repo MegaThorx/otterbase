@@ -98,8 +98,6 @@ pub fn cells(
             }))
             .item(command("Copy", "grid.copy"));
     }
-    // Otherwise a long menu hides its end, even with room left.
-    let menu = menu.max_h(window.viewport_size().height - px(40.));
     let model = &grid.model;
     let row = grid.selection.head().and_then(|(row, _)| model.row_id(row));
     let is_fixed = this.why_fixed(cx).is_some();
@@ -492,8 +490,6 @@ fn columns_menu(view: &WeakEntity<GridView>, menu: PopupMenu, cx: &App) -> Popup
     let hidden = model.hidden();
     let all = view.clone();
     let mut menu = menu
-        .scrollable(true)
-        .max_h(px(420.))
         .item(
             PopupMenuItem::new("Show all columns")
                 .disabled(hidden.is_empty())

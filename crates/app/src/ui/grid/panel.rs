@@ -842,7 +842,6 @@ impl Panel {
                                     .dropdown_menu_with_anchor(
                                         Anchor::TopRight,
                                         move |mut menu, _, _| {
-                                            menu = menu.scrollable(true).max_h(px(320.));
                                             for choice in &choices {
                                                 let (view, choice) = (view.clone(), choice.clone());
                                                 menu = menu.item(

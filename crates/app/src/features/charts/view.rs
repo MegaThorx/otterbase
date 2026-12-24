@@ -363,7 +363,7 @@ impl ChartDocument {
                             let label = names[*ix].clone();
                             menu = menu.item(item(label, y.contains(ix), Some(*ix)));
                         }
-                        menu.scrollable(true)
+                        menu
                     }
                 }),
         )
@@ -487,7 +487,7 @@ impl ChartDocument {
                         },
                     ));
                 }
-                menu.scrollable(true)
+                menu
             })
     }
 }

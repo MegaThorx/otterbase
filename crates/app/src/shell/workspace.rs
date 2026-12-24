@@ -24,6 +24,7 @@ use crate::{
         State,
         notices::{Level, Notice},
     },
+    ui,
 };
 
 const SAVE_LAYOUT_AFTER: Duration = Duration::from_millis(500);
@@ -202,6 +203,7 @@ impl Render for Workspace {
                     open(paths.paths(), window, cx);
                 }
             })
+            .child(ui::menus::scrollbars())
             // macOS shows the menus at the top of the screen.
             .when(!cfg!(target_os = "macos"), |this| {
                 this.child(
