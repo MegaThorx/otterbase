@@ -174,7 +174,7 @@ Each phase ends with something usable.
 
 - [x] 4.11 Map view for PostGIS data
 - [ ] 5.5 Visual data modeling, with SQL generated from the model
-- [ ] 7.6 PL/pgSQL debugger
+- [x] 7.6 PL/pgSQL debugger
 - [x] 8.1 Scheduled jobs for queries, backups, and exports (on Linux with systemd)
 - [x] 8.2 Email notifications for jobs
 
@@ -187,7 +187,9 @@ Each phase ends with something usable.
 
 - 7.6 needs the `pldbgapi` extension installed and preloaded on the server, and a superuser, so it
   won't work on every hosted database. It is for PostgreSQL 14 and newer, and was tried with 15 to
-  18. Records, `NEW`, and `OLD` can't be read, as the extension doesn't give them out.
+  18. Records, `NEW`, and `OLD` can't be read, as the extension doesn't give them out. It only has
+  room for 50 debugged sessions, and forgets to give the place of a foreign one back, so a server
+  that waits for many calls of others needs a restart at some point. The tab says so.
 - 7.8 needs `pg_stat_statements` preloaded and enabled on the server, and for MySQL and MariaDB
   the performance schema, which MariaDB has off by default.
 - 6.7 needs a second database type, so it can't come before MySQL.
