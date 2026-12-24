@@ -24,7 +24,7 @@ pub use error::StoreError;
 pub use history::{History, HistoryEntry, HistoryFilter};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub use keychain::SecretService;
-pub use keychain::keychain;
+pub use keychain::{keychain, unattended_keychain};
 pub use layouts::Layouts;
 pub use paths::data_dir;
 pub use schedules::{RunState, Schedule, ScheduleRun, Schedules};

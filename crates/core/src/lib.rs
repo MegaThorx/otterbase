@@ -16,6 +16,7 @@ pub mod ddl;
 pub mod dialect;
 pub mod driver;
 mod error;
+pub mod mail;
 mod mysql;
 mod params;
 mod postgres;
