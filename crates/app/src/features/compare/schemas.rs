@@ -440,7 +440,7 @@ impl SchemasPage {
         }
     }
 
-    fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(ready), Some(compared), Some(asked)) = (&self.ready, &self.compared, &self.asked)
         else {
             return;
@@ -1102,5 +1102,31 @@ impl Render for SchemasPage {
                 ),
             )
             .child(self.footer(cx))
+    }
+}
+
+#[cfg(test)]
+impl SchemasPage {
+    /// Whether there is a script for all that is ticked.
+    pub fn is_written(&self) -> bool {
+        self.comparing.is_none() && self.writing.is_none() && self.compared.is_some()
+    }
+
+    /// The names of what may have been renamed.
+    pub fn suggested(&self) -> Vec<&str> {
+        let suggestions = self.suggestions.iter();
+        suggestions.map(|s| &*s.object.name.name).collect()
+    }
+
+    pub fn accept_first(&mut self, cx: &mut Context<Self>) {
+        let first = self.suggestions[0].clone();
+        self.rename(move |diff| diff.accept(&first), cx);
+    }
+
+    /// Everything that differs.
+    pub fn left(&self) -> Vec<ObjectRef> {
+        let items = self.compared.iter().flat_map(|it| it.diff.items());
+        let items = items.filter(|item| item.state != Difference::Same);
+        items.map(|item| item.object.clone()).collect()
     }
 }

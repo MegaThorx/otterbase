@@ -468,13 +468,13 @@ impl RowsPage {
     }
 
     /// How many rows would be added, changed, and deleted.
-    fn counts(&self) -> [u64; 3] {
+    pub fn counts(&self) -> [u64; 3] {
         let entries = self.entries.iter().filter(|entry| entry.is_on);
         RowState::ALL.map(|state| entries.clone().map(|entry| entry.count(state)).sum())
     }
 
     /// Shows what would run, and runs it after a yes.
-    fn run(&mut self, cx: &mut Context<Self>) {
+    pub fn run(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.now.read(cx).connection(cx) else {
             return;
         };
@@ -618,14 +618,10 @@ impl RowsPage {
         ask_file(ask, window, cx);
     }
 
-    fn schedule(&self, makes_changes: bool, cx: &mut App) {
-        let (now, wanted) = (
-            self.now.read(cx).connection(cx),
-            self.wanted.read(cx).connection(cx),
-        );
-        let (Some(now), Some(wanted)) = (now, wanted) else {
-            return;
-        };
+    /// The same as a job, and the connection that it changes.
+    pub fn job(&self, makes_changes: bool, cx: &App) -> Option<(Uuid, Job)> {
+        let now = self.now.read(cx).connection(cx)?;
+        let wanted = self.wanted.read(cx).connection(cx)?;
         let entries = self.entries.iter().filter(|entry| entry.is_on);
         let job = SyncRows {
             from: Other::new(wanted, connection_name(wanted, cx)),
@@ -637,7 +633,13 @@ impl RowsPage {
                 false => Then::Report,
             },
         };
-        schedule::add(now, Job::SyncRows(job), cx);
+        Some((now, Job::SyncRows(job)))
+    }
+
+    fn schedule(&self, makes_changes: bool, cx: &mut App) {
+        if let Some((connection, job)) = self.job(makes_changes, cx) {
+            schedule::add(connection, job, cx);
+        }
     }
 
     fn swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -683,7 +685,7 @@ impl RowsPage {
         );
     }
 
-    fn use_pair(&mut self, pair: TablePair, cx: &mut Context<Self>) {
+    pub fn use_pair(&mut self, pair: TablePair, cx: &mut Context<Self>) {
         let table = pair.now.clone();
         self.entries.retain(|entry| entry.pair.now != table);
         self.entries.push(Entry {
@@ -1342,5 +1344,44 @@ impl Render for RowsPage {
                 ),
             )
             .child(self.footer(cx))
+    }
+}
+
+#[cfg(test)]
+impl RowsPage {
+    pub fn names(&self) -> Vec<&str> {
+        let entries = self.entries.iter();
+        entries.map(|entry| &*entry.pair.now.name).collect()
+    }
+
+    pub fn is_comparing(&self) -> bool {
+        self.comparing.is_some()
+    }
+
+    fn named(&mut self, name: &str) -> &mut Entry {
+        let mut entries = self.entries.iter_mut();
+        entries.find(|entry| entry.pair.now.name == name).unwrap()
+    }
+
+    pub fn problem_of(&self, name: &str) -> Option<&SharedString> {
+        let mut entries = self.entries.iter();
+        match &entries.find(|entry| entry.pair.now.name == name)?.progress {
+            Progress::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    pub fn switch_off(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.named(name).is_on = false;
+        cx.notify();
+    }
+
+    /// Takes the tick from the row at a position among those of a state.
+    pub fn leave_out(&mut self, name: &str, state: RowState, ix: u64, cx: &mut Context<Self>) {
+        if let Progress::Done { diff, except } = &mut self.named(name).progress {
+            let rows = diff.rows.read(Some(state), ix, 1).unwrap();
+            except.insert(rows[0].0, state);
+        }
+        cx.notify();
     }
 }

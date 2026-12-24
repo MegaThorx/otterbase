@@ -446,7 +446,7 @@ impl CopyPage {
     }
 
     /// Shows what will happen, and starts it after a yes.
-    fn copy(&mut self, cx: &mut Context<Self>) {
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
         let (Some(planned), Some(id)) = (&self.planned, self.to.read(cx).connection(cx)) else {
             return;
         };
@@ -983,5 +983,21 @@ impl Render for CopyPage {
                 ),
             )
             .child(self.footer(cx))
+    }
+}
+
+#[cfg(test)]
+impl CopyPage {
+    pub fn is_planned(&self) -> bool {
+        self.planned.is_some()
+    }
+
+    pub fn trouble(&self) -> Option<SharedString> {
+        self.trouble.clone()
+    }
+
+    pub fn if_there(&mut self, what: IfThere, cx: &mut Context<Self>) {
+        self.kept.if_there = what;
+        self.changed(cx);
     }
 }

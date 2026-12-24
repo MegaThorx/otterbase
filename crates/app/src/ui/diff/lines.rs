@@ -129,26 +129,6 @@ impl SideBySide {
         cx.notify();
     }
 
-    /// Both texts with their marks, for tests.
-    #[cfg(test)]
-    pub fn marked(&self) -> Vec<(LineKind, String, String)> {
-        let text = |half: &Option<Half>| {
-            let half = half.as_ref();
-            half.map_or(String::new(), |half| {
-                let mut text = half.text.to_string();
-                for range in half.changed.iter().rev() {
-                    text.insert(range.end, ']');
-                    text.insert(range.start, '[');
-                }
-                text
-            })
-        };
-        let lines = self.lines.iter();
-        lines
-            .map(|line| (line.kind, text(&line.left), text(&line.right)))
-            .collect()
-    }
-
     fn half(half: Option<&Half>, is_left: bool, kind: LineKind, cx: &App) -> Div {
         let theme = cx.theme();
         let color = match is_left {
