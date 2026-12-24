@@ -2,8 +2,7 @@ use std::sync::Arc;
 
 use gpui_kit::{
     base::dock::{
-        DockArea, DockPlacement, DragPanel, Panel as BasePanel, PanelEvent, PanelId, PanelView,
-        register_panel,
+        DockArea, DockPlacement, Panel as BasePanel, PanelEvent, PanelId, PanelView, register_panel,
     },
     component::{
         dock::{Panel, PanelControl, panel_handle},
@@ -14,10 +13,7 @@ use gpui_kit::{
 };
 
 use super::{document_tab, documents, groups};
-use crate::{
-    registry::{Registry, Tool},
-    ui::DragPreview,
-};
+use crate::registry::{Registry, Tool};
 
 /// The frame around a [`Tool`]. It is what the dock sees.
 struct ToolPanel<T: Tool> {
@@ -71,6 +67,21 @@ pub fn show_tool<T: Tool>(window: &mut Window, cx: &mut App) {
     dock.update(cx, |dock, cx| open_dock_of(dock, id, window, cx));
 }
 
+/// The panels of a first start, each at its usual place. The first one of a
+/// side is on show.
+pub(super) fn show_usual(window: &mut Window, cx: &mut App) {
+    let tools = Registry::global(cx).tools.clone();
+    for tool in tools.iter().filter(|tool| tool.open) {
+        (tool.show)(window, cx);
+    }
+    for side in SIDES {
+        let mut tools = tools.iter().filter(|tool| tool.open);
+        if let Some(tool) = tools.find(|tool| tool.placement == side) {
+            (tool.show)(window, cx);
+        }
+    }
+}
+
 /// The user may have moved it to any side, and closed that.
 fn open_dock_of(dock: &mut DockArea, id: PanelId, window: &mut Window, cx: &mut Context<DockArea>) {
     let side = SIDES.into_iter().find(|side| {
@@ -80,6 +91,16 @@ fn open_dock_of(dock: &mut DockArea, id: PanelId, window: &mut Window, cx: &mut 
     if let Some(side) = side
         && !dock.is_dock_open(side)
     {
+        dock.toggle_dock(side, window, cx);
+    }
+}
+
+fn hide_dock_of(dock: &mut DockArea, id: PanelId, window: &mut Window, cx: &mut Context<DockArea>) {
+    let side = SIDES.into_iter().find(|side| {
+        let tree = dock.layout(*side);
+        tree.is_some_and(|tree| tree.find_panel_node(id).is_some())
+    });
+    if let Some(side) = side.filter(|side| dock.is_dock_open(*side)) {
         dock.toggle_dock(side, window, cx);
     }
 }
@@ -182,22 +203,6 @@ impl<T: Tool> BasePanel for ToolPanel<T> {
 }
 
 impl<T: Tool> Panel for ToolPanel<T> {
-    /// The dock doesn't let the last panel of a side go by itself.
-    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let id = PanelId::from(cx.entity_id());
-        let dock = super::dock(cx).read(cx);
-        let trees = SIDES.into_iter().filter_map(|side| dock.layout(side));
-        let node = trees.filter_map(|tree| tree.find_panel_node(id)).next();
-        div()
-            .id(T::ID)
-            .child(T::TITLE)
-            .when_some(node, |this, node| {
-                this.on_drag(DragPanel::new(id, node), |_, _, _, cx| {
-                    cx.new(|_| DragPreview(T::TITLE.into()))
-                })
-            })
-    }
-
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {
         None
     }
@@ -221,7 +226,11 @@ impl<T: Tool> Panel for ToolPanel<T> {
                 move_to(id, side, Some(T::SIZE), window, cx);
             }))
         });
-        groups::zoom_entry(id, menu, cx)
+        groups::zoom_entry(id, menu, cx).item(PopupMenuItem::new("Hide").on_click(
+            move |_, window, cx| {
+                super::dock(cx).update(cx, |dock, cx| hide_dock_of(dock, id, window, cx));
+            },
+        ))
     }
 
     fn inner_padding(&self, _: &App) -> bool {

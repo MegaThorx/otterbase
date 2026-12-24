@@ -27,7 +27,7 @@ use self::{
 };
 use crate::{
     features::{object, object_tree, transfer::run},
-    registry::{Command, Menu, Registry, TreeAction, TreeNode},
+    registry::{Command, Menu, Place, Registry, TreeAction, TreeNode},
     shell,
     state::State,
     ui,
@@ -83,33 +83,47 @@ pub fn register(registry: &mut Registry) {
             },
         )
         .menu(Menu::Data, "3 compare")
-        .enabled(|cx| active(cx).is_some() || current(cx).as_ref().is_some_and(is_whole)),
+        .place(Place::new("With a connection", |cx| {
+            active(cx).is_some() || current(cx).as_ref().is_some_and(is_whole)
+        })),
     );
     let group = "5b compare";
-    registry.tree_action(TreeAction::new(
-        "Compare definitions with…",
-        group,
-        |node, _| is_whole(node),
-        compare_schemas,
-    ));
-    registry.tree_action(TreeAction::new(
-        "Compare rows with…",
-        group,
-        |node, _| has_tables(node),
-        compare_rows,
-    ));
-    registry.tree_action(TreeAction::new(
-        "Copy to another database…",
-        group,
-        |node, _| has_tables(node),
-        copy_tables,
-    ));
-    registry.tree_action(TreeAction::new(
-        "Save a snapshot of the definitions…",
-        group,
-        |node, _| is_whole(node),
-        take_snapshot,
-    ));
+    registry.tree_action(
+        TreeAction::new(
+            "Compare definitions with…",
+            group,
+            |node, _| is_whole(node),
+            compare_schemas,
+        )
+        .rare(),
+    );
+    registry.tree_action(
+        TreeAction::new(
+            "Compare rows with…",
+            group,
+            |node, _| has_tables(node),
+            compare_rows,
+        )
+        .rare(),
+    );
+    registry.tree_action(
+        TreeAction::new(
+            "Copy to another database…",
+            group,
+            |node, _| has_tables(node),
+            copy_tables,
+        )
+        .rare(),
+    );
+    registry.tree_action(
+        TreeAction::new(
+            "Save a snapshot of the definitions…",
+            group,
+            |node, _| is_whole(node),
+            take_snapshot,
+        )
+        .rare(),
+    );
 }
 
 fn active(cx: &App) -> Option<Uuid> {

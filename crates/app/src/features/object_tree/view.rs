@@ -4,12 +4,8 @@ use gpui_kit::{
     assets::IconName,
     base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp},
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-        input::Input,
-        list::ListItem,
-        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+        Icon, Sizable as _, h_flex,
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu},
         scroll::ScrollableElement as _,
         spinner::Spinner,
         v_flex,
@@ -24,9 +20,13 @@ use super::{
     rows::Row,
 };
 use crate::{
-    registry::{Registry, TreeAction, TreeNode, commands},
+    registry::{Registry, TreeAction, TreeNode},
     state::State,
-    ui::{self, DragPreview, DraggedObject},
+    ui::{
+        self, ActiveLook as _, DragPreview, DraggedObject, Letters as _,
+        menus::{self, Entry},
+        size,
+    },
 };
 
 /// Rows to move by with Page Up and Page Down.
@@ -134,8 +134,9 @@ impl ObjectTree {
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[ix];
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let look = *cx.look();
+        let muted = look.quiet;
+        let is_selected = self.selected == Some(row.id);
         let is_group = row.icon.is_none() && row.expanded.is_some();
         let arrow = row.expanded.map(|expanded| {
             let icon = match expanded {
@@ -145,7 +146,7 @@ impl ObjectTree {
             div()
                 .id("arrow")
                 .cursor_pointer()
-                .child(Icon::new(icon).xsmall().text_color(muted))
+                .child(Icon::new(icon).size(size(14.)).text_color(muted))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.toggle(ix, cx);
@@ -154,8 +155,11 @@ impl ObjectTree {
         let icon = match (row.busy, &row.icon) {
             (true, _) => Some(Spinner::new().xsmall().into_any_element()),
             (false, Some(icon)) => {
-                let color = if row.muted { muted.opacity(0.7) } else { muted };
-                let icon = Icon::new(*icon).xsmall().text_color(color);
+                let color = match row.muted {
+                    true => muted.opacity(0.7),
+                    false => ui::icon_color(icon, cx),
+                };
+                let icon = Icon::new(*icon).size(size(15.)).text_color(color);
                 Some(icon.into_any_element())
             }
             _ => None,
@@ -163,7 +167,7 @@ impl ObjectTree {
         let label = match &row.found {
             Some(range) => {
                 let found = HighlightStyle {
-                    background_color: Some(theme.yellow.opacity(0.35)),
+                    background_color: Some(look.warning.opacity(0.35)),
                     ..HighlightStyle::default()
                 };
                 StyledText::new(row.label.clone())
@@ -177,17 +181,18 @@ impl ObjectTree {
             .flex_1()
             .min_w_0()
             .truncate()
-            .text_xs()
+            .text_size(size(12.))
             .text_color(muted)
             .child(row.detail.clone());
         // Room is short for the detail before it is for the name.
         detail.style().flex_shrink = Some(1000.);
         let line = h_flex()
             .w_full()
-            .gap_1p5()
-            .pl(px(12. * row.depth as f32))
-            .text_sm()
-            .child(div().w(px(14.)).flex_shrink_0().children(arrow))
+            .h_full()
+            .gap(size(7.))
+            .pl(size(14. * row.depth as f32))
+            .body()
+            .child(div().w(size(14.)).flex_shrink_0().children(arrow))
             .children(icon.map(|icon| div().flex_shrink_0().child(icon)))
             .child(
                 div()
@@ -195,18 +200,28 @@ impl ObjectTree {
                     .min_w_0()
                     .truncate()
                     .when(row.muted || is_group, |this| this.text_color(muted))
+                    .when((row.depth <= 1 && !is_group) || is_selected, |this| {
+                        this.title_font()
+                    })
                     .child(label)
                     .child(drawn.watch()),
             )
             .child(detail)
-            .children(ui::environment_tag(row.environment))
+            .children(ui::environment_tag(row.environment, cx))
             .children(row.color.map(|color| ui::color_dot(color, cx)));
         let id = row.id;
-        let item = ListItem::new(ix)
-            .px_1()
-            .py_0p5()
-            .selected(self.selected == Some(row.id))
-            .accessibility_label(row.label.clone())
+        let item = div()
+            .id(ix)
+            .role(Role::TreeItem)
+            .aria_label(row.label.clone())
+            .aria_selected(is_selected)
+            .h(size(28.))
+            .px(size(8.))
+            .rounded(size(10.))
+            .map(|this| match is_selected {
+                true => this.bg(look.chosen),
+                false => this.hover(move |this| this.bg(look.chosen.opacity(0.35))),
+            })
             .child(line)
             .on_mouse_down(MouseButton::Left, {
                 let this = cx.weak_entity();
@@ -255,52 +270,45 @@ impl ObjectTree {
         let this = cx.weak_entity();
         h_flex()
             .flex_shrink_0()
-            .p_1()
-            .gap_1()
+            .px(size(8.))
+            .pb(size(6.))
+            .gap(size(4.))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .capture_key_down(cx.listener(Self::on_filter_key))
-                    .child(
-                        Input::new(&self.filter)
-                            .small()
-                            .cleanable(true)
-                            .prefix(Icon::new(IconName::Search).xsmall()),
-                    ),
+                    .child(ui::search_field(&self.filter, cx)),
             )
             .child(
-                Button::new("tree-menu")
-                    .icon(IconName::Ellipsis)
-                    .small()
-                    .ghost()
-                    .tooltip("More")
-                    .dropdown_menu(move |menu, _, cx| {
-                        let (collapse, system) = (this.clone(), SYSTEM.get(cx));
-                        menu.item(
-                            PopupMenuItem::new("Add connection…").on_click(|_, window, cx| {
-                                commands::run("connection.add", window, cx)
-                            }),
-                        )
-                        .separator()
-                        .item(
-                            PopupMenuItem::new("Refresh objects").on_click(|_, window, cx| {
-                                commands::run("catalog.refresh", window, cx)
-                            }),
-                        )
-                        .item(PopupMenuItem::new("Collapse everything").on_click(
-                            move |_, _, cx| {
-                                let _ = collapse.update(cx, Self::collapse_all);
-                            },
-                        ))
-                        .item(
-                            PopupMenuItem::new("Show system objects")
-                                .checked(system)
-                                .on_click(move |_, _, cx| SYSTEM.set(!system, cx)),
-                        )
-                    }),
+                ui::icon_button("tree-menu", IconName::Plus, "Add", cx).dropdown_menu(
+                    move |menu, window, cx| {
+                        let entries = tree_entries(&this, cx);
+                        menus::fill(menu, entries, window, cx)
+                    },
+                ),
             )
     }
+}
+
+/// What can be done with the tree as a whole.
+fn tree_entries(tree: &WeakEntity<ObjectTree>, cx: &App) -> Vec<Entry> {
+    let (collapse, system) = (tree.clone(), SYSTEM.get(cx));
+    let commands = [
+        Entry::command("connection.add", "1 add", cx),
+        Entry::command("connection.open_url", "1 add", cx),
+        Entry::command("connection.open_file", "1 add", cx),
+        Entry::command("catalog.refresh", "2 view", cx),
+    ];
+    let mut entries: Vec<_> = commands.into_iter().flatten().collect();
+    entries.push(Entry::new("Collapse everything", "2 view", move |_, cx| {
+        let _ = collapse.update(cx, ObjectTree::collapse_all);
+    }));
+    let show = Entry::new("Show system objects", "2 view", move |_, cx| {
+        SYSTEM.set(!system, cx);
+    });
+    entries.push(show.checked(system));
+    entries
 }
 
 fn default_action(node: &TreeNode, cx: &App) -> Option<TreeAction> {
@@ -333,47 +341,51 @@ fn dragged(row: &Row, cx: &App) -> Option<DraggedObject> {
 }
 
 /// What the user can do with an object, wherever it is shown.
-pub fn actions(node: &TreeNode, mut menu: PopupMenu, cx: &App) -> PopupMenu {
+pub fn actions(node: &TreeNode, menu: PopupMenu, window: &mut Window, cx: &mut App) -> PopupMenu {
+    menus::fill(menu, entries(node, cx), window, cx)
+}
+
+fn entries(node: &TreeNode, cx: &App) -> Vec<Entry> {
     let actions = Registry::global(cx).tree_actions.iter();
     let mut actions: Vec<_> = actions
         .filter(|action| (action.applies)(node, cx))
         .collect();
     // What a double click does comes first.
     actions.sort_by_key(|action| (action.group, !action.on_double_click));
-    let mut group = actions.first().map(|action| action.group);
-    for action in actions {
-        if group.replace(action.group) != Some(action.group) {
-            menu = menu.separator();
-        }
+    let entries = actions.into_iter().map(|action| {
         let (run, node) = (action.run, node.clone());
-        menu = menu.item(
-            PopupMenuItem::new(action.title).on_click(move |_, window, cx| run(&node, window, cx)),
-        );
-    }
-    menu
+        let mut entry = Entry::new(action.title, action.group, move |window, cx| {
+            run(&node, window, cx)
+        });
+        entry.rare = action.rare;
+        entry.danger = action.danger;
+        entry
+    });
+    entries.collect()
+}
+
+/// Fills the place of the rows.
+fn note(text: &'static str, cx: &App) -> impl IntoElement + use<> {
+    h_flex()
+        .size_full()
+        .p(size(16.))
+        .justify_center()
+        .text_center()
+        .body()
+        .text_color(cx.look().quiet)
+        .child(div().min_w_0().child(text))
 }
 
 impl Render for ObjectTree {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let add = |id: &'static str| {
-            Button::new(id)
-                .label("Add connection")
-                .icon(IconName::Plus)
-                .small()
-                .on_click(|_, window, cx| commands::run("connection.add", window, cx))
-        };
         let connections = State::global(cx).connections.read(cx);
         if connections.profiles().next().is_none() && connections.folders().next().is_none() {
             return v_flex()
                 .size_full()
+                .pt(size(8.))
                 .track_focus(&self.focus_handle)
-                .p_4()
-                .gap_3()
-                .items_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("No connections yet")
-                .child(add("add-first").primary())
+                .child(self.header(cx))
+                .child(note("Your connections and their tables appear here.", cx))
                 .into_any_element();
         }
         let this = cx.weak_entity();
@@ -388,13 +400,8 @@ impl Render for ObjectTree {
         )
         .track_scroll(&self.scroll)
         .size_full();
-        let nothing = self.rows.is_empty().then(|| {
-            div()
-                .p_4()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Nothing has this name")
-        });
+        let is_empty = self.rows.is_empty();
+        let nothing = is_empty.then(|| note("Nothing has this name.", cx));
         v_flex()
             .size_full()
             .child(self.header(cx))
@@ -405,7 +412,7 @@ impl Render for ObjectTree {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .px_1()
+                    .px(size(8.))
                     .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
                     .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
                     .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.left(cx)))
@@ -414,7 +421,7 @@ impl Render for ObjectTree {
                     .children(nothing)
                     .child(list)
                     .vertical_scrollbar(&self.scroll)
-                    .context_menu(move |menu, _, cx| {
+                    .context_menu(move |menu, window, cx| {
                         let own = cx.weak_entity();
                         let node = this.update(cx, |this, _| {
                             this.menu = Some(own);
@@ -422,18 +429,10 @@ impl Render for ObjectTree {
                             this.rows[this.index_of(row)?].node.clone()
                         });
                         match node.ok().flatten() {
-                            Some(node) => actions(&node, menu, cx),
+                            Some(node) => actions(&node, menu, window, cx),
                             None => menu,
                         }
                     }),
-            )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .p_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(add("add-connection").ghost()),
             )
             .into_any_element()
     }

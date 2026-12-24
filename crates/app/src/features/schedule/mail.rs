@@ -2,9 +2,7 @@
 
 use gpui_kit::{
     component::{
-        Disableable as _, Sizable as _, WindowExt as _,
-        button::Button,
-        h_flex,
+        Disableable as _, Sizable as _, WindowExt as _, h_flex,
         input::{Input, InputEvent, InputState},
         setting::{NumberFieldOptions, SettingField, SettingItem},
         spinner::Spinner,
@@ -34,7 +32,7 @@ pub fn register(registry: &mut Registry) {
         let field = SettingField::render(|_, _, cx| {
             let server = SERVER.get(cx);
             let label = server.map_or("Set up…".to_owned(), |server| format!("{}…", server.host));
-            Button::new("mail-server")
+            ui::button("mail-server")
                 .label(label)
                 .small()
                 .on_click(|_, window, cx| show(window, cx))
@@ -345,7 +343,7 @@ impl Render for MailForm {
                             .child(Input::new(&self.to).small().aria_label("Test mail to")),
                     )
                     .child(
-                        Button::new("test-mail")
+                        ui::button("test-mail")
                             .label("Send a test mail")
                             .small()
                             .disabled(self.working.is_some())

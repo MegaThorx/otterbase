@@ -10,7 +10,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Editor, EditorState},
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -518,7 +518,7 @@ impl ObjectTab {
             .child(div().flex_1())
             .when_some(debugged, |bar, (connection, object)| {
                 bar.child(
-                    Button::new("debug")
+                    ui::button("debug")
                         .label("Debug…")
                         .icon(IconName::Bug)
                         .small()
@@ -530,7 +530,7 @@ impl ObjectTab {
             })
             .when(is_ddl, |bar| {
                 bar.child(
-                    Button::new("include")
+                    ui::button("include")
                         .label("Include")
                         .small()
                         .ghost()
@@ -557,7 +557,7 @@ impl ObjectTab {
                         }),
                 )
                 .child(
-                    Button::new("copy")
+                    ui::button("copy")
                         .label("Copy")
                         .icon(IconName::Copy)
                         .small()
@@ -572,7 +572,7 @@ impl ObjectTab {
                         }),
                 )
                 .child(
-                    Button::new("open-in-editor")
+                    ui::button("open-in-editor")
                         .label("Open in editor")
                         .icon(IconName::SquareCode)
                         .small()
@@ -586,7 +586,7 @@ impl ObjectTab {
                 )
             })
             .child(
-                Button::new("refresh")
+                ui::button("refresh")
                     .icon(IconName::RefreshCw)
                     .small()
                     .ghost()
@@ -636,7 +636,7 @@ impl Render for ObjectTab {
         let content = match (&self.content, self.page) {
             (Content::Offline, _) => message("This tab needs its connection.".into())
                 .child(
-                    Button::new("connect")
+                    ui::button("connect")
                         .label("Connect")
                         .outline()
                         .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),

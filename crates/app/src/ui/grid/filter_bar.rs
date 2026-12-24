@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -200,7 +200,7 @@ impl FilterBar {
             .border_color(theme.border)
             .rounded(theme.radius)
             .child(
-                Button::new(("condition-column", ix))
+                ui::button(("condition-column", ix))
                     .label(row.column.clone())
                     .xsmall()
                     .ghost()
@@ -221,7 +221,7 @@ impl FilterBar {
                     }),
             )
             .child(
-                Button::new(("condition-operator", ix))
+                ui::button(("condition-operator", ix))
                     .label(title(operator, category))
                     .xsmall()
                     .ghost()
@@ -280,7 +280,7 @@ impl FilterBar {
                     })
             })
             .child(
-                Button::new(("condition-remove", ix))
+                ui::button(("condition-remove", ix))
                     .icon(IconName::X)
                     .xsmall()
                     .ghost()
@@ -319,7 +319,7 @@ impl Render for FilterBar {
                     .gap_1p5()
                     .when(self.rows.len() > 1, |line| {
                         line.child(
-                            Button::new("filter-any")
+                            ui::button("filter-any")
                                 .label(match any {
                                     true => "Rows that meet any of",
                                     false => "Rows that meet all of",
@@ -333,7 +333,7 @@ impl Render for FilterBar {
                     })
                     .children(conditions)
                     .child(
-                        Button::new("filter-add")
+                        ui::button("filter-add")
                             .icon(IconName::Plus)
                             .label("Condition")
                             .xsmall()
@@ -354,13 +354,13 @@ impl Render for FilterBar {
                     )
                     .child(div().flex_1())
                     .child(
-                        Button::new("filter-apply")
+                        ui::button("filter-apply")
                             .label("Apply")
                             .xsmall()
                             .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
                     )
                     .child(
-                        Button::new("filter-clear")
+                        ui::button("filter-clear")
                             .label("Clear")
                             .xsmall()
                             .ghost()

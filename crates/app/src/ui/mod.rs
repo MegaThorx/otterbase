@@ -1,13 +1,20 @@
 //! Pieces that several features show.
 
+mod assets;
+mod buttons;
 mod chart;
 mod choice;
 pub mod diagram;
 mod dialog;
 pub mod diff;
 mod dragged;
+mod drawer;
+mod empty;
 mod environment;
+mod frame;
 pub mod grid;
+mod look;
+mod marks;
 pub mod menus;
 mod names;
 mod note;
@@ -19,12 +26,21 @@ mod time;
 use gpui_kit::{component::ActiveTheme as _, prelude::*, *};
 use otterbase_core::ConnectionColor;
 
+pub use assets::Assets;
+pub use buttons::{
+    button, danger_button, ghost_button, icon_button, icon_toggle, plain_button, primary_button,
+    segment, segments, select_button,
+};
 pub use chart::{ChartView, chart_theme, series_color};
 pub use choice::Choice;
 pub use dialog::{ask_text, checkbox, dialog_footer, dialog_footer_with, hold_focus};
 pub use dragged::{DragPreview, DraggedObject};
+pub use empty::{Scene, empty, welcome};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
+pub use frame::{bar, field, gap, round_corners, search_field};
 pub use grid::ResultGrid;
+pub use look::{ActiveLook, BASE, CODE_FONT, Letters, Look, TEXT_FONT, load_fonts, size};
+pub use marks::{Tone, icon_color, keys, keys_of, tag};
 pub use names::{ddl, dialect, sql_name};
 pub use note::{banner, banner_with, code_block, copy_button};
 pub use records::{

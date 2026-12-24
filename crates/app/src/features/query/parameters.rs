@@ -5,9 +5,7 @@ use std::collections::BTreeMap;
 use async_channel::{Receiver, bounded};
 use gpui_kit::{
     component::{
-        ActiveTheme as _, WindowExt as _,
-        button::Button,
-        h_flex,
+        ActiveTheme as _, WindowExt as _, h_flex,
         input::{Input, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
@@ -117,7 +115,7 @@ impl Render for Form {
                     ),
                 )
                 .child(
-                    Button::new(("kind", ix))
+                    ui::button(("kind", ix))
                         .label(kind.label())
                         .outline()
                         .w(px(110.))

@@ -7,7 +7,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         resizable::{h_resizable, resizable_panel},
@@ -656,7 +656,7 @@ impl SchemasPage {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("swap")
+                        ui::button("swap")
                             .icon(IconName::ArrowUpDown)
                             .small()
                             .ghost()
@@ -665,15 +665,13 @@ impl SchemasPage {
                             .on_click(cx.listener(|this, _, window, cx| this.swap(window, cx))),
                     )
                     .child(match is_busy {
-                        true => Button::new("stop")
-                            .label("Stop")
-                            .small()
-                            .outline()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        true => ui::button("stop").label("Stop").small().outline().on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.comparing = None;
                                 cx.notify();
-                            })),
-                        false => Button::new("compare")
+                            }),
+                        ),
+                        false => ui::button("compare")
                             .label("Compare")
                             .small()
                             .primary()
@@ -721,7 +719,7 @@ impl SchemasPage {
             )
             .child(div().flex_1().min_w_0().truncate().child(text))
             .child(
-                Button::new(("same", ix))
+                ui::button(("same", ix))
                     .label("It is the same")
                     .xsmall()
                     .outline()
@@ -731,7 +729,7 @@ impl SchemasPage {
                     })),
             )
             .child(
-                Button::new(("other", ix))
+                ui::button(("other", ix))
                     .label("No")
                     .xsmall()
                     .ghost()
@@ -916,7 +914,7 @@ impl SchemasPage {
                     )
                     .when(on_server, |row| {
                         row.child(
-                            Button::new("schedule")
+                            ui::button("schedule")
                                 .label("Schedule…")
                                 .small()
                                 .outline()
@@ -950,7 +948,7 @@ impl SchemasPage {
                     })
                     .when(can_migrate, |row| {
                         row.child(
-                            Button::new("save-script")
+                            ui::button("save-script")
                                 .label("Save script…")
                                 .small()
                                 .outline()
@@ -962,7 +960,7 @@ impl SchemasPage {
                     })
                     .when(can_migrate && on_server, |row| {
                         row.child(
-                            Button::new("run")
+                            ui::button("run")
                                 .label("Run…")
                                 .small()
                                 .primary()
@@ -1092,7 +1090,7 @@ impl Render for SchemasPage {
                                                 .border_t_1()
                                                 .border_color(cx.theme().border)
                                                 .child(
-                                                    Button::new("pair")
+                                                    ui::button("pair")
                                                         .label("Pair schemas…")
                                                         .small()
                                                         .ghost()

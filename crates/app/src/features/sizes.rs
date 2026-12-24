@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         spinner::Spinner,
         tab::{Tab, TabBar},
@@ -37,7 +37,7 @@ pub fn register(registry: &mut Registry) {
                 open(*connection, &object.name.schema, window, cx);
             }
         },
-    ));
+    ).rare());
 }
 
 pub fn open(connection: Uuid, schema: &str, window: &mut Window, cx: &mut App) {
@@ -440,7 +440,7 @@ impl Sizes {
             })
             .child(div().flex_1())
             .child(
-                Button::new("refresh")
+                crate::ui::button("refresh")
                     .icon(IconName::RefreshCw)
                     .small()
                     .ghost()
@@ -470,7 +470,7 @@ impl Render for Sizes {
             Content::Offline => center()
                 .child("This tab needs its connection.")
                 .child(
-                    Button::new("connect")
+                    crate::ui::button("connect")
                         .label("Connect")
                         .outline()
                         .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),

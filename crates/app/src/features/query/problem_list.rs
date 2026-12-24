@@ -7,13 +7,8 @@ use gpui_kit::{
         dock::DockPlacement,
     },
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-        input::RopeExt as _,
-        list::ListItem,
-        scroll::ScrollableElement as _,
-        v_flex,
+        ActiveTheme as _, Icon, Sizable as _, button::ButtonVariants as _, h_flex,
+        input::RopeExt as _, list::ListItem, scroll::ScrollableElement as _, v_flex,
     },
     prelude::*,
     *,
@@ -51,7 +46,7 @@ fn status(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
             ui::count(warnings, "warning", "warnings")
         ),
     };
-    let button = Button::new("problems")
+    let button = ui::button("problems")
         .xsmall()
         .ghost()
         .icon(icon(errors > 0, cx))
@@ -211,7 +206,7 @@ impl ProblemList {
             .child(div().flex_1())
             .when(row.has_fix, |line| {
                 line.child(
-                    Button::new(("fix", ix))
+                    ui::button(("fix", ix))
                         .xsmall()
                         .ghost()
                         .label("Fix…")

@@ -3,7 +3,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -280,7 +280,7 @@ impl Maintenance {
             .p_2()
             .gap_2()
             .children(kinds.map(|(name, label, indexes)| {
-                Button::new(name)
+                ui::button(name)
                     .label(label)
                     .small()
                     .ghost()
@@ -299,7 +299,7 @@ impl Maintenance {
                 ),
             )
             .child(
-                Button::new("advice")
+                ui::button("advice")
                     .label("Only with advice")
                     .small()
                     .ghost()
@@ -314,7 +314,7 @@ impl Maintenance {
                     .child(count),
             )
             .child(
-                Button::new("actions")
+                ui::button("actions")
                     .label("Selected")
                     .small()
                     .outline()
@@ -326,7 +326,7 @@ impl Maintenance {
                     }),
             )
             .child(
-                Button::new("everything")
+                ui::button("everything")
                     .label("Whole database")
                     .small()
                     .outline()

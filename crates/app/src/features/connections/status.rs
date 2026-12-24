@@ -1,9 +1,10 @@
-//! The active connection in the status bar.
+//! How the active connection is, in the waterline. Its name is in the title
+//! bar.
 
 use gpui_kit::{
     AnyElement, App, Window,
     assets::IconName,
-    component::{ActiveTheme as _, Icon, Sizable as _, h_flex, tooltip::Tooltip},
+    component::{Icon, Sizable as _, h_flex, tooltip::Tooltip},
     prelude::*,
     *,
 };
@@ -11,7 +12,7 @@ use otterbase_core::{Connection, Identity};
 
 use crate::{
     state::{State, connections::ConnectionState},
-    ui,
+    ui::size,
 };
 
 /// Who can read along, in a sentence.
@@ -62,25 +63,30 @@ pub fn render(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
     };
     let open = connections.connection(profile.id);
     let state = match connections.state(profile.id) {
-        ConnectionState::Closed => "not connected",
+        ConnectionState::Closed => "Not connected",
         ConnectionState::Connecting if connections.is_reconnecting(profile.id) => {
-            "lost, connecting again…"
+            "Lost, connecting again…"
         }
-        ConnectionState::Connecting => "connecting…",
-        ConnectionState::Failed(_) => "couldn't connect",
+        ConnectionState::Connecting => "Connecting…",
+        ConnectionState::Failed(_) => "Couldn't connect",
         ConnectionState::Open => open.map_or("", |open| open.server().version.as_str()),
     };
+    // The version can go on with where it was built.
+    let state = match open {
+        Some(open) if connections.state(profile.id) == ConnectionState::Open => {
+            let name = match state.contains("MariaDB") {
+                true => "MariaDB",
+                false => open.driver().name(),
+            };
+            let number = state.split([' ', '-']).next().unwrap_or_default();
+            format!("{name} {number}")
+        }
+        _ => state.to_owned(),
+    };
     let read_only = open.map_or(profile, Connection::profile).params.read_only;
-    let theme = cx.theme();
     let row = h_flex()
-        .gap_2()
-        .children(profile.color.map(|color| ui::color_dot(color, cx)))
-        .child(
-            div()
-                .truncate()
-                .child(format!("{} · {state}", profile.name)),
-        )
-        .children(ui::environment_tag(profile.environment))
+        .gap(size(14.))
+        .child(div().truncate().child(state))
         .when(read_only, |this| {
             this.child(div().flex_shrink_0().child("Read-only"))
         })
@@ -99,15 +105,10 @@ pub fn render(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
         )
         .children(open.filter(|open| !open.driver().is_file()).map(|open| {
             let encryption = &open.server().encryption;
-            let (icon, color) = match encryption {
-                Some(encryption) if encryption.identity != Identity::Unchecked => {
-                    (IconName::ShieldCheck, theme.success)
-                }
-                Some(_) => (IconName::Lock, theme.muted_foreground),
-                None if profile.params.ssh.is_some() || is_local(open) => {
-                    (IconName::LockOpen, theme.muted_foreground)
-                }
-                None => (IconName::LockOpen, theme.warning),
+            // Only what one might want to do something about gets an icon.
+            let icon = match encryption {
+                None if profile.params.ssh.is_none() && !is_local(open) => Some(IconName::LockOpen),
+                _ => None,
             };
             let label = match (encryption, &open.profile().params.ssh) {
                 (Some(_), Some(_)) => "SSH, encrypted",
@@ -120,7 +121,7 @@ pub fn render(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
                 .id("encryption")
                 .flex_shrink_0()
                 .gap_1()
-                .child(Icon::new(icon).xsmall().text_color(color))
+                .children(icon.map(|icon| Icon::new(icon).xsmall()))
                 .child(label)
                 .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
         }));

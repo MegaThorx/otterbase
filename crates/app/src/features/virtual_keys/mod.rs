@@ -18,7 +18,7 @@ pub use form::ask;
 pub use tab::VirtualKeys;
 
 use crate::{
-    registry::{Command, Menu, Registry, Saved, TreeAction, TreeNode},
+    registry::{Command, Menu, Place, Registry, Saved, TreeAction, TreeNode},
     shell,
     state::{State, links},
 };
@@ -34,16 +34,19 @@ pub struct Start {
 
 pub fn register(registry: &mut Registry) {
     registry.document::<VirtualKeys>();
-    registry.tree_action(TreeAction::new(
-        "New virtual key",
-        "1 virtual",
-        |node, _| start_of(node).is_some(),
-        |node, window, cx| {
-            if let Some((connection, start)) = start_of(node) {
-                ask(connection, start, window, cx);
-            }
-        },
-    ));
+    registry.tree_action(
+        TreeAction::new(
+            "New virtual key",
+            "1 virtual",
+            |node, _| start_of(node).is_some(),
+            |node, window, cx| {
+                if let Some((connection, start)) = start_of(node) {
+                    ask(connection, start, window, cx);
+                }
+            },
+        )
+        .rare(),
+    );
     registry.command(
         Command::new("keys.virtual", "Virtual keys", |window, cx| {
             if let Some(id) = State::global(cx).connections.read(cx).active() {
@@ -51,7 +54,9 @@ pub fn register(registry: &mut Registry) {
             }
         })
         .menu(Menu::View, "3 diagram")
-        .enabled(|cx| State::global(cx).connections.read(cx).active().is_some()),
+        .place(Place::new("With a connection", |cx| {
+            State::global(cx).connections.read(cx).active().is_some()
+        })),
     );
 }
 

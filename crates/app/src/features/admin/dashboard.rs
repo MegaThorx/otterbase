@@ -2,9 +2,8 @@ use std::{collections::VecDeque, time::Duration};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Selectable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        ActiveTheme as _, Selectable as _, Sizable as _, button::ButtonVariants as _, h_flex,
+        v_flex,
     },
     prelude::*,
     *,
@@ -524,7 +523,7 @@ impl Render for Dashboard {
                     .when(has_scopes, |this| {
                         this.child(h_flex().flex_shrink_0().gap_1().children(scopes.map(
                             |(id, label, scope)| {
-                                Button::new(id)
+                                ui::button(id)
                                     .label(label)
                                     .small()
                                     .ghost()

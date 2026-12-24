@@ -6,7 +6,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         highlighter::{Diagnostic, DiagnosticSeverity},
         input::{Editor, EditorState, InputEvent, RopeExt as _},
@@ -665,7 +665,7 @@ impl DefinitionEditor {
                 let can_debug = debugger::applies(connection, &object, cx);
                 bar.when(can_debug, |bar| {
                     bar.child(
-                        Button::new("debug")
+                        ui::button("debug")
                             .label("Debug…")
                             .icon(IconName::Bug)
                             .small()
@@ -677,7 +677,7 @@ impl DefinitionEditor {
                     )
                 })
                 .child(
-                    Button::new("run")
+                    ui::button("run")
                         .label("Run…")
                         .icon(IconName::Play)
                         .small()
@@ -689,7 +689,7 @@ impl DefinitionEditor {
                 )
             })
             .child(
-                Button::new("preview")
+                ui::button("preview")
                     .label("SQL to run")
                     .small()
                     .ghost()
@@ -699,7 +699,7 @@ impl DefinitionEditor {
             )
             .when(self.object.is_some(), |bar| {
                 bar.child(
-                    Button::new("refresh")
+                    ui::button("refresh")
                         .icon(IconName::RefreshCw)
                         .small()
                         .ghost()
@@ -710,7 +710,7 @@ impl DefinitionEditor {
                 )
             })
             .child(
-                Button::new("save")
+                ui::button("save")
                     .label(if self.object.is_some() {
                         "Save"
                     } else {
@@ -727,7 +727,7 @@ impl DefinitionEditor {
         self.theirs.as_ref()?;
         let theme = cx.theme();
         let button =
-            |id: &'static str, label: &'static str| Button::new(id).label(label).xsmall().outline();
+            |id: &'static str, label: &'static str| ui::button(id).label(label).xsmall().outline();
         Some(
             h_flex()
                 .flex_shrink_0()
@@ -780,7 +780,7 @@ impl Render for DefinitionEditor {
                 .child(text)
         };
         let connect = |cx: &mut Context<Self>| {
-            Button::new("connect")
+            ui::button("connect")
                 .label("Connect")
                 .outline()
                 .on_click(cx.listener(|this, _, _, cx| this.connect(cx)))

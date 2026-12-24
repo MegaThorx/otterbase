@@ -11,7 +11,9 @@ pub use self::view::SearchView;
 #[cfg(test)]
 pub use self::view::open_row;
 use crate::{
-    registry::{Command, Menu, Registry, Saved, Setting, SettingRow, TreeAction, TreeNode, number},
+    registry::{
+        Command, Menu, Place, Registry, Saved, Setting, SettingRow, TreeAction, TreeNode, number,
+    },
     shell,
     state::State,
 };
@@ -29,30 +31,34 @@ pub fn register(registry: &mut Registry) {
         })
         .menu(Menu::Connection, "4 search")
         .shortcut("secondary-alt-v")
-        .enabled(|cx| {
+        .place(Place::new("With an open connection", |cx| {
             let connections = State::global(cx).connections.read(cx);
             connections.active().is_some_and(|id| can_search(id, cx))
-        }),
+        })),
     );
-    registry.tree_action(TreeAction::new(
-        "Search in tables",
-        "1 open",
-        |node, cx| match node {
-            TreeNode::Connection(id) => can_search(*id, cx),
-            TreeNode::Object { connection, object } => {
-                let is_place = matches!(object.kind, ObjectKind::Schema | ObjectKind::Relation(_));
-                is_place && can_search(*connection, cx)
-            }
-            TreeNode::Folder(_) => false,
-        },
-        |node, window, cx| {
-            let place = match node {
-                TreeNode::Object { object, .. } => Some(object.name.clone()),
-                _ => None,
-            };
-            open(node.connection(), place, window, cx);
-        },
-    ));
+    registry.tree_action(
+        TreeAction::new(
+            "Search in tables",
+            "1 open",
+            |node, cx| match node {
+                TreeNode::Connection(id) => can_search(*id, cx),
+                TreeNode::Object { connection, object } => {
+                    let is_place =
+                        matches!(object.kind, ObjectKind::Schema | ObjectKind::Relation(_));
+                    is_place && can_search(*connection, cx)
+                }
+                TreeNode::Folder(_) => false,
+            },
+            |node, window, cx| {
+                let place = match node {
+                    TreeNode::Object { object, .. } => Some(object.name.clone()),
+                    _ => None,
+                };
+                open(node.connection(), place, window, cx);
+            },
+        )
+        .rare(),
+    );
     registry.setting(SettingRow::new("Search in tables", |_| {
         number(
             &TIME,

@@ -13,6 +13,8 @@ use gpui_kit::{
 };
 use otterbase_core::{ColumnInfo, Query, RowBatch, TypeCategory};
 
+use crate::ui::{ActiveLook as _, Letters as _, size};
+
 use super::{
     GridView,
     cell_editor::CellEditor,
@@ -157,25 +159,34 @@ impl ResultGrid {
         self.version += 1;
     }
 
+    /// Whether it is the row of the current cell, and only that is selected.
+    fn is_on(&self, row: usize) -> bool {
+        self.selection.head().is_some_and(|(head, _)| head == row)
+            && !self
+                .selection
+                .is_range(self.model.rows(), self.model.shown.len())
+    }
+
     fn background(&self, row: usize, place: usize, id: RowId, cx: &App) -> Option<Hsla> {
-        let theme = cx.theme();
+        let look = cx.look();
         let model = &self.model;
         let column = model.shown[place].column;
         let mark = if self.failed.contains(&id) || model.edits.is_deleted(id) {
-            Some(theme.danger.opacity(0.18))
+            Some(look.removed)
         } else if let RowId::New(_) = id {
-            Some(theme.success.opacity(0.16))
+            Some(look.added)
         } else if model.is_changed(id, column) {
-            Some(theme.warning.opacity(0.22))
+            Some(look.changed)
         } else {
             None
         };
         if self.selection.contains(row, place) {
             // Both can be seen at once.
-            let selected = theme.selection.opacity(0.45);
-            return Some(mark.map_or(selected, |mark| mark.blend(selected)));
+            let selected = look.chosen;
+            return Some(mark.map_or(selected, |mark| mark.blend(selected.opacity(0.45))));
         }
-        mark
+        // The rest of the row is easier to follow this way.
+        mark.or_else(|| self.is_on(row).then_some(look.chosen))
     }
 
     fn cell(&self, row: usize, place: usize, cx: &App) -> Div {
@@ -193,7 +204,11 @@ impl ResultGrid {
             cell = cell.bg(background);
         }
         if self.selection.head() == Some((row, place)) {
-            cell = cell.border_1().px(px(7.)).border_color(cx.theme().ring);
+            cell = cell
+                .border_2()
+                .rounded(px(6.))
+                .px(px(6.))
+                .border_color(cx.look().accent);
         }
         let muted = cx.theme().muted_foreground;
         let text = div()
@@ -233,7 +248,7 @@ impl ResultGrid {
         let theme = cx.theme();
         let id = self.model.row_id(row);
         let text = match id {
-            Some(RowId::New(_)) => "+".to_owned(),
+            Some(RowId::New(_)) => "new".to_owned(),
             Some(id) if self.model.edits.is_deleted(id) => "−".to_owned(),
             _ => {
                 let new = self.model.edits.new_rows().len();
@@ -251,9 +266,9 @@ impl ResultGrid {
                 true => theme.foreground,
                 false => theme.muted_foreground,
             })
-            .when(is_touched, |cell| cell.bg(theme.accent))
+            .when(is_touched, |cell| cell.bg(cx.look().chosen))
             .when(id.is_some_and(|id| self.failed.contains(&id)), |cell| {
-                cell.bg(theme.danger.opacity(0.3))
+                cell.bg(cx.look().removed)
             })
             .child(SharedString::from(text))
     }
@@ -265,7 +280,7 @@ impl ResultGrid {
         let note = self.notes.get(column).cloned().unwrap_or_default();
         let muted = theme.muted_foreground;
         let icon = if note.is_key {
-            Some((IconName::KeyRound, theme.warning))
+            Some((IconName::KeyRound, cx.look().key))
         } else if note.is_reference {
             Some((IconName::Link2, muted))
         } else {
@@ -330,6 +345,8 @@ impl ResultGrid {
                     .min_w_0()
                     .truncate()
                     .text_color(muted)
+                    .title_font()
+                    .text_size(size(12.5))
                     .child(SharedString::from(preview(&info.name))),
             )
             .child(

@@ -3,16 +3,13 @@ use std::time::Duration;
 use gpui_kit::{
     base::dock::{Panel as BasePanel, PanelEvent, PanelInfo, PanelState},
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
         dock::{Panel, PanelControl},
-        h_flex,
         menu::PopupMenu,
     },
     prelude::*,
     *,
 };
-use otterbase_core::ConnectionProfile;
+use otterbase_core::{ConnectionColor, ConnectionProfile, Environment};
 use otterbase_store::StoredDocument;
 use serde_json::json;
 use uuid::Uuid;
@@ -21,10 +18,19 @@ use super::{Content, documents, groups};
 use crate::{
     registry::{Registry, Saved},
     state::{State, notices},
-    ui,
+    ui::ActiveLook as _,
 };
 
 pub const PANEL: &str = "document";
+
+/// What a tab shows of its document.
+pub struct Face {
+    pub icon: assets::IconName,
+    pub title: SharedString,
+    pub color: Option<ConnectionColor>,
+    pub environment: Option<Environment>,
+    pub is_unsaved: bool,
+}
 
 /// How long typing has to pause before the text is saved.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
@@ -97,6 +103,21 @@ impl DocumentTab {
 
     pub fn content(&self) -> Option<&Content> {
         self.content.as_ref()
+    }
+
+    pub fn face(&self, cx: &App) -> Face {
+        let profile = self.profile(cx);
+        let (icon, title) = match &self.content {
+            Some(content) => (content.icon(cx), content.title(cx)),
+            None => (assets::IconName::FileQuestionMark, "Unknown".into()),
+        };
+        Face {
+            icon,
+            title,
+            color: profile.and_then(|profile| profile.color),
+            environment: profile.map(|profile| profile.environment),
+            is_unsaved: !self.is_kept(cx),
+        }
     }
 
     /// The connection it works on.
@@ -201,67 +222,15 @@ pub fn document_id(state: &PanelState) -> Option<Uuid> {
     }
 }
 
+/// The tabs are drawn by the skin of the dock, see `skin::tab`.
 impl Panel for DocumentTab {
-    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let profile = self.profile(cx);
-        let color = profile.and_then(|profile| profile.color);
-        let environment = profile.map(|profile| profile.environment);
-        let (icon, title) = match &self.content {
-            Some(content) => (content.icon(cx), content.title(cx)),
-            None => (assets::IconName::FileQuestionMark, "Unknown".into()),
-        };
-        h_flex()
-            .gap_1p5()
-            .child(Icon::new(icon).xsmall())
-            .child(div().max_w(px(220.)).truncate().child(title))
-            .when(!self.is_kept(cx), |this| {
-                this.child(
-                    div()
-                        .size_1p5()
-                        .rounded_full()
-                        .bg(cx.theme().warning)
-                        .id("unsaved")
-                        .aria_label("Not saved"),
-                )
-            })
-            .children(color.map(|color| ui::color_dot(color, cx)))
-            .children(environment.and_then(ui::environment_tag))
-            // The dock's own button closes without asking.
-            .when(!self.may_close(cx), |this| {
-                this.child(
-                    Button::new("close-tab")
-                        .icon(assets::IconName::X)
-                        .xsmall()
-                        .ghost()
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            cx.stop_propagation();
-                            let tab = cx.entity();
-                            // It is in use right now.
-                            window.defer(cx, move |window, cx| {
-                                documents::close(&tab, window, cx);
-                            });
-                        })),
-                )
-            })
-    }
-
     fn dropdown_menu(
         &mut self,
         menu: PopupMenu,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> PopupMenu {
-        let own = cx.entity_id().into();
-        // This one is in use right now, so it can't be read like the others.
-        let title = |id| match id == own {
-            true => self.content.as_ref().map(|content| content.title(cx)),
-            false => documents::by_panel(id, cx)?
-                .read(cx)
-                .content()
-                .map(|content| content.title(cx)),
-        };
-        let menu = groups::tab_menu(&cx.entity(), menu, cx);
-        groups::list_tabs(own, title, menu, cx)
+        groups::tab_menu(&cx.entity(), menu, cx)
     }
 
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {
@@ -276,20 +245,12 @@ impl Panel for DocumentTab {
 impl Render for DocumentTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.content {
-            Some(content) => {
-                // A line across the whole tab says where mistakes would hurt.
-                let environment = self.profile(cx).map(|profile| profile.environment);
-                let tint = environment.and_then(|e| ui::environment_tint(e, cx));
-                div()
-                    .size_full()
-                    .when_some(tint, |this, tint| this.border_t_2().border_color(tint))
-                    .child(content.view())
-            }
+            Some(content) => div().size_full().child(content.view()),
             None => div()
                 .size_full()
                 .p_4()
                 .track_focus(&self.focus_handle)
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.look().quiet)
                 .child("This version of Otterbase can't show this tab. Its contents are kept."),
         }
     }

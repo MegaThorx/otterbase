@@ -3,7 +3,7 @@
 use gpui_kit::{
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputState},
         v_flex,
@@ -81,7 +81,7 @@ impl QuickOpen {
                 .gap_2()
                 .child(div().flex_shrink_0().child(name))
                 .child(div().min_w_0().truncate().text_color(muted).child(folder));
-            Button::new(("recent", ix))
+            ui::button(("recent", ix))
                 .ghost()
                 .small()
                 .w_full()

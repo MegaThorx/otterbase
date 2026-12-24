@@ -43,6 +43,8 @@ pub struct GridView {
     pub(super) has_panel: bool,
     pub(super) groups: Option<Entity<GroupView>>,
     pub(super) is_group: bool,
+    /// The page has a bar with [`GridView::note`] and [`GridView::tools`].
+    pub has_page_bar: bool,
     pub(super) status: SharedString,
     pub(super) is_failure: bool,
     /// The cell that was selected when something was refused, and what `status`
@@ -166,6 +168,7 @@ impl GridView {
             has_panel: false,
             groups: None,
             is_group: false,
+            has_page_bar: false,
             status: "Ready".into(),
             is_failure: false,
             refused: None,
@@ -739,7 +742,7 @@ impl Render for GridView {
         };
         self.on_keys(v_flex(), cx)
             .size_full()
-            .children(has_rows.then(|| self.toolbar(cx)))
+            .children((has_rows && !self.has_page_bar).then(|| self.toolbar(cx)))
             .children(
                 self.filter_bar
                     .clone()
@@ -747,47 +750,14 @@ impl Render for GridView {
             )
             .children(self.banner(cx))
             .child(div().flex_1().min_h_0().child(rows))
-            .child(self.status_line(window, cx))
+            .children(self.changes_bar(cx))
             .into_any_element()
     }
 }
 
 impl GridView {
-    fn status_line(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let status = match &self.work {
-            Some((work, _)) => work.clone(),
-            None => self.status.clone(),
-        };
-        h_flex()
-            .id("result-status")
-            .flex_shrink_0()
-            .h(px(28.))
-            .px_3()
-            .gap_4()
-            .border_t_1()
-            .border_color(theme.border)
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(self.is_failure && self.work.is_none(), |line| {
-                        line.text_color(theme.danger)
-                    })
-                    .child(status),
-            )
-            .children(
-                self.arranged_text(cx)
-                    .map(|text| div().flex_shrink_0().child(text)),
-            )
-            .children(self.totals_line(cx))
-    }
-
     fn banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::button::ButtonVariants as _;
         let theme = cx.theme();
         let has_conflicts = !self.conflicts.is_empty();
         let text = match has_conflicts {
@@ -810,14 +780,17 @@ impl GridView {
                 .border_color(theme.danger.opacity(0.4))
                 .child(div().flex_1().min_w_0().child(text))
                 .when(has_conflicts, |banner| {
-                    banner.child(Button::new("resolve").label("Compare…").xsmall().on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.show_conflicts(window, cx);
-                        }),
-                    ))
+                    banner.child(
+                        crate::ui::button("resolve")
+                            .label("Compare…")
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_conflicts(window, cx);
+                            })),
+                    )
                 })
                 .child(
-                    Button::new("dismiss-problem")
+                    crate::ui::button("dismiss-problem")
                         .label("Dismiss")
                         .xsmall()
                         .ghost()

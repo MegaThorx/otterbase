@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     features::{object, object_tree, query::QueryEditor, table_data::TableData},
-    registry::{Command, Menu, Registry, TreeAction, TreeNode},
+    registry::{Command, Menu, Place, Registry, TreeAction, TreeNode},
     shell,
     state::State,
 };
@@ -35,49 +35,58 @@ pub fn register(registry: &mut Registry) {
             }
         },
     ));
-    registry.tree_action(TreeAction::new(
-        "Import…",
-        "5 transfer",
-        |node, _| import_target(node).is_some(),
-        |node, window, cx| {
-            if let Some((connection, schema, table)) = import_target(node) {
-                import::show(connection, schema, table, window, cx);
-            }
-        },
-    ));
-    registry.tree_action(TreeAction::new(
-        "Fill with test data…",
-        "5 transfer",
-        |node, _| table_to_fill(node).is_some(),
-        |node, window, cx| {
-            if let Some((connection, table)) = table_to_fill(node) {
-                generate::show(connection, table, window, cx);
-            }
-        },
-    ));
+    registry.tree_action(
+        TreeAction::new(
+            "Import…",
+            "5 transfer",
+            |node, _| import_target(node).is_some(),
+            |node, window, cx| {
+                if let Some((connection, schema, table)) = import_target(node) {
+                    import::show(connection, schema, table, window, cx);
+                }
+            },
+        )
+        .rare(),
+    );
+    registry.tree_action(
+        TreeAction::new(
+            "Fill with test data…",
+            "5 transfer",
+            |node, _| table_to_fill(node).is_some(),
+            |node, window, cx| {
+                if let Some((connection, table)) = table_to_fill(node) {
+                    generate::show(connection, table, window, cx);
+                }
+            },
+        )
+        .rare(),
+    );
     registry.tree_action(TreeAction::new(
         "Back up…",
         "6 backup",
         can_back_up,
         back_up,
     ));
-    registry.tree_action(TreeAction::new(
-        "Restore…",
-        "6 backup",
-        |node, cx| is_whole(node) && can_back_up(node, cx),
-        |node, window, cx| {
-            if let Some(connection) = database_of(node, cx) {
-                backup::restore(connection, window, cx);
-            }
-        },
-    ));
+    registry.tree_action(
+        TreeAction::new(
+            "Restore…",
+            "6 backup",
+            |node, cx| is_whole(node) && can_back_up(node, cx),
+            |node, window, cx| {
+                if let Some(connection) = database_of(node, cx) {
+                    backup::restore(connection, window, cx);
+                }
+            },
+        )
+        .rare(),
+    );
     registry.command(
         Command::new("transfer.export", "Export…", export_current)
             .menu(Menu::Data, "1 transfer")
             .shortcut("secondary-alt-x")
-            .enabled(|cx| {
+            .place(Place::new("With rows or a table", |cx| {
                 has_rows(cx) || object::any_current(cx).is_some_and(|node| can_export(&node, cx))
-            }),
+            })),
     );
     registry.command(
         Command::new("transfer.import", "Import…", |window, cx| {
@@ -94,7 +103,9 @@ pub fn register(registry: &mut Registry) {
         })
         .menu(Menu::Data, "1 transfer")
         .shortcut("secondary-alt-i")
-        .enabled(|cx| front_connection(cx).is_some()),
+        .place(Place::new("With a connection", |cx| {
+            front_connection(cx).is_some()
+        })),
     );
     registry.command(
         Command::new(
@@ -109,10 +120,10 @@ pub fn register(registry: &mut Registry) {
             },
         )
         .menu(Menu::Data, "1 transfer")
-        .enabled(|cx| {
+        .place(Place::new("With a table", |cx| {
             let node = object::any_current(cx);
             open_table(cx).is_some() || node.as_ref().and_then(table_to_fill).is_some()
-        }),
+        })),
     );
     registry.command(
         Command::new(
@@ -125,7 +136,9 @@ pub fn register(registry: &mut Registry) {
             },
         )
         .menu(Menu::Connection, "8 backup")
-        .enabled(|cx| front_connection(cx).is_some_and(|id| has_tools(id, cx))),
+        .place(Place::new("With a database that can be backed up", |cx| {
+            front_connection(cx).is_some_and(|id| has_tools(id, cx))
+        })),
     );
     registry.command(
         Command::new("transfer.restore", "Restore a backup…", |window, cx| {
@@ -134,7 +147,9 @@ pub fn register(registry: &mut Registry) {
             }
         })
         .menu(Menu::Connection, "8 backup")
-        .enabled(|cx| front_connection(cx).is_some_and(|id| has_tools(id, cx))),
+        .place(Place::new("With a database that can be backed up", |cx| {
+            front_connection(cx).is_some_and(|id| has_tools(id, cx))
+        })),
     );
 }
 

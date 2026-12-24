@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Editor, EditorState, Input, InputEvent, InputState},
         spinner::Spinner,
@@ -686,7 +686,7 @@ impl JobForm {
             })
             .when(kind == Kind::Weekly, |this| {
                 let days = (0..7).map(|ix| {
-                    Button::new(("day", ix))
+                    ui::button(("day", ix))
                         .label(&DAYS[ix][..2])
                         .small()
                         .outline()
@@ -743,7 +743,7 @@ impl JobForm {
             .when(sends && !has_server, |this| {
                 this.child(hint("No mail server is set up yet.", cx))
                     .child(parts::indented(
-                        Button::new("set-up-mail")
+                        ui::button("set-up-mail")
                             .label("Set up mail…")
                             .small()
                             .on_click(|_, window, cx| mail::show(window, cx)),
@@ -757,7 +757,7 @@ impl JobForm {
         let (border, radius) = (theme.border, theme.radius);
         let count = self.steps.len();
         let button = |id: &'static str, icon: IconName, label: &'static str| {
-            Button::new((id, ix))
+            ui::button((id, ix))
                 .icon(icon)
                 .xsmall()
                 .ghost()
@@ -779,7 +779,7 @@ impl JobForm {
             )),
             _ => None,
         };
-        let tag = profile.and_then(|profile| ui::environment_tag(profile.environment));
+        let tag = profile.and_then(|profile| ui::environment_tag(profile.environment, cx));
         let title = match &form.sql {
             Some(_) => "Run SQL".to_owned(),
             None => format!("{} · {}", form.step.title(), form.step.connection_name),
@@ -1031,7 +1031,7 @@ impl Render for JobForm {
             .when(is_new, |right| {
                 right.child(
                     h_flex().flex_shrink_0().child(
-                        Button::new("add-sql")
+                        ui::button("add-sql")
                             .icon(IconName::Plus)
                             .label("Add SQL")
                             .small()

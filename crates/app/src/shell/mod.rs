@@ -1,5 +1,5 @@
-//! The window around the features: menus, the dock with its tabs and panels,
-//! and the status bar. It saves and restores all of them.
+//! The window around the features: the title bar, the dock with its tabs and
+//! panels, and the waterline. It saves and restores all of them.
 
 mod commands;
 mod content;
@@ -8,9 +8,11 @@ mod documents;
 mod groups;
 mod layout;
 mod notices;
+mod skin;
 mod start;
-mod status_bar;
+mod title_bar;
 mod tool_panel;
+mod waterline;
 mod workspace;
 
 pub use commands::register;

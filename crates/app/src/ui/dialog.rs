@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::{
     component::{
         WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::Button,
         checkbox::Checkbox,
         dialog::{DialogAction, DialogClose, DialogFooter},
         input::{Input, InputState},
@@ -12,20 +12,37 @@ use gpui_kit::{
     *,
 };
 
+use super::{Letters as _, size};
+
 /// The buttons at the bottom of a dialog with a form. The right one, named
 /// after what it does, calls the dialog's `on_ok`, as Enter does.
 pub fn dialog_footer(ok: &'static str) -> DialogFooter {
-    DialogFooter::new()
-        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-        .child(DialogAction::new().child(Button::new("ok").label(ok).primary()))
+    footer(None, super::primary_button("ok", ok))
 }
 
 /// The same with one more button, which does something else with the form.
 pub fn dialog_footer_with(other: Button, ok: &'static str) -> DialogFooter {
+    footer(Some(other), super::primary_button("ok", ok))
+}
+
+/// For what can't be undone.
+pub fn danger_footer(ok: impl Into<SharedString>) -> DialogFooter {
+    footer(None, super::danger_button("ok", ok))
+}
+
+fn footer(other: Option<Button>, ok: Button) -> DialogFooter {
+    let cancel = DialogClose::new().trigger(|button| {
+        button
+            .label("Cancel")
+            .title_font()
+            .rounded(px(16.))
+            .h(size(32.))
+            .px(size(14.))
+    });
     DialogFooter::new()
-        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-        .child(other)
-        .child(DialogAction::new().child(Button::new("ok").label(ok).primary()))
+        .child(cancel)
+        .children(other)
+        .child(DialogAction::new().child(ok))
 }
 
 /// A checkbox whose text isn't cut at the bottom, as that of the toolkit is.

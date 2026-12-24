@@ -5,11 +5,7 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use gpui_kit::{
-    component::{WindowExt as _, button::Button},
-    prelude::*,
-    *,
-};
+use gpui_kit::{component::WindowExt as _, prelude::*, *};
 use otterbase_core::{
     Connection,
     catalog::{Introspect, Schemas},
@@ -193,7 +189,7 @@ pub fn footer(
     ok: &'static str,
     submit: impl Fn(&mut App) -> bool + 'static,
 ) -> gpui_kit::component::dialog::DialogFooter {
-    let schedule = Button::new("schedule")
+    let schedule = ui::button("schedule")
         .label("Schedule…")
         .tooltip("Do this by itself at certain times")
         .on_click(move |_, window, cx| {

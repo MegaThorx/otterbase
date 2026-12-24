@@ -5,7 +5,7 @@ use std::{collections::HashSet, ops::Range, rc::Rc};
 use gpui_kit::{
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -158,7 +158,7 @@ impl Render for Picker {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("kind")
+                        ui::button("kind")
                             .label(kinds.name_of(kind))
                             .outline()
                             .dropdown_caret(true)
@@ -224,7 +224,7 @@ impl Render for Picker {
                     ))
                     .child(div().flex_1())
                     .child(
-                        Button::new("pick-all")
+                        ui::button("pick-all")
                             .label(format!("Pick all {}", ui::grouped(all)))
                             .small()
                             .ghost()

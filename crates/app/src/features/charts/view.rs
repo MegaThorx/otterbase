@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         spinner::Spinner,
@@ -342,7 +342,7 @@ impl ChartDocument {
             ),
         )
         .child(
-            Button::new("y")
+            ui::button("y")
                 .label(format!("Values: {values}"))
                 .small()
                 .outline()
@@ -422,7 +422,7 @@ impl ChartDocument {
         .when(self.work.is_some(), |bar| bar.child(Spinner::new().small()))
         .when(self.connection.is_some() && !self.sql.is_empty(), |bar| {
             bar.child(
-                Button::new("reload")
+                ui::button("reload")
                     .icon(IconName::RefreshCw)
                     .small()
                     .ghost()
@@ -435,7 +435,7 @@ impl ChartDocument {
             )
         })
         .child(
-            Button::new("save")
+            ui::button("save")
                 .icon(IconName::Download)
                 .small()
                 .ghost()
@@ -471,7 +471,7 @@ impl ChartDocument {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<T> {
         let this = cx.weak_entity();
-        Button::new(id)
+        ui::button(id)
             .label(format!("{label}: {value}"))
             .small()
             .outline()
@@ -569,7 +569,7 @@ impl Render for ChartDocument {
                         (false, true) => this
                             .child("The rows aren't kept when the app closes.")
                             .child(
-                                Button::new("load")
+                                ui::button("load")
                                     .label("Run the statement again")
                                     .primary()
                                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),

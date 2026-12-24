@@ -9,7 +9,6 @@ use std::{
 use gpui_kit::{
     component::{
         Sizable as _, WindowExt as _,
-        button::Button,
         dialog::DialogId,
         input::InputState,
         setting::{SettingField, SettingItem},
@@ -53,7 +52,7 @@ pub fn register(registry: &mut Registry) {
         let field = SettingField::render(|_, _, cx| {
             let address = address(cx);
             let host = address.split('/').nth(2).unwrap_or_default().to_owned();
-            Button::new("tile-server")
+            ui::button("tile-server")
                 .label(format!("{host}…"))
                 .small()
                 .on_click(|_, window, cx| show(window, cx))

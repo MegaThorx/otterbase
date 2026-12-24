@@ -1,9 +1,7 @@
-use gpui_kit::{
-    component::{ActiveTheme as _, Sizable as _, tag::Tag},
-    prelude::*,
-    *,
-};
+use gpui_kit::{App, Div, Hsla};
 use otterbase_core::Environment;
+
+use super::{ActiveLook as _, Tone, tag};
 
 /// In the order they are offered.
 pub const ENVIRONMENTS: [Environment; 5] = [
@@ -25,30 +23,22 @@ pub fn environment_name(environment: Environment) -> &'static str {
 }
 
 /// Says where a connection leads. Nothing if the user didn't say.
-pub fn environment_tag(environment: Environment) -> Option<Tag> {
-    let tag = match environment {
+pub fn environment_tag(environment: Environment, cx: &App) -> Option<Div> {
+    let tone = match environment {
         Environment::Unspecified => return None,
-        Environment::Development | Environment::Test => Tag::secondary(),
-        // The same in light and dark: the toolkit's own text on these colors
-        // can't be read in the dark theme.
-        Environment::Staging => solid(0xf59e0b, 0x1c1917),
-        Environment::Production => solid(0xdc2626, 0xffffff),
+        Environment::Development | Environment::Test => Tone::Good,
+        Environment::Staging => Tone::Warning,
+        Environment::Production => Tone::Danger,
     };
-    let name = environment_name(environment);
-    Some(tag.xsmall().flex_shrink_0().child(name))
-}
-
-fn solid(background: u32, text: u32) -> Tag {
-    let background = rgb(background).into();
-    Tag::custom(background, rgb(text).into(), background)
+    Some(tag(environment_name(environment), tone, cx))
 }
 
 /// The color that marks whatever works on this environment, where a mistake
 /// would hurt.
 pub fn environment_tint(environment: Environment, cx: &App) -> Option<Hsla> {
     match environment {
-        Environment::Production => Some(cx.theme().danger),
-        Environment::Staging => Some(cx.theme().warning),
+        Environment::Production => Some(cx.look().danger),
+        Environment::Staging => Some(cx.look().warning),
         _ => None,
     }
 }

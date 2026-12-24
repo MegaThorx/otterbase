@@ -5,7 +5,7 @@ use otterbase_core::catalog::{Introspect, Schemas};
 use uuid::Uuid;
 
 use crate::{
-    registry::{Command, Menu, Registry, TreeAction, TreeNode},
+    registry::{Command, Menu, Place, Registry, TreeAction, TreeNode},
     state::{State, jobs},
     ui::count,
 };
@@ -15,7 +15,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("catalog.refresh", "Refresh objects", refresh_active)
             .menu(Menu::Connection, "3 objects")
             .shortcut("f5")
-            .enabled(|cx| active(cx).is_some()),
+            .place(Place::new("With a connection", |cx| active(cx).is_some())),
     );
     registry.tree_action(TreeAction::new(
         "Refresh objects",

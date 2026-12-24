@@ -19,7 +19,7 @@ use otterbase_core::{
 use uuid::Uuid;
 
 use crate::{
-    registry::{Command, Menu, Registry, TreeAction, TreeNode},
+    registry::{Command, Menu, Place, Registry, TreeAction, TreeNode},
     shell,
     state::{State, notices},
     ui,
@@ -31,23 +31,27 @@ const CONTEXT: &str = "Model";
 
 pub fn register(registry: &mut Registry) {
     registry.document::<ModelDocument>();
-    registry.tree_action(TreeAction::new(
-        "New model of its tables",
-        "2 view",
-        |node, cx| chosen(node).is_some_and(|(id, _)| can_model(id, cx)),
-        |node, window, cx| {
-            if let Some((connection, what)) = chosen(node) {
-                of_database(connection, what, window, cx);
-            }
-        },
-    ));
+    registry.tree_action(
+        TreeAction::new(
+            "New model of its tables",
+            "2 view",
+            |node, cx| chosen(node).is_some_and(|(id, _)| can_model(id, cx)),
+            |node, window, cx| {
+                if let Some((connection, what)) = chosen(node) {
+                    of_database(connection, what, window, cx);
+                }
+            },
+        )
+        .rare(),
+    );
     registry.command(Command::new("model.new", "New model", new).menu(Menu::File, "2 model"));
     registry.command(
         Command::new("model.open", "Open a model", files::choose).menu(Menu::File, "2 model"),
     );
     let mut add = |id, title, shortcut: &'static str, run: fn(&mut Window, &mut App)| {
-        let command =
-            Command::new(id, title, run).enabled(|cx| shell::active::<ModelDocument>(cx).is_some());
+        let command = Command::new(id, title, run).place(Place::new("In a model", |cx| {
+            shell::active::<ModelDocument>(cx).is_some()
+        }));
         registry.command(match shortcut {
             "" => command,
             _ => command.shortcut(shortcut).context(CONTEXT),

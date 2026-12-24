@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         kbd::Kbd,
@@ -267,7 +267,7 @@ impl Shortcuts {
                         .w(px(210.))
                         .gap_1()
                         .child(
-                            Button::new("change")
+                            crate::ui::button("change")
                                 .label("Change")
                                 .xsmall()
                                 .outline()
@@ -275,7 +275,7 @@ impl Shortcuts {
                         )
                         .when(has_keys, |this| {
                             this.child(
-                                Button::new("remove")
+                                crate::ui::button("remove")
                                     .label("Remove")
                                     .xsmall()
                                     .ghost()
@@ -284,7 +284,7 @@ impl Shortcuts {
                         })
                         .when(is_changed, |this| {
                             this.child(
-                                Button::new("reset")
+                                crate::ui::button("reset")
                                     .label("Reset")
                                     .xsmall()
                                     .ghost()
@@ -295,7 +295,7 @@ impl Shortcuts {
                         }),
                 );
         };
-        let cancel = Button::new("cancel")
+        let cancel = crate::ui::button("cancel")
             .label("Cancel")
             .xsmall()
             .ghost()
@@ -336,7 +336,7 @@ impl Shortcuts {
                 .child(text)
                 .when(can_use, |this| {
                     this.child(
-                        Button::new("use")
+                        crate::ui::button("use")
                             .label("Use it here instead")
                             .xsmall()
                             .primary()
@@ -452,7 +452,7 @@ impl Render for Shortcuts {
                     .child(div().flex_1())
                     .when(any_changed, |bar| {
                         bar.child(
-                            Button::new("reset-all")
+                            crate::ui::button("reset-all")
                                 .label("Reset all")
                                 .small()
                                 .outline()

@@ -7,6 +7,7 @@ pub mod jobs;
 pub mod links;
 pub mod notices;
 pub mod settings;
+pub mod work;
 
 use std::rc::Rc;
 

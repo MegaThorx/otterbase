@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         resizable::{resizable_panel, v_resizable},
@@ -837,7 +837,7 @@ impl ModelDocument {
         let (own, compared) = (self.connections(cx), this.clone());
         let theme = cx.theme();
         let tool = |id: &'static str, icon, command: &'static str, title: &str| {
-            Button::new(id)
+            ui::button(id)
                 .icon(icon)
                 .small()
                 .ghost()
@@ -854,7 +854,7 @@ impl ModelDocument {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                Button::new("new-table")
+                ui::button("new-table")
                     .icon(IconName::Plus)
                     .label("Table")
                     .small()
@@ -875,7 +875,7 @@ impl ModelDocument {
             )
             .child(size)
             .child(
-                Button::new("compare")
+                ui::button("compare")
                     .label("Compare")
                     .icon(IconName::GitCompare)
                     .small()
@@ -886,7 +886,7 @@ impl ModelDocument {
                     }),
             )
             .child(
-                Button::new("save")
+                ui::button("save")
                     .icon(IconName::Save)
                     .small()
                     .ghost()
@@ -895,7 +895,7 @@ impl ModelDocument {
                     .on_click(cx.listener(|this, _, window, cx| this.save_file(window, cx))),
             )
             .child(
-                Button::new("more")
+                ui::button("more")
                     .icon(IconName::Ellipsis)
                     .small()
                     .ghost()
@@ -1168,7 +1168,7 @@ impl Render for ModelDocument {
                         false => "There are no tables in this model yet.",
                     })
                     .child(
-                        Button::new("add").label("Add a table").primary().on_click(
+                        ui::button("add").label("Add a table").primary().on_click(
                             cx.listener(|this, _, window, cx| this.add_table(window, cx)),
                         ),
                     ),

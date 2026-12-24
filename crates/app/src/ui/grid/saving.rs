@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, rc::Rc, time::Duration};
 use gpui_kit::{
     component::{
         ActiveTheme as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex,
         input::{Editor, EditorState},
@@ -184,10 +184,14 @@ impl GridView {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(hint),
                         )
-                        .children(environment.and_then(ui::environment_tag).map(|tag| {
-                            // In a line of its own, or it would be as wide as the dialog.
-                            h_flex().child(tag)
-                        }))
+                        .children(
+                            environment
+                                .and_then(|environment| ui::environment_tag(environment, cx))
+                                .map(|tag| {
+                                    // In a line of its own, or it would be as wide as the dialog.
+                                    h_flex().child(tag)
+                                }),
+                        )
                         .child(
                             div()
                                 .h(px(380.))
@@ -209,7 +213,7 @@ impl GridView {
                         .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                         .child(
                             DialogAction::new()
-                                .child(Button::new("ok").label("Save to production").danger()),
+                                .child(ui::button("ok").label("Save to production").danger()),
                         ),
                     false => ui::dialog_footer("Save"),
                 })
@@ -457,7 +461,7 @@ impl GridView {
         window.open_dialog(cx, move |dialog, _, cx| {
             let choose = |id: &'static str, label: &'static str, keep: bool| {
                 let this = this.clone();
-                Button::new(id)
+                ui::button(id)
                     .label(label)
                     .flex_1()
                     .on_click(move |_, window, cx| {

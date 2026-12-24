@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::{
     features::{model::ModelDocument, table_data},
-    registry::{Command, Menu, Registry, TreeAction, TreeNode},
+    registry::{Command, Menu, Place, Registry, TreeAction, TreeNode},
     shell,
     state::{State, links},
     ui::{
@@ -55,15 +55,20 @@ pub fn register(registry: &mut Registry) {
     registry.command(
         Command::new("diagram.new", "New diagram", new)
             .menu(Menu::View, "3 diagram")
-            .enabled(|cx| State::global(cx).connections.read(cx).active().is_some()),
+            .place(Place::new("With a connection", |cx| {
+                State::global(cx).connections.read(cx).active().is_some()
+            })),
     );
     registry.command(
         Command::new("diagram.open", "Open a diagram", saved::choose)
             .menu(Menu::View, "3 diagram")
-            .enabled(|cx| State::global(cx).connections.read(cx).active().is_some()),
+            .place(Place::new("With a connection", |cx| {
+                State::global(cx).connections.read(cx).active().is_some()
+            })),
     );
     let mut add = |id, title, shortcut: &'static str, run| {
-        let command = Command::new(id, title, run).enabled(|cx| current(cx).is_some());
+        let command = Command::new(id, title, run)
+            .place(Place::new("In a diagram", |cx| current(cx).is_some()));
         registry.command(match shortcut {
             "" => command,
             _ => command.shortcut(shortcut).context(TAB),
@@ -100,7 +105,9 @@ pub fn register(registry: &mut Registry) {
         )
         .shortcut("f5")
         .context(TAB)
-        .enabled(|cx| shell::active::<DiagramDocument>(cx).is_some()),
+        .place(Place::new("In a diagram", |cx| {
+            shell::active::<DiagramDocument>(cx).is_some()
+        })),
     );
 }
 

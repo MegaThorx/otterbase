@@ -6,7 +6,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -861,7 +861,7 @@ impl CopyPage {
                     ),
             )
             .child(
-                Button::new("schedule")
+                ui::button("schedule")
                     .label("Schedule…")
                     .small()
                     .outline()
@@ -869,7 +869,7 @@ impl CopyPage {
                     .on_click(cx.listener(|this, _, _, cx| this.schedule(cx))),
             )
             .child(
-                Button::new("copy")
+                ui::button("copy")
                     .label("Copy…")
                     .small()
                     .primary()
@@ -981,7 +981,7 @@ impl Render for CopyPage {
                     .border_t_1()
                     .border_color(border)
                     .child(
-                        Button::new("all")
+                        ui::button("all")
                             .label(if are_all_on { "Tick none" } else { "Tick all" })
                             .small()
                             .ghost()

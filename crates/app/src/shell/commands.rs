@@ -1,7 +1,7 @@
 use gpui_kit::{App, base::dock::DockPlacement};
 
 use super::{documents, groups, notices};
-use crate::registry::{Command, Menu, Registry};
+use crate::registry::{Command, Menu, Place, Registry};
 
 pub fn register(registry: &mut Registry) {
     groups::register(registry);
@@ -10,7 +10,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("tab.close", "Close tab", documents::close_active)
             .menu(Menu::File, "8 close")
             .shortcut("secondary-w")
-            .enabled(documents::has_active),
+            .place(documents::WITH_TAB),
     );
     registry.command(
         Command::new("app.quit", "Quit", |window, cx| {
@@ -33,7 +33,7 @@ pub fn register(registry: &mut Registry) {
         )
         .menu(Menu::View, "2 panels")
         .shortcut("secondary-b")
-        .enabled(has_sidebar),
+        .place(Place::new("With a panel on the left", has_sidebar)),
     );
 }
 

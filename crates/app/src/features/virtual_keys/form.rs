@@ -2,7 +2,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         select::{SearchableVec, Select, SelectEvent, SelectState},
         spinner::Spinner,
@@ -362,7 +362,7 @@ impl Render for Form {
                     .child(field(&pair.referenced, "Referenced column", "Column"))
                     .when(!is_single, |row| {
                         row.child(
-                            Button::new(("remove", ix))
+                            ui::button(("remove", ix))
                                 .icon(IconName::X)
                                 .small()
                                 .ghost()
@@ -421,7 +421,7 @@ impl Render for Form {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("another")
+                        ui::button("another")
                             .label("Another column")
                             .icon(IconName::Plus)
                             .small()
@@ -432,12 +432,12 @@ impl Render for Form {
                             })),
                     )
                     .child(match is_running {
-                        true => Button::new("stop")
+                        true => ui::button("stop")
                             .label("Stop")
                             .small()
                             .outline()
                             .on_click(cx.listener(|this, _, _, cx| this.changed(cx))),
-                        false => Button::new("check")
+                        false => ui::button("check")
                             .label("Check the rows")
                             .small()
                             .outline()

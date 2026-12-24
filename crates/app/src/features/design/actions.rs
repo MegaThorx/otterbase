@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     App, SharedString, Window,
-    component::{WindowExt as _, button::Button, h_flex, v_flex},
+    component::{WindowExt as _, h_flex, v_flex},
     prelude::*,
     px,
 };
@@ -18,9 +18,21 @@ use crate::{
     state::State,
 };
 
+/// Besides everything that changes how an object is called or described.
+const RARE: &[&str] = &[
+    "Install extension…",
+    "New trigger",
+    "New rule",
+    "New partition…",
+    "Attach a partition…",
+];
+
 pub fn register(registry: &mut Registry) {
-    let mut add = |title, group, applies, run| {
-        registry.tree_action(TreeAction::new(title, group, applies, run));
+    let mut add = |title: &'static str, group: &'static str, applies, run| {
+        let mut action = TreeAction::new(title, group, applies, run);
+        action.danger = group == "9 remove";
+        action.rare = group == "8 edit" || RARE.contains(&title);
+        registry.tree_action(action);
     };
     add(
         "Design table",
@@ -360,7 +372,7 @@ fn choose(connection: Uuid, schema: String, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, _| {
         let button = |(name, new): (&'static str, New)| {
             let schema = schema.clone();
-            Button::new(name)
+            crate::ui::button(name)
                 .label(name)
                 .outline()
                 .flex_1()

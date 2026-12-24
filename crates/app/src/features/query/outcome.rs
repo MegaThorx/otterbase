@@ -4,11 +4,10 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
-        menu::PopupMenuItem,
-        spinner::Spinner,
-        tab::{Tab, TabBar},
+        menu::{ContextMenuExt as _, PopupMenuItem},
+        tooltip::Tooltip,
         v_flex,
     },
     prelude::*,
@@ -19,9 +18,13 @@ use otterbase_core::{
     sql::params::Filled,
 };
 
-use crate::ui::{
-    self, Results,
-    grid::{self, GridEvent, GridView, TabSession},
+use crate::{
+    state::work::{self, Work},
+    ui::{
+        self, ActiveLook as _, Results, Scene,
+        grid::{self, GridEvent, GridView, TabSession},
+        size,
+    },
 };
 
 /// Older ones are dropped. A loop in a script can raise any number of them.
@@ -147,6 +150,8 @@ struct Run {
     open: Option<u64>,
     results: usize,
     paused: bool,
+    /// There while the server works on it.
+    work: Option<Work>,
     /// Another run has started since.
     released: bool,
     _reader: Task<()>,
@@ -377,6 +382,7 @@ impl Outcome {
             open: None,
             results: 0,
             paused: false,
+            work: Some(work::start(cx)),
             released: false,
             _reader: reader,
         });
@@ -398,11 +404,14 @@ impl Outcome {
                 }
             }
             QueryEvent::Rows(_) => {
-                self.runs[ix].paused = false;
+                let run = &mut self.runs[ix];
+                run.paused = false;
+                run.work.get_or_insert_with(|| work::start(cx));
                 self.pass_on(ix, event, cx);
             }
             QueryEvent::Paused => {
                 self.runs[ix].paused = true;
+                self.runs[ix].work = None;
                 self.pass_on(ix, event, cx);
                 let open = self.runs[ix].open;
                 if let Some(set) = self.sets.iter_mut().find(|set| Some(set.id) == open) {
@@ -463,9 +472,12 @@ impl Outcome {
         let view = cx.new(|cx| {
             let mut view = Results::new("", window, cx);
             view.attach(run.session.clone(), sql.to_owned(), query, lock, cx);
+            view.grid.update(cx, |grid, _| grid.has_page_bar = true);
             view
         });
         let grid = view.read(cx).grid.clone();
+        // The bar shows how it is.
+        cx.observe(&grid, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&grid, |this, _, event, cx| match event {
             GridEvent::NeedsSession => this.release(cx),
             // It may have become part of a transaction, or have started one.
@@ -713,76 +725,110 @@ impl Outcome {
         );
     }
 
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// What there is to look at on the left, how it is, and what can be done
+    /// with it on the right.
+    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let grid = self
+            .on_show()
+            .map(|(_, _, view)| view.read(cx).grid.clone());
+        let look = *cx.look();
+        ui::bar()
+            .min_h(size(42.))
+            .child(
+                h_flex()
+                    .id("results")
+                    .role(Role::TabList)
+                    // The rest of the bar has to stay in view.
+                    .max_w(relative(0.6))
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .gap(size(2.))
+                    .p(size(3.))
+                    .rounded(size(13.))
+                    .bg(look.field)
+                    .overflow_x_scroll()
+                    .track_scroll(&self.tabs)
+                    .children(self.names(cx)),
+            )
+            .children(grid.as_ref().map(|grid| grid.read(cx).note(cx)))
+            .child(ui::gap())
+            .children(
+                grid.into_iter()
+                    .flat_map(|grid| grid.update(cx, |grid, cx| grid.tools(|_| Vec::new(), cx))),
+            )
+    }
+
+    fn names(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let look = *cx.look();
         let failed = matches!(self.messages.last(), Some(last) if last.kind == MessageKind::Error);
-        let messages = Tab::new().label("Messages").when(failed, |tab| {
-            tab.suffix(div().mr_2().size_1p5().rounded_full().bg(cx.theme().danger))
-        });
-        let tabs = self.sets.iter().map(|set| {
-            let id = set.id;
-            let label = set.name.clone().unwrap_or(set.title.clone());
-            let label = format!("{label}  {}", set.detail);
-            let pin = (set.pinned).then(|| {
-                Icon::new(IconName::Pin)
-                    .xsmall()
-                    .text_color(cx.theme().primary)
+        let this = cx.weak_entity();
+        let dot = |color: Hsla| {
+            div()
+                .size(size(7.))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(color)
+        };
+        let is_on = self.shown == Shown::Messages;
+        let messages = ui::segment("messages", "Messages".into(), is_on, cx)
+            .when(failed, |name| name.child(dot(look.danger)))
+            .on_click(cx.listener(|this, _, _, cx| this.show(Shown::Messages, cx)))
+            .context_menu({
+                let this = this.clone();
+                move |menu, _, cx| tab_menu(None, &this, menu, cx)
             });
-            Tab::new()
-                .label(label)
-                .when_some(pin, |tab, pin| tab.prefix(div().pl_2().child(pin)))
-                .suffix(
-                    h_flex()
-                        .pr_1()
-                        .gap_1()
-                        .when(set.is_unsaved(cx), |line| {
-                            line.child(
-                                div()
-                                    .id(("unsaved-result", id))
-                                    .size_1p5()
-                                    .rounded_full()
-                                    .bg(cx.theme().warning)
-                                    .aria_label("Not saved"),
-                            )
-                        })
-                        .child(
-                            Button::new(("close-result", id))
-                                .icon(IconName::X)
-                                .xsmall()
-                                .ghost()
-                                .tooltip("Close this result")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.ask_close(id, window, cx);
-                                })),
-                        ),
-                )
+        let sets = self.sets.iter().map(|set| {
+            let (id, this) = (set.id, this.clone());
+            let title = set.name.clone().unwrap_or(set.title.clone());
+            let is_on = self.shown == Shown::Set(id);
+            let detail = SharedString::from(format!("{title}, {}", set.detail));
+            ui::segment(("result", id), title, is_on, cx)
+                .max_w(size(220.))
+                .overflow_hidden()
+                .when(set.pinned, |name| {
+                    name.child(
+                        Icon::new(IconName::Pin)
+                            .size(size(12.))
+                            .text_color(look.accent),
+                    )
+                })
+                .when(set.is_unsaved(cx), |name| {
+                    name.child(
+                        dot(look.key)
+                            .id(("unsaved-result", id))
+                            .aria_label("Not saved"),
+                    )
+                })
+                // One result alone goes with the next run.
+                .when(is_on && self.sets.len() > 1, |name| {
+                    name.pr(size(4.)).child(
+                        ui::button(("close-result", id))
+                            .icon(IconName::X)
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Close this result")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_close(id, window, cx);
+                            })),
+                    )
+                })
+                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show(Shown::Set(id), cx);
+                    if let Some(set) = this.sets.iter().find(|set| set.id == id) {
+                        let grid = set.grid(cx).clone();
+                        grid.update(cx, |grid, cx| grid.become_current(cx));
+                    }
+                }))
+                .context_menu(move |menu, _, cx| tab_menu(Some(id), &this, menu, cx))
+                .into_any_element()
         });
-        let ids: Vec<u64> = self.sets.iter().map(|set| set.id).collect();
-        let (clicked, this) = (ids.clone(), cx.weak_entity());
-        TabBar::new("results")
-            .underline()
-            .border_b_0()
-            .small()
-            .track_scroll(&self.tabs)
-            .child(messages)
-            .children(tabs)
-            .selected_index(match self.shown {
-                Shown::Set(_) => self.shown_ix().map_or(0, |ix| ix + 1),
-                Shown::Messages => 0,
-                Shown::Nothing => usize::MAX,
-            })
-            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                let set = ix.checked_sub(1).and_then(|ix| clicked.get(ix));
-                this.show(set.map_or(Shown::Messages, |id| Shown::Set(*id)), cx);
-                if let Some(set) = this.sets.iter().find(|shown| Some(&shown.id) == set) {
-                    let grid = set.grid(cx).clone();
-                    grid.update(cx, |grid, cx| grid.become_current(cx));
-                }
-            }))
-            .context_menu(move |ix, menu, _, cx| {
-                let set = ix.checked_sub(1).and_then(|ix| ids.get(ix).copied());
-                tab_menu(set, &this, menu, cx)
-            })
+        let sets: Vec<_> = sets.collect();
+        [messages.into_any_element()]
+            .into_iter()
+            .chain(sets)
+            .collect()
     }
 
     fn message(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -851,14 +897,12 @@ impl Outcome {
                 Some(set) => set.view.clone().into_any_element(),
                 None => hint("".into()),
             },
-            Shown::Nothing if self.is_busy() => h_flex()
-                .p_4()
-                .gap_2()
-                .text_color(theme.muted_foreground)
-                .child(Spinner::new().small())
-                .child("Running…")
-                .into_any_element(),
-            Shown::Nothing => hint(self.hint.clone()),
+            Shown::Nothing if self.is_busy() => {
+                ui::empty(Scene::Peek, "Running…", "The rows show up here.").into_any_element()
+            }
+            Shown::Nothing => {
+                ui::empty(Scene::Peek, "Nothing run yet", self.hint.clone()).into_any_element()
+            }
             Shown::Messages if self.messages.is_empty() => hint(
                 "Messages from the database and the outcome of each statement show up here.".into(),
             ),
@@ -1004,16 +1048,7 @@ impl Render for Outcome {
         let has_tabs = !self.sets.is_empty() || !self.messages.is_empty();
         v_flex()
             .size_full()
-            .when(has_tabs, |this| {
-                this.child(
-                    div()
-                        .flex_shrink_0()
-                        .px_3()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(self.tab_bar(cx)),
-                )
-            })
+            .when(has_tabs, |this| this.child(self.bar(cx)))
             .child(div().flex_1().min_h_0().child(self.body(cx)))
     }
 }

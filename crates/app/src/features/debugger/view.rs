@@ -9,7 +9,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{
             Editor, EditorState, InputHitArea, Position, TextDecoration, TextDecorationCollection,
@@ -869,7 +869,7 @@ impl DebuggerTab {
         if self.run.is_none() {
             bar = bar
                 .child(
-                    Button::new("debug")
+                    ui::button("debug")
                         .label("Debug…")
                         .icon(IconName::Bug)
                         .small()
@@ -879,7 +879,7 @@ impl DebuggerTab {
                 )
                 .when(self.last.is_some(), |bar| {
                     bar.child(
-                        Button::new("again")
+                        ui::button("again")
                             .label("Again")
                             .icon(IconName::RotateCcw)
                             .small()
@@ -923,7 +923,7 @@ impl DebuggerTab {
             ];
             for (id, label, icon, enabled, step) in steps {
                 bar = bar.child(
-                    Button::new(id)
+                    ui::button(id)
                         .icon(icon)
                         .small()
                         .ghost()
@@ -934,7 +934,7 @@ impl DebuggerTab {
                 );
             }
             bar = bar.child(
-                Button::new("debugger.stop")
+                ui::button("debugger.stop")
                     .icon(IconName::Square)
                     .small()
                     .ghost()
@@ -962,7 +962,7 @@ impl DebuggerTab {
         .child(div().flex_1())
         .when(is_elsewhere, |bar| {
             bar.child(
-                Button::new("back")
+                ui::button("back")
                     .label("Back to the first routine")
                     .small()
                     .ghost()
@@ -1002,14 +1002,14 @@ impl DebuggerTab {
                     .child("Keep what the call did to the database? Until then its locks stay."),
             )
             .child(
-                Button::new("keep")
+                ui::button("keep")
                     .label("Keep changes")
                     .xsmall()
                     .outline()
                     .on_click(cx.listener(|this, _, _, cx| this.decide(true, cx))),
             )
             .child(
-                Button::new("undo")
+                ui::button("undo")
                     .label("Undo changes")
                     .xsmall()
                     .primary()
@@ -1033,7 +1033,7 @@ impl DebuggerTab {
             Stage::Offline => {
                 return message("This tab needs its connection.".into())
                     .child(
-                        Button::new("connect")
+                        ui::button("connect")
                             .label("Connect")
                             .outline()
                             .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),

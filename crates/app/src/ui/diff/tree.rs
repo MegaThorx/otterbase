@@ -12,7 +12,7 @@ use gpui_kit::{
     base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp},
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -356,7 +356,7 @@ impl DiffTree {
         let chips = STATES.map(|state| {
             let is_shown = self.shown.contains(&state);
             let count = self.count(state);
-            Button::new(title(state))
+            ui::button(title(state))
                 .xsmall()
                 .ghost()
                 .selected(is_shown)
@@ -521,7 +521,7 @@ impl DiffTree {
                     .child(one_line(detail)),
             )
             .children(reject.map(|(object, column)| {
-                Button::new(("reject", ix))
+                ui::button(("reject", ix))
                     .label("Not the same")
                     .xsmall()
                     .ghost()

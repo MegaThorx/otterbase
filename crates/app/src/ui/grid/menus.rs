@@ -3,10 +3,8 @@
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+        Disableable as _, Icon, h_flex,
+        menu::{PopupMenu, PopupMenuItem},
         tooltip::Tooltip,
     },
     prelude::*,
@@ -20,7 +18,7 @@ use otterbase_core::{
 use super::{GridEvent, GridView, ResultGrid, edits::RowId, selection::Unit};
 use crate::{
     registry::{RunCommand, commands},
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, menus::Entry, size},
 };
 
 type Act = fn(&mut GridView, &mut Window, &mut Context<GridView>);
@@ -108,44 +106,17 @@ pub fn cells(
     });
     let references = references(this, grid, cx);
     let weak = view.downgrade();
-    let mut menu = menu
-        .max_w(px(420.))
-        .item(command("Copy", "grid.copy"))
-        .item(command("Copy with column names", "grid.copy_with_names"));
-    let copies = weak.clone();
-    let formats = PopupMenu::build(window, cx, move |menu, _, cx| {
-        GridView::copy_menu(copies, menu, cx)
-    });
-    menu = menu.item(PopupMenuItem::submenu("Copy as", formats));
-    menu = menu
-        .separator()
-        .item(command("Edit", "grid.edit").disabled(is_fixed))
-        .item(command("Paste", "grid.paste").disabled(is_fixed))
-        .item(command("Set to NULL", "grid.set_null").disabled(is_fixed))
-        .item(command("Set to default", "grid.set_default").disabled(is_fixed))
-        .separator()
-        .item(command("Add row", "grid.add_row").disabled(is_fixed))
-        .item(command("Duplicate rows", "grid.duplicate_rows").disabled(is_fixed))
-        .item(command("Delete rows", "grid.delete_rows").disabled(is_fixed));
-    if is_changed {
-        menu = menu.item(item(
-            "Take back changes of these rows",
-            view,
-            |view, _, cx| {
-                view.revert_rows(cx);
-            },
-        ));
-    }
-    if !references.is_empty() {
-        menu = menu.separator();
-        for (title, table, filter) in references {
-            let view = weak.clone();
-            menu = menu.item(PopupMenuItem::new(title).on_click(move |_, _, cx| {
-                let (table, filter) = (table.clone(), filter.clone());
-                let _ = view.update(cx, |_, cx| cx.emit(GridEvent::Follow { table, filter }));
-            }));
-        }
-    }
+    let command = |id, title: &'static str, group| {
+        Entry::command(id, group, cx).map(|entry| entry.title(title))
+    };
+    let act = |title: String, group, act: Act| {
+        let view = weak.clone();
+        Entry::new(title, group, move |window, cx| {
+            let _ = view.update(cx, |view, cx| act(view, window, cx));
+        })
+    };
+    let mut entries: Vec<Entry> = command("grid.copy", "Copy", "copy").into_iter().collect();
+    // The value of the current cell, to filter by.
     let value = grid
         .selection
         .head()
@@ -164,21 +135,64 @@ pub fn cells(
             Some((model.columns[column].info.name.clone(), short))
         });
     if let Some((name, value)) = value {
-        menu = menu
-            .separator()
-            .item(item(
-                format!("Only rows where {name} is {value}"),
-                view,
-                |view, window, cx| view.filter_by_value(Operator::Is, window, cx),
-            ))
-            .item(item(
+        entries.push(act(
+            format!("Only rows where {name} is {value}"),
+            "copy",
+            |view, window, cx| view.filter_by_value(Operator::Is, window, cx),
+        ));
+        entries.push(
+            act(
                 format!("Without rows where {name} is {value}"),
-                view,
+                "find",
                 |view, window, cx| view.filter_by_value(Operator::IsNot, window, cx),
-            ));
+            )
+            .rare(),
+        );
     }
-    menu.separator()
-        .item(command("Show value and row", "grid.panel"))
+    for (ix, (title, table, filter)) in references.into_iter().enumerate() {
+        let view = weak.clone();
+        let entry = Entry::new(
+            title,
+            if ix == 0 { "copy" } else { "find" },
+            move |_, cx| {
+                let (table, filter) = (table.clone(), filter.clone());
+                let _ = view.update(cx, |_, cx| cx.emit(GridEvent::Follow { table, filter }));
+            },
+        );
+        entries.push(if ix == 0 { entry } else { entry.rare() });
+    }
+    if !is_fixed {
+        entries.extend(command("grid.edit", "Edit", "edit"));
+        entries.extend(command("grid.set_null", "Set to NULL", "edit"));
+        if is_changed {
+            entries.push(act(
+                "Take back changes of these rows".into(),
+                "edit",
+                |view, _, cx| view.revert_rows(cx),
+            ));
+        }
+    }
+    let copies = weak.clone();
+    entries
+        .extend(command("grid.copy_with_names", "Copy with column names", "copy").map(Entry::rare));
+    entries.push(
+        Entry::list("Copy as", "copy", move |menu, _, cx| {
+            GridView::copy_menu(copies.clone(), menu, cx)
+        })
+        .rare(),
+    );
+    if !is_fixed {
+        let rare = [
+            command("grid.paste", "Paste", "copy"),
+            command("grid.set_default", "Set to default", "edit"),
+            command("grid.add_row", "Add row", "rows"),
+            command("grid.duplicate_rows", "Duplicate rows", "rows"),
+        ];
+        entries.extend(rare.into_iter().flatten().map(Entry::rare));
+        entries.extend(command("grid.delete_rows", "Delete rows", "rows").map(Entry::danger));
+    }
+    entries.extend(command("grid.panel", "Show value and row", "find").map(Entry::rare));
+    ui::menus::fill(menu.max_w(px(420.)), entries, window, cx)
 }
 
 /// The menu on the name of a column.
@@ -274,211 +288,238 @@ pub fn column(
 }
 
 impl GridView {
-    pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let fixed = self.why_fixed(cx);
-        let is_fixed = fixed.is_some();
-        let edits = &self.model(cx).edits;
-        let count = edits.count();
-        let (can_undo, can_redo) = (edits.can_undo(), edits.can_redo());
-        let is_working = self.work.is_some();
-        let theme = cx.theme();
-        let button = |id: &'static str, icon: IconName, tip: &'static str, act: Act| {
-            Button::new(id)
-                .icon(icon)
-                .small()
-                .ghost()
-                .tooltip(tip)
-                .accessibility_label(tip)
-                .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
+    /// How it all is, for the start of a bar: how many rows there are, or what
+    /// is being done.
+    pub fn note(&self, cx: &App) -> impl IntoElement + use<> {
+        let look = cx.look();
+        let is_failure = self.is_failure && self.work.is_none();
+        let status = match &self.work {
+            Some((work, _)) => work.clone(),
+            None => self.status.clone(),
         };
-        let view = cx.weak_entity();
-        let copies = view.clone();
-        let changes = h_flex()
-            .gap_0p5()
-            .child(
-                button("grid-add", IconName::Plus, "Add row", GridView::add_row)
-                    .disabled(is_fixed || is_working),
-            )
-            .child(
-                button(
-                    "grid-duplicate",
-                    IconName::CopyPlus,
-                    "Duplicate rows",
-                    GridView::duplicate_rows,
-                )
-                .disabled(is_fixed || is_working),
-            )
-            .child(
-                button(
-                    "grid-delete",
-                    IconName::Minus,
-                    "Delete rows",
-                    |this, _, cx| {
-                        this.delete_rows(cx);
-                    },
-                )
-                .disabled(is_fixed || is_working),
-            )
-            .child(
-                button("grid-undo", IconName::Undo2, "Undo", |this, _, cx| {
-                    this.undo(cx);
-                })
-                .disabled(!can_undo || is_working),
-            )
-            .child(
-                button("grid-redo", IconName::Redo2, "Redo", |this, _, cx| {
-                    this.redo(cx);
-                })
-                .disabled(!can_redo || is_working),
-            );
-        let saving = h_flex()
-            .gap_1()
-            .child(
-                Button::new("grid-save")
-                    .label("Save")
-                    .xsmall()
-                    .primary()
-                    .loading(is_working)
-                    .tooltip("Write the changes to the database")
-                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-            )
-            .child(
-                Button::new("grid-preview")
-                    .label("Preview SQL")
-                    .xsmall()
-                    .disabled(is_working)
-                    .on_click(cx.listener(|this, _, window, cx| this.preview_changes(window, cx))),
-            )
-            .child(
-                Button::new("grid-discard")
-                    .label("Discard")
-                    .xsmall()
-                    .disabled(is_working)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.discard(cx);
-                        this.set_status("The changes were discarded.", false, cx);
-                    })),
-            )
+        h_flex()
+            .id("result-status")
+            .min_w_0()
+            .gap(size(10.))
+            .body()
+            .text_color(look.quiet)
             .child(
                 div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(ui::count(count, "changed row", "changed rows")),
-            );
-        let read_only = fixed.filter(|_| !self.is_group).map(|why| {
-            h_flex()
-                .id("grid-read-only")
-                .gap_1()
-                .min_w_0()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .tooltip({
-                    let why = why.clone();
-                    move |window, cx| Tooltip::new(why.clone()).build(window, cx)
-                })
-                .child(
-                    gpui_kit::component::Icon::new(IconName::Lock)
-                        .size_3()
-                        .flex_shrink_0(),
-                )
-                .child(div().min_w_0().truncate().child(why))
-        });
-        let has_filter = self.filter_bar.is_some();
-        let is_grouped = self.is_group;
-        let tools = h_flex()
-            .gap_0p5()
-            .flex_shrink_0()
-            .when(!is_grouped, |tools| {
-                tools
-                    .child(
-                        button(
-                            "grid-filter",
-                            match self.filter.is_empty() {
-                                true => IconName::ListFilter,
-                                false => IconName::FunnelPlus,
-                            },
-                            "Filter",
-                            GridView::toggle_filter,
-                        )
-                        .toggled(has_filter),
-                    )
-                    .child(button(
-                        "grid-group",
-                        IconName::Group,
-                        "Group and count",
-                        |this, window, cx| this.group_by(None, window, cx),
-                    ))
-            })
-            .child(button(
-                "grid-chart",
-                IconName::ChartColumn,
-                "Show as chart",
-                |this, window, cx| {
-                    // It looks for the current grid.
-                    this.become_current(cx);
-                    window.defer(cx, |window, cx| commands::run("chart.open", window, cx));
-                },
-            ))
-            .child(
-                Button::new("grid-columns")
-                    .icon(IconName::Columns3Cog)
-                    .small()
-                    .ghost()
-                    .tooltip("Columns")
-                    .accessibility_label("Columns")
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                        columns_menu(&view, menu, cx)
-                    }),
+                    .min_w_0()
+                    .truncate()
+                    .when(is_failure, |line| line.text_color(look.danger))
+                    .child(status),
             )
-            .when(!is_grouped, |tools| {
-                tools.child(
-                    Button::new("grid-export")
-                        .icon(IconName::Download)
-                        .small()
-                        .ghost()
-                        .tooltip(commands::with_shortcut("Export", "transfer.export", cx))
-                        .accessibility_label("Export")
-                        .on_click(|_, window, cx| {
+            .children(
+                self.arranged_text(cx)
+                    .map(|text| div().flex_shrink_0().child(text)),
+            )
+    }
+
+    /// What can be done with the rows, for the end of a bar. `more` is what
+    /// the page adds behind the “…”.
+    pub fn tools(
+        &self,
+        more: impl Fn(&App) -> Vec<Entry> + 'static,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let has_rows = !self.model(cx).columns.is_empty() && self.grid(cx).message().is_empty();
+        if self.groups.is_some() || !has_rows {
+            return Vec::new();
+        }
+        let look = *cx.look();
+        let is_grouped = self.is_group;
+        let mut tools = Vec::new();
+        if let Some(why) = self.why_fixed(cx).filter(|_| !is_grouped) {
+            let lock = h_flex()
+                .id("grid-read-only")
+                .role(Role::Image)
+                .aria_label(format!("These rows can't be changed. {why}"))
+                .size(size(30.))
+                .flex_shrink_0()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::Lock)
+                        .size(size(14.))
+                        .text_color(look.quiet),
+                )
+                .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx));
+            tools.push(lock.into_any_element());
+        }
+        if !is_grouped {
+            let has_filter = self.filter_bar.is_some();
+            tools.push(
+                ui::ghost_button("grid-filter", "Filter")
+                    .icon(match self.filter.is_empty() {
+                        true => IconName::ListFilter,
+                        false => IconName::FunnelPlus,
+                    })
+                    .tooltip(commands::with_shortcut("Filter", "grid.filter", cx))
+                    .toggled(has_filter)
+                    .when(has_filter, |button| button.bg(look.raised))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_filter(window, cx)))
+                    .into_any_element(),
+            );
+            tools.push(
+                ui::ghost_button("grid-export", "Export")
+                    .icon(IconName::Download)
+                    .tooltip(commands::with_shortcut("Export", "transfer.export", cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        // It looks for the current rows.
+                        this.become_current(cx);
+                        window.defer(cx, |window, cx| {
                             commands::run("transfer.export", window, cx);
+                        });
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let view = cx.weak_entity();
+        tools.push(ui::menus::more_button(
+            "grid-more",
+            move |_, cx| {
+                // The commands look for the current rows.
+                let _ = view.update(cx, |view, cx| view.become_current(cx));
+                let mut entries = more_entries(&view, is_grouped, cx);
+                entries.extend(more(cx));
+                entries
+            },
+            cx,
+        ));
+        if !is_grouped {
+            tools.push(
+                ui::icon_toggle(
+                    "grid-panel",
+                    IconName::PanelRight,
+                    "Show value and row",
+                    self.has_panel,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)))
+                .into_any_element(),
+            );
+        }
+        tools
+    }
+
+    /// The bar for places that don't have one of their own.
+    pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        ui::bar()
+            .id("grid-toolbar")
+            .min_h(size(42.))
+            .child(self.note(cx))
+            .child(ui::gap())
+            .children(self.tools(|_| Vec::new(), cx))
+    }
+
+    /// Below the rows as long as there is something to save.
+    pub(super) fn changes_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let edits = &self.model(cx).edits;
+        let count = edits.count();
+        if count == 0 {
+            return None;
+        }
+        let look = *cx.look();
+        let is_working = self.work.is_some();
+        let (new, deleted) = (edits.new_rows().len(), edits.deleted().count());
+        let changed = count.saturating_sub(new + deleted);
+        let parts = [(changed, "changed"), (deleted, "deleted"), (new, "new")];
+        let parts = parts.into_iter().filter(|(count, _)| *count > 0);
+        let parts: Vec<_> = parts
+            .map(|(count, what)| format!("{} {what}", ui::grouped(count)))
+            .collect();
+        Some(
+            h_flex()
+                .id("grid-changes")
+                .flex_shrink_0()
+                .h(size(52.))
+                .px(size(14.))
+                .gap(size(8.))
+                .bg(look.raised)
+                .child(div().size(size(8.)).rounded_full().bg(look.key))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .title_font()
+                        .body()
+                        .child(match count {
+                            1 => "1 change is not saved".to_owned(),
+                            _ => format!("{} changes are not saved", ui::grouped(count)),
                         }),
                 )
-            })
-            .child(
-                Button::new("grid-copy")
-                    .icon(IconName::Copy)
-                    .small()
-                    .ghost()
-                    .tooltip("Copy as")
-                    .accessibility_label("Copy as")
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                        GridView::copy_menu(copies.clone(), menu, cx)
-                    }),
-            )
-            .when(!is_grouped, |tools| {
-                tools.child(
-                    button(
-                        "grid-panel",
-                        IconName::PanelRight,
-                        "Show value and row",
-                        GridView::toggle_panel,
-                    )
-                    .toggled(self.has_panel),
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .body()
+                        .text_color(look.quiet)
+                        .child(parts.join(", ")),
                 )
-            });
-        h_flex()
-            .id("grid-toolbar")
-            .flex_shrink_0()
-            .h(px(34.))
-            .px_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .when(!is_grouped, |bar| bar.child(changes))
-            .when(count > 0, |bar| bar.child(saving))
-            .children(read_only)
-            .child(div().flex_1())
-            .child(tools)
+                .child(ui::gap())
+                .child(
+                    ui::ghost_button("grid-preview", "Preview as SQL")
+                        .disabled(is_working)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.preview_changes(window, cx)),
+                        ),
+                )
+                .child(
+                    ui::ghost_button("grid-discard", "Discard")
+                        .disabled(is_working)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.discard(cx);
+                            this.set_status("The changes were discarded.", false, cx);
+                        })),
+                )
+                .child(
+                    ui::primary_button("grid-save", "Save changes")
+                        .loading(is_working)
+                        .tooltip(commands::with_shortcut(
+                            "Write the changes to the database",
+                            "grid.save",
+                            cx,
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                ),
+        )
     }
+}
+
+fn more_entries(view: &WeakEntity<GridView>, is_grouped: bool, cx: &App) -> Vec<Entry> {
+    let Some(this) = view.upgrade() else {
+        return Vec::new();
+    };
+    let (columns, copies) = (view.clone(), view.clone());
+    let edits = &this.read(cx).model(cx).edits;
+    let (can_undo, can_redo) = (edits.can_undo(), edits.can_redo());
+    let command = |id, group| Entry::command(id, group, cx);
+    let show = [
+        command("grid.add_row", "add"),
+        command("chart.open", "show"),
+        command("map.open", "show"),
+        Some(Entry::list("Columns", "show", move |menu, _, cx| {
+            columns_menu(&columns, menu, cx)
+        })),
+        Some(Entry::list("Copy as", "show", move |menu, _, cx| {
+            GridView::copy_menu(copies.clone(), menu, cx)
+        })),
+    ];
+    let mut entries: Vec<_> = show.into_iter().flatten().collect();
+    if !is_grouped {
+        entries.extend(command("grid.group", "rows"));
+        if this.read(cx).grid(cx).is_waiting_for_more() {
+            entries.extend(command("grid.load_all", "rows"));
+        }
+        let rare = [
+            command("grid.duplicate_rows", "edit"),
+            command("grid.delete_rows", "edit"),
+            command("grid.undo", "undo").filter(|_| can_undo),
+            command("grid.redo", "undo").filter(|_| can_redo),
+            command("grid.go_to_row", "find"),
+        ];
+        entries.extend(rare.into_iter().flatten().map(Entry::rare));
+    }
+    entries
 }
 
 /// Every column with a check mark if it is shown.

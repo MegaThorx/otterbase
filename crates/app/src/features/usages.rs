@@ -8,14 +8,8 @@ use gpui_kit::{
         dock::DockPlacement,
     },
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-        input::Position,
-        list::ListItem,
-        scroll::ScrollableElement as _,
-        spinner::Spinner,
-        v_flex,
+        ActiveTheme as _, Icon, Sizable as _, button::ButtonVariants as _, h_flex, input::Position,
+        list::ListItem, scroll::ScrollableElement as _, spinner::Spinner, v_flex,
     },
     prelude::*,
     *,
@@ -33,7 +27,7 @@ use crate::{
         query::QueryEditor,
         virtual_keys,
     },
-    registry::{Command, Menu, Registry, Tool, TreeAction, TreeNode},
+    registry::{Command, Menu, Place, Registry, Tool, TreeAction, TreeNode},
     shell::{self, Content},
     state::{State, links},
     ui,
@@ -41,12 +35,9 @@ use crate::{
 
 pub fn register(registry: &mut Registry) {
     registry.tool::<Usages>();
-    registry.tree_action(TreeAction::new(
-        "Find usages",
-        "2 view",
-        |node, _| can_find(node),
-        find,
-    ));
+    registry.tree_action(
+        TreeAction::new("Find usages", "2 view", |node, _| can_find(node), find).rare(),
+    );
     registry.command(
         Command::new(
             "object.usages",
@@ -59,7 +50,10 @@ pub fn register(registry: &mut Registry) {
         )
         .menu(Menu::View, "0 find")
         .shortcut("alt-f7")
-        .enabled(|cx| object::any_current(cx).is_some_and(|node| can_find(&node))),
+        .place(Place::new(
+            "With an object that can be used by others",
+            |cx| object::any_current(cx).is_some_and(|node| can_find(&node)),
+        )),
     );
 }
 
@@ -344,7 +338,7 @@ impl Usages {
             .child(div().text_color(cx.theme().muted_foreground).child(state))
             .child(div().flex_1())
             .child(
-                Button::new("again")
+                ui::button("again")
                     .icon(IconName::RefreshCw)
                     .xsmall()
                     .ghost()

@@ -21,7 +21,7 @@ pub use view::DebuggerTab;
 
 use crate::{
     features::object,
-    registry::{Command, Menu, Registry, Saved, TreeAction, TreeNode},
+    registry::{Command, Menu, Place, Registry, Saved, TreeAction, TreeNode},
     shell,
     state::State,
 };
@@ -57,10 +57,13 @@ pub fn register(registry: &mut Registry) {
             },
         )
         .menu(Menu::Query, "7 debug")
-        .enabled(|cx| match shell::active::<DebuggerTab>(cx) {
-            Some(tab) => tab.read(cx).can_start(),
-            None => object::any_current(cx).is_some_and(|node| can_debug(&node, cx)),
-        }),
+        .place(Place::new(
+            "With a routine that can be debugged",
+            |cx| match shell::active::<DebuggerTab>(cx) {
+                Some(tab) => tab.read(cx).can_start(),
+                None => object::any_current(cx).is_some_and(|node| can_debug(&node, cx)),
+            },
+        )),
     );
 
     macro_rules! on_tab {
@@ -76,10 +79,10 @@ pub fn register(registry: &mut Registry) {
                     .menu(Menu::Query, "7 debug")
                     .shortcut($keys)
                     .context(CONTEXT)
-                    .enabled(|cx| {
+                    .place(Place::new("In the debugger", |cx| {
                         let enabled: fn(&DebuggerTab) -> bool = $enabled;
                         shell::active::<DebuggerTab>(cx).is_some_and(|tab| enabled(tab.read(cx)))
-                    }),
+                    })),
                 );
             )*
         };

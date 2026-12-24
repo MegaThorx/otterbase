@@ -364,7 +364,7 @@ impl Render for Side {
             let connections = State::global(cx).connections.read(cx);
             connections.profile(id)
         });
-        let environment = profile.and_then(|profile| ui::environment_tag(profile.environment));
+        let environment = profile.and_then(|profile| ui::environment_tag(profile.environment, cx));
         let is_connection = chosen.kind == Kind::Connection;
         h_flex()
             .w_full()

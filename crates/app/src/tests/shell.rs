@@ -244,7 +244,7 @@ fn tabs_can_stand_side_by_side(cx: &mut TestAppContext) {
             .iter()
             .find(join)
             .unwrap();
-        (join.enabled)(cx)
+        join.is_here(cx)
     });
     assert!(!several);
 }

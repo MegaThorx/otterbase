@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputState},
         tab::TabBar,
@@ -136,7 +136,7 @@ fn file(label: &'static str, state: &Entity<InputState>) -> Div {
 
 fn path(label: &'static str, state: &Entity<InputState>) -> Input {
     let picked = state.clone();
-    let choose = Button::new((label, state.entity_id()))
+    let choose = ui::button((label, state.entity_id()))
         .icon(IconName::FolderOpen)
         .ghost()
         .xsmall()
@@ -237,7 +237,7 @@ impl ConnectionForm {
             }));
         let mut rows = Vec::new();
         if !self.in_memory {
-            let create = Button::new("create-file")
+            let create = ui::button("create-file")
                 .label("New file…")
                 .outline()
                 .on_click(cx.listener(|this, _, window, cx| this.create_file(window, cx)));
@@ -264,7 +264,7 @@ impl ConnectionForm {
                 )
                 .child(div().flex_1().min_w_0().child(path("File", &attached.file)))
                 .child(
-                    Button::new(("detach", id))
+                    ui::button(("detach", id))
                         .icon(IconName::Trash)
                         .ghost()
                         .tooltip("Remove")
@@ -287,7 +287,7 @@ impl ConnectionForm {
             .children(entries.collect::<Vec<_>>())
             .child(
                 h_flex().child(
-                    Button::new("attach")
+                    ui::button("attach")
                         .label("Attach a database")
                         .icon(IconName::Plus)
                         .outline()

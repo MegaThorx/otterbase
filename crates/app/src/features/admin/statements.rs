@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -351,7 +351,7 @@ impl StatementsView {
                 ),
             )
             .children(scopes.map(|(id, label, only)| {
-                Button::new(id)
+                ui::button(id)
                     .label(label)
                     .small()
                     .ghost()
@@ -362,7 +362,7 @@ impl StatementsView {
                     }))
             }))
             .child(
-                Button::new("order")
+                ui::button("order")
                     .label(format!(
                         "Top {LIMIT} by {}",
                         order_name(order).to_lowercase()
@@ -395,7 +395,7 @@ impl StatementsView {
             }))
             .when(*can_reset, |this| {
                 this.child(
-                    Button::new("reset")
+                    ui::button("reset")
                         .label("Reset…")
                         .small()
                         .outline()
@@ -445,7 +445,7 @@ impl StatementsView {
                         .child(facts)
                         .child(div().flex_1())
                         .child(
-                            Button::new("explain")
+                            ui::button("explain")
                                 .icon(IconName::Workflow)
                                 .label("Explain")
                                 .small()
@@ -463,7 +463,7 @@ impl StatementsView {
                                 }),
                         )
                         .child(
-                            Button::new("open")
+                            ui::button("open")
                                 .icon(IconName::SquarePen)
                                 .label("Open in editor")
                                 .small()
@@ -516,7 +516,7 @@ impl StatementsView {
                                 .child(ui::copy_button(("copy", ix), code))
                                 .when(step.is_sql, |this| {
                                     this.child(
-                                        Button::new(("open", ix))
+                                        ui::button(("open", ix))
                                             .icon(IconName::SquarePen)
                                             .xsmall()
                                             .ghost()
@@ -554,7 +554,7 @@ impl StatementsView {
                     .children(steps)
                     .child(
                         h_flex().child(
-                            Button::new("again")
+                            ui::button("again")
                                 .label("Look again")
                                 .primary()
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),

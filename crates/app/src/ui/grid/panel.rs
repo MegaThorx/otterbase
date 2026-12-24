@@ -7,7 +7,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Editor, EditorState, Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -831,7 +831,7 @@ impl Panel {
                         .child(div().flex_1())
                         .when(!is_locked && is_nullable && text.is_some(), |line| {
                             line.child(
-                                Button::new(("field-null", column))
+                                ui::button(("field-null", column))
                                     .label("NULL")
                                     .xsmall()
                                     .ghost()
@@ -847,7 +847,7 @@ impl Panel {
                         .when(!choices.is_empty() && !is_locked, |line| {
                             let view = self.view.clone();
                             line.child(
-                                Button::new(("field-choose", column))
+                                ui::button(("field-choose", column))
                                     .icon(IconName::ChevronDown)
                                     .small()
                                     .accessibility_label("Choose a value")
@@ -875,7 +875,7 @@ impl Panel {
                         })
                         .when(opens, |line| {
                             line.child(
-                                Button::new(("field-open", column))
+                                ui::button(("field-open", column))
                                     .label("Open")
                                     .small()
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -898,7 +898,7 @@ impl Panel {
                     .text_sm()
                     .child(div().flex_1().child(title))
                     .child(
-                        Button::new("row-previous")
+                        ui::button("row-previous")
                             .icon(IconName::ChevronUp)
                             .xsmall()
                             .ghost()
@@ -910,7 +910,7 @@ impl Panel {
                             ),
                     )
                     .child(
-                        Button::new("row-next")
+                        ui::button("row-next")
                             .icon(IconName::ChevronDown)
                             .xsmall()
                             .ghost()
@@ -1074,7 +1074,7 @@ impl Panel {
         let last = self.items.len().saturating_sub(1);
         let items = self.items.iter().enumerate().map(|(ix, item)| {
             let button = |name: &'static str, icon, label: &'static str| {
-                Button::new((name, ix))
+                ui::button((name, ix))
                     .icon(icon)
                     .xsmall()
                     .ghost()
@@ -1102,7 +1102,7 @@ impl Panel {
                 .when(!is_locked, |line| {
                     line.when(!item.is_null, |line| {
                         line.child(
-                            Button::new(("item-null", ix))
+                            ui::button(("item-null", ix))
                                 .label("NULL")
                                 .xsmall()
                                 .ghost()
@@ -1167,7 +1167,7 @@ impl Panel {
             .when(!is_locked, |list| {
                 list.child(
                     h_flex().child(
-                        Button::new("item-add")
+                        ui::button("item-add")
                             .icon(IconName::Plus)
                             .label("Item")
                             .xsmall()
@@ -1327,7 +1327,7 @@ impl Panel {
                     .child(div().flex_1().min_w_0().child(note))
                     .when(self.is_cut, |line| {
                         line.child(
-                            Button::new("value-load")
+                            ui::button("value-load")
                                 .label("Load all of it")
                                 .xsmall()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1363,7 +1363,7 @@ impl Panel {
                     .border_color(border)
                     .when(is_touched, |bar| {
                         bar.child(
-                            Button::new("value-apply")
+                            ui::button("value-apply")
                                 .label("Apply")
                                 .xsmall()
                                 .primary()
@@ -1375,7 +1375,7 @@ impl Panel {
                     })
                     .when(!is_locked && !is_null && self.is_nullable(column), |bar| {
                         bar.child(
-                            Button::new("value-null")
+                            ui::button("value-null")
                                 .label("Set to NULL")
                                 .xsmall()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1386,7 +1386,7 @@ impl Panel {
                     .child(div().flex_1())
                     .when(!is_locked || (self.is_cut && locked.is_none()), |bar| {
                         bar.child(
-                            Button::new("value-load-file")
+                            ui::button("value-load-file")
                                 .label("Load file…")
                                 .xsmall()
                                 .on_click(cx.listener(|this, _, _, cx| this.load_file(cx))),
@@ -1394,7 +1394,7 @@ impl Panel {
                     })
                     .when(!is_null && !self.is_cut, |bar| {
                         bar.child(
-                            Button::new("value-save-file")
+                            ui::button("value-save-file")
                                 .label("Save to file…")
                                 .xsmall()
                                 .on_click(cx.listener(|this, _, _, cx| this.save_file(cx))),

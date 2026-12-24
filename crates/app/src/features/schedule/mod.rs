@@ -8,7 +8,7 @@ mod scheduler;
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{App, Window};
+use gpui_kit::{App, Entity, Window};
 use otterbase_core::{
     schedule::Step,
     transfer::{ImportMode, Job},
@@ -18,7 +18,7 @@ use uuid::Uuid;
 use self::page::SchedulePage;
 use crate::{
     features::query::QueryEditor,
-    registry::{Command, Document as _, Menu, Registry},
+    registry::{Command, Document as _, Menu, Place, Registry},
     shell,
     state::{State, notices},
     ui,
@@ -36,26 +36,30 @@ pub fn register(registry: &mut Registry) {
     );
     registry.command(
         Command::new("schedule.sql", "Run this SQL on a schedule…", |_, cx| {
-            let Some(editor) = shell::active::<QueryEditor>(cx) else {
-                return;
-            };
-            let editor = editor.read(cx);
-            let sql = editor.selection_or_all(cx);
-            if let Some(connection) = editor.connection() {
-                add(connection, editor::sql_job(sql), cx);
+            if let Some(editor) = shell::active::<QueryEditor>(cx) {
+                add_sql(&editor, cx);
             }
         })
         .menu(Menu::Query, "9 schedule")
-        .enabled(|cx| {
+        .place(Place::new("In a query", |cx| {
             let editor = shell::active::<QueryEditor>(cx);
             editor.is_some_and(|editor| {
                 let editor = editor.read(cx);
                 editor.connection().is_some() && !editor.selection_or_all(cx).trim().is_empty()
             })
-        }),
+        })),
     );
     mail::register(registry);
     registry.on_start(|_, cx| scheduler::start(cx));
+}
+
+/// The same with what is selected in a query, or all of it.
+pub fn add_sql(editor: &Entity<QueryEditor>, cx: &mut App) {
+    let editor = editor.read(cx);
+    let sql = editor.selection_or_all(cx);
+    if let Some(connection) = editor.connection() {
+        add(connection, editor::sql_job(sql), cx);
+    }
 }
 
 /// Opens the dialog to put a job on a schedule.

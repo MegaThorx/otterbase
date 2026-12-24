@@ -9,7 +9,7 @@ use uuid::Uuid;
 use self::view::ChartDocument;
 use crate::{
     features::{query::QueryEditor, table_data::TableData},
-    registry::{Command, Document as _, Menu, Registry, Saved},
+    registry::{Command, Document as _, Menu, Place, Registry, Saved},
     shell,
     ui::{Results, grid},
 };
@@ -19,10 +19,10 @@ pub fn register(registry: &mut Registry) {
     registry.command(
         Command::new("chart.open", "Show as chart", open)
             .menu(Menu::Data, "4 chart")
-            .enabled(|cx| {
+            .place(Place::new("In rows", |cx| {
                 let grid = grid::current(cx);
                 grid.is_some_and(|grid| !grid.read(cx).snapshot(cx).columns.is_empty())
-            }),
+            })),
     );
 }
 

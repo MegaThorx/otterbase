@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         spinner::Spinner,
@@ -190,7 +190,7 @@ impl Administration {
             .child(div().flex_1())
             .when(self.section.is_live(), |this| {
                 this.child(
-                    Button::new("interval")
+                    crate::ui::button("interval")
                         .label(interval)
                         .small()
                         .ghost()
@@ -209,7 +209,7 @@ impl Administration {
                 )
             })
             .child(
-                Button::new("refresh")
+                crate::ui::button("refresh")
                     .icon(IconName::RefreshCw)
                     .small()
                     .ghost()
@@ -245,7 +245,7 @@ impl Administration {
                 false => this
                     .children(problem.map(|problem| div().max_w(px(560.)).child(problem)))
                     .child(
-                        Button::new("connect")
+                        crate::ui::button("connect")
                             .label(format!("Connect to {name}"))
                             .primary()
                             .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),

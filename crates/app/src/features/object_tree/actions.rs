@@ -6,7 +6,7 @@ use otterbase_core::catalog::{Introspect, ObjectKind};
 use super::ObjectTree;
 use crate::{
     features::query,
-    registry::{Command, Menu, Registry, TreeAction, TreeNode},
+    registry::{Command, Menu, Place, Registry, TreeAction, TreeNode},
     shell,
     state::State,
     ui,
@@ -51,7 +51,9 @@ pub fn register(registry: &mut Registry) {
         )
         .shortcut("secondary-c")
         .context("Tree")
-        .enabled(|cx| matches!(selected(cx), Some(TreeNode::Object { .. }))),
+        .place(Place::new("With an object chosen in the tree", |cx| {
+            matches!(selected(cx), Some(TreeNode::Object { .. }))
+        })),
     );
     registry.command(
         Command::new("tree.filter", "Filter objects by name", |window, cx| {

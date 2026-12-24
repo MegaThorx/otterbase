@@ -148,8 +148,24 @@ impl GridView {
         });
     }
 
-    pub(super) fn totals_line(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        use gpui_kit::component::ActiveTheme as _;
+    /// Where the user is in the rows, or what the selected cells add up to.
+    pub fn place(&self, cx: &App) -> Option<AnyElement> {
+        if let Some(totals) = self.totals_line(cx) {
+            return Some(totals.into_any_element());
+        }
+        let grid = self.grid(cx);
+        let (row, _) = grid.selection.head()?;
+        let rows = grid.model.rows();
+        let more = if grid.is_waiting_for_more() { "+" } else { "" };
+        let text = format!(
+            "Row {} of {}{more}",
+            crate::ui::grouped(row + 1),
+            crate::ui::grouped(rows)
+        );
+        Some(text.into_any_element())
+    }
+
+    fn totals_line(&self, _: &App) -> Option<impl IntoElement + use<>> {
         let totals = self.totals.as_ref()?;
         let parts = totals.parts().into_iter().map(|(name, value)| {
             let copied = value.replace(',', "");
@@ -157,7 +173,7 @@ impl GridView {
                 .id(name)
                 .gap_1()
                 .cursor_pointer()
-                .hover(|part| part.text_color(cx.theme().foreground))
+                .hover(|part| part.underline())
                 .tooltip(|window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new("Click to copy").build(window, cx)
                 })
@@ -165,7 +181,7 @@ impl GridView {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                 })
                 .child(name)
-                .child(div().text_color(cx.theme().foreground).child(value))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
         });
         Some(
             h_flex()

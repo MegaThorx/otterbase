@@ -5,7 +5,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
         scroll::ScrollableElement as _,
@@ -125,7 +125,11 @@ impl Sheet {
         let up = selected > 0 && can_move(selected - 1);
         let down = can_move(selected + 1);
         let button = |id: &'static str, icon, label: String| {
-            Button::new(id).icon(icon).label(label).xsmall().ghost()
+            crate::ui::button(id)
+                .icon(icon)
+                .label(label)
+                .xsmall()
+                .ghost()
         };
         let act = |act: fn(&mut Model)| {
             let form = self.form.clone();

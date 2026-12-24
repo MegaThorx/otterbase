@@ -16,11 +16,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     registry::{Registry, Setting, SettingRow, choice, number},
     state::settings::SettingValues,
+    ui::{self, Look},
 };
 
 mod themes;
 
-use themes::{DARK, LIGHT, Scheme};
+use themes::{DARK, LIGHT, OTTER_RIVER, Scheme, otter_river};
 
 const PAGE: &str = "Appearance";
 
@@ -33,14 +34,17 @@ enum Appearance {
 }
 
 static APPEARANCE: Setting<Appearance> = Setting::new("appearance.theme", Appearance::System);
-// Empty is what comes with the app.
+// Empty is what comes with the app: Otter river, and the light colors of the
+// toolkit. The id of a scheme is never shown, so the old dark default has one.
 static LIGHT_SCHEME: Setting<String> = Setting::new("appearance.light", String::new());
 static DARK_SCHEME: Setting<String> = Setting::new("appearance.dark", String::new());
 static EDITOR_FONT: Setting<String> = Setting::new("appearance.editor_font", String::new());
 static EDITOR_SIZE: Setting<u32> = Setting::new("appearance.editor_size", 13);
-static INTERFACE_SIZE: Setting<u32> = Setting::new("appearance.interface_size", 16);
+static INTERFACE_SIZE: Setting<u32> = Setting::new("appearance.interface_size", ui::BASE as u32);
 
 const DEFAULT: &str = "Default";
+/// The dark colors of the toolkit, which were the default before.
+const PLAIN: (&str, &str) = ("plain", "Plain");
 
 pub fn register(registry: &mut Registry) {
     let rows: [fn(&App) -> SettingItem; 6] = [
@@ -59,12 +63,21 @@ pub fn register(registry: &mut Registry) {
         |_| {
             scheme_row(
                 &LIGHT_SCHEME,
+                [("", DEFAULT)],
                 LIGHT,
                 "Light colors",
                 "Used while it is light.",
             )
         },
-        |_| scheme_row(&DARK_SCHEME, DARK, "Dark colors", "Used while it is dark."),
+        |_| {
+            scheme_row(
+                &DARK_SCHEME,
+                [PLAIN],
+                DARK,
+                "Dark colors",
+                "Used while it is dark.",
+            )
+        },
         |_| {
             size_row(
                 &INTERFACE_SIZE,
@@ -115,19 +128,25 @@ fn size_row(
 
 fn scheme_row(
     setting: &'static Setting<String>,
+    of_toolkit: [(&'static str, &'static str); 1],
     schemes: &'static [Scheme],
     title: &'static str,
     description: &'static str,
 ) -> SettingItem {
     let names = schemes.iter().map(|scheme| (scheme.id, scheme.name));
-    let options = [("", DEFAULT)].into_iter().chain(names);
-    let options = options.map(|(id, name)| (id.into(), name.into()));
+    let mut options: Vec<_> = of_toolkit.into_iter().chain(names).collect();
+    // The default comes first.
+    options.sort_by_key(|(id, _)| !id.is_empty());
+    let options = options
+        .into_iter()
+        .map(|(id, name)| (id.into(), name.into()));
     text_row(setting, options.collect(), title, description)
 }
 
 fn font_row(cx: &App) -> SettingItem {
     let names = editor_fonts(cx).iter().cloned();
-    let options = [("".into(), DEFAULT.into())].into_iter();
+    let options = [("".into(), ui::CODE_FONT.into())].into_iter();
+    let names = names.filter(|name| name != ui::CODE_FONT);
     let options = options.chain(names.map(|name| (name.clone(), name)));
     text_row(
         &EDITOR_FONT,
@@ -192,7 +211,7 @@ fn is_fixed_width(name: &str) -> bool {
         })
 }
 
-fn apply(window: &mut Window, cx: &mut App) {
+pub fn apply(window: &mut Window, cx: &mut App) {
     let dark = match APPEARANCE.get(cx) {
         Appearance::System => ThemeMode::from(window.appearance()).is_dark(),
         Appearance::Light => false,
@@ -204,6 +223,8 @@ fn apply(window: &mut Window, cx: &mut App) {
     };
     let id = setting.get(cx);
     let scheme = schemes.iter().find(|scheme| scheme.id == id);
+    // One that is gone is the same as none.
+    let scheme = scheme.or((dark && id != PLAIN.0).then_some(&OTTER_RIVER));
     let config = scheme.map(Scheme::config).unwrap_or_else(|| {
         let known = ThemeRegistry::global(cx);
         match dark {
@@ -224,10 +245,32 @@ fn apply(window: &mut Window, cx: &mut App) {
         theme.mono_font_family = font;
         theme.mono_font_size = px(editor.clamp(8, 32) as f32);
         theme.font_size = px(interface.clamp(12, 24) as f32);
+        theme.radius = px(10.);
+        theme.radius_lg = px(14.);
     });
+    let look = match scheme.is_some_and(|scheme| scheme.id.is_empty() && dark) {
+        true => otter_river(),
+        false => Look::of(Theme::global(cx)),
+    };
+    cx.set_global(look);
 }
 
-/// What the theme had found before the first change.
+/// Loads the letters, and gives every role a color before anything is drawn.
+/// The settings follow later.
+pub fn init(cx: &mut App) {
+    match ui::load_fonts(cx) {
+        Ok(()) => Theme::update(cx, |theme| {
+            theme.font_family = ui::TEXT_FONT.into();
+            theme.mono_font_family = ui::CODE_FONT.into();
+        }),
+        // The fonts of the system do as well.
+        Err(error) => eprintln!("The fonts of Otterbase can't be used: {error:#}"),
+    }
+    default_font(cx);
+    cx.set_global(Look::of(Theme::global(cx)));
+}
+
+/// Our own, or what the toolkit found if that can't be used.
 fn default_font(cx: &App) -> &'static SharedString {
     static FONT: OnceLock<SharedString> = OnceLock::new();
     FONT.get_or_init(|| Theme::global(cx).mono_font_family.clone())

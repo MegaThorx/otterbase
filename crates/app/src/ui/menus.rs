@@ -1,12 +1,214 @@
-//! What all menus have in common, wherever they open: the menu bar, dropdowns,
-//! and the menus of the right button.
+//! What all menus have in common, wherever they open: from a button, or with
+//! the right button. A menu is a list of [`Entry`]s, which [`fill`] puts in
+//! order.
+
+use std::rc::Rc;
 
 use gpui_kit::{
+    assets::IconName,
     base::ScrollbarMode,
-    component::{ActiveTheme as _, menu::PopupMenu},
+    component::{
+        ActiveTheme as _,
+        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    },
     prelude::*,
     *,
 };
+
+use crate::registry::{RunCommand, commands};
+
+/// A menu has no more entries than this. The others are behind “More”.
+pub const MOST: usize = 7;
+
+type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+type Below = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+/// One line of a menu. Leave out what can't work, rather than graying it out.
+#[derive(Clone)]
+pub struct Entry {
+    pub title: SharedString,
+    /// Entries with the same group stand together, in the order they come.
+    pub group: &'static str,
+    /// Belongs behind “More”, however short the menu is.
+    pub rare: bool,
+    /// Can't be undone. It is red, and always the last one.
+    pub danger: bool,
+    /// `None` if it can't be checked at all.
+    pub checked: Option<bool>,
+    disabled: bool,
+    command: Option<&'static str>,
+    run: Run,
+    below: Option<Below>,
+}
+
+impl Entry {
+    pub fn new(
+        title: impl Into<SharedString>,
+        group: &'static str,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            group,
+            rare: false,
+            danger: false,
+            checked: None,
+            disabled: false,
+            command: None,
+            run: Rc::new(run),
+            below: None,
+        }
+    }
+
+    /// Opens another menu next to this one, for a long list of the same kind.
+    pub fn list(
+        title: impl Into<SharedString>,
+        group: &'static str,
+        below: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        Self {
+            below: Some(Rc::new(below)),
+            ..Self::new(title, group, |_, _| {})
+        }
+    }
+
+    /// Runs a command, whose keys stand next to it. `None` if the command
+    /// doesn't work right now.
+    pub fn command(id: &'static str, group: &'static str, cx: &App) -> Option<Self> {
+        let command = commands::find(id, cx)?;
+        let entry = Self::new(command.title, group, move |window, cx| {
+            commands::run(id, window, cx);
+        });
+        command.is_here(cx).then_some(Self {
+            command: Some(id),
+            ..entry
+        })
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// Shows the keys of this command next to the entry.
+    pub fn keys_of(mut self, id: &'static str) -> Self {
+        self.command = Some(id);
+        self
+    }
+
+    pub fn rare(mut self) -> Self {
+        self.rare = true;
+        self
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    /// Only where one would look for it, such as saving.
+    #[allow(dead_code)]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    fn item(self, window: &mut Window, cx: &mut App) -> PopupMenuItem {
+        if let Some(below) = self.below {
+            let menu = PopupMenu::build(window, cx, |menu, window, cx| below(menu, window, cx));
+            return PopupMenuItem::submenu(self.title, menu);
+        }
+        let run = self.run;
+        let item = PopupMenuItem::new(self.title).disabled(self.disabled);
+        let item = match self.command {
+            // The menu finds the keys of an action itself.
+            Some(id) => item.action(Box::new(RunCommand { id })),
+            None => item,
+        };
+        let item = match self.checked {
+            Some(checked) => item.checked(checked),
+            None => item,
+        };
+        let item = if self.danger { item.danger() } else { item };
+        item.on_click(move |_, window, cx| run(window, cx))
+    }
+}
+
+/// Which entries a menu shows, and which are behind “More”.
+pub fn arrange(entries: Vec<Entry>) -> (Vec<Entry>, Vec<Entry>) {
+    let (last, others): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| entry.danger);
+    let (mut more, mut shown): (Vec<_>, Vec<_>) = others.into_iter().partition(|entry| entry.rare);
+    // Nothing is gained by hiding a single entry.
+    if more.len() == 1 && shown.len() + last.len() < MOST {
+        shown.append(&mut more);
+    }
+    let is_long = shown.len() + last.len() + usize::from(!more.is_empty()) > MOST;
+    if is_long {
+        let rest = shown.split_off(MOST.saturating_sub(last.len() + 1));
+        more.splice(0..0, rest);
+    }
+    shown.extend(last);
+    (shown, more)
+}
+
+/// Puts the entries into a menu.
+pub fn fill(
+    mut menu: PopupMenu,
+    entries: Vec<Entry>,
+    window: &mut Window,
+    cx: &mut App,
+) -> PopupMenu {
+    let (shown, more) = arrange(entries);
+    let mut more = (!more.is_empty()).then_some(more);
+    let mut before: Option<&'static str> = None;
+    for entry in shown {
+        if entry.danger
+            && let Some(more) = more.take()
+        {
+            menu = menu.item(more_item(more, window, cx));
+        }
+        let group = if entry.danger { "danger" } else { entry.group };
+        if before.replace(group).is_some_and(|before| before != group) {
+            menu = menu.separator();
+        }
+        menu = menu.item(entry.item(window, cx));
+    }
+    match more {
+        Some(more) => menu.item(more_item(more, window, cx)),
+        None => menu,
+    }
+}
+
+fn more_item(entries: Vec<Entry>, window: &mut Window, cx: &mut App) -> PopupMenuItem {
+    let menu = PopupMenu::build(window, cx, |mut menu, window, cx| {
+        let mut before = None;
+        for entry in entries {
+            let group = entry.group;
+            if before.replace(group).is_some_and(|before| before != group) {
+                menu = menu.separator();
+            }
+            menu = menu.item(entry.item(window, cx));
+        }
+        menu
+    });
+    PopupMenuItem::submenu("More", menu)
+}
+
+/// The “…” at the end of a bar, with what doesn't get a button.
+pub fn more_button(
+    id: &'static str,
+    entries: impl Fn(&mut Window, &mut App) -> Vec<Entry> + 'static,
+    cx: &App,
+) -> AnyElement {
+    super::icon_button(id, IconName::Ellipsis, "More", cx)
+        .dropdown_menu(move |menu, window, cx| fill(menu, entries(window, cx), window, cx))
+        .into_any_element()
+}
 
 /// What a menu leaves free of the height of the window.
 const MARGIN: Pixels = px(40.);
@@ -70,5 +272,46 @@ fn set_mode(mode: ScrollbarMode, cx: &mut App) {
     if base::Theme::global(cx).scrollbar.mode() != mode {
         let theme = base::Theme::global_mut(cx);
         theme.scrollbar = theme.scrollbar.clone().with_mode(mode);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, MOST, arrange};
+
+    fn entry(title: &'static str) -> Entry {
+        Entry::new(title, "", |_, _| {})
+    }
+
+    fn titles(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.title.as_ref()).collect()
+    }
+
+    #[test]
+    fn a_menu_is_never_longer_than_seven() {
+        for (common, rare, danger) in
+            (0..12).flat_map(|c| (0..12).flat_map(move |r| (0..3).map(move |d| (c, r, d))))
+        {
+            let mut all = vec![entry("danger").danger(); danger];
+            all.extend(vec![entry("common"); common]);
+            all.extend(vec![entry("rare").rare(); rare]);
+            let (shown, more) = arrange(all);
+            assert!(shown.len() + usize::from(!more.is_empty()) <= MOST);
+            assert_eq!(shown.len() + more.len(), common + rare + danger);
+            // What can't be undone is at the end, and never hidden.
+            let last = &shown[shown.len() - danger..];
+            assert!(last.iter().all(|entry| entry.danger));
+            assert_ne!(more.len(), 1, "{common} {rare} {danger}");
+        }
+    }
+
+    #[test]
+    fn rare_entries_come_after_the_ones_without_room() {
+        let mut all: Vec<_> = ["a", "b", "c", "d", "e", "f", "g"].map(entry).into();
+        all.insert(0, entry("rare").rare());
+        all.insert(0, entry("drop").danger());
+        let (shown, more) = arrange(all);
+        assert_eq!(titles(&shown), ["a", "b", "c", "d", "e", "drop"]);
+        assert_eq!(titles(&more), ["f", "g", "rare"]);
     }
 }

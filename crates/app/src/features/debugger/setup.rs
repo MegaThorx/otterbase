@@ -3,9 +3,7 @@
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        ActiveTheme as _, Icon, Sizable as _, button::ButtonVariants as _, h_flex, v_flex,
     },
     prelude::*,
     *,
@@ -131,7 +129,7 @@ impl DebuggerTab {
             });
             let install = install.clone();
             let button = step.has_button.then(|| {
-                Button::new("install")
+                ui::button("install")
                     .label("Create extension")
                     .small()
                     .primary()
@@ -181,7 +179,7 @@ impl DebuggerTab {
                     .children(steps)
                     .child(
                         h_flex().child(
-                            Button::new("check")
+                            ui::button("check")
                                 .label("Check again")
                                 .icon(IconName::RefreshCw)
                                 .small()

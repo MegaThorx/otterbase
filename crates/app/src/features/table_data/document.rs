@@ -2,11 +2,7 @@ use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::{
     assets::IconName,
-    component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
-    },
+    component::{Disableable as _, v_flex},
     prelude::*,
     *,
 };
@@ -20,14 +16,16 @@ use uuid::Uuid;
 
 use crate::{
     features::query::PAGE_ROWS,
-    registry::{Document, DocumentEvent, Saved},
+    registry::{Document, DocumentEvent, Saved, commands},
     state::{
         State,
         connections::{ConnectionState, ConnectionsEvent},
     },
     ui::{
-        self, Results, TableLoad,
+        self, ActiveLook as _, Letters as _, Results, Scene, TableLoad,
         grid::{GridEvent, SavedLayout, Source, Worker},
+        menus::Entry,
+        size,
     },
 };
 
@@ -109,9 +107,12 @@ impl Document for TableData {
         let place: Place = serde_json::from_value(saved.state).unwrap_or_default();
         let results = cx.new(|cx| Results::of_table("", window, cx));
         let grid = results.read(cx).grid.clone();
+        grid.update(cx, |grid, _| grid.has_page_bar = true);
         let connections = State::global(cx).connections.clone();
         let subscriptions = vec![
             cx.observe(&results, |_, _, cx| cx.notify()),
+            // The bar shows how it is.
+            cx.observe(&grid, |_, _, cx| cx.notify()),
             cx.subscribe_in(&grid, window, |this, grid, event, window, cx| match event {
                 GridEvent::Changed => cx.emit(DocumentEvent::Changed),
                 GridEvent::Requery => {
@@ -526,118 +527,87 @@ impl TableData {
         self.loading.is_some() || self.results.read(cx).is_running()
     }
 
-    fn count_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let text = self.count_text(cx);
-        let label = match &self.count {
-            Count::Running(_) => "Stop",
-            _ => "Count",
-        };
-        let is_running = matches!(self.count, Count::Running(_));
-        h_flex()
-            .min_w_0()
-            .gap_1()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .children(text.map(|text| div().id("row-count").min_w_0().truncate().child(text)))
-            .child(
-                Button::new("count")
-                    .label(label)
-                    .xsmall()
-                    .ghost()
-                    .disabled(self.link.is_none())
-                    .tooltip(match is_running {
-                        true => "Stop counting",
-                        false => "Count the rows exactly. This can take long for large tables.",
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| match is_running {
-                        true => {
+    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let look = *cx.look();
+        let is_busy = self.is_busy(cx);
+        let grid = self.results.read(cx).grid.clone();
+        let (count, note) = (self.count_text(cx), grid.read(cx).note(cx));
+        let this = cx.weak_entity();
+        let more = move |cx: &App| {
+            let is_counting = this
+                .upgrade()
+                .is_some_and(|this| matches!(this.read(cx).count, Count::Running(_)));
+            let count = match is_counting {
+                true => {
+                    let this = this.clone();
+                    Some(Entry::new("Stop counting", "rows", move |_, cx| {
+                        let _ = this.update(cx, |this, cx| {
                             this.count = Count::Unknown;
                             cx.notify();
-                        }
-                        false => this.count(cx),
-                    })),
-            )
-    }
-
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let connections = State::global(cx).connections.read(cx);
-        let profile = self.connection.and_then(|id| connections.profile(id));
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
-        let button = |id: &'static str, icon, tip: &'static str| {
-            Button::new(id)
-                .icon(icon)
-                .small()
-                .ghost()
-                .tooltip(tip)
-                .accessibility_label(tip)
+                        });
+                    }))
+                }
+                false => Entry::command("table.count", "rows", cx),
+            };
+            count.into_iter().collect()
         };
-        let is_busy = self.is_busy(cx);
-        let right = h_flex()
-            .gap_2()
-            .flex_shrink_0()
-            .text_sm()
-            .children(
-                profile
-                    .and_then(|profile| profile.color)
-                    .map(|color| ui::color_dot(color, cx)),
-            )
-            .children(profile.map(|profile| profile.name.clone()));
-        h_flex()
-            .flex_shrink_0()
-            .h(px(36.))
-            .px_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(border)
-            .child(
-                button("table-back", IconName::ArrowLeft, "Back")
-                    .disabled(self.back.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
-            )
-            .child(
-                button("table-forward", IconName::ArrowRight, "Forward")
-                    .disabled(self.forward.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.forward(window, cx))),
-            )
-            .child(
-                button("table-refresh", IconName::RefreshCw, "Read rows again (F5)")
-                    .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
-            )
-            .when(is_busy, |bar| {
+        let tools = grid.update(cx, |grid, cx| grid.tools(more, cx));
+        let has_way = !self.back.is_empty() || !self.forward.is_empty();
+        ui::bar()
+            .when(has_way, |bar| {
                 bar.child(
-                    button("table-stop", IconName::CircleStop, "Stop loading").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            match this.loading.take() {
-                                Some(_) => this.fail("Cancelled before it started.", cx),
-                                None => this.results.update(cx, |results, cx| results.cancel(cx)),
-                            }
-                            cx.notify();
-                        }),
-                    ),
+                    ui::icon_button("table-back", IconName::ArrowLeft, "Back", cx)
+                        .disabled(self.back.is_empty())
+                        .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                )
+                .child(
+                    ui::icon_button("table-forward", IconName::ArrowRight, "Forward", cx)
+                        .disabled(self.forward.is_empty())
+                        .on_click(cx.listener(|this, _, window, cx| this.forward(window, cx))),
                 )
             })
+            .child(match is_busy {
+                true => ui::icon_button("table-stop", IconName::CircleStop, "Stop loading", cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        match this.loading.take() {
+                            Some(_) => this.fail("Cancelled before it started.", cx),
+                            None => this.results.update(cx, |results, cx| results.cancel(cx)),
+                        }
+                        cx.notify();
+                    })),
+                false => {
+                    ui::icon_button("table-refresh", IconName::RefreshCw, "Read rows again", cx)
+                        .tooltip(commands::with_shortcut(
+                            "Read rows again",
+                            "table.refresh",
+                            cx,
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)))
+                }
+            })
             .child(
-                h_flex()
+                div()
+                    .px(size(4.))
                     .min_w_0()
-                    .px_1()
-                    .text_sm()
-                    .child(
-                        div()
-                            .text_color(muted)
-                            .child(format!("{}.", self.place.table.schema)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(self.place.table.name.clone()),
-                    ),
+                    .truncate()
+                    .part_title()
+                    .text_size(size(14.))
+                    .child(format!(
+                        "{}.{}",
+                        self.place.table.schema, self.place.table.name
+                    )),
             )
-            .child(self.count_view(cx))
-            .child(div().flex_1())
-            .child(right)
+            .children(count.map(|text| {
+                div()
+                    .id("row-count")
+                    .flex_shrink_0()
+                    .body()
+                    .text_color(look.quiet)
+                    .child(text)
+            }))
+            .child(note)
+            .child(ui::gap())
+            .children(tools)
     }
 }
 
@@ -687,35 +657,32 @@ impl Render for TableData {
         }
         let body = match self.is_wanted {
             true => self.results.clone().into_any_element(),
-            false => v_flex()
+            false => div()
                 .id("table-asleep")
                 .track_focus(&self.focus_handle(cx))
                 .size_full()
-                .p_4()
-                .gap_3()
-                .items_start()
-                .text_color(cx.theme().muted_foreground)
-                .child("The rows aren't loaded yet.")
                 .child(
-                    Button::new("load-rows")
-                        .label("Connect and load")
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| this.load(true, cx))),
+                    ui::empty(
+                        Scene::Sleep,
+                        "The rows aren't loaded yet",
+                        "Otterbase doesn't connect to a database by itself.",
+                    )
+                    .child(
+                        ui::primary_button("load-rows", "Connect and load")
+                            .on_click(cx.listener(|this, _, _, cx| this.load(true, cx))),
+                    ),
                 )
                 .into_any_element(),
         };
         v_flex()
             .key_context("TableData")
             .size_full()
-            .child(self.toolbar(cx))
+            .child(self.bar(cx))
             .when(self.is_old, |this| {
                 this.child(ui::banner_with(
                     "Another program changed the database since these rows were read.",
                     false,
-                    Button::new("read-again")
-                        .label("Read again")
-                        .small()
-                        .outline()
+                    ui::plain_button("read-again", "Read again")
                         .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
                     cx,
                 ))

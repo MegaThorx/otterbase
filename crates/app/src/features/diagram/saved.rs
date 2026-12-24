@@ -4,9 +4,8 @@ use gpui_kit::{
     App, Entity, SharedString, Window,
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        ActiveTheme as _, Icon, Sizable as _, WindowExt as _, button::ButtonVariants as _, h_flex,
+        v_flex,
     },
     prelude::*,
     *,
@@ -167,7 +166,7 @@ impl Render for Chooser {
                 })
                 .when(!is_open, |this| {
                     this.child(
-                        Button::new("delete")
+                        ui::button("delete")
                             .icon(IconName::Trash)
                             .xsmall()
                             .ghost()

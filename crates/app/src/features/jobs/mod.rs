@@ -3,11 +3,7 @@
 use gpui_kit::{
     AnyElement, App, Window,
     component::{
-        Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-        progress::Progress,
-        spinner::Spinner,
+        Sizable as _, button::ButtonVariants as _, h_flex, progress::Progress, spinner::Spinner,
     },
     prelude::*,
     *,
@@ -50,7 +46,7 @@ fn status(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .child(div().truncate().child(text))
         .children(progress)
         .child(
-            Button::new("cancel-job")
+            crate::ui::button("cancel-job")
                 .label("Stop")
                 .xsmall()
                 .ghost()

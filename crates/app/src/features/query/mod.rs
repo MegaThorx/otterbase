@@ -33,8 +33,8 @@ pub use prepare::What;
 
 use crate::{
     registry::{
-        Command, Menu, Registry, Saved, Setting, SettingRow, TreeAction, TreeNode, choice, number,
-        switch,
+        Command, Menu, Place, Registry, Saved, Setting, SettingRow, TreeAction, TreeNode, choice,
+        number, switch,
     },
     shell,
     state::{State, notices},
@@ -58,6 +58,10 @@ static MANUAL_COMMIT: Setting<bool> = Setting::new("query.manual_commit", false)
 
 type Act = fn(&mut QueryEditor, &mut Window, &mut gpui_kit::Context<QueryEditor>);
 
+const IN_QUERY: Place = Place::new("In a query", has_editor);
+const IN_EXPLAINABLE: Place = Place::new("In a query whose database explains", can_explain);
+const IN_MEASURABLE: Place = Place::new("In a query whose database measures", can_measure);
+
 pub fn register(registry: &mut Registry) {
     registry.document::<QueryEditor>();
     registry.command(
@@ -74,7 +78,7 @@ pub fn register(registry: &mut Registry) {
         })
         .menu(Menu::Query, "1 run")
         .shortcut("secondary-enter")
-        .enabled(has_editor),
+        .place(IN_QUERY),
     );
     registry.command(
         Command::new("query.run_all", "Run everything", |_, cx| {
@@ -82,7 +86,7 @@ pub fn register(registry: &mut Registry) {
         })
         .menu(Menu::Query, "1 run")
         .shortcut("secondary-shift-enter")
-        .enabled(has_editor),
+        .place(IN_QUERY),
     );
     registry.command(
         Command::new("query.explain", "Explain", |_, cx| {
@@ -90,7 +94,7 @@ pub fn register(registry: &mut Registry) {
         })
         .menu(Menu::Query, "2 plan")
         .shortcut("secondary-e")
-        .enabled(can_explain),
+        .place(IN_EXPLAINABLE),
     );
     registry.command(
         Command::new("query.explain_analyze", "Run and measure", |_, cx| {
@@ -98,7 +102,7 @@ pub fn register(registry: &mut Registry) {
         })
         .menu(Menu::Query, "2 plan")
         .shortcut("secondary-alt-e")
-        .enabled(can_measure),
+        .place(IN_MEASURABLE),
     );
     register_text(registry);
     register_names(registry);
@@ -112,10 +116,10 @@ pub fn register(registry: &mut Registry) {
         })
         .menu(Menu::Query, "1 run")
         .shortcut("ctrl-f2")
-        .enabled(|cx| {
+        .place(Place::new("While a query runs", |cx| {
             let active = shell::active::<QueryEditor>(cx);
             active.is_some_and(|editor| editor.read(cx).is_running(cx))
-        }),
+        })),
     );
     registry.tree_action(TreeAction::new(
         "New query",
@@ -126,7 +130,7 @@ pub fn register(registry: &mut Registry) {
 }
 
 fn register_text(registry: &mut Registry) {
-    let mut act = |command: Command| registry.command(command.enabled(has_editor));
+    let mut act = |command: Command| registry.command(command.place(IN_QUERY));
     act(Command::new("query.format", "Format SQL", |window, cx| {
         in_active(window, cx, QueryEditor::format);
     })
@@ -181,7 +185,7 @@ fn register_text(registry: &mut Registry) {
 fn register_names(registry: &mut Registry) {
     let mut act = |command: Command, group| {
         let command = command.menu(Menu::Query, group).context(CONTEXT);
-        registry.command(command.enabled(has_editor));
+        registry.command(command.place(IN_QUERY));
     };
     act(
         Command::new("query.definition", "Go to definition", |window, cx| {
@@ -259,20 +263,20 @@ fn register_transaction(registry: &mut Registry) {
             with_active(cx, QueryEditor::commit);
         })
         .menu(Menu::Query, "2 transaction")
-        .enabled(|cx| {
+        .place(Place::new("With an open transaction", |cx| {
             let active = shell::active::<QueryEditor>(cx);
             active.is_some_and(|editor| editor.read(cx).can_commit(cx))
-        }),
+        })),
     );
     registry.command(
         Command::new("query.rollback", "Roll back", |_, cx| {
             with_active(cx, QueryEditor::roll_back);
         })
         .menu(Menu::Query, "2 transaction")
-        .enabled(|cx| {
+        .place(Place::new("With an open transaction", |cx| {
             let active = shell::active::<QueryEditor>(cx);
             active.is_some_and(|editor| editor.read(cx).can_roll_back(cx))
-        }),
+        })),
     );
 }
 

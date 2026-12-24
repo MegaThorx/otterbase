@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{PopupMenu, PopupMenuItem},
@@ -298,7 +298,7 @@ impl ActivityView {
                     .when(!session.is_own && session.is_client, |this| {
                         this.when(session.state == SessionState::Active, |this| {
                             this.child(
-                                Button::new("cancel")
+                                ui::button("cancel")
                                     .label("Cancel statement…")
                                     .small()
                                     .outline()
@@ -308,7 +308,7 @@ impl ActivityView {
                             )
                         })
                         .child(
-                            Button::new("end")
+                            ui::button("end")
                                 .label("End session…")
                                 .small()
                                 .outline()
@@ -330,7 +330,7 @@ impl ActivityView {
                             .child(ui::code_block(sql.clone().into(), cx)),
                     )
                     .child(
-                        Button::new("open")
+                        ui::button("open")
                             .icon(IconName::SquarePen)
                             .xsmall()
                             .ghost()
@@ -369,7 +369,7 @@ impl ActivityView {
                 ),
             )
             .children(choices.map(|(id, label, which)| {
-                Button::new(id)
+                ui::button(id)
                     .label(label)
                     .small()
                     .ghost()
@@ -493,7 +493,7 @@ impl ActivityView {
                 )
                 .when(is_root && can_end, |this| {
                     this.child(
-                        Button::new(("end", ix))
+                        ui::button(("end", ix))
                             .label("End session…")
                             .small()
                             .outline()

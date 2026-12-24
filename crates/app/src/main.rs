@@ -20,7 +20,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{component::Theme, *};
+use gpui_kit::{
+    component::{Theme, TitleBar},
+    *,
+};
 use otterbase_core::{Core, transfer};
 use otterbase_store::{NoSecrets, Store, Vault};
 use registry::{Registry, commands};
@@ -61,7 +64,7 @@ fn main() -> ExitCode {
 
     gpui_kit::application()
         // All icons, so that features can use any without a shared list.
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(ui::Assets)
         .run(move |cx| {
             if bench {
                 bench::mark(started, "  platform ready");
@@ -93,8 +96,14 @@ fn main() -> ExitCode {
                 window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(800.)), cx)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Otterbase".into()),
-                    ..Default::default()
+                    // In the middle of our own title bar.
+                    traffic_light_position: Some(point(px(16.), px(17.))),
+                    ..TitleBar::title_bar_options()
                 }),
+                // The bar moves the window itself.
+                app_owns_titlebar_drag: true,
+                // The system may insist on its own. Then ours has no buttons.
+                window_decorations: Some(WindowDecorations::Client),
                 // The name of the `.desktop` file, which has the icon.
                 app_id: Some("otterbase".into()),
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -103,6 +112,7 @@ fn main() -> ExitCode {
             };
             let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
+                features::appearance::apply(window, cx);
                 let workspace = cx.new(|cx| Workspace::new(window, cx));
                 if bench {
                     bench::mark(started, "  window and GPU ready");
@@ -153,6 +163,7 @@ fn icon() -> Option<Arc<image::RgbaImage>> {
 /// Sets up everything that doesn't need a window.
 fn init(core: Core, store: Store, vault: Vault, cx: &mut App) {
     cx.set_global(registry());
+    features::appearance::init(cx);
     ui::grid::bind(cx);
     ui::menus::init(cx);
     commands::bind(cx);

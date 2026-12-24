@@ -10,7 +10,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         tag::Tag,
@@ -290,7 +290,7 @@ impl RolesView {
                         ),
                     )
                     .child(
-                        Button::new("new")
+                        ui::button("new")
                             .icon(IconName::Plus)
                             .small()
                             .ghost()
@@ -414,7 +414,7 @@ impl RolesView {
                     }))
                     .child(div().flex_1())
                     .child(
-                        Button::new("edit")
+                        ui::button("edit")
                             .label("Edit…")
                             .small()
                             .outline()
@@ -424,7 +424,7 @@ impl RolesView {
                             })),
                     )
                     .child(
-                        Button::new("drop")
+                        ui::button("drop")
                             .label("Drop…")
                             .small()
                             .outline()

@@ -5,11 +5,20 @@ use gpui_kit::{App, Context, Window};
 use otterbase_core::data::NewValue;
 
 use crate::{
-    registry::{Command, FixedKeys, Menu, Registry},
+    registry::{Command, FixedKeys, Menu, Place, Registry, Side, StatusItem},
     ui::grid::{self, COPY_NAMES, CopyAs, GRID, GridView, KEYS, ROWS},
 };
 
+const IN_ROWS: Place = Place::new("In rows", has_grid);
+const IN_EDITABLE_ROWS: Place = Place::new("In rows that can be changed", is_editable);
+const WITH_CHANGES: Place = Place::new("With changed rows", has_changes);
+
 pub fn register(registry: &mut Registry) {
+    registry.status(StatusItem {
+        id: "rows",
+        side: Side::Right,
+        render: |_, cx| grid::current(cx)?.read(cx).place(cx),
+    });
     for &(title, keys) in KEYS {
         registry.fixed_keys(FixedKeys {
             title,
@@ -33,7 +42,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.save", "Save changes", |window, cx| {
             act(window, cx, GridView::save);
         })
-        .enabled(has_changes),
+        .place(WITH_CHANGES),
         "1 save",
         "secondary-s",
         GRID,
@@ -42,7 +51,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.preview", "Preview changes as SQL", |window, cx| {
             act(window, cx, GridView::preview_changes);
         })
-        .enabled(has_changes),
+        .place(WITH_CHANGES),
         "1 save",
         "secondary-shift-s",
         GRID,
@@ -51,7 +60,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.discard", "Discard changes", |window, cx| {
             act(window, cx, |view, _, cx| view.discard(cx));
         })
-        .enabled(has_changes),
+        .place(WITH_CHANGES),
         "1 save",
         "",
         GRID,
@@ -61,7 +70,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.undo", "Undo change of rows", |window, cx| {
             act(window, cx, |view, _, cx| view.undo(cx));
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "2 undo",
         "secondary-z",
         ROWS,
@@ -70,7 +79,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.redo", "Redo change of rows", |window, cx| {
             act(window, cx, |view, _, cx| view.redo(cx));
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "2 undo",
         "secondary-shift-z",
         ROWS,
@@ -80,7 +89,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.copy", "Copy cells", |window, cx| {
             act(window, cx, GridView::copy);
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "3 copy",
         "secondary-c",
         ROWS,
@@ -95,7 +104,7 @@ pub fn register(registry: &mut Registry) {
                 });
             },
         )
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "3 copy",
         "secondary-shift-c",
         ROWS,
@@ -108,7 +117,7 @@ pub fn register(registry: &mut Registry) {
                         view.copy_as(CopyAs::$how, COPY_NAMES.get(cx), window, cx);
                     });
                 })
-                .enabled(has_grid),
+                .place(IN_ROWS),
                 "",
                 "",
                 ROWS,
@@ -130,7 +139,7 @@ pub fn register(registry: &mut Registry) {
                 view.edit_cell(None, window, cx)
             });
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "5 edit",
         "f2",
         ROWS,
@@ -139,7 +148,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.paste", "Paste cells", |window, cx| {
             act(window, cx, |view, window, cx| view.paste(false, window, cx));
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "5 edit",
         "secondary-v",
         ROWS,
@@ -148,7 +157,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.paste_rows", "Paste as new rows", |window, cx| {
             act(window, cx, |view, window, cx| view.paste(true, window, cx));
         })
-        .enabled(is_editable),
+        .place(IN_EDITABLE_ROWS),
         "5 edit",
         "secondary-shift-v",
         ROWS,
@@ -157,7 +166,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.set_null", "Set to NULL", |window, cx| {
             act(window, cx, |view, _, cx| view.fill(NewValue::Null, cx));
         })
-        .enabled(is_editable),
+        .place(IN_EDITABLE_ROWS),
         "5 edit",
         "secondary-alt-n",
         ROWS,
@@ -166,7 +175,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.set_default", "Set to default", |window, cx| {
             act(window, cx, |view, _, cx| view.fill(NewValue::Default, cx));
         })
-        .enabled(is_editable),
+        .place(IN_EDITABLE_ROWS),
         "5 edit",
         "secondary-alt-d",
         ROWS,
@@ -175,7 +184,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.clear", "Clear cells or delete rows", |window, cx| {
             act(window, cx, |view, _, cx| view.clear_selected(cx));
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "5 edit",
         "delete",
         ROWS,
@@ -185,7 +194,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.add_row", "Add row", |window, cx| {
             act(window, cx, GridView::add_row);
         })
-        .enabled(is_editable),
+        .place(IN_EDITABLE_ROWS),
         "6 rows",
         "alt-insert",
         ROWS,
@@ -194,7 +203,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.duplicate_rows", "Duplicate rows", |window, cx| {
             act(window, cx, GridView::duplicate_rows);
         })
-        .enabled(is_editable),
+        .place(IN_EDITABLE_ROWS),
         "6 rows",
         "secondary-d",
         ROWS,
@@ -203,7 +212,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.delete_rows", "Delete rows", |window, cx| {
             act(window, cx, |view, _, cx| view.delete_rows(cx));
         })
-        .enabled(is_editable),
+        .place(IN_EDITABLE_ROWS),
         "6 rows",
         "secondary-delete",
         ROWS,
@@ -213,7 +222,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.filter", "Filter", |window, cx| {
             act(window, cx, GridView::toggle_filter);
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "7 look",
         "secondary-f",
         ROWS,
@@ -228,7 +237,7 @@ pub fn register(registry: &mut Registry) {
                 });
             },
         )
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "7 look",
         "secondary-shift-f",
         ROWS,
@@ -239,7 +248,7 @@ pub fn register(registry: &mut Registry) {
                 view.group_by(None, window, cx)
             });
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "7 look",
         "secondary-shift-g",
         ROWS,
@@ -248,7 +257,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.follow", "Go to referenced row", |window, cx| {
             act(window, cx, |view, _, cx| view.follow_reference(cx));
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "7 look",
         "f4",
         ROWS,
@@ -257,7 +266,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.go_to_row", "Go to row…", |window, cx| {
             act(window, cx, GridView::ask_for_row);
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "7 look",
         "secondary-g",
         ROWS,
@@ -266,7 +275,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.load_all", "Load all rows", |window, cx| {
             act(window, cx, |view, _, cx| view.load_all(cx));
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "7 look",
         "",
         ROWS,
@@ -276,7 +285,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.panel", "Show value and row", |window, cx| {
             act(window, cx, GridView::toggle_panel);
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "8 view",
         "f3",
         GRID,
@@ -287,7 +296,7 @@ pub fn register(registry: &mut Registry) {
                 view.fit_columns(None, window, cx)
             });
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "8 view",
         "",
         ROWS,
@@ -300,7 +309,7 @@ pub fn register(registry: &mut Registry) {
                 act(window, cx, |view, _, cx| view.hide_selected(cx));
             },
         )
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "8 view",
         "",
         ROWS,
@@ -309,7 +318,7 @@ pub fn register(registry: &mut Registry) {
         Command::new("grid.show_columns", "Show all columns", |window, cx| {
             act(window, cx, |view, _, cx| view.show_all_columns(cx));
         })
-        .enabled(has_grid),
+        .place(IN_ROWS),
         "8 view",
         "",
         ROWS,

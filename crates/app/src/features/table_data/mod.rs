@@ -12,9 +12,11 @@ use uuid::Uuid;
 pub use document::TableData;
 
 use crate::{
-    registry::{Command, Document as _, Menu, Registry, TreeAction, TreeNode},
+    registry::{Command, Document as _, Menu, Place, Registry, TreeAction, TreeNode},
     shell,
 };
+
+const IN_TABLE: Place = Place::new("In the rows of a table", has_active);
 
 pub fn register(registry: &mut Registry) {
     registry.document::<TableData>();
@@ -28,14 +30,14 @@ pub fn register(registry: &mut Registry) {
         .menu(Menu::Data, "9 table")
         .shortcut("f5")
         .context("TableData")
-        .enabled(has_active),
+        .place(IN_TABLE),
     );
     registry.command(
         Command::new("table.count", "Count all rows", |window, cx| {
             with_active(window, cx, |table, _, cx| table.count(cx));
         })
         .menu(Menu::Data, "9 table")
-        .enabled(has_active),
+        .place(IN_TABLE),
     );
     registry.command(
         Command::new("table.back", "Back to the table before", |window, cx| {
@@ -44,7 +46,7 @@ pub fn register(registry: &mut Registry) {
         .menu(Menu::Data, "9 table")
         .shortcut("alt-left")
         .context("TableData")
-        .enabled(has_active),
+        .place(IN_TABLE),
     );
     registry.command(
         Command::new(
@@ -57,7 +59,7 @@ pub fn register(registry: &mut Registry) {
         .menu(Menu::Data, "9 table")
         .shortcut("alt-right")
         .context("TableData")
-        .enabled(has_active),
+        .place(IN_TABLE),
     );
 }
 

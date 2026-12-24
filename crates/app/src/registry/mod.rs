@@ -13,9 +13,9 @@ mod tree_actions;
 
 use std::path::PathBuf;
 
-use gpui_kit::{App, Global, Window};
+use gpui_kit::{AnyElement, App, Global, Window};
 
-pub use commands::{Command, FixedKeys, Menu, RunCommand};
+pub use commands::{Command, FixedKeys, Menu, Place, RunCommand};
 pub use documents::{Document, DocumentEvent, DocumentType, Saved};
 pub use settings::{Setting, SettingRow, choice, number, switch, text};
 pub use status::{Side, StatusItem};
@@ -35,10 +35,14 @@ pub struct Registry {
     pub tree_defaults: Vec<TreeAction>,
     pub settings: Vec<SettingRow>,
     pub status: Vec<StatusItem>,
+    pub title: Vec<TitleItem>,
     pub starts: Vec<Start>,
     /// What happens to files that are dropped on the window.
     pub files: Vec<OpenFiles>,
 }
+
+/// Draws something, or nothing if there is nothing to say.
+pub type TitleItem = fn(&mut Window, &mut App) -> Option<AnyElement>;
 
 pub type OpenFiles = fn(&[PathBuf], &mut Window, &mut App);
 
@@ -85,7 +89,13 @@ impl Registry {
         self.settings.push(row);
     }
 
-    /// Something in the status bar.
+    /// Something in the bar at the top of the window, next to the main menu.
+    /// It is drawn again when connections or tabs change.
+    pub fn title(&mut self, item: TitleItem) {
+        self.title.push(item);
+    }
+
+    /// Something in the water at the bottom of the window.
     pub fn status(&mut self, item: StatusItem) {
         self.status.push(item);
     }

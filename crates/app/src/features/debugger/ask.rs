@@ -3,7 +3,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    component::{ActiveTheme as _, WindowExt as _, button::Button, h_flex, v_flex},
+    component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex},
     prelude::*,
     *,
 };
@@ -50,12 +50,12 @@ impl DebuggerTab {
     }
 }
 
-fn place(profile: &ConnectionProfile) -> impl IntoElement + use<> {
+fn place(profile: &ConnectionProfile, cx: &App) -> impl IntoElement + use<> {
     h_flex()
         .gap_2()
         .text_sm()
         .child(profile.name.clone())
-        .children(ui::environment_tag(profile.environment))
+        .children(ui::environment_tag(profile.environment, cx))
 }
 
 fn note(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -97,7 +97,7 @@ fn ask_call(
     let held = rest.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let waits = (tab.clone(), at_first.clone());
-        let wait = Button::new("wait")
+        let wait = ui::button("wait")
             .label("Wait for a call")
             .tooltip(WAITS)
             .on_click(move |_, window, cx| {
@@ -124,7 +124,7 @@ fn ask_call(
                 v_flex()
                     .track_focus(&held)
                     .gap_3()
-                    .child(place(&profile))
+                    .child(place(&profile, cx))
                     .child(note(runs, cx))
                     .child(arguments.view(cx))
                     .child(flag("at-first", "Stop at the first statement", &at_first))
@@ -175,7 +175,7 @@ fn ask_wait(
                 v_flex()
                     .track_focus(&held)
                     .gap_3()
-                    .child(place(&profile))
+                    .child(place(&profile, cx))
                     .child(note(TRIGGER, cx))
                     .child(note(WAITS, cx))
                     .child(flag("at-first", "Stop at the first statement", &at_first)),

@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         tab::{Tab, TabBar},
         v_flex,
@@ -201,7 +201,7 @@ impl PlanView {
             .child(div().flex_1())
             .when(self.shape == Shape::Diagram, |this| {
                 let zoom = |id: &'static str, icon, hint: &'static str, factor: Option<f32>| {
-                    Button::new(id)
+                    ui::button(id)
                         .icon(icon)
                         .small()
                         .ghost()
@@ -222,7 +222,7 @@ impl PlanView {
                 )
             })
             .child(
-                Button::new("open")
+                ui::button("open")
                     .icon(IconName::SquarePen)
                     .small()
                     .ghost()
@@ -363,7 +363,7 @@ fn tip_row(
                         )
                         .child(ui::copy_button(("copy", ix), sql))
                         .child(
-                            Button::new(("open", ix))
+                            ui::button(("open", ix))
                                 .icon(IconName::SquarePen)
                                 .xsmall()
                                 .ghost()

@@ -12,7 +12,7 @@ use gpui_kit::{App, Window};
 use self::document::MapDocument;
 use crate::{
     features::query::QueryEditor,
-    registry::{Command, FixedKeys, Menu, Registry, Saved},
+    registry::{Command, FixedKeys, Menu, Place, Registry, Saved},
     shell,
     ui::grid,
 };
@@ -22,10 +22,10 @@ pub fn register(registry: &mut Registry) {
     registry.command(
         Command::new("map.open", "Show on a map", open)
             .menu(Menu::Data, "4 chart")
-            .enabled(|cx| {
+            .place(Place::new("In rows with places", |cx| {
                 let grid = grid::current(cx);
                 grid.is_some_and(|grid| !load::columns(&grid.read(cx).snapshot(cx)).is_empty())
-            }),
+            })),
     );
     for (title, keys) in document::KEYS.iter().copied() {
         registry.fixed_keys(FixedKeys {

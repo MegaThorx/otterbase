@@ -131,7 +131,7 @@ impl Question {
                     .gap_2()
                     .text_sm()
                     .child(name.clone())
-                    .children(ui::environment_tag(*environment))
+                    .children(ui::environment_tag(*environment, cx))
             });
             let code = self.code.clone().map(|code| ui::code_block(code, cx));
             alert

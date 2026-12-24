@@ -7,8 +7,14 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::{ThemeConfig, ThemeMode};
+use gpui_kit::{
+    Hsla,
+    component::{ThemeConfig, ThemeMode},
+    rgb,
+};
 use serde_json::{Map, Value, json};
+
+use crate::ui::Look;
 
 pub struct Scheme {
     /// Never changes, because saved settings refer to it.
@@ -33,6 +39,111 @@ pub struct Scheme {
     cyan: &'static str,
     blue: &'static str,
     purple: &'static str,
+    /// Keywords, texts, numbers, functions, and comments in SQL. Without it,
+    /// they take the colors from above.
+    sql: Option<[&'static str; 5]>,
+    /// Parts of the theme that differ from what follows from the colors.
+    own: &'static [(&'static str, &'static [&'static str])],
+}
+
+/// The dark colors that come with the app, taken from its icon. See
+/// `docs/DESIGN.md`.
+pub const OTTER_RIVER: Scheme = Scheme {
+    id: "",
+    name: "Otter river",
+    dark: true,
+    background: "#173842",
+    bar: "#102b34",
+    raised: "#214852",
+    border: "#2d5a65",
+    text: "#f6ecdd",
+    muted: "#a9c0c1",
+    accent: "#58d0c8",
+    on_accent: "#04252a",
+    red: "#ff9078",
+    orange: "#eebc91",
+    yellow: "#f0bd57",
+    green: "#8fd19a",
+    cyan: "#74dbd3",
+    blue: "#9ccbf5",
+    purple: "#d5b8f2",
+    sql: Some(["#74dbd3", "#eebc91", "#f3d083", "#9ccbf5", "#8fb0b0"]),
+    own: &[
+        (
+            CHOSEN,
+            &["button.active.background", "button.hover.background"],
+        ),
+        (
+            CHOSEN,
+            &["list.active.background", "table.active.background"],
+        ),
+        (
+            CHOSEN,
+            &["secondary.active.background", "secondary.hover.background"],
+        ),
+        ("#214852", &["button.background", "popover.background"]),
+        (
+            "#3a0d04",
+            &["danger.foreground", "button.danger.foreground"],
+        ),
+        (
+            "#ff9078",
+            &[
+                "button.danger.background",
+                "button.danger.active.background",
+            ],
+        ),
+        ("#ffa591", &["button.danger.hover.background"]),
+        ("#332200", &["warning.foreground"]),
+        (ROW_LINE, &["table.row.border"]),
+        (
+            "#1c404a",
+            &["table.hover.background", "list.hover.background"],
+        ),
+        ("#5b8791", &["switch.background"]),
+        ("#05141a8c", &["overlay"]),
+    ],
+};
+
+const CHOSEN: &str = "#1f5a62";
+const ROW_LINE: &str = "#1f4650";
+
+/// The roles in [`OTTER_RIVER`] that a theme of the toolkit doesn't have.
+pub fn otter_river() -> Look {
+    let color = |hex: u32| Hsla::from(rgb(hex));
+    let pair = |one, other| (color(one), color(other));
+    Look {
+        field: color(0x0c222a),
+        window: color(0x102b34),
+        sheet: color(0x173842),
+        raised: color(0x214852),
+        chosen: color(0x1f5a62),
+        line: color(0x2d5a65),
+        row_line: color(0x1f4650),
+        text: color(0xf6ecdd),
+        quiet: color(0xa9c0c1),
+        accent: color(0x58d0c8),
+        on_accent: color(0x04252a),
+        rows: color(0x58d0c8),
+        code: color(0x9ccbf5),
+        key: color(0xd9a077),
+        shortcut: color(0xf4dfc4),
+        danger: color(0xff9078),
+        on_danger: color(0x3a0d04),
+        warning: color(0xf0bd57),
+        on_warning: color(0x332200),
+        success: color(0x8fd19a),
+        info: color(0x9ccbf5),
+        changed: color(0x5a4425),
+        added: color(0x1f5647),
+        removed: color(0x6b352c),
+        development: pair(0x1d5a4a, 0xc6f0d4),
+        key_tag: pair(0x5a3a26, 0xf4dfc4),
+        row_tag: pair(0x185a60, 0xc9f6f2),
+        water: pair(0x176570, 0x0d4a55),
+        staging_water: pair(0x7d5a14, 0x60430b),
+        production_water: pair(0x8e3423, 0x6f2517),
+    }
 }
 
 pub const LIGHT: &[Scheme] = &[
@@ -55,6 +166,8 @@ pub const LIGHT: &[Scheme] = &[
         cyan: "#17736c",
         blue: "#1a6fa8",
         purple: "#5a5fb5",
+        sql: None,
+        own: &[],
     },
     Scheme {
         id: "gruvbox",
@@ -75,6 +188,8 @@ pub const LIGHT: &[Scheme] = &[
         cyan: "#38694b",
         blue: "#076678",
         purple: "#8f3f71",
+        sql: None,
+        own: &[],
     },
     Scheme {
         id: "catppuccin",
@@ -95,10 +210,13 @@ pub const LIGHT: &[Scheme] = &[
         cyan: "#12737a",
         blue: "#1a5de0",
         purple: "#7c2fe0",
+        sql: None,
+        own: &[],
     },
 ];
 
 pub const DARK: &[Scheme] = &[
+    OTTER_RIVER,
     Scheme {
         id: "solarized",
         name: "Solarized",
@@ -118,6 +236,8 @@ pub const DARK: &[Scheme] = &[
         cyan: "#3dbdb3",
         blue: "#4aa3df",
         purple: "#a2a6e6",
+        sql: None,
+        own: &[],
     },
     Scheme {
         id: "nord",
@@ -138,6 +258,8 @@ pub const DARK: &[Scheme] = &[
         cyan: "#8fbcbb",
         blue: "#8fb3d9",
         purple: "#c7a0c0",
+        sql: None,
+        own: &[],
     },
     Scheme {
         id: "gruvbox",
@@ -158,6 +280,8 @@ pub const DARK: &[Scheme] = &[
         cyan: "#8ec07c",
         blue: "#83a598",
         purple: "#d3869b",
+        sql: None,
+        own: &[],
     },
     Scheme {
         id: "catppuccin",
@@ -178,10 +302,21 @@ pub const DARK: &[Scheme] = &[
         cyan: "#94e2d5",
         blue: "#89b4fa",
         purple: "#cba6f7",
+        sql: None,
+        own: &[],
     },
 ];
 
 impl Scheme {
+    /// The line of the caret lies in the sheet, so it must not look like a
+    /// field.
+    fn active_line(&self) -> &'static str {
+        match self.id {
+            "" => "#1b414c",
+            _ => self.bar,
+        }
+    }
+
     pub fn config(&self) -> Rc<ThemeConfig> {
         let faint = |color: &str| format!("{color}33");
         let selection = format!("{}4d", self.accent);
@@ -349,27 +484,34 @@ impl Scheme {
             uses.iter()
                 .map(move |part| (part.to_string(), color.clone()))
         });
-        let colors: Map<String, Value> = colors.collect();
+        let own = self.own.iter().flat_map(|(color, uses)| {
+            let color = Value::from(*color);
+            uses.iter()
+                .map(move |part| (part.to_string(), color.clone()))
+        });
+        let colors: Map<String, Value> = colors.chain(own).collect();
+        let usual = [self.purple, self.green, self.orange, self.blue, self.muted];
+        let [keyword, text, number, function, comment] = self.sql.unwrap_or(usual);
         let syntax = json!({
-                "attribute": style(self.yellow), "boolean": style(self.orange),
-                "comment": { "color": self.muted, "font_style": "italic" },
-                "comment.doc": { "color": self.muted, "font_style": "italic" },
-                "constant": style(self.orange), "constructor": style(self.blue),
-                "embedded": style(self.text), "function": style(self.blue),
-                "keyword": style(self.purple), "number": style(self.orange),
+                "attribute": style(self.yellow), "boolean": style(number),
+                "comment": { "color": comment, "font_style": "italic" },
+                "comment.doc": { "color": comment, "font_style": "italic" },
+                "constant": style(number), "constructor": style(function),
+                "embedded": style(self.text), "function": style(function),
+                "keyword": style(keyword), "number": style(number),
                 "operator": style(self.text), "property": style(self.text),
-                "string": style(self.green), "string.escape": style(self.cyan),
+                "string": style(text), "string.escape": style(self.cyan),
                 "string.regex": style(self.cyan), "string.special": style(self.cyan),
                 "string.special.symbol": style(self.cyan), "tag": style(self.blue),
                 "title": style(self.blue), "type": style(self.cyan),
                 "variable": style(self.text), "variable.special": style(self.red),
                 "emphasis": { "font_style": "italic" }, "emphasis.strong": { "font_weight": 700 },
                 "link_text": style(self.accent), "link_uri": style(self.accent),
-                "text.literal": style(self.green), "text.code.span": style(self.green),
+                "text.literal": style(text), "text.code.span": style(text),
         });
         let highlight = json!({
             "editor.foreground": self.text, "editor.background": self.background,
-            "editor.active_line.background": self.bar,
+            "editor.active_line.background": self.active_line(),
             "editor.line_number": self.muted, "editor.active_line_number": self.text,
             "editor.invisible": format!("{}66", self.muted),
             "conflict": self.orange, "created": self.green, "deleted": self.red,

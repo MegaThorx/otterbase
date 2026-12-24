@@ -4,7 +4,7 @@ use async_channel::bounded;
 use gpui_kit::{
     component::{
         WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         dialog::{DialogAction, DialogClose, DialogFooter},
         v_flex,
     },
@@ -292,7 +292,7 @@ fn ask(
                     .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                     .when(changes_rows, |this| {
                         this.child(
-                            Button::new("keep")
+                            ui::button("keep")
                                 .label("Run and keep the changes")
                                 .outline()
                                 .danger()
@@ -309,7 +309,7 @@ fn ask(
                         };
                         this.child(
                             DialogAction::new()
-                                .child(Button::new("roll-back").label(label).primary()),
+                                .child(ui::button("roll-back").label(label).primary()),
                         )
                     }),
             )

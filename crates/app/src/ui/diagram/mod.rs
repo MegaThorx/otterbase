@@ -14,7 +14,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
@@ -967,7 +967,7 @@ impl DiagramView {
                 )
             });
         let button = |id: &'static str, icon: IconName, tip: &'static str| {
-            Button::new(id)
+            ui::button(id)
                 .icon(icon)
                 .small()
                 .ghost()
@@ -985,7 +985,7 @@ impl DiagramView {
                     .on_click(cx.listener(|this, _, _, cx| this.zoom(0.8, None, cx))),
             )
             .child(
-                Button::new("full-size")
+                ui::button("full-size")
                     .label(percent)
                     .small()
                     .ghost()

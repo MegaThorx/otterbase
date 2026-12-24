@@ -313,7 +313,7 @@ impl Results {
             QueryEvent::Finished { elapsed } => {
                 let ms = elapsed.as_secs_f64() * 1000.;
                 let status = self.grid.read(cx).status();
-                self.set_status(format!("{status} · {ms:.0} ms"), cx);
+                self.set_status(format!("{status} in {ms:.0} ms"), cx);
                 self.query = None;
                 if !self.is_table {
                     self.remember_settings(cx);

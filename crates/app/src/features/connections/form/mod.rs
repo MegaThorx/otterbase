@@ -5,7 +5,7 @@ mod view;
 use gpui_kit::{
     component::{
         Disableable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex,
         input::{InputEvent, InputState},
@@ -210,7 +210,7 @@ fn footer(form: &Entity<ConnectionForm>, cx: &App) -> DialogFooter {
                 .flex_1()
                 .gap_2()
                 .child(
-                    Button::new("test")
+                    crate::ui::button("test")
                         .label("Test connection")
                         .outline()
                         .disabled(testing)
@@ -221,7 +221,7 @@ fn footer(form: &Entity<ConnectionForm>, cx: &App) -> DialogFooter {
         // In boxes of their own these don't grow.
         .child(div().child(DialogClose::new().trigger(|button| button.label("Cancel"))))
         .child(
-            Button::new("save")
+            crate::ui::button("save")
                 .label("Save")
                 .outline()
                 .on_click(move |_, window, cx| {
@@ -231,7 +231,7 @@ fn footer(form: &Entity<ConnectionForm>, cx: &App) -> DialogFooter {
                 }),
         )
         .child(div().child(
-            DialogAction::new().child(Button::new("ok").label("Save and connect").primary()),
+            DialogAction::new().child(crate::ui::button("ok").label("Save and connect").primary()),
         ))
 }
 

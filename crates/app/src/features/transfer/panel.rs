@@ -4,13 +4,8 @@ use gpui_kit::{
     assets::IconName,
     base::dock::DockPlacement,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-        list::ListItem,
-        scroll::ScrollableElement as _,
-        spinner::Spinner,
-        v_flex,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::ButtonVariants as _,
+        h_flex, list::ListItem, scroll::ScrollableElement as _, spinner::Spinner, v_flex,
     },
     prelude::*,
     *,
@@ -33,6 +28,7 @@ impl Tool for Transfers {
     const ID: &'static str = "transfers";
     const TITLE: &'static str = "Transfers";
     const PLACEMENT: DockPlacement = DockPlacement::Bottom;
+    const OFFERED: bool = true;
     const SIZE: Pixels = px(240.);
 
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -136,7 +132,7 @@ impl Transfers {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                Button::new("stop")
+                ui::button("stop")
                     .icon(IconName::CircleStop)
                     .label("Stop")
                     .small()
@@ -151,7 +147,7 @@ impl Transfers {
             )
             .when_some(again, |bar, again| {
                 bar.child(
-                    Button::new("again")
+                    ui::button("again")
                         .icon(IconName::RotateCcw)
                         .label("Try again…")
                         .small()
@@ -161,7 +157,7 @@ impl Transfers {
             })
             .child(div().flex_1())
             .child(
-                Button::new("copy")
+                ui::button("copy")
                     .icon(IconName::Copy)
                     .small()
                     .ghost()
@@ -174,7 +170,7 @@ impl Transfers {
                     })),
             )
             .child(
-                Button::new("clear")
+                ui::button("clear")
                     .icon(IconName::Trash)
                     .small()
                     .ghost()

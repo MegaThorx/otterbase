@@ -3,6 +3,7 @@
 mod files;
 mod folders;
 mod form;
+mod pill;
 mod prompts;
 mod quick;
 mod status;
@@ -16,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     features::query,
-    registry::{Command, Menu, Registry, Side, StatusItem, TreeAction, TreeNode},
+    registry::{Command, Menu, Place, Registry, Side, StatusItem, TreeAction, TreeNode},
     shell,
     state::{
         State,
@@ -62,21 +63,27 @@ pub fn register(registry: &mut Registry) {
             }
         })
         .menu(Menu::Connection, "2 connection")
-        .enabled(|cx| active_state(cx).is_some()),
+        .place(Place::new("With a connection", |cx| {
+            active_state(cx).is_some()
+        })),
     );
     registry.command(
         Command::new("connection.open", "Connect", |_, cx| {
             with_active(cx, open);
         })
         .menu(Menu::Connection, "2 connection")
-        .enabled(|cx| active_state(cx).is_some_and(can_open)),
+        .place(Place::new("With a closed connection", |cx| {
+            active_state(cx).is_some_and(can_open)
+        })),
     );
     registry.command(
         Command::new("connection.close", "Disconnect", |_, cx| {
             with_active(cx, close);
         })
         .menu(Menu::Connection, "2 connection")
-        .enabled(|cx| active_state(cx).is_some_and(|state| !can_open(state))),
+        .place(Place::new("With an open connection", |cx| {
+            active_state(cx).is_some_and(|state| !can_open(state))
+        })),
     );
     registry.tree_action(TreeAction::new(
         "Connect",
@@ -96,40 +103,49 @@ pub fn register(registry: &mut Registry) {
         is_saved,
         |node, window, cx| form::edit(node.connection(), window, cx),
     ));
-    registry.tree_action(TreeAction::new(
-        "Save…",
-        "8 edit",
-        is_temporary,
-        |node, window, cx| form::edit(node.connection(), window, cx),
-    ));
-    registry.tree_action(TreeAction::new(
-        "Duplicate…",
-        "8 edit",
-        |node, _| matches!(node, TreeNode::Connection(_)),
-        |node, window, cx| form::duplicate(node.connection(), window, cx),
-    ));
-    registry.tree_action(TreeAction::new(
-        "Forget its passwords",
-        "8 edit",
-        |node, cx| {
-            let connections = State::global(cx).connections.read(cx);
-            let profile = connections.profile(node.connection());
-            matches!(node, TreeNode::Connection(_))
-                && profile.is_some_and(|profile| profile.remember != Remember::Never)
-        },
-        |node, _, cx| {
-            let connections = State::global(cx).connections.clone();
-            connections.update(cx, |connections, cx| {
-                connections.forget_passwords(node.connection(), cx);
-            });
-        },
-    ));
-    registry.tree_action(TreeAction::new(
-        "Remove…",
-        "9 remove",
-        |node, _| matches!(node, TreeNode::Connection(_)),
-        |node, window, cx| confirm_remove(node.connection(), window, cx),
-    ));
+    registry.tree_action(
+        TreeAction::new("Save…", "8 edit", is_temporary, |node, window, cx| {
+            form::edit(node.connection(), window, cx)
+        })
+        .rare(),
+    );
+    registry.tree_action(
+        TreeAction::new(
+            "Duplicate…",
+            "8 edit",
+            |node, _| matches!(node, TreeNode::Connection(_)),
+            |node, window, cx| form::duplicate(node.connection(), window, cx),
+        )
+        .rare(),
+    );
+    registry.tree_action(
+        TreeAction::new(
+            "Forget its passwords",
+            "8 edit",
+            |node, cx| {
+                let connections = State::global(cx).connections.read(cx);
+                let profile = connections.profile(node.connection());
+                matches!(node, TreeNode::Connection(_))
+                    && profile.is_some_and(|profile| profile.remember != Remember::Never)
+            },
+            |node, _, cx| {
+                let connections = State::global(cx).connections.clone();
+                connections.update(cx, |connections, cx| {
+                    connections.forget_passwords(node.connection(), cx);
+                });
+            },
+        )
+        .rare(),
+    );
+    registry.tree_action(
+        TreeAction::new(
+            "Remove…",
+            "9 remove",
+            |node, _| matches!(node, TreeNode::Connection(_)),
+            |node, window, cx| confirm_remove(node.connection(), window, cx),
+        )
+        .danger(),
+    );
     let is_folder = |node: &TreeNode, _: &App| folder(node).is_some();
     registry.tree_action(TreeAction::new(
         "Add connection…",
@@ -137,32 +153,34 @@ pub fn register(registry: &mut Registry) {
         is_folder,
         |node, window, cx| form::add_to(folder(node), window, cx),
     ));
-    registry.tree_action(TreeAction::new(
-        "New folder…",
-        "1 add",
-        is_folder,
-        |node, window, cx| folders::add(folder(node), window, cx),
-    ));
-    registry.tree_action(TreeAction::new(
-        "Rename…",
-        "8 edit",
-        is_folder,
-        |node, window, cx| {
+    registry.tree_action(
+        TreeAction::new("New folder…", "1 add", is_folder, |node, window, cx| {
+            folders::add(folder(node), window, cx)
+        })
+        .rare(),
+    );
+    registry.tree_action(
+        TreeAction::new("Rename…", "8 edit", is_folder, |node, window, cx| {
             if let Some(id) = folder(node) {
                 folders::rename(id, window, cx);
             }
-        },
-    ));
-    registry.tree_action(TreeAction::new(
-        "Remove, and keep what is in it",
-        "9 remove",
-        is_folder,
-        |node, _, cx| {
-            if let Some(id) = folder(node) {
-                folders::remove(id, cx);
-            }
-        },
-    ));
+        })
+        .rare(),
+    );
+    registry.tree_action(
+        TreeAction::new(
+            "Remove, and keep what is in it",
+            "9 remove",
+            is_folder,
+            |node, _, cx| {
+                if let Some(id) = folder(node) {
+                    folders::remove(id, cx);
+                }
+            },
+        )
+        .danger(),
+    );
+    registry.title(pill::render);
     registry.status(StatusItem {
         id: "connection",
         side: Side::Left,

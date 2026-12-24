@@ -7,7 +7,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
         input::{
@@ -589,7 +589,7 @@ impl<M: 'static> Form<M> {
                 let shown = options.iter().find(|(value, _)| *value == current);
                 let shown = shown.map_or(current.clone().into(), |(_, title)| title.clone());
                 let (this, set) = (cx.weak_entity(), set.clone());
-                Button::new(id.clone())
+                crate::ui::button(id.clone())
                     .label(shown)
                     .accessibility_label(label)
                     .small()
@@ -614,7 +614,7 @@ impl<M: 'static> Form<M> {
             (Kind::List { get, set, options }, _) => self.list(&id, get, set, options, cx),
             (Kind::Button { icon, act }, _) => {
                 let act = act.clone();
-                let button = Button::new(id.clone())
+                let button = crate::ui::button(id.clone())
                     .label(field.label.clone())
                     .icon(*icon)
                     .small()
@@ -636,7 +636,7 @@ impl<M: 'static> Form<M> {
         }
         let buttons = field.actions.iter().map(|(icon, title, act)| {
             let (act, id) = (act.clone(), field.id.clone());
-            Button::new(SharedString::from(format!("{title} {id}")))
+            crate::ui::button(SharedString::from(format!("{title} {id}")))
                 .icon(*icon)
                 .xsmall()
                 .ghost()
@@ -740,7 +740,7 @@ impl<M: 'static> Form<M> {
                 .text_sm()
                 .child(name.clone())
                 .child(
-                    Button::new(("remove", ix))
+                    crate::ui::button(("remove", ix))
                         .icon(IconName::X)
                         .xsmall()
                         .ghost()
@@ -753,7 +753,7 @@ impl<M: 'static> Form<M> {
         });
         let chips: Vec<_> = chips.collect();
         let (this, set, id) = (cx.weak_entity(), set.clone(), id.clone());
-        let add = Button::new(SharedString::from(format!("add {id}")))
+        let add = crate::ui::button(SharedString::from(format!("add {id}")))
             .icon(IconName::Plus)
             .small()
             .ghost()

@@ -13,7 +13,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -922,7 +922,7 @@ impl RowsPage {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("swap")
+                        ui::button("swap")
                             .icon(IconName::ArrowUpDown)
                             .small()
                             .ghost()
@@ -931,15 +931,13 @@ impl RowsPage {
                             .on_click(cx.listener(|this, _, window, cx| this.swap(window, cx))),
                     )
                     .child(match is_busy {
-                        true => Button::new("stop")
-                            .label("Stop")
-                            .small()
-                            .outline()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        true => ui::button("stop").label("Stop").small().outline().on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.stop(cx);
                                 this.show_rows(cx);
-                            })),
-                        false => Button::new("compare")
+                            }),
+                        ),
+                        false => ui::button("compare")
                             .label("Compare")
                             .small()
                             .primary()
@@ -967,7 +965,7 @@ impl RowsPage {
                     .border_t_1()
                     .border_color(border)
                     .child(
-                        Button::new("all")
+                        ui::button("all")
                             .label(if are_all_on { "Tick none" } else { "Tick all" })
                             .small()
                             .ghost()
@@ -981,7 +979,7 @@ impl RowsPage {
                             })),
                     )
                     .child(
-                        Button::new("add-pair")
+                        ui::button("add-pair")
                             .label("Pair two tables…")
                             .small()
                             .ghost()
@@ -1126,7 +1124,7 @@ impl RowsPage {
                 ))
                 .into_any_element();
         };
-        let columns = Button::new("columns")
+        let columns = ui::button("columns")
             .label("Columns…")
             .small()
             .ghost()
@@ -1158,7 +1156,7 @@ impl RowsPage {
         let shown = self.grid.read(cx).delegate().state;
         let chip = |state: Option<RowState>, name: &'static str| {
             let count = diff.rows.count(state) as usize;
-            Button::new(name)
+            ui::button(name)
                 .small()
                 .ghost()
                 .selected(shown == state)
@@ -1306,7 +1304,7 @@ impl RowsPage {
             .border_color(cx.theme().border)
             .children(switches)
             .child(
-                Button::new("options")
+                ui::button("options")
                     .label("Options")
                     .small()
                     .ghost()
@@ -1345,7 +1343,7 @@ impl RowsPage {
                     .gap_2()
                     .children(self.preparing.is_some().then(|| Spinner::new().small()))
                     .child(
-                        Button::new("schedule")
+                        ui::button("schedule")
                             .label("Schedule…")
                             .small()
                             .outline()
@@ -1369,7 +1367,7 @@ impl RowsPage {
                             }),
                     )
                     .child(
-                        Button::new("save-script")
+                        ui::button("save-script")
                             .label("Save script…")
                             .small()
                             .outline()
@@ -1379,7 +1377,7 @@ impl RowsPage {
                             ),
                     )
                     .child(
-                        Button::new("run")
+                        ui::button("run")
                             .label("Run…")
                             .small()
                             .primary()

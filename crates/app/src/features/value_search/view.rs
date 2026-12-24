@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -490,7 +490,7 @@ impl SearchView {
                         ),
                     )
                     .child(
-                        Button::new("all")
+                        ui::button("all")
                             .label(if all { "None" } else { "All" })
                             .small()
                             .ghost()
@@ -544,7 +544,7 @@ impl SearchView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                Button::new("kind")
+                ui::button("kind")
                     .label(kind.name())
                     .outline()
                     .dropdown_caret(true)
@@ -579,7 +579,7 @@ impl SearchView {
                     })),
             )
             .child(
-                Button::new("types")
+                ui::button("types")
                     .label(types_label)
                     .outline()
                     .dropdown_caret(true)
@@ -606,10 +606,10 @@ impl SearchView {
                     }),
             )
             .child(match self.job.is_some() {
-                true => Button::new("stop")
+                true => ui::button("stop")
                     .label("Stop")
                     .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                false => Button::new("search")
+                false => ui::button("search")
                     .label("Search")
                     .primary()
                     .disabled(!can_start)
@@ -646,14 +646,12 @@ impl Render for SearchView {
                 this.child(
                     h_flex()
                         .p_3()
-                        .child(
-                            Button::new("again")
-                                .label("Try again")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.error = None;
-                                    cx.notify();
-                                })),
-                        ),
+                        .child(ui::button("again").label("Try again").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.error = None;
+                                cx.notify();
+                            },
+                        ))),
                 )
             })
             .child(self.form(cx))

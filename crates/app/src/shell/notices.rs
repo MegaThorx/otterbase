@@ -6,7 +6,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         notification::{Notification, NotificationType},
         v_flex,
@@ -17,7 +17,7 @@ use gpui_kit::{
 use uuid::Uuid;
 
 use crate::{
-    registry::{Command, Menu, Registry, Side, StatusItem},
+    registry::{Command, Menu, Place, Registry, Side, StatusItem},
     state::{
         State,
         notices::{Level, Notice},
@@ -33,7 +33,9 @@ pub(super) fn register(registry: &mut Registry) {
     registry.command(
         Command::new("notices.show", "Recent notices", list)
             .menu(Menu::View, "2 panels")
-            .enabled(|cx| State::global(cx).notices.read(cx).recent().next().is_some()),
+            .place(Place::new("After a notice", |cx| {
+                State::global(cx).notices.read(cx).recent().next().is_some()
+            })),
     );
     registry.status(StatusItem {
         id: "notices",
@@ -92,7 +94,7 @@ pub(super) fn show(notice: &Notice, window: &mut Window, cx: &mut App) {
     let card = card.when_some(notice.again.clone(), |card, again| {
         card.action(move |_, _, cx| {
             let again = again.clone();
-            Button::new("again")
+            ui::button("again")
                 .label("Try again…")
                 .on_click(cx.listener(move |card, _, window, cx| {
                     card.dismiss(window, cx);
@@ -161,7 +163,7 @@ pub(super) fn end_trouble(of: Uuid, window: &mut Window, cx: &mut App) {
 
 fn status(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
     State::global(cx).notices.read(cx).recent().next()?;
-    let button = Button::new("notices")
+    let button = ui::button("notices")
         .xsmall()
         .ghost()
         .icon(IconName::Bell)

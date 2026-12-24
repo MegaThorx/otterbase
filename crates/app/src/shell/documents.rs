@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{Content, document_tab::DocumentTab, groups};
 use crate::{
-    registry::{Document, Registry, Saved},
+    registry::{Document, Place, Registry, Saved},
     state::State,
 };
 
@@ -308,6 +308,14 @@ pub(super) fn close(tab: &Entity<DocumentTab>, window: &mut Window, cx: &mut App
     });
 }
 
+/// Closes it only if nothing gets lost.
+pub(super) fn close_if_kept(tab: &Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
+    let content = tab.read(cx).content();
+    if content.is_none_or(|content| content.closing(cx).is_none()) {
+        remove(tab.clone(), window, cx);
+    }
+}
+
 fn remove(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
     super::dock(cx).update(cx, |dock, cx| dock.remove_panel(tab, window, cx));
 }
@@ -361,7 +369,10 @@ pub(super) fn may_quit(quit: fn(&mut Window, &mut App), window: &mut Window, cx:
     false
 }
 
-pub(super) fn has_active(cx: &App) -> bool {
+/// For commands that do something with the active tab.
+pub(super) const WITH_TAB: Place = Place::new("With an open tab", has_active);
+
+fn has_active(cx: &App) -> bool {
     super::documents(cx).read(cx).active.is_some()
 }
 

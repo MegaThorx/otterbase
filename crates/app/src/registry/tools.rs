@@ -13,6 +13,9 @@ pub trait Tool: Render + Focusable + Sized {
     const SIZE: Pixels = px(260.);
     /// Whether it is there on the first start.
     const OPEN: bool = false;
+    /// Whether its name is below the tabs even while it is closed. The others
+    /// come when something calls for them.
+    const OFFERED: bool = false;
     const SHORTCUT: Option<&'static str> = None;
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self;
@@ -21,6 +24,8 @@ pub trait Tool: Render + Focusable + Sized {
 #[derive(Clone, Copy)]
 pub struct ToolType {
     pub id: &'static str,
+    pub title: &'static str,
+    pub offered: bool,
     pub placement: DockPlacement,
     pub size: Pixels,
     pub open: bool,
@@ -32,6 +37,8 @@ impl ToolType {
     pub(super) fn of<T: Tool>() -> Self {
         Self {
             id: T::ID,
+            title: T::TITLE,
+            offered: T::OFFERED,
             placement: T::PLACEMENT,
             size: T::SIZE,
             open: T::OPEN,

@@ -2,7 +2,7 @@
 //! without the mouse. Dragging tabs is what the dock does by itself.
 
 use gpui_kit::{
-    App, Entity, SharedString, Window,
+    App, Entity, Window,
     base::{
         Placement,
         dock::{DockArea, DockLayout, DockPlacement, InsertTarget, NodeId, PaneRef, PanelId},
@@ -11,7 +11,9 @@ use gpui_kit::{
 };
 
 use super::{document_tab::DocumentTab, documents};
-use crate::registry::{Command, Menu, Registry};
+use crate::registry::{Command, Menu, Place, Registry};
+
+const WITH_GROUPS: Place = Place::new("With several groups of tabs", is_split);
 
 pub fn register(registry: &mut Registry) {
     let commands = [
@@ -19,26 +21,26 @@ pub fn register(registry: &mut Registry) {
             split_active(Placement::Right, window, cx);
         })
         .shortcut("secondary-\\")
-        .enabled(documents::has_active),
+        .place(documents::WITH_TAB),
         Command::new("tab.split_down", "Split down", |window, cx| {
             split_active(Placement::Bottom, window, cx);
         })
         .shortcut("secondary-shift-\\")
-        .enabled(documents::has_active),
-        Command::new("tab.join", "Put all tabs into one group", join).enabled(is_split),
+        .place(documents::WITH_TAB),
+        Command::new("tab.join", "Put all tabs into one group", join).place(WITH_GROUPS),
         Command::new("tab.next", "Next tab", |window, cx| {
             step(true, window, cx);
         })
         .shortcut("ctrl-pagedown")
-        .enabled(documents::has_active),
+        .place(documents::WITH_TAB),
         Command::new("tab.previous", "Previous tab", |window, cx| {
             step(false, window, cx);
         })
         .shortcut("ctrl-pageup")
-        .enabled(documents::has_active),
+        .place(documents::WITH_TAB),
         Command::new("group.next", "Go to the next group of tabs", next_group)
             .shortcut("ctrl-alt-pagedown")
-            .enabled(is_split),
+            .place(WITH_GROUPS),
     ];
     registry.command(
         Command::new(
@@ -52,7 +54,7 @@ pub fn register(registry: &mut Registry) {
         )
         .menu(Menu::Window, "2 layout")
         .shortcut("shift-escape")
-        .enabled(documents::has_active),
+        .place(documents::WITH_TAB),
     );
     for command in commands {
         registry.command(command.menu(Menu::Window, "1 tabs"));
@@ -216,10 +218,7 @@ fn reset(window: &mut Window, cx: &mut App) {
             dock.remove_dock(side, window, cx);
         }
     });
-    let tools = Registry::global(cx).tools.clone();
-    for tool in tools.iter().filter(|tool| tool.open) {
-        (tool.show)(window, cx);
-    }
+    super::tool_panel::show_usual(window, cx);
     if let Some(tab) = shown {
         show(tab.entity_id().into(), window, cx);
     }
@@ -254,7 +253,7 @@ pub(super) fn zoom_entry(id: PanelId, menu: PopupMenu, cx: &App) -> PopupMenu {
     menu.separator().item(item)
 }
 
-/// Entries for the menu of a tab.
+/// The menu of a tab.
 pub(super) fn tab_menu(tab: &Entity<DocumentTab>, menu: PopupMenu, cx: &App) -> PopupMenu {
     let entry = |title: &'static str, side| {
         let tab = tab.clone();
@@ -263,24 +262,41 @@ pub(super) fn tab_menu(tab: &Entity<DocumentTab>, menu: PopupMenu, cx: &App) -> 
     let menu = menu
         .item(entry("Split right", Placement::Right))
         .item(entry("Split down", Placement::Bottom));
-    zoom_entry(tab.entity_id().into(), menu, cx)
+    let id = PanelId::from(tab.entity_id());
+    let menu = zoom_entry(id, menu, cx).separator();
+    let (this, others) = (tab.clone(), tabs_with(id, cx).len() > 1);
+    let menu = menu.item(PopupMenuItem::new("Close").on_click(move |_, window, cx| {
+        documents::close(&this, window, cx);
+    }));
+    if !others {
+        return menu;
+    }
+    menu.item(
+        PopupMenuItem::new("Close others").on_click(move |_, window, cx| {
+            let others = tabs_with(id, cx).into_iter().filter(|other| *other != id);
+            for tab in others
+                .filter_map(|id| documents::by_panel(id, cx))
+                .collect::<Vec<_>>()
+            {
+                // Those that would lose something stay.
+                documents::close_if_kept(&tab, window, cx);
+            }
+        }),
+    )
+}
+
+/// The tabs in the same group as this one.
+fn tabs_with(id: PanelId, cx: &App) -> Vec<PanelId> {
+    let groups = groups(cx).into_iter();
+    let mut groups = groups.filter(|(_, tabs, _)| tabs.contains(&id));
+    groups.next().map(|(_, tabs, _)| tabs).unwrap_or_default()
 }
 
 /// All tabs of a group by name, for when they don't fit next to each other.
-/// The toolkit has a list too, but calls each of them “Unnamed”.
-pub(super) fn list_tabs(
-    of: PanelId,
-    title: impl Fn(PanelId) -> Option<SharedString>,
-    menu: PopupMenu,
-    cx: &App,
-) -> PopupMenu {
-    let groups = groups(cx).into_iter();
-    let mut groups = groups.filter(|(_, tabs, _)| tabs.contains(&of));
-    let Some((_, tabs, _)) = groups.next().filter(|(_, tabs, _)| tabs.len() > 1) else {
-        return menu;
-    };
-    tabs.into_iter().fold(menu.separator(), |menu, id| {
-        let title = title(id).unwrap_or_else(|| "Unknown".into());
+pub(super) fn list_tabs(of: PanelId, menu: PopupMenu, cx: &App) -> PopupMenu {
+    tabs_with(of, cx).into_iter().fold(menu, |menu, id| {
+        let tab = documents::by_panel(id, cx);
+        let title = tab.map_or("Unknown".into(), |tab| tab.read(cx).face(cx).title);
         let item = PopupMenuItem::new(title).checked(id == of);
         menu.item(item.on_click(move |_, window, cx| show(id, window, cx)))
     })

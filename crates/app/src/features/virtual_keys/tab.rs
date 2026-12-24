@@ -6,13 +6,8 @@ use std::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        checkbox::Checkbox,
-        h_flex,
-        scroll::ScrollableElement as _,
-        spinner::Spinner,
-        v_flex,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::ButtonVariants as _,
+        checkbox::Checkbox, h_flex, scroll::ScrollableElement as _, spinner::Spinner, v_flex,
     },
     prelude::*,
     *,
@@ -386,7 +381,7 @@ impl VirtualKeys {
             .child(div().flex_1())
             .children(state)
             .child(
-                Button::new("check")
+                ui::button("check")
                     .label("Check")
                     .xsmall()
                     .ghost()
@@ -397,7 +392,7 @@ impl VirtualKeys {
                     })),
             )
             .child(match proposal {
-                true => Button::new("add")
+                true => ui::button("add")
                     .label("Add")
                     .xsmall()
                     .outline()
@@ -406,7 +401,7 @@ impl VirtualKeys {
                             add(id, vec![own.clone()], cx);
                         }
                     })),
-                false => Button::new("remove")
+                false => ui::button("remove")
                     .label("Remove")
                     .xsmall()
                     .outline()
@@ -453,7 +448,7 @@ impl Render for VirtualKeys {
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
-                        Button::new("new")
+                        ui::button("new")
                             .label("New virtual key")
                             .icon(IconName::Plus)
                             .small()
@@ -469,7 +464,7 @@ impl Render for VirtualKeys {
                     )
                     .when(has_proposals, |bar| {
                         bar.child(
-                            Button::new("likely")
+                            ui::button("likely")
                                 .label("Choose all likely ones")
                                 .small()
                                 .ghost()
@@ -480,7 +475,7 @@ impl Render for VirtualKeys {
                                 })),
                         )
                         .child(
-                            Button::new("check-chosen")
+                            ui::button("check-chosen")
                                 .label("Check chosen")
                                 .small()
                                 .ghost()
@@ -493,7 +488,7 @@ impl Render for VirtualKeys {
                                 })),
                         )
                         .child(
-                            Button::new("add-chosen")
+                            ui::button("add-chosen")
                                 .label(match count {
                                     0 => "Add chosen".to_owned(),
                                     count => format!("Add {}", ui::count(count, "key", "keys")),
@@ -508,7 +503,7 @@ impl Render for VirtualKeys {
                     .when(is_busy, |bar| bar.child(Spinner::new().small()))
                     .when(is_checking, |bar| {
                         bar.child(
-                            Button::new("stop")
+                            ui::button("stop")
                                 .label("Stop checking")
                                 .small()
                                 .outline()
@@ -517,7 +512,7 @@ impl Render for VirtualKeys {
                     })
                     .when(!is_open, |bar| {
                         bar.child(
-                            Button::new("connect")
+                            ui::button("connect")
                                 .label("Connect")
                                 .small()
                                 .primary()

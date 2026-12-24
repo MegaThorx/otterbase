@@ -2,9 +2,7 @@
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
-        button::Button,
-        h_flex,
+        ActiveTheme as _, Sizable as _, WindowExt as _, h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
@@ -135,7 +133,7 @@ impl SettingsView {
                     .map(|this_row| match choices.is_empty() {
                         true => this_row.child(div().text_sm().child(setting.value.clone())),
                         false => this_row.child(
-                            Button::new(("setting", ix))
+                            ui::button(("setting", ix))
                                 .label(setting.value.clone())
                                 .small()
                                 .outline()

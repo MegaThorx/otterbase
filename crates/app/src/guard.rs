@@ -9,7 +9,7 @@ use async_channel::{Receiver, Sender, bounded};
 use gpui_kit::{
     component::{
         ActiveTheme as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex,
         input::{Editor, EditorState, Input, InputState},
@@ -285,7 +285,7 @@ impl Request {
                         .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                         .child(
                             DialogAction::new()
-                                .child(Button::new("run-anyway").label(label).danger()),
+                                .child(ui::button("run-anyway").label(label).danger()),
                         ),
                 )
                 .on_ok(move |_, _, cx| {
@@ -368,7 +368,7 @@ impl Render for Confirmation {
             .child(
                 h_flex()
                     .gap_2()
-                    .children(ui::environment_tag(request.environment))
+                    .children(ui::environment_tag(request.environment, cx))
                     .child(div().min_w_0().truncate().child(request.name.clone())),
             )
             .children(

@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         spinner::Spinner,
@@ -528,7 +528,7 @@ impl DiagramDocument {
             .child(div().flex_1())
             .when(is_offline, |bar| {
                 bar.child(
-                    Button::new("connect")
+                    ui::button("connect")
                         .label("Connect")
                         .small()
                         .outline()
@@ -538,7 +538,7 @@ impl DiagramDocument {
             })
             .child(size)
             .child(
-                Button::new("refresh")
+                ui::button("refresh")
                     .icon(IconName::RefreshCw)
                     .small()
                     .ghost()
@@ -551,7 +551,7 @@ impl DiagramDocument {
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .child(
-                Button::new("more")
+                ui::button("more")
                     .icon(IconName::Ellipsis)
                     .small()
                     .ghost()
@@ -585,7 +585,7 @@ fn target_menu(
     this: &WeakEntity<DiagramDocument>,
     target: &Target,
     mut menu: PopupMenu,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let Some(document) = this.upgrade() else {
@@ -631,7 +631,7 @@ fn target_menu(
                 // The same as in the tree.
                 let catalog = document.read(cx).catalog(cx);
                 let node = node_of(connection, table, catalog.as_deref());
-                menu = object_tree::actions(&node, menu, cx).separator();
+                menu = object_tree::actions(&node, menu, window, cx).separator();
                 let table = table.clone();
                 menu = menu.item(item(
                     "Add its neighbors",
@@ -698,7 +698,7 @@ impl Render for DiagramDocument {
             return view.child(match is_open || is_connecting {
                 true => hint.child(Spinner::new()),
                 false => hint.child("Connect to see the diagram.").child(
-                    Button::new("connect")
+                    ui::button("connect")
                         .label("Connect")
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
@@ -716,7 +716,7 @@ impl Render for DiagramDocument {
                         false => "There are no tables here.",
                     })
                     .child(
-                        Button::new("add").label("Add tables").primary().on_click(
+                        ui::button("add").label("Add tables").primary().on_click(
                             cx.listener(|this, _, window, cx| this.add_tables(window, cx)),
                         ),
                     ),

@@ -6,7 +6,7 @@ use async_channel::{Sender, bounded};
 use gpui_kit::{
     component::{
         ActiveTheme as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         dialog::{DialogAction, DialogClose, DialogFooter, DialogId},
         h_flex,
         input::{Input, InputState},
@@ -155,7 +155,7 @@ fn show(
         let footer = DialogFooter::new()
             .child(DialogClose::new().trigger(|button| button.label("Cancel")))
             .when(has_answer, |this| {
-                this.child(DialogAction::new().child(Button::new("ok").label(ok).primary()))
+                this.child(DialogAction::new().child(ui::button("ok").label(ok).primary()))
             });
         let (answered, form) = (prompt.clone(), view.clone());
         let (dropped, closed) = (prompt.clone(), closed.clone());

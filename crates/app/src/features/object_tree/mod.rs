@@ -135,9 +135,9 @@ pub struct ObjectTree {
 
 impl Tool for ObjectTree {
     const ID: &'static str = "object_tree";
-    const TITLE: &'static str = "Connections";
+    const TITLE: &'static str = "Objects";
     const PLACEMENT: DockPlacement = DockPlacement::Left;
-    const SIZE: Pixels = px(280.);
+    const SIZE: Pixels = px(264.);
     const OPEN: bool = true;
     const SHORTCUT: Option<&'static str> = Some("secondary-shift-e");
 

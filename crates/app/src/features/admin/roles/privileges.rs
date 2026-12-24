@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -489,7 +489,7 @@ impl Privileges {
                 .when(self.shows_all || hidden > 0, |this| {
                     this.child(
                         h_flex().pl(px(118.)).child(
-                            Button::new("show-all")
+                            ui::button("show-all")
                                 .label(label)
                                 .xsmall()
                                 .ghost()
@@ -574,7 +574,7 @@ impl Privileges {
                 )
                 .when(all.len() > 1, |this| {
                     this.child(
-                        Button::new(("all", ix))
+                        ui::button(("all", ix))
                             .label(if has_all { "none" } else { "all" })
                             .xsmall()
                             .ghost()
@@ -616,7 +616,7 @@ impl Privileges {
                 ),
             )
             .child(
-                Button::new("kind")
+                ui::button("kind")
                     .label(named(kind))
                     .small()
                     .ghost()
@@ -641,7 +641,7 @@ impl Privileges {
             )
             .when(owned > 0, |this| {
                 this.child(
-                    Button::new("owned")
+                    ui::button("owned")
                         .label(format!("Also {} it owns", ui::grouped(owned)))
                         .small()
                         .ghost()
@@ -657,7 +657,7 @@ impl Privileges {
             })
             .child(div().flex_1())
             .child(
-                Button::new("add")
+                ui::button("add")
                     .icon(IconName::Plus)
                     .label("Grant on…")
                     .small()
@@ -694,7 +694,7 @@ impl Privileges {
                     )
                     .child(div().flex_1())
                     .child(
-                        Button::new("discard")
+                        ui::button("discard")
                             .label("Discard")
                             .small()
                             .ghost()
@@ -707,7 +707,7 @@ impl Privileges {
                             })),
                     )
                     .child(
-                        Button::new("apply")
+                        ui::button("apply")
                             .label("Apply")
                             .small()
                             .primary()
@@ -768,7 +768,7 @@ impl Render for Privileges {
                         object.title()
                     ))
                     .child(
-                        Button::new("unpin")
+                        ui::button("unpin")
                             .label("Done")
                             .xsmall()
                             .outline()

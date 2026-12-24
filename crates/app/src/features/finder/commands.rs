@@ -1,4 +1,5 @@
-//! The commands that can be run right now, the last ones used first.
+//! All commands: first what works right now, the last ones used on top, then
+//! the others with a word on where they work.
 
 use std::ops::Range;
 
@@ -56,6 +57,8 @@ pub struct Entry {
     pub title: SharedString,
     pub heading: &'static str,
     pub matched: Vec<Range<usize>>,
+    /// Where it works, if that isn't here.
+    pub elsewhere: Option<&'static str>,
 }
 
 /// What can be done, with the object that the user is looking at first.
@@ -71,6 +74,7 @@ pub fn all(node: Option<&TreeNode>, cx: &App) -> Vec<Entry> {
             title: format!("{}: {name}", action.title.trim_end_matches('…')).into(),
             heading: "This object",
             matched: Vec::new(),
+            elsewhere: None,
         }));
     }
     let entry = |command: &Command, heading| Entry {
@@ -78,26 +82,29 @@ pub fn all(node: Option<&TreeNode>, cx: &App) -> Vec<Entry> {
         title: command.title.trim_end_matches('…').into(),
         heading,
         matched: Vec::new(),
+        elsewhere: (!command.is_here(cx)).then_some(command.place.title),
     };
     // Opening the search from the search makes no sense.
     let commands = registry.commands.iter();
-    let usable: Vec<_> = commands
-        .filter(|command| !command.id.starts_with("finder.") && (command.enabled)(cx))
-        .collect();
+    let commands = commands.filter(|command| !command.id.starts_with("finder."));
+    let (here, elsewhere): (Vec<&Command>, Vec<&Command>) =
+        commands.partition(|command| command.is_here(cx));
     let recent = cx
         .try_global::<Recent>()
         .map_or(&[][..], |recent| &recent.0);
     let used = recent
         .iter()
-        .filter_map(|id| usable.iter().find(|command| command.id == *id));
+        .filter_map(|id| here.iter().find(|command| command.id == *id));
     entries.extend(used.map(|command| entry(command, "Recent")));
-    let mut others: Vec<_> = usable
-        .iter()
-        .filter(|command| !recent.iter().any(|id| id == command.id))
-        .map(|command| entry(command, "All commands"))
-        .collect();
-    others.sort_by(|a, b| a.title.cmp(&b.title));
-    entries.extend(others);
+    let mut sorted = |commands: Vec<&Command>, heading| {
+        let mut sorted: Vec<_> = commands.iter().map(|one| entry(one, heading)).collect();
+        sorted.sort_by(|a, b| a.title.cmp(&b.title));
+        entries.extend(sorted);
+    };
+    let is_recent = |command: &&Command| recent.iter().any(|id| id == command.id);
+    let others = here.into_iter().filter(|command| !is_recent(command));
+    sorted(others.collect(), "Commands");
+    sorted(elsewhere, "Commands for other places");
     entries
 }
 
@@ -119,7 +126,8 @@ fn node_name(node: &TreeNode, cx: &App) -> String {
     }
 }
 
-/// Entries whose title has every word, the best first.
+/// Entries whose title has every word, the best first. What doesn't work here
+/// comes after everything that does.
 pub fn filter(entries: &[Entry], text: &str) -> Vec<Entry> {
     let words: Vec<Vec<char>> = text
         .split_whitespace()
@@ -149,7 +157,7 @@ pub fn filter(entries: &[Entry], text: &str) -> Vec<Entry> {
             Some((score, entry))
         })
         .collect();
-    found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    found.sort_by_key(|(score, entry)| (entry.elsewhere.is_some(), std::cmp::Reverse(*score)));
     found.into_iter().map(|(_, entry)| entry).collect()
 }
 
@@ -191,6 +199,7 @@ mod tests {
             title: title.into(),
             heading,
             matched: Vec::new(),
+            elsewhere: None,
         }
     }
 
@@ -198,8 +207,8 @@ mod tests {
     fn every_word_has_to_be_there() {
         let entries = [
             entry("New query", "Recent"),
-            entry("Run query", "All commands"),
-            entry("Quit", "All commands"),
+            entry("Run query", "Commands"),
+            entry("Quit", "Commands"),
         ];
         let titles = |text: &str| -> Vec<String> {
             let found = filter(&entries, text);
@@ -211,5 +220,13 @@ mod tests {
         assert_eq!(titles("").len(), 3);
         assert!(titles("zebra").is_empty());
         assert_eq!(filter(&entries, "que quer")[0].matched, vec![4..8; 1]);
+
+        // The best match is no use if it can't be run.
+        let mut entries = entries.to_vec();
+        entries[1].elsewhere = Some("In a query");
+        entries.push(entry("Rename the running query", "Commands"));
+        let found = filter(&entries, "run query");
+        assert_eq!(found[0].title, "Rename the running query");
+        assert_eq!(found[1].elsewhere, Some("In a query"));
     }
 }

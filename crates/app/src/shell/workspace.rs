@@ -1,21 +1,20 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    base::dock::{DockEvent, DockPlacement, DragPanel},
-    component::{
-        ActiveTheme as _, WindowExt as _,
-        button::Button,
-        dock::{DockSkin, PanelStyle},
-        h_flex,
-        menu::AppMenuBar,
-        v_flex,
+    base::{
+        cached_unless_a11y,
+        dock::{DockEvent, DockPlacement, DragPanel},
     },
+    component::{ActiveTheme as _, WindowExt as _, v_flex},
     prelude::*,
     *,
 };
 
 use super::{
-    Documents, Shell, document_tab, documents, layout, status_bar::status_bar, tool_panel,
+    Documents, Shell, document_tab, documents, layout, skin,
+    title_bar::{self, Top},
+    tool_panel,
+    waterline::{Water, waterline},
 };
 use crate::{
     registry::{Registry, RunCommand, commands},
@@ -24,7 +23,7 @@ use crate::{
         connections::ConnectionsEvent,
         notices::{Notice, Over},
     },
-    ui,
+    ui::{self, ActiveLook as _, size},
 };
 
 const SAVE_LAYOUT_AFTER: Duration = Duration::from_millis(500);
@@ -33,8 +32,10 @@ const DIALOG_CLOSES_IN: Duration = Duration::from_millis(400);
 
 /// The root view of the main window.
 pub struct Workspace {
-    menu_bar: Entity<AppMenuBar>,
+    top: Entity<Top>,
+    water: Entity<Water>,
     /// The state the menus were built with.
+    #[cfg(target_os = "macos")]
     enabled: Vec<bool>,
     focus_handle: FocusHandle,
     save_layout: Task<()>,
@@ -42,9 +43,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (dock, skin) = DockSkin::dock_area("main", None, window, cx);
-        skin.set_panel_style(PanelStyle::TabBar, cx);
-        skin.set_close_button_visible(true, cx);
+        let dock = skin::dock_area(window, cx);
         let documents = cx.new(|_| Documents::new());
         cx.set_global(Shell {
             dock: dock.clone(),
@@ -58,7 +57,9 @@ impl Workspace {
         for tool in Registry::global(cx).tools.clone() {
             (tool.register)(cx);
         }
+        #[cfg(target_os = "macos")]
         commands::set_menus(cx);
+        let top = cx.new(|_| Top);
 
         cx.subscribe_in(&dock, window, |this, _, event, window, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
@@ -70,13 +71,16 @@ impl Workspace {
         let state = State::global(cx);
         let (connections, catalogs) = (state.connections.clone(), state.catalogs.clone());
         let (jobs, notices) = (state.jobs.clone(), state.notices.clone());
-        // Menus and the status bar show parts of these.
-        cx.subscribe(&documents, |_, _, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&connections, window, |_, _, event, window, cx| {
+        // The title bar and the waterline show parts of these.
+        cx.subscribe(&documents, |this, _, _, cx| this.update_top(cx))
+            .detach();
+        cx.observe_global::<gpui_kit::component::Theme>(Self::update_top)
+            .detach();
+        cx.subscribe_in(&connections, window, |this, _, event, window, cx| {
             if let ConnectionsEvent::Opened(id) = event {
                 super::notices::end_trouble(*id, window, cx);
             }
-            cx.notify();
+            this.update_top(cx);
         })
         .detach();
         cx.subscribe(&catalogs, |_, _, _, cx| cx.notify()).detach();
@@ -139,7 +143,9 @@ impl Workspace {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         Self {
-            menu_bar: AppMenuBar::new(cx),
+            top,
+            water: cx.new(Water::new),
+            #[cfg(target_os = "macos")]
             enabled: commands::enabled(cx),
             focus_handle,
             save_layout: Task::ready(()),
@@ -157,15 +163,19 @@ impl Workspace {
         });
     }
 
-    /// Menus can't ask whether a command is enabled when they open, so they
-    /// are built again whenever that changes.
+    fn update_top(&mut self, cx: &mut Context<Self>) {
+        self.top.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    /// Menus can't ask whether a command works when they open, so they are
+    /// built again whenever that changes.
+    #[cfg(target_os = "macos")]
     fn update_menus(&mut self, cx: &mut Context<Self>) {
         let enabled = commands::enabled(cx);
         if enabled != self.enabled {
             self.enabled = enabled;
             commands::set_menus(cx);
-            let menu_bar = self.menu_bar.clone();
-            cx.defer(move |cx| menu_bar.update(cx, |menu_bar, cx| menu_bar.reload(cx)));
         }
     }
 }
@@ -181,15 +191,22 @@ fn save_everything(cx: &mut App) {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
         self.update_menus(cx);
-        let documents = super::documents(cx).read(cx);
-        let empty = documents.is_ready() && documents.is_empty();
+        skin::look_up(cx);
+        let look = *cx.look();
+        let has_left = super::dock(cx).read(cx).is_dock_open(DockPlacement::Left);
+        let top = AnyView::from(self.top.clone());
+        let top_style = StyleRefinement::default()
+            .w_full()
+            .h(size(title_bar::HEIGHT))
+            .flex_shrink_0();
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_action(|action: &RunCommand, window, cx| commands::run(action.id, window, cx))
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
+            .bg(look.window)
+            .text_color(look.text)
             .drag_over::<ExternalPaths>(|this, _, _, cx| this.bg(cx.theme().drop_target))
             .on_drop(|paths: &ExternalPaths, window, cx| {
                 for open in cx.global::<Registry>().files.clone() {
@@ -197,28 +214,22 @@ impl Render for Workspace {
                 }
             })
             .child(ui::menus::scrollbars())
-            // macOS shows the menus at the top of the screen.
-            .when(!cfg!(target_os = "macos"), |this| {
-                this.child(
-                    h_flex()
-                        .h_8()
-                        .flex_shrink_0()
-                        .px_1()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(self.menu_bar.clone()),
-                )
-            })
+            .child(cached_unless_a11y(top, top_style, window))
             .child(
                 div()
-                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(super::dock(cx))
-                    .children(tool_panel::SIDES.map(|side| edge(side, cx)))
-                    .when(empty, |this| this.child(no_tabs(cx))),
+                    .pr(size(8.))
+                    .when(!has_left, |this| this.pl(size(8.)))
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(super::dock(cx))
+                            .children(tool_panel::SIDES.map(|side| edge(side, cx))),
+                    ),
             )
-            .child(status_bar(window, cx))
+            .child(waterline(&self.water, window, cx))
     }
 }
 
@@ -242,26 +253,4 @@ fn edge(side: DockPlacement, cx: &App) -> impl IntoElement + use<> {
     .on_drop(move |drag: &DragPanel, window, cx| {
         tool_panel::move_to(drag.panel(), side, None, window, cx);
     })
-}
-
-/// Shown over the empty middle of the dock.
-fn no_tabs(cx: &App) -> impl IntoElement {
-    let [left, right, bottom] = layout::insets(cx);
-    v_flex()
-        .absolute()
-        .top_0()
-        .left(left)
-        .right(right)
-        .bottom(bottom)
-        .items_center()
-        .justify_center()
-        .gap_3()
-        .text_color(cx.theme().muted_foreground)
-        .child("No open tabs")
-        .child(
-            Button::new("new-query")
-                .label("New query")
-                .outline()
-                .on_click(|_, window, cx| commands::run("query.new", window, cx)),
-        )
 }

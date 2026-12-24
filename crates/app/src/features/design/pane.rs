@@ -260,7 +260,7 @@ pub fn review(
                     .gap_2()
                     .children(
                         environment
-                            .and_then(ui::environment_tag)
+                            .and_then(|environment| ui::environment_tag(environment, cx))
                             .map(|tag| h_flex().child(tag)),
                     )
                     .child(framed(&pane, cx)),

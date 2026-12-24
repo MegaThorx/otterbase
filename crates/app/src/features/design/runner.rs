@@ -6,11 +6,8 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
-        spinner::Spinner,
-        v_flex,
+        ActiveTheme as _, Icon, Sizable as _, button::ButtonVariants as _, h_flex,
+        spinner::Spinner, v_flex,
     },
     prelude::*,
     *,
@@ -362,7 +359,7 @@ impl Render for Runner {
                     .child(Spinner::new().small())
                     .child(div().flex_1().child(text))
                     .child(
-                        Button::new("stop")
+                        crate::ui::button("stop")
                             .label("Stop")
                             .xsmall()
                             .outline()
@@ -387,7 +384,7 @@ impl Render for Runner {
                         .children(error.lines().map(|line| div().child(line.to_owned()))),
                 )
                 .child(
-                    Button::new("dismiss")
+                    crate::ui::button("dismiss")
                         .icon(IconName::X)
                         .xsmall()
                         .ghost()

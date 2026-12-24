@@ -32,6 +32,10 @@ pub struct TreeAction {
     pub group: &'static str,
     /// Also runs on a double click. The first that applies wins.
     pub on_double_click: bool,
+    /// Behind “More”, see [`Entry`](crate::ui::menus::Entry).
+    pub rare: bool,
+    /// Can't be undone.
+    pub danger: bool,
     /// Whether the entry is there at all for this row.
     pub applies: fn(&TreeNode, &App) -> bool,
     pub run: fn(&TreeNode, &mut Window, &mut App),
@@ -48,6 +52,8 @@ impl TreeAction {
             title,
             group,
             on_double_click: false,
+            rare: false,
+            danger: false,
             applies,
             run,
         }
@@ -55,6 +61,16 @@ impl TreeAction {
 
     pub const fn on_double_click(mut self) -> Self {
         self.on_double_click = true;
+        self
+    }
+
+    pub const fn rare(mut self) -> Self {
+        self.rare = true;
+        self
+    }
+
+    pub const fn danger(mut self) -> Self {
+        self.danger = true;
         self
     }
 }

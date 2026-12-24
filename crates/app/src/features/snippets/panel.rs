@@ -5,7 +5,7 @@ use gpui_kit::{
     base::dock::DockPlacement,
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariant, ButtonVariants as _},
+        button::{ButtonVariant, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenuItem},
@@ -37,8 +37,9 @@ enum Row {
 impl Tool for SavedQueries {
     const ID: &'static str = "saved_queries";
     const TITLE: &'static str = "Saved queries";
-    const PLACEMENT: DockPlacement = DockPlacement::Right;
-    const SIZE: Pixels = px(340.);
+    const PLACEMENT: DockPlacement = DockPlacement::Left;
+    const OPEN: bool = true;
+    const SIZE: Pixels = px(264.);
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search saved queries"));
@@ -218,7 +219,7 @@ impl Render for SavedQueries {
                             .aria_label("Search saved queries"),
                     )
                     .child(
-                        Button::new("new")
+                        crate::ui::button("new")
                             .icon(IconName::Plus)
                             .small()
                             .ghost()

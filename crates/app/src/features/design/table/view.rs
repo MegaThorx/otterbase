@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         resizable::{resizable_panel, v_resizable},
         spinner::Spinner,
@@ -24,7 +24,7 @@ impl TableDesigner {
         let exists = model.exists();
         let busy = self.is_busy(cx);
         let tool = |id: &'static str, icon: IconName, title: &'static str| {
-            Button::new(id)
+            ui::button(id)
                 .icon(icon)
                 .small()
                 .ghost()
@@ -63,7 +63,7 @@ impl TableDesigner {
                 )
             })
             .child(
-                Button::new("save")
+                ui::button("save")
                     .label(if exists { "Save" } else { "Create table" })
                     .small()
                     .primary()
@@ -88,7 +88,7 @@ impl TableDesigner {
         };
         let theme = cx.theme();
         let button =
-            |id: &'static str, label: &'static str| Button::new(id).label(label).xsmall().outline();
+            |id: &'static str, label: &'static str| ui::button(id).label(label).xsmall().outline();
         Some(
             h_flex()
                 .flex_shrink_0()
@@ -183,7 +183,7 @@ impl Render for TableDesigner {
                 .child(text)
         };
         let connect = |cx: &mut Context<Self>| {
-            Button::new("connect")
+            ui::button("connect")
                 .label("Connect")
                 .outline()
                 .on_click(cx.listener(|this, _, _, cx| this.connect(cx)))

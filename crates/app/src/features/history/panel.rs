@@ -5,7 +5,7 @@ use gpui_kit::{
     base::dock::DockPlacement,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariant, ButtonVariants as _},
+        button::{ButtonVariant, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
@@ -47,8 +47,9 @@ pub struct History {
 impl Tool for History {
     const ID: &'static str = "history";
     const TITLE: &'static str = "History";
-    const PLACEMENT: DockPlacement = DockPlacement::Right;
-    const SIZE: Pixels = px(340.);
+    const PLACEMENT: DockPlacement = DockPlacement::Bottom;
+    const OFFERED: bool = true;
+    const SIZE: Pixels = px(284.);
     const SHORTCUT: Option<&'static str> = Some("secondary-shift-h");
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -234,7 +235,7 @@ impl History {
                     .aria_label("Search history"),
             )
             .child(
-                Button::new("filter")
+                ui::button("filter")
                     .icon(IconName::ListFilter)
                     .small()
                     .ghost()
@@ -258,7 +259,7 @@ impl History {
                     }),
             )
             .child(
-                Button::new("clear")
+                ui::button("clear")
                     .icon(IconName::Trash)
                     .small()
                     .ghost()
@@ -375,7 +376,7 @@ impl Render for History {
         let details =
             selected.map(|entry| ui::statement_details(&entry.sql, entry.error.as_deref(), cx));
         let button = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| {
-            Button::new(id)
+            ui::button(id)
                 .label(label)
                 .small()
                 .disabled(!has_selection)

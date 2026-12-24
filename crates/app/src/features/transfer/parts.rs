@@ -6,7 +6,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -404,7 +404,7 @@ impl Focusable for PathField {
 
 impl Render for PathField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let choose = Button::new("choose")
+        let choose = crate::ui::button("choose")
             .icon(IconName::FolderOpen)
             .ghost()
             .xsmall()
@@ -690,7 +690,7 @@ impl<T: 'static> Render for PickList<T> {
         let picked = self.picked().count();
         let count = format!("{picked} of {}", self.items.len());
         let button = |id: &'static str, label: &'static str, picked: bool| {
-            Button::new(id)
+            crate::ui::button(id)
                 .label(label)
                 .xsmall()
                 .ghost()

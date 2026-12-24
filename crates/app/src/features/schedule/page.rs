@@ -6,7 +6,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex,
         menu::{PopupMenu, PopupMenuItem},
@@ -266,7 +266,7 @@ fn delete(job: Schedule, window: &mut Window, cx: &mut App) {
                     .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                     .child(
                         DialogAction::new()
-                            .child(Button::new("delete-job").label("Delete").danger()),
+                            .child(ui::button("delete-job").label("Delete").danger()),
                     ),
             )
             .on_ok(move |_, _, cx| {
@@ -350,7 +350,7 @@ impl SchedulePage {
         let id = job.as_ref().map(|job| job.id).unwrap_or_default();
         let (edited, deleted) = (job.clone(), job);
         let button = |id: &'static str, icon: IconName, label: &'static str| {
-            Button::new(id).icon(icon).label(label).small().ghost()
+            ui::button(id).icon(icon).label(label).small().ghost()
         };
         h_flex()
             .flex_shrink_0()
@@ -456,7 +456,7 @@ impl SchedulePage {
                     ),
             )
             .child(
-                Button::new("first")
+                ui::button("first")
                     .label("New job")
                     .primary()
                     .on_click(|_, window, cx| super::new_job(window, cx)),

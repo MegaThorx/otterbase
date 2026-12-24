@@ -4,22 +4,21 @@ use std::collections::HashMap;
 
 use gpui_kit::{
     App, Window,
-    base::dock::{DockAreaState, DockPlacement, DockState, PanelState},
+    base::dock::{DockAreaState, DockState, PanelState},
 };
 use otterbase_store::StoredDocument;
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::{document_tab, documents};
-use crate::{
-    registry::Registry,
-    state::{State, notices},
-};
+use crate::state::{State, notices};
 
 /// The name of the main window's layout in the store.
 pub const NAME: &str = "main";
 /// Raise this if saved layouts can't be used any longer.
 const VERSION: usize = 1;
+/// A panel of earlier versions. The history has what it had.
+const GONE: &str = "statement_log";
 
 /// Brings back the tabs and panels, or shows the default ones.
 pub fn restore(
@@ -43,10 +42,7 @@ pub fn restore(
         dock.set_center_emptiable(true, window, cx);
     });
     if !loaded {
-        let tools = Registry::global(cx).tools.clone();
-        for tool in tools.iter().filter(|tool| tool.open) {
-            (tool.show)(window, cx);
-        }
+        super::tool_panel::show_usual(window, cx);
     }
     documents::ready(window, cx);
 }
@@ -59,7 +55,8 @@ pub fn save(cx: &mut App) {
     }
 }
 
-/// Leaves out tabs whose document isn't in the store.
+/// Leaves out tabs whose document isn't in the store, and panels that are no
+/// more.
 fn only_known(mut layout: DockAreaState, known: impl Fn(Uuid) -> bool + Copy) -> DockAreaState {
     let docks = [
         &mut layout.left_dock,
@@ -77,27 +74,15 @@ fn only_known(mut layout: DockAreaState, known: impl Fn(Uuid) -> bool + Copy) ->
 
 fn prune(state: &mut PanelState, known: impl Fn(Uuid) -> bool + Copy) {
     state.children.retain(|child| {
+        if child.panel_name == GONE {
+            return false;
+        }
         child.panel_name != document_tab::PANEL
             || document_tab::document_id(child).is_some_and(known)
     });
     for child in &mut state.children {
         prune(child, known);
     }
-}
-
-/// How much the side docks take away from the middle.
-pub fn insets(cx: &App) -> [gpui_kit::Pixels; 3] {
-    let dock = super::dock(cx).read(cx);
-    [
-        DockPlacement::Left,
-        DockPlacement::Right,
-        DockPlacement::Bottom,
-    ]
-    .map(|placement| {
-        let size = dock.dock_size(placement);
-        size.filter(|_| dock.is_dock_open(placement))
-            .unwrap_or_default()
-    })
 }
 
 #[cfg(test)]
@@ -122,6 +107,7 @@ mod tests {
         group.add_child(tab(json!({ "id": known })));
         group.add_child(tab(json!({ "id": Uuid::new_v4() })));
         group.add_child(tab(json!({ "id": 7 })));
+        group.add_child(PanelState::new("statement_log"));
         group.add_child(PanelState::new("object_tree"));
         let mut root = PanelState::new("StackPanel");
         root.add_child(group);

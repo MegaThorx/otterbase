@@ -6,7 +6,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex,
         input::{Editor, EditorState},
@@ -227,7 +227,7 @@ fn open_review(
     window.open_dialog(cx, move |dialog, _, cx| {
         let theme = cx.theme();
         let yes = yes.clone();
-        let button = Button::new("ok")
+        let button = ui::button("ok")
             .label(review.ok)
             .map(|button| match review.is_serious {
                 true => button.danger(),
@@ -254,7 +254,7 @@ fn open_review(
                     .gap_3()
                     .children(
                         environment
-                            .and_then(ui::environment_tag)
+                            .and_then(|environment| ui::environment_tag(environment, cx))
                             .map(|tag| h_flex().child(tag)),
                     )
                     .child(

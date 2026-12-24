@@ -1,0 +1,183 @@
+//! A form that is too long for a dialog. It comes in from the right, and what
+//! it is about stays in view on the left.
+
+use std::rc::Rc;
+
+use gpui_kit::{
+    component::{
+        WindowExt as _,
+        dialog::{Dialog, DialogAction},
+        h_flex,
+        scroll::ScrollableElement as _,
+        v_flex,
+    },
+    prelude::*,
+    *,
+};
+
+use super::{ActiveLook as _, Letters as _, size};
+
+type Part = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// How wide a drawer usually is.
+const WIDTH: f32 = 820.;
+/// The toolkit keeps this distance from the edge of the window.
+const MARGIN: Pixels = px(16.);
+
+/// What is in a drawer. The parts are drawn again whenever something changes.
+#[derive(Clone)]
+pub struct Drawer {
+    title: SharedString,
+    about: SharedString,
+    width: f32,
+    body: Part,
+    left: Option<Part>,
+    right: Option<Part>,
+    ok: Option<Rc<dyn Fn(&mut Window, &mut App) -> bool>>,
+}
+
+impl Drawer {
+    pub fn new<E: IntoElement>(
+        title: impl Into<SharedString>,
+        body: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            about: SharedString::default(),
+            width: WIDTH,
+            body: Rc::new(move |window, cx| body(window, cx).into_any_element()),
+            left: None,
+            right: None,
+            ok: None,
+        }
+    }
+
+    /// What it is about, next to the title, such as a table.
+    pub fn about(mut self, about: impl Into<SharedString>) -> Self {
+        self.about = about.into();
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// What stands at the bottom left, such as a check to be made first.
+    pub fn left<E: IntoElement>(
+        mut self,
+        part: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.left = Some(Rc::new(move |window, cx| {
+            part(window, cx).into_any_element()
+        }));
+        self
+    }
+
+    /// The buttons at the bottom right, see [`drawer_buttons`]. The main
+    /// one is the last.
+    pub fn buttons<E: IntoElement>(
+        mut self,
+        part: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.right = Some(Rc::new(move |window, cx| {
+            part(window, cx).into_any_element()
+        }));
+        self
+    }
+
+    /// What Enter does. The drawer closes if this returns true.
+    pub fn on_ok(mut self, ok: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
+        self.ok = Some(Rc::new(ok));
+        self
+    }
+}
+
+/// “Cancel” and what the drawer is for. The right button does what Enter does.
+pub fn drawer_buttons(ok: impl Into<SharedString>) -> impl IntoElement {
+    h_flex()
+        .gap(size(8.))
+        .child(
+            super::plain_button("cancel", "Cancel").on_click(|_, window, cx| {
+                window.close_dialog(cx);
+            }),
+        )
+        .child(DialogAction::new().child(super::primary_button("ok", ok)))
+}
+
+/// Opens it above everything else. Escape, a click next to it, and
+/// `window.close_dialog(cx)` close it.
+pub fn open_drawer(drawer: Drawer, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        draw(&drawer, dialog, window, cx)
+    });
+}
+
+fn draw(drawer: &Drawer, dialog: Dialog, window: &mut Window, cx: &mut App) -> Dialog {
+    let look = *cx.look();
+    let room = window.viewport_size();
+    let width = size(drawer.width).to_pixels(window.rem_size());
+    let width = width.min(room.width - MARGIN * 2.);
+    let height = room.height - MARGIN * 2.;
+    let title = h_flex()
+        .flex_shrink_0()
+        .items_baseline()
+        .pt(size(20.))
+        .pb(size(12.))
+        .px(size(24.))
+        // The cross is there.
+        .pr(size(56.))
+        .gap(size(12.))
+        .child(div().page_title().child(drawer.title.clone()))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .body()
+                .text_color(look.quiet)
+                .child(drawer.about.clone()),
+        );
+    let body = div()
+        .id("drawer")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .child(
+            div()
+                .px(size(24.))
+                .pb(size(20.))
+                .child((drawer.body)(window, cx)),
+        );
+    let left = drawer.left.as_ref().map(|part| part(window, cx));
+    let right = drawer.right.as_ref().map(|part| part(window, cx));
+    let has_bottom = left.is_some() || right.is_some();
+    let bottom = h_flex()
+        .flex_shrink_0()
+        .py(size(14.))
+        .px(size(24.))
+        .gap(size(8.))
+        .bg(look.window)
+        .rounded_b(size(20.))
+        .children(left)
+        .child(super::gap())
+        .children(right);
+    let ok = drawer.ok.clone();
+    dialog
+        .w(width)
+        .h(height)
+        .max_h(height)
+        .margin_top(MARGIN)
+        // By itself, a dialog is in the middle.
+        .left((room.width - width) / 2. - MARGIN)
+        .p_0()
+        .rounded(size(20.))
+        .child(
+            v_flex()
+                .h(height)
+                .child(title)
+                .child(body)
+                .when(has_bottom, |this| this.child(bottom)),
+        )
+        .on_ok(move |_, window, cx| ok.as_ref().is_some_and(|ok| ok(window, cx)))
+}

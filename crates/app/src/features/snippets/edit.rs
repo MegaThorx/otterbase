@@ -4,9 +4,7 @@ use std::cell::Cell;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
-        button::Button,
-        h_flex,
+        ActiveTheme as _, Sizable as _, WindowExt as _, h_flex,
         input::{Editor, EditorState, Input, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
@@ -104,7 +102,7 @@ impl Form {
         let profile = self.connection.and_then(|id| connections.profile(id));
         let label = profile.map_or("Any connection".to_owned(), |profile| profile.name.clone());
         let this = cx.weak_entity();
-        Button::new("connection")
+        ui::button("connection")
             .label(label)
             .small()
             .dropdown_caret(true)

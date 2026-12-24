@@ -7,7 +7,7 @@ use gpui_kit::{
     base::dock::DockPlacement,
     component::{
         ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenuItem},
@@ -211,7 +211,7 @@ impl StatementLog {
                 ),
             )
             .children(origins.map(|(id, label, origin)| {
-                Button::new(id)
+                ui::button(id)
                     .label(label)
                     .small()
                     .ghost()
@@ -223,7 +223,7 @@ impl StatementLog {
             }))
             .child(div().flex_1())
             .child(
-                Button::new("copy")
+                ui::button("copy")
                     .icon(IconName::Copy)
                     .small()
                     .ghost()
@@ -232,7 +232,7 @@ impl StatementLog {
                     .on_click(cx.listener(|this, _, _, cx| this.copy_all(cx))),
             )
             .child(
-                Button::new("clear")
+                ui::button("clear")
                     .icon(IconName::Trash)
                     .small()
                     .ghost()

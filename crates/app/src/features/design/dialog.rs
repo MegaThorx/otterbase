@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     component::{
         Disableable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex, v_flex,
     },
@@ -110,7 +110,7 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
         let busy = this.runner.read(cx).is_running();
         let ready = !busy && !this.is_over && this.pane.read(cx).plan.is_some();
         let on_ok = shown.clone();
-        let button = Button::new("ok")
+        let button = ui::button("ok")
             .label(this.ask.ok)
             .disabled(!ready)
             .map(|button| match this.ask.danger {
@@ -200,7 +200,7 @@ impl<M: 'static> Render for Asked<M> {
             .map_or(Environment::default(), |profile| profile.environment);
         v_flex()
             .gap_3()
-            .children(ui::environment_tag(environment).map(|tag| h_flex().child(tag)))
+            .children(ui::environment_tag(environment, cx).map(|tag| h_flex().child(tag)))
             .child(
                 div()
                     .id("fields")

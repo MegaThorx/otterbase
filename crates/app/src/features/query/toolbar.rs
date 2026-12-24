@@ -1,11 +1,10 @@
-//! The buttons above the text: running, transactions, and the connection.
+//! The bar above the text: running and transactions. The connection is in
+//! the title bar.
 
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
-        h_flex,
+        Disableable as _, h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
     },
     prelude::*,
@@ -14,26 +13,27 @@ use gpui_kit::{
 use otterbase_core::{TransactionState, dialect::Isolation};
 
 use super::{QueryEditor, What};
-use crate::{registry::commands, state::State, ui};
+use crate::{
+    features::{schedule, snippets},
+    registry::commands,
+    ui::{self, ActiveLook as _, Letters as _, menus::Entry, size},
+};
 
 impl QueryEditor {
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let running = self.is_running(cx);
-        let this = cx.weak_entity();
-        h_flex()
-            .flex_shrink_0()
+        ui::bar()
             .flex_wrap()
-            .px_2()
-            .py_1()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                Button::new("run")
-                    .label("Run")
+            .child(match self.is_running(cx) {
+                true => ui::danger_button("cancel", "Stop")
+                    .icon(IconName::Square)
+                    .tooltip(commands::with_shortcut(
+                        "Stop the running query",
+                        "query.cancel",
+                        cx,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                false => ui::primary_button("run", "Run")
                     .icon(IconName::Play)
-                    .primary()
-                    .small()
                     .tooltip(commands::with_shortcut(
                         match super::RUN.get(cx) {
                             What::Statement => "Run the selection or the statement at the cursor",
@@ -43,80 +43,32 @@ impl QueryEditor {
                         cx,
                     ))
                     .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
-            )
-            .child(
-                Button::new("run-more")
-                    .icon(IconName::ChevronDown)
-                    .ghost()
-                    .small()
-                    .tooltip("Other ways to run")
-                    .dropdown_menu(move |menu, _, _| {
-                        let item = |label: &'static str, what: What| {
-                            let this = this.clone();
-                            PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                                let _ = this.update(cx, |this, cx| this.run_part(what, cx));
-                            })
-                        };
-                        menu.item(item("Run statement at cursor", What::Statement))
-                            .item(item("Run everything", What::All))
-                    }),
-            )
-            .child(
-                Button::new("cancel")
-                    .label("Cancel")
-                    .small()
-                    .disabled(!running)
-                    .tooltip(commands::with_shortcut(
-                        "Stop the running query",
-                        "query.cancel",
-                        cx,
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-            )
-            .when(self.can_explain(cx), |bar| {
-                bar.child(
-                    Button::new("explain")
-                        .icon(IconName::Workflow)
-                        .ghost()
-                        .small()
-                        .tooltip("Show how the database runs this statement")
-                        .dropdown_menu({
-                            let this = cx.weak_entity();
-                            let measures = self.can_measure(cx);
-                            move |menu, _, _| {
-                                let item = |label: &'static str, analyze: bool| {
-                                    let this = this.clone();
-                                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                                        let _ =
-                                            this.update(cx, |this, cx| this.explain(analyze, cx));
-                                    })
-                                };
-                                menu.item(item("Explain", false))
-                                    .when(measures, |menu| menu.item(item("Run and measure", true)))
-                            }
-                        }),
-                )
             })
-            .child(
-                Button::new("format")
-                    .icon(IconName::TextAlignStart)
-                    .ghost()
-                    .small()
-                    .tooltip(commands::with_shortcut(
-                        "Format the selection or everything",
-                        "query.format",
-                        cx,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| this.format(window, cx))),
+            .children(self.transaction_buttons(cx))
+            .when(
+                self.can_explain(cx) && self.transaction == TransactionState::None,
+                |bar| {
+                    bar.child(
+                        ui::ghost_button("explain", "Explain")
+                            .icon(IconName::Workflow)
+                            .tooltip(commands::with_shortcut(
+                                "Show how the database runs this statement",
+                                "query.explain",
+                                cx,
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.explain(false, cx))),
+                    )
+                },
             )
-            .child(
-                h_flex()
-                    .ml_auto()
-                    .gap_1()
-                    .children(self.transaction_buttons(cx))
-                    .child(self.commit_picker(cx))
-                    .child(self.connection_picker(cx)),
-            )
+            .child(self.more(cx))
+            .child(ui::gap())
+            .child(self.commit_picker(cx))
+    }
+
+    /// Everything that doesn't get a button.
+    fn more(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        ui::menus::more_button("query-more", move |_, cx| more(&this, cx), cx)
     }
 
     fn can_end(&self, cx: &App) -> bool {
@@ -189,44 +141,39 @@ impl QueryEditor {
         cx.notify();
     }
 
-    /// Only there while a transaction is open, or could be.
+    /// Only there while a transaction is open.
     fn transaction_buttons(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let theme = cx.theme();
+        let look = cx.look();
         let (color, text) = match self.transaction {
-            TransactionState::None if self.manual_commit => {
-                (theme.muted_foreground, "No transaction")
-            }
             TransactionState::None => return None,
-            TransactionState::Open => (theme.warning, "Transaction open"),
-            TransactionState::Failed => (theme.danger, "Transaction failed"),
+            TransactionState::Open => (look.warning, "Transaction open"),
+            TransactionState::Failed => (look.danger, "Transaction failed"),
         };
         let row = h_flex()
-            .gap_1()
+            .gap(size(6.))
+            .when(self.transaction == TransactionState::Open, |row| {
+                row.child(
+                    ui::plain_button("commit", "Commit")
+                        .disabled(!self.can_commit(cx))
+                        .tooltip("Keep the changes of the transaction")
+                        .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
+                )
+            })
             .child(
-                h_flex()
-                    .id("transaction")
-                    .px_1()
-                    .gap_1p5()
-                    .text_sm()
-                    .text_color(color)
-                    .child(div().size_1p5().rounded_full().bg(color))
-                    .child(text),
-            )
-            .child(
-                Button::new("commit")
-                    .label("Commit")
-                    .small()
-                    .disabled(!self.can_commit(cx))
-                    .tooltip("Keep the changes of the transaction")
-                    .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
-            )
-            .child(
-                Button::new("rollback")
-                    .label("Roll back")
-                    .small()
+                ui::ghost_button("rollback", "Roll back")
                     .disabled(!self.can_roll_back(cx))
                     .tooltip("Undo the changes of the transaction")
                     .on_click(cx.listener(|this, _, _, cx| this.roll_back(cx))),
+            )
+            .child(
+                h_flex()
+                    .id("transaction")
+                    .px(size(6.))
+                    .gap(size(6.))
+                    .body()
+                    .text_color(color)
+                    .child(div().size(size(7.)).rounded_full().bg(color))
+                    .child(text),
             );
         Some(row)
     }
@@ -235,90 +182,53 @@ impl QueryEditor {
         let (manual, isolation) = (self.manual_commit, self.isolation);
         let has_isolation = self.dialect(cx).has_isolation();
         let this = cx.weak_entity();
-        Button::new("commit-mode")
-            .label(if manual {
-                "Manual commit"
+        ui::select_button(
+            "commit-mode",
+            if manual {
+                "Commit by hand"
             } else {
                 "Auto-commit"
-            })
-            .small()
-            .ghost()
-            .dropdown_caret(true)
-            .tooltip("Whether each statement is committed right away")
-            .dropdown_menu(move |mut menu, _, _| {
-                let item = |label: &'static str, checked: bool, manual: bool, level: Isolation| {
-                    let this = this.clone();
-                    PopupMenuItem::new(label)
-                        .checked(checked)
-                        .on_click(move |_, _, cx| {
-                            let _ = this.update(cx, |this, cx| this.set_commit(manual, level, cx));
-                        })
+            },
+            cx,
+        )
+        .min_w(size(140.))
+        .tooltip("Whether each statement is committed right away")
+        .dropdown_menu(move |mut menu, _, _| {
+            let item = |label: &'static str, checked: bool, manual: bool, level: Isolation| {
+                let this = this.clone();
+                PopupMenuItem::new(label)
+                    .checked(checked)
+                    .on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |this, cx| this.set_commit(manual, level, cx));
+                    })
+            };
+            menu = menu
+                .item(item("Commit each statement", !manual, false, isolation))
+                .item(item("Commit by hand", manual, true, isolation));
+            if !has_isolation {
+                return menu;
+            }
+            menu = menu.separator().label("Isolation of manual transactions");
+            for level in Isolation::ALL {
+                let label = match level {
+                    Isolation::Default => "Server default",
+                    Isolation::ReadCommitted => "Read committed",
+                    Isolation::RepeatableRead => "Repeatable read",
+                    Isolation::Serializable => "Serializable",
                 };
-                menu = menu
-                    .item(item("Commit each statement", !manual, false, isolation))
-                    .item(item("Commit by hand", manual, true, isolation));
-                if !has_isolation {
-                    return menu;
-                }
-                menu = menu.separator().label("Isolation of manual transactions");
-                for level in Isolation::ALL {
-                    let label = match level {
-                        Isolation::Default => "Server default",
-                        Isolation::ReadCommitted => "Read committed",
-                        Isolation::RepeatableRead => "Repeatable read",
-                        Isolation::Serializable => "Serializable",
-                    };
-                    menu = menu.item(item(label, level == isolation, manual, level));
-                }
-                menu
-            })
-    }
-
-    fn connection_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let connections = State::global(cx).connections.read(cx);
-        let profile = self.connection.and_then(|id| connections.profile(id));
-        let name = profile.map_or("No connection", |profile| &profile.name);
-        let this = cx.weak_entity();
-        h_flex()
-            .gap_2()
-            .children(
-                profile
-                    .and_then(|profile| profile.color)
-                    .map(|color| ui::color_dot(color, cx)),
-            )
-            .child(
-                Button::new("connection")
-                    .label(name.to_owned())
-                    .small()
-                    .ghost()
-                    .dropdown_caret(true)
-                    .tooltip("The connection this tab uses")
-                    .dropdown_menu(move |mut menu, _, cx| {
-                        let current = this.read_with(cx, |this, _| this.connection).ok().flatten();
-                        let connections = State::global(cx).connections.read(cx);
-                        for profile in connections.profiles() {
-                            let (id, this) = (profile.id, this.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(profile.name.clone())
-                                    .checked(current == Some(id))
-                                    .on_click(move |_, window, cx| {
-                                        let _ = this.update(cx, |this, cx| {
-                                            this.choose_connection(id, window, cx);
-                                        });
-                                    }),
-                            );
-                        }
-                        menu.separator().item(
-                            PopupMenuItem::new("Add connection…").on_click(|_, window, cx| {
-                                commands::run("connection.add", window, cx)
-                            }),
-                        )
-                    }),
-            )
+                menu = menu.item(item(label, level == isolation, manual, level));
+            }
+            menu
+        })
     }
 
     /// Changes the connection, after asking if that ends a transaction.
-    fn choose_connection(&mut self, id: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn choose_connection(
+        &mut self,
+        id: uuid::Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use gpui_kit::component::{WindowExt as _, button::ButtonVariant};
         let is_open = self.transaction != TransactionState::None;
         let has_changes = self.outcome.read(cx).is_unsaved(cx);
@@ -352,6 +262,70 @@ impl QueryEditor {
                 })
         });
     }
+}
+
+/// It belongs to this tab, whichever is the active one.
+pub(super) fn more(this: &WeakEntity<QueryEditor>, cx: &App) -> Vec<Entry> {
+    type Act = fn(&mut QueryEditor, &mut Window, &mut Context<QueryEditor>);
+    let entry = |title: &'static str, group, id: &'static str, act: Act| {
+        let this = this.clone();
+        let entry = Entry::new(title, group, move |window, cx| {
+            let _ = this.update(cx, |this, cx| act(this, window, cx));
+        });
+        entry.keys_of(id)
+    };
+    let Some(editor) = this.upgrade() else {
+        return Vec::new();
+    };
+    let editor = editor.read(cx);
+    // What Run doesn't do by itself.
+    let mut entries = match super::RUN.get(cx) {
+        What::Statement => vec![entry(
+            "Run everything",
+            "run",
+            "query.run_all",
+            |this, _, cx| this.run_part(What::All, cx),
+        )],
+        _ => vec![Entry::new("Run the statement at the cursor", "run", {
+            let this = this.clone();
+            move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.run_part(What::Statement, cx));
+            }
+        })],
+    };
+    if editor.can_measure(cx) {
+        entries.push(entry(
+            "Run and measure",
+            "run",
+            "query.explain_analyze",
+            |this, _, cx| this.explain(true, cx),
+        ));
+    }
+    entries.push(entry(
+        "Format SQL",
+        "text",
+        "query.format",
+        QueryEditor::format,
+    ));
+    entries.push(entry(
+        "Save query…",
+        "text",
+        "snippets.save",
+        |this, window, cx| {
+            snippets::save_new(this.selection_or_all(cx), window, cx);
+        },
+    ));
+    if editor.connection.is_some() && !editor.selection_or_all(cx).trim().is_empty() {
+        entries.push(Entry::new("Run on a schedule…", "text", {
+            let this = this.clone();
+            move |_, cx| {
+                if let Some(this) = this.upgrade() {
+                    schedule::add_sql(&this, cx);
+                }
+            }
+        }));
+    }
+    entries
 }
 
 /// What the toolbar does, for tests of other modules.

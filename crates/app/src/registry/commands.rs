@@ -2,12 +2,10 @@ use std::collections::BTreeMap;
 
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::{
-    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu as MenuItems,
-    MenuItem, SharedString, Window,
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, SharedString, Window,
 };
-
-#[cfg(not(target_os = "macos"))]
-use gpui_kit::base::GlobalState;
+#[cfg(target_os = "macos")]
+use gpui_kit::{Menu as MenuItems, MenuItem};
 
 use super::{Registry, Setting};
 use crate::state::settings::SettingValues;
@@ -26,8 +24,26 @@ pub struct Command {
     /// The key context the shortcut is limited to. Without one it works
     /// everywhere, even while typing.
     pub context: Option<&'static str>,
-    pub enabled: fn(&App) -> bool,
+    pub place: Place,
     pub run: fn(&mut Window, &mut App),
+}
+
+/// Where a command works, such as in a query. A command says so once, and
+/// menus, shortcuts, and the search for commands all go by it.
+#[derive(Clone, Copy)]
+pub struct Place {
+    /// A short word on where that is, for when it isn't here. Empty if it is
+    /// everywhere.
+    pub title: &'static str,
+    pub is_here: fn(&App) -> bool,
+}
+
+impl Place {
+    pub const EVERYWHERE: Self = Self::new("", |_| true);
+
+    pub const fn new(title: &'static str, is_here: fn(&App) -> bool) -> Self {
+        Self { title, is_here }
+    }
 }
 
 /// Keys that always do the same in one place, and can't be given to a command
@@ -39,7 +55,8 @@ pub struct FixedKeys {
     pub context: &'static str,
 }
 
-/// The menus, in the order they appear.
+/// The menus of macOS, in the order they appear. The list of shortcuts has
+/// the same parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
     File,
@@ -85,7 +102,7 @@ impl Command {
             group: "",
             shortcut: None,
             context: None,
-            enabled: |_| true,
+            place: Place::EVERYWHERE,
             run,
         }
     }
@@ -108,9 +125,15 @@ impl Command {
         self
     }
 
-    pub const fn enabled(mut self, enabled: fn(&App) -> bool) -> Self {
-        self.enabled = enabled;
+    /// Says where it works. Without this it works everywhere.
+    pub const fn place(mut self, place: Place) -> Self {
+        self.place = place;
         self
+    }
+
+    /// Whether it works right now.
+    pub fn is_here(&self, cx: &App) -> bool {
+        (self.place.is_here)(cx)
     }
 }
 
@@ -122,11 +145,15 @@ pub struct RunCommand {
     pub id: &'static str,
 }
 
-/// Runs a command, if it is enabled right now.
+pub fn find(id: &str, cx: &App) -> Option<Command> {
+    let mut commands = Registry::global(cx).commands.iter();
+    commands.find(|command| command.id == id).copied()
+}
+
+/// Runs a command, if it works right now.
 pub fn run(id: &str, window: &mut Window, cx: &mut App) {
-    let command = Registry::global(cx).commands.iter().find(|c| c.id == id);
-    if let Some(command) = command.copied()
-        && (command.enabled)(cx)
+    if let Some(command) = find(id, cx)
+        && command.is_here(cx)
     {
         (command.run)(window, cx);
     }
@@ -295,15 +322,24 @@ pub fn fixed(id: &str, wanted: &Keystroke, cx: &App) -> Option<FixedKeys> {
     .copied()
 }
 
-/// Which commands are enabled, in the order of the registry.
+/// The menu behind the otter. Everything else is found by its name, see
+/// `features::finder`.
+pub const MAIN_MENU: [&[&str]; 3] = [
+    &["query.new", "query.open"],
+    &["schedule.open", "settings.open", "shortcuts.show"],
+    &["app.quit"],
+];
+
+/// Which commands work, in the order of the registry.
+#[cfg(target_os = "macos")]
 pub fn enabled(cx: &App) -> Vec<bool> {
     let commands = &Registry::global(cx).commands;
-    commands
-        .iter()
-        .map(|command| (command.enabled)(cx))
-        .collect()
+    commands.iter().map(|command| command.is_here(cx)).collect()
 }
 
+/// The menus at the top of the screen, which macOS has for every app. They
+/// have all commands, as is usual there.
+#[cfg(target_os = "macos")]
 pub fn set_menus(cx: &mut App) {
     let menu = |menu: Menu| {
         let commands = Registry::global(cx).commands.iter();
@@ -316,16 +352,10 @@ pub fn set_menus(cx: &mut App) {
             }
             let action = RunCommand { id: command.id };
             let item = MenuItem::action(command.title, action);
-            items.push(item.disabled(!(command.enabled)(cx)));
+            items.push(item.disabled(!command.is_here(cx)));
         }
         MenuItems::new(menu.title()).items(items)
     };
     let menus = Menu::ALL.map(menu);
-    #[cfg(target_os = "macos")]
     cx.set_menus(super::macos::menus(menus));
-    #[cfg(not(target_os = "macos"))]
-    {
-        let menus = menus.map(MenuItems::owned).into();
-        GlobalState::global_mut(cx).set_app_menus(menus);
-    }
 }

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -293,7 +293,7 @@ impl RoleForm {
                         })),
                 )
                 .child(
-                    Button::new(("leave", ix))
+                    ui::button(("leave", ix))
                         .icon(gpui_kit::assets::IconName::X)
                         .xsmall()
                         .ghost()
@@ -330,7 +330,7 @@ impl RoleForm {
             .children(rows)
             .child(
                 h_flex().child(
-                    Button::new("join")
+                    ui::button("join")
                         .label("Add to group")
                         .small()
                         .outline()
@@ -586,7 +586,7 @@ impl Render for DropForm {
             })
             .when(!self.ties.is_empty() && terms.has_owners, |parent| {
                 parent.child(
-                    Button::new("heir")
+                    ui::button("heir")
                         .label(label)
                         .outline()
                         .small()

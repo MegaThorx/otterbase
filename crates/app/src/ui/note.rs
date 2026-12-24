@@ -3,7 +3,7 @@
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Sizable as _,
+        ActiveTheme as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
     },
@@ -11,71 +11,97 @@ use gpui_kit::{
     *,
 };
 
+use super::{ActiveLook as _, Letters as _, size};
+
 /// SQL to read, not to edit.
 pub fn code_block(code: SharedString, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
+    let look = cx.look();
     div()
         .id("code")
         .w_full()
         .max_h(px(180.))
         .overflow_y_scroll()
-        .p_2()
-        .rounded(theme.radius)
-        .bg(theme.muted)
-        .font_family(theme.mono_font_family.clone())
-        .text_xs()
+        .px(size(12.))
+        .py(size(10.))
+        .rounded(size(12.))
+        .bg(look.field)
+        .text_color(look.text)
+        .font_family(cx.theme().mono_font_family.clone())
+        .small_text()
         .child(code)
+}
+
+/// What a [`note`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    Info,
+    Warning,
+    Danger,
+    Good,
+}
+
+/// Something to know, in a dialog or on a page.
+pub fn note(kind: NoteKind, text: impl Into<SharedString>, cx: &App) -> Div {
+    let look = cx.look();
+    let (icon, color) = match kind {
+        NoteKind::Info => (IconName::Info, look.info),
+        NoteKind::Warning => (IconName::TriangleAlert, look.warning),
+        NoteKind::Danger => (IconName::CircleAlert, look.danger),
+        NoteKind::Good => (IconName::CircleCheck, look.success),
+    };
+    h_flex()
+        .flex_shrink_0()
+        .items_start()
+        .px(size(12.))
+        .py(size(10.))
+        .gap(size(10.))
+        .rounded(size(12.))
+        .bg(look.window)
+        .text_color(look.text)
+        .body()
+        .child(
+            Icon::new(icon)
+                .size(size(16.))
+                .mt(size(2.))
+                .flex_shrink_0()
+                .text_color(color),
+        )
+        .child(div().flex_1().min_w_0().child(text.into()))
 }
 
 /// A line above a view about something that isn't as it should be.
 pub fn banner(text: impl Into<SharedString>, is_error: bool, cx: &App) -> AnyElement {
-    banner_with(
-        text,
-        is_error,
-        None::<gpui_kit::component::button::Button>,
-        cx,
-    )
+    banner_with(text, is_error, None::<Button>, cx)
 }
 
 /// The same with something to do about it.
 pub fn banner_with(
     text: impl Into<SharedString>,
     is_error: bool,
-    action: impl Into<Option<gpui_kit::component::button::Button>>,
+    action: impl Into<Option<Button>>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let action = action.into();
-    let (color, icon) = match is_error {
-        true => (theme.danger, IconName::CircleX),
-        false => (theme.info, IconName::Info),
+    let kind = match is_error {
+        true => NoteKind::Danger,
+        false => NoteKind::Info,
     };
-    h_flex()
+    // Around it, as it lies on the page and not at its edge.
+    div()
         .flex_shrink_0()
-        .px_3()
-        .py_1p5()
-        .gap_2()
-        .map(|this| match action.is_some() {
-            true => this.items_center(),
-            false => this.items_start(),
-        })
-        .text_sm()
-        .bg(color.opacity(0.1))
-        .border_b_1()
-        .border_color(color.opacity(0.3))
+        .w_full()
+        .px(size(12.))
+        .pb(size(8.))
         .child(
-            gpui_kit::component::Icon::new(icon)
-                .small()
-                .mt_0p5()
-                .text_color(color),
+            note(kind, text, cx)
+                .when(action.is_some(), |this| this.items_center().py(size(6.)))
+                .children(action),
         )
-        .child(div().flex_1().min_w_0().child(text.into()))
-        .children(action)
         .into_any_element()
 }
 
 pub fn copy_button(id: impl Into<ElementId>, text: String) -> Button {
-    Button::new(id)
+    crate::ui::button(id)
         .icon(IconName::Copy)
         .xsmall()
         .ghost()

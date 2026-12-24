@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         v_flex,
@@ -253,7 +253,7 @@ impl Render for GroupView {
                     cx: &mut Context<Self>,
                     change: fn(&mut Grouping, usize),
                     ix: usize| {
-            Button::new(id)
+            ui::button(id)
                 .label(label)
                 .icon(IconName::X)
                 .xsmall()
@@ -304,7 +304,7 @@ impl Render for GroupView {
             .border_color(theme.border)
             .text_sm()
             .child(
-                Button::new("group-back")
+                ui::button("group-back")
                     .icon(IconName::ArrowLeft)
                     .label("Back to rows")
                     .xsmall()
@@ -319,7 +319,7 @@ impl Render for GroupView {
             .child(div().text_color(theme.muted_foreground).child("Group by"))
             .children(by)
             .child(
-                Button::new("group-add")
+                ui::button("group-add")
                     .icon(IconName::Plus)
                     .label("Column")
                     .xsmall()
@@ -329,7 +329,7 @@ impl Render for GroupView {
             .child(div().text_color(theme.muted_foreground).child("Show"))
             .children(totals)
             .child(
-                Button::new("group-add-total")
+                ui::button("group-add-total")
                     .icon(IconName::Plus)
                     .label("Total")
                     .xsmall()

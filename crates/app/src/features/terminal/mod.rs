@@ -19,7 +19,7 @@ use uuid::Uuid;
 pub use panel::Terminals;
 
 use crate::{
-    registry::{Command, Menu, Registry, Setting, SettingRow, TreeAction, TreeNode, text},
+    registry::{Command, Menu, Place, Registry, Setting, SettingRow, TreeAction, TreeNode, text},
     shell,
     state::State,
 };
@@ -43,7 +43,10 @@ pub fn register(registry: &mut Registry) {
             },
         )
         .menu(Menu::Connection, "6 terminal")
-        .enabled(|cx| active(cx).is_some_and(|id| client(id, cx).is_some())),
+        .place(Place::new(
+            "With a database that has a command line",
+            |cx| active(cx).is_some_and(|id| client(id, cx).is_some()),
+        )),
     );
     registry.command(
         Command::new("terminal.shell", "New shell", |window, cx| {
@@ -63,14 +66,19 @@ pub fn register(registry: &mut Registry) {
         .shortcut("secondary-shift-v"),
     ] {
         let command = command.context(view::CONTEXT);
-        registry.command(command.enabled(|cx| shell::tool::<Terminals>(cx).is_some()));
+        registry.command(command.place(Place::new("In the terminal", |cx| {
+            shell::tool::<Terminals>(cx).is_some()
+        })));
     }
-    registry.tree_action(TreeAction::new(
-        "Command line",
-        "6 terminal",
-        |node, cx| matches!(node, TreeNode::Connection(id) if client(*id, cx).is_some()),
-        |node, window, cx| open(Some(node.connection()), window, cx),
-    ));
+    registry.tree_action(
+        TreeAction::new(
+            "Command line",
+            "6 terminal",
+            |node, cx| matches!(node, TreeNode::Connection(id) if client(*id, cx).is_some()),
+            |node, window, cx| open(Some(node.connection()), window, cx),
+        )
+        .rare(),
+    );
     registry.setting(SettingRow::new("Terminal", |_| {
         text(&PROGRAMS, "Folder of psql", USUAL)
     }));

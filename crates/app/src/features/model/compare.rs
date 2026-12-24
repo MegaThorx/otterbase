@@ -7,7 +7,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -398,7 +398,7 @@ impl Compare {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                Button::new("back")
+                ui::button("back")
                     .icon(IconName::ArrowLeft)
                     .label("Model")
                     .small()
@@ -413,12 +413,12 @@ impl Compare {
                     .truncate()
                     .child(format!("Compared with {}", self.name(cx))),
             )
-            .children(environment.and_then(ui::environment_tag))
+            .children(environment.and_then(|environment| ui::environment_tag(environment, cx)))
             .when_some(own, |bar, own| {
                 let current = self.schema.clone().unwrap_or(own);
                 let label = format!("Schema {current}");
                 bar.child(
-                    Button::new("schema")
+                    ui::button("schema")
                         .label(label)
                         .small()
                         .outline()
@@ -443,7 +443,7 @@ impl Compare {
             })
             .child(div().flex_1())
             .child(
-                Button::new("again")
+                ui::button("again")
                     .icon(IconName::RefreshCw)
                     .small()
                     .ghost()
@@ -452,7 +452,7 @@ impl Compare {
                     .on_click(cx.listener(|this, _, window, cx| this.again(window, cx))),
             )
             .child(
-                Button::new("to-model")
+                ui::button("to-model")
                     .label("Change the model")
                     .small()
                     .outline()
@@ -461,7 +461,7 @@ impl Compare {
                     .on_click(cx.listener(|this, _, window, cx| this.change_model(window, cx))),
             )
             .child(
-                Button::new("to-database")
+                ui::button("to-database")
                     .label("Change the database")
                     .small()
                     .primary()

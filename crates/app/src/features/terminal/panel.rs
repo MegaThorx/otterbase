@@ -7,7 +7,7 @@ use gpui_kit::{
     base::dock::DockPlacement,
     component::{
         ActiveTheme as _, Icon, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
         v_flex,
@@ -228,7 +228,7 @@ impl Terminals {
                 )
                 .child(div().truncate().child(title.unwrap_or(open.title.clone())))
                 .child(
-                    Button::new(("close", open.id))
+                    ui::button(("close", open.id))
                         .icon(IconName::X)
                         .xsmall()
                         .ghost()
@@ -262,7 +262,7 @@ impl Terminals {
                     .children(tabs),
             )
             .child(
-                Button::new("new")
+                ui::button("new")
                     .icon(IconName::Plus)
                     .xsmall()
                     .ghost()
@@ -297,7 +297,7 @@ impl Terminals {
             })
             .child(Icon::new(IconName::TriangleAlert).xsmall())
             .child(div().flex_1().min_w_0().child(text))
-            .children(ui::environment_tag(open.environment));
+            .children(ui::environment_tag(open.environment, cx));
         Some(line.into_any_element())
     }
 
@@ -314,7 +314,7 @@ impl Terminals {
         let origin = open.connection.and_then(|id| client(id, cx));
         let origin = origin.map_or("the database", |(client, _)| client.comes_with());
         let theme = cx.theme();
-        let again = Button::new("again")
+        let again = ui::button("again")
             .label("Start again")
             .small()
             .on_click(cx.listener(move |this, _, window, cx| this.restart(ix, window, cx)));
@@ -365,7 +365,7 @@ impl Terminals {
         let connection = active(cx).and_then(|id| Some((id, client(id, cx)?.1)));
         let start =
             |id: &'static str, label: SharedString, of: Option<Uuid>, cx: &mut Context<Self>| {
-                Button::new(id)
+                ui::button(id)
                     .label(label)
                     .outline()
                     .small()
@@ -448,6 +448,7 @@ impl Tool for Terminals {
     const ID: &'static str = "terminal";
     const TITLE: &'static str = "Terminal";
     const PLACEMENT: DockPlacement = DockPlacement::Bottom;
+    const OFFERED: bool = true;
     const SIZE: Pixels = px(320.);
     const SHORTCUT: Option<&'static str> = Some("ctrl-`");
 

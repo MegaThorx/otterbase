@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use crate::{
     features::object_tree,
-    registry::{Command, Menu, Registry},
+    registry::{Command, Menu, Place, Registry},
     shell,
     state::State,
     ui,
@@ -78,10 +78,10 @@ pub fn register(registry: &mut Registry) {
         )
         .shortcut("secondary-s")
         .context(CONTEXT)
-        .enabled(|cx| {
+        .place(Place::new("In a design or definition", |cx| {
             shell::active::<table::TableDesigner>(cx).is_some()
                 || shell::active::<text::DefinitionEditor>(cx).is_some()
-        }),
+        })),
     );
     registry.command(
         Command::new("design.new_table", "New table", |window, cx| {
@@ -92,9 +92,9 @@ pub fn register(registry: &mut Registry) {
             }
         })
         .menu(Menu::Connection, "3 new")
-        .enabled(|cx| {
+        .place(Place::new("With an open connection", |cx| {
             let active = State::global(cx).connections.read(cx).active();
             active.is_some_and(|id| objects::is_open(id, cx))
-        }),
+        })),
     );
 }

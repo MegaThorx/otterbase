@@ -23,7 +23,7 @@ use uuid::Uuid;
 pub use view::Administration;
 
 use crate::{
-    registry::{Command, Menu, Registry, Saved, Setting, SettingRow, choice},
+    registry::{Command, Menu, Place, Registry, Saved, Setting, SettingRow, choice},
     shell,
     state::State,
 };
@@ -114,7 +114,7 @@ macro_rules! commands {
                     show_active(Section::$section, window, cx);
                 })
                 .menu(Menu::Connection, "5 admin")
-                .enabled(|cx| can_show(active(cx), Section::$section, cx)),
+                .place(Place::new("With a server that shows it", |cx| can_show(active(cx), Section::$section, cx))),
             );
         )*
     };
@@ -139,7 +139,9 @@ pub fn register(registry: &mut Registry) {
         })
         .shortcut("f5")
         .context("Administration")
-        .enabled(|cx| shell::active::<Administration>(cx).is_some()),
+        .place(Place::new("In the pages of the server", |cx| {
+            shell::active::<Administration>(cx).is_some()
+        })),
     );
     registry.setting(SettingRow::new("Administration", |_| {
         choice(

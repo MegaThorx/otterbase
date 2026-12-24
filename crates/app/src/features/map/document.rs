@@ -10,7 +10,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         spinner::Spinner,
@@ -617,7 +617,7 @@ impl MapDocument {
         let first = none.map(|none| (None, SharedString::from(none)));
         let options = options.into_iter().map(|name| (Some(name.clone()), name));
         let options: Vec<_> = first.into_iter().chain(options).collect();
-        Button::new(id)
+        ui::button(id)
             .label(format!("{label}: {value}"))
             .small()
             .outline()
@@ -686,7 +686,7 @@ impl MapDocument {
             ))
             .when(shapes.could_be_degrees || self.as_degrees, |bar| {
                 bar.child(
-                    Button::new("degrees")
+                    ui::button("degrees")
                         .label("Longitude and latitude")
                         .small()
                         .outline()
@@ -703,19 +703,19 @@ impl MapDocument {
                 bar.child(Spinner::new().small())
             })
             .children([
-                Button::new("out")
+                ui::button("out")
                     .icon(IconName::ZoomOut)
                     .small()
                     .ghost()
                     .tooltip("Zoom out")
                     .on_click(cx.listener(move |this, _, _, cx| this.zoom(0.5, middle, cx))),
-                Button::new("in")
+                ui::button("in")
                     .icon(IconName::ZoomIn)
                     .small()
                     .ghost()
                     .tooltip("Zoom in")
                     .on_click(cx.listener(move |this, _, _, cx| this.zoom(2., middle, cx))),
-                Button::new("fit")
+                ui::button("fit")
                     .icon(IconName::Maximize)
                     .small()
                     .ghost()
