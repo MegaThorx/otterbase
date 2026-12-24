@@ -690,7 +690,9 @@ impl<M: 'static> Form<M> {
             .rounded(theme.radius)
             .shadow_md()
             .children(items.collect::<Vec<_>>());
-        let list = deferred(anchored().snap_to_window().child(list)).with_priority(2);
+        // Above the dialog that the form may be in.
+        let priority = base::layer_priority(base::POPUP_PRIORITY);
+        let list = deferred(anchored().snap_to_window().child(list)).with_priority(priority);
         Some(
             div()
                 .absolute()

@@ -6,7 +6,7 @@ use gpui_kit::{
     component::{
         Disableable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        dialog::{DialogClose, DialogFooter},
+        dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex, v_flex,
     },
     prelude::*,
@@ -109,16 +109,14 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
         let this = shown.read(cx);
         let busy = this.runner.read(cx).is_running();
         let ready = !busy && !this.is_over && this.pane.read(cx).plan.is_some();
-        let (run, on_ok) = (shown.clone(), shown.clone());
+        let on_ok = shown.clone();
         let button = Button::new("ok")
             .label(this.ask.ok)
-            .w_full()
             .disabled(!ready)
             .map(|button| match this.ask.danger {
                 true => button.danger(),
                 false => button.primary(),
-            })
-            .on_click(move |_, _, cx| run.update(cx, |this, cx| this.run(cx)));
+            });
         dialog
             .title(title.clone())
             .w(px(640.))
@@ -127,7 +125,7 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
             .footer(
                 DialogFooter::new()
                     .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(div().flex_1().child(button)),
+                    .child(DialogAction::new().child(button)),
             )
             .on_ok(move |_, _, cx| {
                 on_ok.update(cx, |this, cx| this.run(cx));
