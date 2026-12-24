@@ -20,7 +20,8 @@ pub enum Template {
 impl Template {
     pub fn is_there(self, has: &Features) -> bool {
         match self {
-            Self::View | Self::Function | Self::Procedure | Self::Trigger => true,
+            Self::View | Self::Trigger => true,
+            Self::Function | Self::Procedure => has.routines,
             Self::MaterializedView => has.materialized_views,
             Self::TriggerFunction => has.trigger_functions,
             Self::Rule => has.rules,
@@ -44,6 +45,10 @@ impl Template {
                 "CREATE PROCEDURE {}(IN value INT)\nBEGIN\n    SELECT value + 1 AS \
                  result;\nEND;",
                 name("new_procedure")
+            ),
+            Self::Trigger if !ddl.features().routines => format!(
+                "CREATE TRIGGER {}\nAFTER INSERT ON {target}\nBEGIN\n    SELECT new.rowid;\nEND;",
+                name("new_trigger")
             ),
             Self::Trigger if has_bodies => format!(
                 "CREATE TRIGGER {}\nBEFORE INSERT ON {target}\nFOR EACH ROW\nBEGIN\n    SET \

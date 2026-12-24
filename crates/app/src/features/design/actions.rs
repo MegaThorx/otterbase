@@ -91,7 +91,6 @@ pub fn register(registry: &mut Registry) {
             choose(id, object.name.schema.clone(), window, cx)
         });
     });
-    let is_connected = |node: &TreeNode, cx: &App| matches!(node, TreeNode::Connection(id) if objects::is_open(*id, cx));
     let has_databases = |node: &TreeNode, cx: &App| {
         matches!(node, TreeNode::Connection(id)
             if objects::is_open(*id, cx) && super::has(*id, cx, |has| has.databases))
@@ -100,14 +99,13 @@ pub fn register(registry: &mut Registry) {
         matches!(node, TreeNode::Connection(id)
             if objects::is_open(*id, cx) && super::has(*id, cx, |has| has.extensions))
     };
-    add(
-        "New schema…",
-        "4 new",
-        is_connected,
-        |node, window, cx| {
-            objects::new_schema(node.connection(), window, cx);
-        },
-    );
+    let has_schemas = |node: &TreeNode, cx: &App| {
+        matches!(node, TreeNode::Connection(id)
+            if objects::is_open(*id, cx) && super::has(*id, cx, |has| has.schemas))
+    };
+    add("New schema…", "4 new", has_schemas, |node, window, cx| {
+        objects::new_schema(node.connection(), window, cx);
+    });
     add(
         "New database…",
         "4 new",
@@ -125,7 +123,14 @@ pub fn register(registry: &mut Registry) {
         },
     );
     // Views only have triggers where those call a function.
-    let has_triggers = |node: &TreeNode, cx: &App| is(node, cx, is_table) || takes_rules(node, cx);
+    let has_triggers = |node: &TreeNode, cx: &App| {
+        let is_view = is(node, cx, |kind| {
+            kind == ObjectKind::Relation(RelationKind::View)
+        });
+        // SQLite has some that run instead of a change of the view.
+        let on_views = super::has(node.connection(), cx, |has| has.rules || !has.routines);
+        is(node, cx, is_table) || is_view && on_views
+    };
     add("New trigger", "4 new", has_triggers, |node, window, cx| {
         from_template(node, Template::Trigger, window, cx);
     });
@@ -226,7 +231,11 @@ pub fn register(registry: &mut Registry) {
     add(
         "Drop…",
         "9 remove",
-        |node, cx| is(node, cx, objects::can_drop),
+        |node, cx| {
+            let is_schema = is(node, cx, |kind| kind == ObjectKind::Schema);
+            is(node, cx, objects::can_drop)
+                && (!is_schema || super::has(node.connection(), cx, |has| has.schemas))
+        },
         |node, window, cx| {
             with(node, |id, object| {
                 objects::drop_object(id, object.clone(), window, cx)

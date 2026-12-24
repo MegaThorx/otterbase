@@ -570,7 +570,7 @@ impl TableDesigner {
                     return Err(lines.collect::<Vec<_>>().join("\n"));
                 }
                 let plan = design.plan(ddl, &options);
-                plan.ok_or_else(|| "Tables of this database can't be changed here yet.".into())
+                plan.ok_or_else(|| "This table can't be changed like that.".into())
             });
             let plan = plan.await.map(Rc::new).map_err(SharedString::from);
             let _ = this.update(cx, |this, cx| {

@@ -68,6 +68,12 @@ const FEATURES: Features = Features {
     column_order: true,
     hidden_columns: false,
     nullable_keys: true,
+    schemas: false,
+    empties_by_delete: true,
+    routines: false,
+    included_columns: false,
+    deferrable_foreign_keys: true,
+    unnamed_constraints: true,
     // Another one wouldn't be the rowid.
     key_type: "integer",
     untyped_columns: true,
@@ -241,20 +247,22 @@ fn act(action: &Action<'_>) -> Vec<PlanStep> {
     let table =
         |name: &ObjectName| ObjectRef::new(ObjectKind::Relation(RelationKind::Table), name.clone());
     match action {
+        // Those take a new table, see `Changed::without`.
+        Action::Drop { object, .. }
+            if matches!(
+                object.kind,
+                ObjectKind::Column | ObjectKind::Constraint | ObjectKind::ForeignKey
+            ) =>
+        {
+            Vec::new()
+        }
         Action::Drop { object, .. } => {
             let step = PlanStep::new((*object).clone(), objects::drop(object));
-            let holds_rows = matches!(
-                object.kind,
-                ObjectKind::Relation(RelationKind::Table) | ObjectKind::Column
-            );
-            vec![match (holds_rows, object.kind) {
-                (true, ObjectKind::Column) => {
-                    step.warn(Warning::LosesData("Everything in it is gone.".into()))
-                }
-                (true, _) => step
+            vec![match object.kind {
+                ObjectKind::Relation(RelationKind::Table) => step
                     .warn(Warning::LosesData("Everything in it is gone.".into()))
                     .warn(Warning::LosesData(CASCADES.into())),
-                (false, _) => step,
+                _ => step,
             }]
         }
         Action::Truncate {

@@ -42,6 +42,18 @@ pub struct Features {
     pub hidden_columns: bool,
     /// A primary key alone doesn't keep its columns from being NULL.
     pub nullable_keys: bool,
+    /// Schemas can be created and dropped, and tables go from one to another.
+    pub schemas: bool,
+    /// Emptying a table deletes row by row, so that triggers run.
+    pub empties_by_delete: bool,
+    /// Functions and procedures.
+    pub routines: bool,
+    /// Indexes can carry columns that they don't sort by.
+    pub included_columns: bool,
+    /// Foreign keys can wait for the end of a transaction.
+    pub deferrable_foreign_keys: bool,
+    /// Keys and checks can go without a name for good.
+    pub unnamed_constraints: bool,
     /// The usual type for a key that is a number.
     pub key_type: &'static str,
     /// Columns don't need a type.

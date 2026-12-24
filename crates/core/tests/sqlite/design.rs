@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use otterbase_core::{
     catalog::*,
-    ddl::{ApplyError, Baseline, ChangeOptions, Plan, TableDesign, Warning, apply},
+    ddl::{ApplyError, Baseline, ChangeOptions, Changed, Plan, TableDesign, Warning, apply},
 };
 
 use crate::{File, common::block_on};
@@ -284,4 +284,72 @@ fn a_new_table_is_made() {
         ["CREATE TABLE \"my table\" (\n    id integer PRIMARY KEY,\n    what\n)"]
     );
     shop.run(&design, plan).unwrap();
+}
+
+#[test]
+fn parts_get_other_names_or_go() {
+    let shop = Shop::new(SHOP);
+    let ddl = shop.file.connection.ddl().unwrap();
+    let catalog = |table: &str| shop.open(table).baseline.unwrap();
+    let play = |changed: Changed| {
+        let plan = changed.plan(ddl, &ChangeOptions::default()).unwrap();
+        let script = plan.to_string();
+        block_on(apply(&shop.file.connection, plan, None).finish())
+            .unwrap_or_else(|e| panic!("{e}\n{script}"));
+    };
+    let part = |table: &str, kind, name: &str| {
+        ObjectRef::new(kind, ObjectName::new("main", table)).with_detail(name)
+    };
+    for (kind, old, new) in [
+        (ObjectKind::Index, "by_code", "by code"),
+        (ObjectKind::Trigger, "log_name", "log"),
+        (ObjectKind::Column, "name", "called"),
+    ] {
+        let object = part("customers", kind, old);
+        let name = ObjectName::new("main", new);
+        play(Changed::rename(ddl, &catalog("customers"), &object, &name).unwrap());
+    }
+    assert_eq!(
+        shop.sql("by code"),
+        "CREATE INDEX \"by code\" on customers (code) where code is not null"
+    );
+    assert!(
+        shop.sql("log")
+            .contains("after update of \"called\" on customers begin")
+    );
+
+    // A check and a foreign key have no names that SQLite knows.
+    let catalog = shop.open("orders").baseline.unwrap();
+    let orders = catalog
+        .relation(&ObjectName::new("main", "orders"))
+        .unwrap();
+    let check = orders
+        .constraints
+        .iter()
+        .find(|c| c.kind == ConstraintKind::Check)
+        .unwrap();
+    let object = part("orders", ObjectKind::Constraint, &check.name);
+    play(Changed::without(ddl, &catalog, &object).unwrap().unwrap());
+    let key = part(
+        "orders",
+        ObjectKind::ForeignKey,
+        &orders.foreign_keys[0].name,
+    );
+    let catalog = shop.open("orders").baseline.unwrap();
+    play(Changed::without(ddl, &catalog, &key).unwrap().unwrap());
+    assert_eq!(
+        shop.sql("orders"),
+        "CREATE TABLE orders (\n    id integer primary key,\n    customer_id integer not null,\n    \
+         total numeric default (1 + 1)\n)"
+    );
+    // An index and a view need it.
+    let column = part("customers", ObjectKind::Column, "called");
+    let catalog = shop.open("customers").baseline.unwrap();
+    let error = Changed::without(ddl, &catalog, &column)
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("names"), "{error}");
+    let column = part("customers", ObjectKind::Column, "code");
+    play(Changed::without(ddl, &catalog, &column).unwrap().unwrap());
+    assert_eq!(shop.values("select count(*) || '' from orders"), ["2"]);
 }

@@ -235,7 +235,8 @@ impl<'a> Work<'a> {
             if known.is_none() || all {
                 let object = objects::part(&self.name, new, ObjectKind::Trigger, &trigger.name);
                 let sql = &known.unwrap_or(trigger).definition;
-                steps.push(PlanStep::new(object, objects::placed(sql, &self.name)));
+                let sql = objects::definition(sql, &trigger.name, &self.name);
+                steps.push(PlanStep::new(object, sql));
             }
         }
         steps
@@ -331,7 +332,8 @@ impl<'a> Work<'a> {
             }
             let object = objects::part(&self.name, new, ObjectKind::Index, &index.name);
             let sql = &known.unwrap_or(index).definition;
-            let mut step = PlanStep::new(object, objects::placed(sql, &self.name));
+            let sql = objects::definition(sql, &index.name, &self.name);
+            let mut step = PlanStep::new(object, sql);
             if index.unique && known.is_none() {
                 step = step.warn(Warning::MayFail(
                     "Fails if rows have the same values.".into(),

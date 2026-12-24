@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Change, ChangeOptions, DdlWriter, Plan, Renames,
-    design::{put, schema_or_new},
+    design::{TableDesign, put, schema_or_new},
 };
 use crate::catalog::*;
 
@@ -60,11 +60,13 @@ impl Changed {
                             }
                         }
                         let mut all = table.constraints.iter_mut();
-                        all.find(|c| c.name == part).map(|c| c.name = new)
+                        all.find(|c| c.name == part)
+                            .map(|c| (c.name, c.unnamed) = (new, false))
                     }
                     ObjectKind::ForeignKey => {
                         let mut all = table.foreign_keys.iter_mut();
-                        all.find(|k| k.name == part).map(|k| k.name = new)
+                        all.find(|k| k.name == part)
+                            .map(|k| (k.name, k.unnamed) = (new, false))
                     }
                     ObjectKind::Index => {
                         let mut all = table.indexes.iter_mut();
@@ -100,6 +102,40 @@ impl Changed {
             to,
             renames,
         })
+    }
+
+    /// Takes a column, constraint, or foreign key out of its table. What only
+    /// concerns that column goes with it. `Err` says why it can't go, and
+    /// `None` that it isn't there.
+    pub fn without(
+        ddl: &dyn DdlWriter,
+        from: &Catalog,
+        object: &ObjectRef,
+    ) -> Option<Result<Self, String>> {
+        let part = object.detail.as_deref()?;
+        let mut design = TableDesign::open(from.clone().into(), &object.name)?;
+        let table = &mut design.table;
+        match object.kind {
+            ObjectKind::Column => {
+                let ix = table.columns.iter().position(|c| c.name == part)?;
+                design.remove_column(ix);
+            }
+            ObjectKind::Constraint => {
+                let ix = table.constraints.iter().position(|c| c.name == part)?;
+                table.constraints.remove(ix);
+            }
+            ObjectKind::ForeignKey => {
+                let ix = table.foreign_keys.iter().position(|k| k.name == part)?;
+                table.foreign_keys.remove(ix);
+            }
+            _ => return None,
+        }
+        let problems = design.problems(ddl);
+        if !problems.is_empty() {
+            let lines: Vec<_> = problems.iter().map(ToString::to_string).collect();
+            return Some(Err(lines.join("\n")));
+        }
+        Some(Ok(design.changed(ddl)))
     }
 
     /// Changes the owner, the comment, or both. `None` stands for what stays.

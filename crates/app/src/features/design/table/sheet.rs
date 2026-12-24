@@ -15,7 +15,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::catalog::Generated;
+use otterbase_core::catalog::{Generated, ObjectKind};
 
 use super::fields::{COUNTS, IN_ROW, Model, Page, fields, id_of};
 use crate::features::{design::form::Form, query::one_line};
@@ -54,6 +54,15 @@ pub struct Sheet {
     /// Says when something was changed.
     pub form: Entity<Form<Model>>,
     scroll: UniformListScrollHandle,
+}
+
+/// Those that the database has.
+fn columns(
+    model: &Model,
+) -> impl Iterator<Item = (usize, &'static (&'static str, &'static str, Width))> {
+    let has_comment = model.ddl.has_comment(ObjectKind::Column);
+    let all = COLUMNS.iter().enumerate();
+    all.filter(move |(_, (field, ..))| has_comment || *field != "comment")
 }
 
 impl Sheet {
@@ -199,7 +208,7 @@ impl Sheet {
             false,
             !column.column.nullable
                 || !is_written && !default.starts_with('=')
-                || model.is_primary(&key),
+                || model.is_primary(&key) && (!column.exists || !model.has().nullable_keys),
             model.is_primary(&key),
         ];
         let theme = cx.theme();
@@ -210,57 +219,55 @@ impl Sheet {
             _ => transparent_black(),
         };
         let (active, hover, border) = (theme.list_active, theme.list_hover, theme.border);
-        let cells = COLUMNS
-            .iter()
-            .enumerate()
-            .map(|(at, (field, title, width))| {
-                let id = id_of(field, &key);
-                let is_flag = matches!(*field, "not null" | "primary");
-                let cell = cell(*width).id(id.clone()).px_1();
-                if is_flag {
-                    let (form, title) = (self.form.clone(), *title);
-                    return cell
-                        .flex()
-                        .justify_center()
-                        .child(
-                            Checkbox::new(id.clone())
-                                .accessibility_label(title)
-                                .checked(checked[at])
-                                .on_click(move |on, window, cx| {
-                                    let (id, on) = (id.clone(), *on);
-                                    form.update(cx, |form, cx| {
-                                        form.model.selected = ix;
-                                        form.refresh(window, cx);
-                                        form.set_flag(&id, on, window, cx);
-                                    });
-                                }),
-                        )
-                        .into_any_element();
-                }
-                if selected && (*field != "default" || is_written) {
-                    let control = self.form.update(cx, |form, cx| form.control(&id, cx));
-                    return cell.child(control).into_any_element();
-                }
-                let form = self.form.clone();
-                cell.h_full()
+        let shown: Vec<_> = columns(model).collect();
+        let cells = shown.into_iter().map(|(at, (field, title, width))| {
+            let id = id_of(field, &key);
+            let is_flag = matches!(*field, "not null" | "primary");
+            let cell = cell(*width).id(id.clone()).px_1();
+            if is_flag {
+                let (form, title) = (self.form.clone(), *title);
+                return cell
                     .flex()
-                    .items_center()
-                    .cursor_text()
-                    .when(matches!(*field, "type" | "default"), |cell| {
-                        cell.font_family(mono.clone())
-                    })
-                    .when(*field == "comment", |cell| cell.text_color(muted))
-                    .child(div().px_2().truncate().child(one_line(&texts[at])))
-                    .on_click(move |_, window, cx| {
-                        let id = id.clone();
-                        form.update(cx, |form, cx| {
-                            form.model.selected = ix;
-                            form.refresh(window, cx);
-                            form.focus(&id, window, cx);
-                        });
-                    })
-                    .into_any_element()
-            });
+                    .justify_center()
+                    .child(
+                        Checkbox::new(id.clone())
+                            .accessibility_label(title)
+                            .checked(checked[at])
+                            .on_click(move |on, window, cx| {
+                                let (id, on) = (id.clone(), *on);
+                                form.update(cx, |form, cx| {
+                                    form.model.selected = ix;
+                                    form.refresh(window, cx);
+                                    form.set_flag(&id, on, window, cx);
+                                });
+                            }),
+                    )
+                    .into_any_element();
+            }
+            if selected && (*field != "default" || is_written) {
+                let control = self.form.update(cx, |form, cx| form.control(&id, cx));
+                return cell.child(control).into_any_element();
+            }
+            let form = self.form.clone();
+            cell.h_full()
+                .flex()
+                .items_center()
+                .cursor_text()
+                .when(matches!(*field, "type" | "default"), |cell| {
+                    cell.font_family(mono.clone())
+                })
+                .when(*field == "comment", |cell| cell.text_color(muted))
+                .child(div().px_2().truncate().child(one_line(&texts[at])))
+                .on_click(move |_, window, cx| {
+                    let id = id.clone();
+                    form.update(cx, |form, cx| {
+                        form.model.selected = ix;
+                        form.refresh(window, cx);
+                        form.focus(&id, window, cx);
+                    });
+                })
+                .into_any_element()
+        });
         let cells: Vec<_> = cells.collect();
         h_flex()
             .id(("column", ix))
@@ -337,7 +344,7 @@ impl Sheet {
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .children(COLUMNS.iter().map(|(field, title, width)| {
+            .children(columns(model).map(|(_, (field, title, width))| {
                 let is_flag = matches!(*field, "not null" | "primary");
                 let title = div().when(!is_flag, |title| title.px_2()).child(*title);
                 cell(*width)

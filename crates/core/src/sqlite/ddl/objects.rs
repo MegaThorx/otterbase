@@ -108,6 +108,14 @@ pub fn index_key(key: &IndexKey) -> String {
     sql
 }
 
+/// The text of an index or trigger, which goes by `own` now.
+pub fn definition(sql: &str, own: &str, schema: &str) -> String {
+    match created(sql) {
+        Some(created) if created.name != own => renamed(sql, &name(schema, own)),
+        _ => placed(sql, schema),
+    }
+}
+
 /// The table itself goes first, then its indexes, and its triggers last.
 pub fn create(schema: &str, relation: &Relation) -> Vec<Step> {
     let object = ObjectRef::new(
@@ -131,7 +139,7 @@ pub fn indexes(schema: &str, relation: &Relation) -> Vec<Step> {
     let own = relation.indexes.iter().filter(|index| !index.constraint);
     let steps = own.map(|index| Step {
         object: part(schema, relation, ObjectKind::Index, &index.name),
-        sql: placed(&index.definition, schema),
+        sql: definition(&index.definition, &index.name, schema),
     });
     steps.collect()
 }
@@ -139,7 +147,7 @@ pub fn indexes(schema: &str, relation: &Relation) -> Vec<Step> {
 pub fn triggers(schema: &str, relation: &Relation) -> Vec<Step> {
     let steps = relation.triggers.iter().map(|trigger| Step {
         object: part(schema, relation, ObjectKind::Trigger, &trigger.name),
-        sql: placed(&trigger.definition, schema),
+        sql: definition(&trigger.definition, &trigger.name, schema),
     });
     steps.collect()
 }
