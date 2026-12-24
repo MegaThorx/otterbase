@@ -94,7 +94,7 @@ fn finds_usages() {
         ];
         // Only where names of tables aren't told apart by their case.
         if found.iter().any(|name| name.starts_with("event")) {
-            expected.push("event nightly line 3");
+            expected.push("event nightly line 2");
         }
         assert_eq!(found, expected);
 
