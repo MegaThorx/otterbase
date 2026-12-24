@@ -9,7 +9,7 @@ use std::{
 use super::{Entry, GONE, Item, Key, SchemaDiff, State, entries, key_of, owned, shell, sorted};
 use crate::{
     catalog::*,
-    ddl::{Change, ChangeOptions, Plan, Renames, Warning},
+    ddl::{Change, ChangeOptions, Options, Plan, Renames, Warning},
 };
 
 /// Differences to be made, and those that have to come along.
@@ -104,6 +104,20 @@ impl SchemaDiff {
             .filter(|item| item.state != State::Same)
             .map(|item| (key_of(&item.object), item))
             .collect();
+        // Views only know the name of what they use, and not that it is a
+        // function.
+        let overloads = self.features().overloads;
+        let found_in = |side: &BTreeMap<Key, (ObjectRef, Entry<'_>)>, need: &ObjectRef| {
+            let key = key_of(need);
+            if overloads || side.contains_key(&key) {
+                return key;
+            }
+            let mut routines = side.keys().filter(|other| other.0 == 'f');
+            routines
+                .find(|other| other.1 == need.name)
+                .cloned()
+                .unwrap_or(key)
+        };
         let mut users: BTreeMap<Key, Vec<Key>> = BTreeMap::new();
         // A table and its partitions, or those that inherit from it, change
         // together: a column of one is a column of all.
@@ -116,7 +130,10 @@ impl SchemaDiff {
         }
         for (key, (_, entry)) in &now {
             for need in entry.needs() {
-                users.entry(key_of(&need)).or_default().push(key.clone());
+                users
+                    .entry(found_in(&now, &need))
+                    .or_default()
+                    .push(key.clone());
             }
         }
         // Who has a name now that something else gets.
@@ -152,13 +169,16 @@ impl SchemaDiff {
                 add((*holder).clone(), Reason::NeededBy(item.object.clone()));
             }
             let (old, new) = (now.get(&key), wanted.get(&key));
+            for other in self.in_the_way(&key, &now, &wanted) {
+                add(other, Reason::NeededBy(item.object.clone()));
+            }
             if let Some((_, new)) = new {
                 let mut needs = new.needs();
                 if !item.object.name.schema.is_empty() {
                     needs.push(ObjectRef::schema(item.object.name.schema.clone()));
                 }
                 for need in needs {
-                    let need = key_of(&need);
+                    let need = found_in(&wanted, &need);
                     let Some(other) = states.get(&need) else {
                         continue;
                     };
@@ -245,6 +265,40 @@ impl SchemaDiff {
         renames.columns.retain(|(name, _, _)| of_chosen(name));
         renames.labels.retain(|(name, _, _)| of_chosen(name));
         renames
+    }
+
+    /// What has a name that an object needs for itself, on servers where that
+    /// matters: a routine with other arguments, or a table with a key that
+    /// goes to another table.
+    fn in_the_way(
+        &self,
+        key: &Key,
+        now: &BTreeMap<Key, (ObjectRef, Entry<'_>)>,
+        wanted: &BTreeMap<Key, (ObjectRef, Entry<'_>)>,
+    ) -> Vec<Key> {
+        let features = self.features();
+        let of = |side: &BTreeMap<Key, (ObjectRef, Entry<'_>)>, key: &Key| {
+            key_names(side.get(key).map(|(_, entry)| entry))
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<HashSet<_>>()
+        };
+        let is_other_routine = |other: &Key| {
+            let is_routine = matches!(key.0, 'f' | 'p') && !features.overloads;
+            is_routine && wanted.contains_key(key) && (other.0, &other.1) == (key.0, &key.1)
+        };
+        let new_names: HashSet<_> = match features.shared_key_names {
+            true => &of(wanted, key) - &of(now, key),
+            false => HashSet::new(),
+        };
+        let has_key = |other: &Key| {
+            other.1.schema == key.1.schema
+                && !new_names.is_disjoint(&(&of(now, other) - &of(wanted, other)))
+        };
+        let others = now.keys().filter(|other| {
+            *other != key && (is_other_routine(other) || (!new_names.is_empty() && has_key(other)))
+        });
+        others.cloned().collect()
     }
 
     /// What is there with only the chosen differences made.
@@ -375,12 +429,15 @@ impl SchemaDiff {
     /// for this database. Get `chosen` from [`choose`](Self::choose), or
     /// something may be missing.
     pub fn migrate(&self, chosen: &Chosen, options: &ChangeOptions) -> Option<Migration> {
-        let ddl = self.writer().filter(|ddl| ddl.can_alter())?;
+        let ddl = self.writer().filter(|_| self.can_migrate())?;
         let keys: HashSet<Key> = chosen.objects.iter().map(key_of).collect();
         let renames = self.renames_of(&keys);
         let mixed = self.mixed(&keys, &renames);
         let options = ChangeOptions {
-            include: self.include,
+            include: Options {
+                owners: self.include.owners || self.keeps_owners,
+                ..self.include
+            },
             ..options.clone()
         };
         let plan = ddl.alter(Change {
@@ -408,6 +465,18 @@ impl SchemaDiff {
         }
         Some(Migration { plan, back, lost })
     }
+}
+
+/// The names of foreign keys and checks.
+fn key_names<'a>(entry: Option<&Entry<'a>>) -> HashSet<&'a str> {
+    let Some(Entry::Relation(table)) = entry else {
+        return HashSet::new();
+    };
+    let checks = table.constraints.iter();
+    let checks = checks.filter(|constraint| constraint.kind == ConstraintKind::Check);
+    let checks = checks.map(|constraint| &*constraint.name);
+    let keys = table.foreign_keys.iter().map(|key| &*key.name);
+    checks.chain(keys).collect()
 }
 
 /// The same renames for the way back.

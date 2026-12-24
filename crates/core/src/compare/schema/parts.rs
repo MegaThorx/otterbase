@@ -3,7 +3,10 @@
 use std::fmt::Debug;
 
 use super::{Entry, State};
-use crate::{catalog::*, ddl::Options};
+use crate::{
+    catalog::*,
+    ddl::{Features, Options},
+};
 
 /// A part of an object, or one of its settings, that isn't the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +33,7 @@ pub(super) fn compare(
     now: Side,
     wanted: Side,
     include: Options,
+    features: Features,
 ) -> (Vec<PartDiff>, Vec<&'static str>) {
     let mut found = Found {
         parts: Vec::new(),
@@ -38,14 +42,17 @@ pub(super) fn compare(
     let mut notes = Vec::new();
     match (now.0, wanted.0) {
         (Entry::Relation(old), Entry::Relation(new)) => {
-            found.relation(&bare(old, include), &bare(new, include));
+            found.relation(&bare(old, include, features), &bare(new, include, features));
             let owned = |sequences: &[&Sequence]| -> Vec<Sequence> {
                 let sequences = sequences.iter().map(|s| bare_sequence(s, include));
                 sequences.collect()
             };
             found.sequences(&owned(now.1), &owned(wanted.1));
             if is_table(old) && is_table(new) && order_differs(old, new) {
-                notes.push(ORDER);
+                match features.column_order {
+                    true => found.other("Order of the columns"),
+                    false => notes.push(ORDER),
+                }
             }
         }
         (Entry::Routine(old), Entry::Routine(new)) => found.routine(old, new),
@@ -143,7 +150,7 @@ fn bare_sequence(sequence: &Sequence, include: Options) -> Sequence {
 }
 
 /// Without what no script could change, or nobody asked about.
-fn bare(relation: &Relation, include: Options) -> Relation {
+fn bare(relation: &Relation, include: Options, features: Features) -> Relation {
     let mut bare = relation.clone();
     bare.id = 0;
     bare.estimated_rows = None;
@@ -151,6 +158,15 @@ fn bare(relation: &Relation, include: Options) -> Relation {
     bare.depends_on.clear();
     if is_table(relation) {
         bare.columns.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    if relation.kind == RelationKind::View && !features.view_columns {
+        // The rest is a matter of the tables.
+        bare.columns.iter_mut().for_each(|column| {
+            *column = Column {
+                name: std::mem::take(&mut column.name),
+                ..Column::default()
+            };
+        });
     }
     for column in &mut bare.columns {
         (column.number, column.type_id) = (0, 0);

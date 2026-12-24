@@ -5,7 +5,7 @@ use std::{io::Read as _, path::Path, sync::Arc, time::SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Connection,
+    Connection, ServerInfo,
     catalog::*,
     transfer::{Compression, Control, IfExists, JobError, Output, Target, closed, open_input},
 };
@@ -25,6 +25,14 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// The server as far as it matters for its definitions.
+    pub fn server(&self) -> ServerInfo {
+        ServerInfo {
+            version: self.version.clone(),
+            ..ServerInfo::default()
+        }
+    }
+
     /// Reads definitions, and extensions if it is about a whole database.
     pub fn read(
         connection: &Connection,

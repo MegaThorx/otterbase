@@ -270,6 +270,7 @@ fn finish(ask: Ask, now: Loaded, wanted: Loaded, control: &Control) -> Result<Co
         INCLUDE,
         ask.renames,
         dialect,
+        (&now.server(), &wanted.server()),
     );
     let notes = now.notes.iter().chain(&wanted.notes).cloned().collect();
     Ok(Compared {

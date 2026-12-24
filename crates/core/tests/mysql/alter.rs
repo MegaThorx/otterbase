@@ -21,24 +21,46 @@ const CASES: &str = include_str!("../fixtures/alter_mysql.sql");
 
 #[derive(Default, Clone)]
 pub struct Case {
-    name: String,
+    pub name: String,
     /// `mysql` or `maria`.
-    only: Option<String>,
-    both: String,
-    from: String,
-    to: String,
-    renames: Renames,
+    pub only: Option<String>,
+    pub both: String,
+    pub from: String,
+    pub to: String,
+    pub renames: Renames,
     /// Queries that give the same before and after, or what is behind `=>`.
-    checks: Vec<(String, Option<String>)>,
-    has: Vec<String>,
-    lacks: Vec<String>,
-    warns: Vec<String>,
-    steps: Option<usize>,
+    pub checks: Vec<(String, Option<String>)>,
+    pub has: Vec<String>,
+    pub lacks: Vec<String>,
+    pub warns: Vec<String>,
+    pub steps: Option<usize>,
     /// The other direction can't work.
-    one_way: bool,
+    pub one_way: bool,
 }
 
-fn cases() -> Vec<Case> {
+impl Case {
+    /// The same in another database.
+    pub fn moved(mut self, from: &str, to: &str) -> Self {
+        let change = |name: &mut ObjectName| {
+            if name.schema == from {
+                name.schema = to.to_owned();
+            }
+        };
+        for (old, new) in &mut self.renames.objects {
+            change(&mut old.name);
+            change(new);
+        }
+        for (table, _, _) in &mut self.renames.columns {
+            change(table);
+        }
+        for sql in [&mut self.both, &mut self.from, &mut self.to] {
+            *sql = sql.replace(&format!("{from}."), &format!("{to}."));
+        }
+        self
+    }
+}
+
+pub fn cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for text in CASES.split("\n--- ").skip(1) {
         let mut case = Case::default();

@@ -7,7 +7,7 @@ use std::{
 
 use super::{CopyTable, CopyTables, IfThere};
 use crate::{
-    Connection, Dialect, TypeCategory,
+    Connection, Dialect, ServerInfo, TypeCategory,
     catalog::*,
     compare::{
         dialect::{KnownDefault, Role, RowDialect},
@@ -65,6 +65,8 @@ pub struct CopyPlan {
     pub(super) sequences: Vec<(String, Sequence)>,
     /// Whether an error takes back the new tables as well.
     pub(super) is_one_transaction: bool,
+    /// The one with the new tables.
+    server: ServerInfo,
 }
 
 struct Planner<'a> {
@@ -150,6 +152,7 @@ impl CopyTables {
             tables: Vec::new(),
             sequences: Vec::new(),
             is_one_transaction: to.capabilities().transactional_ddl,
+            server: to.server().clone(),
         };
         for table in &self.tables {
             let planned = planner.table(table, to, control);
@@ -1292,7 +1295,7 @@ impl CopyPlan {
 
     /// The new tables, without what comes after the rows.
     pub(super) fn create(&self, dialect: &dyn Dialect) -> (Vec<Step>, Vec<Step>) {
-        let Some(ddl) = dialect.ddl() else {
+        let Some(ddl) = dialect.ddl_for(&self.server) else {
             return (Vec::new(), Vec::new());
         };
         let mut before = Vec::new();

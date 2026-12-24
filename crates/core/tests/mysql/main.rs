@@ -7,6 +7,7 @@ mod common;
 mod alter;
 mod backup;
 mod catalog;
+mod chosen;
 mod data;
 mod ddl;
 mod encryption;

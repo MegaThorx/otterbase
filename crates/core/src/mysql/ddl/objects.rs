@@ -5,7 +5,7 @@
 //! is put back if it still fails. MariaDB replaces both, and either server
 //! changes an event in place.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use super::{
     Settings, Writer, alter, definer, literal, parts, project::renamed, qualified, quoted,
@@ -230,6 +230,64 @@ pub fn replace_routine(replace: &Replace<'_>) -> Steps {
             .map(|step| (step, Settings::new())),
     );
     steps
+}
+
+/// The definition with the definer of `old`, or with none.
+fn with_definer_of(old: Option<&str>, sql: &str) -> String {
+    let bare = without_definer(sql);
+    let old = old.and_then(|old| {
+        let start = "CREATE ".len();
+        let end = old.len() - (without_definer(old).len() - start);
+        old.get(start..end).filter(|definer| !definer.is_empty())
+    });
+    match old {
+        Some(definer) => bare.replacen("CREATE ", &format!("CREATE {definer}"), 1),
+        None => bare,
+    }
+}
+
+/// See [`DdlWriter::keep_owners`](crate::ddl::DdlWriter::keep_owners).
+pub fn keep_definers(now: &Catalog, wanted: &Catalog) -> Catalog {
+    let mut wanted = wanted.clone();
+    for schema in &mut wanted.schemas {
+        let empty = Schema::default();
+        let mut others = now.schemas.iter();
+        let old = others.find(|other| other.name == schema.name);
+        let old = old.map_or(&empty, |old| &**old);
+        let schema = Arc::make_mut(schema);
+        for routine in &mut schema.routines {
+            let mut others = old.routines.iter();
+            let is_it =
+                |other: &&Routine| (other.kind, &other.name) == (routine.kind, &routine.name);
+            let old = others.find(is_it);
+            routine.owner = old.map(|old| old.owner.clone()).unwrap_or_default();
+            let text = old.and_then(|old| old.definition.as_deref());
+            if let Some(sql) = &mut routine.definition {
+                *sql = with_definer_of(text, sql);
+            }
+        }
+        for event in &mut schema.events {
+            let old = old.events.iter().find(|other| other.name == event.name);
+            event.owner = old.map(|old| old.owner.clone()).unwrap_or_default();
+            event.definition =
+                with_definer_of(old.map(|old| old.definition.as_str()), &event.definition);
+        }
+        for relation in &mut schema.relations {
+            let mut others = old.relations.iter();
+            let old = others.find(|other| other.name == relation.name);
+            if relation.kind == RelationKind::View {
+                let view = old.filter(|old| old.kind == RelationKind::View);
+                relation.owner = view.map(|old| old.owner.clone()).unwrap_or_default();
+            }
+            for trigger in &mut relation.triggers {
+                let mut others = old.into_iter().flat_map(|old| &old.triggers);
+                let old = others.find(|other| other.name == trigger.name);
+                trigger.definition =
+                    with_definer_of(old.map(|old| old.definition.as_str()), &trigger.definition);
+            }
+        }
+    }
+    wanted
 }
 
 /// `before insert` of a trigger, in lower case.

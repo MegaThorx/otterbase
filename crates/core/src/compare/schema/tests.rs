@@ -60,6 +60,7 @@ fn diff(now: Catalog, wanted: Catalog) -> SchemaDiff {
         Options::default(),
         Renames::default(),
         dialect,
+        (&Default::default(), &Default::default()),
     )
 }
 
@@ -272,6 +273,7 @@ fn schemas_of_other_names_are_paired() {
             Options::default(),
             Renames::default(),
             driver::by_id(driver).unwrap().dialect(),
+            (&Default::default(), &Default::default()),
         );
         let item = diff
             .items()

@@ -158,8 +158,27 @@ struct Ready {
     diff: SchemaDiff,
     /// `None` if nobody can write it for this database.
     migration: Option<Migration>,
+    /// What would have to go, although the job drops nothing.
+    in_the_way: Vec<ObjectRef>,
     now: Loaded,
     notes: Vec<String>,
+}
+
+impl Ready {
+    fn check(&self) -> Result<(), JobError> {
+        if self.in_the_way.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<_> = self.in_the_way.iter().map(called).collect();
+        Err(JobError::new(
+            ErrorKind::Refused,
+            format!(
+                "It can't be done without dropping what is only here: {}. This job doesn't drop \
+                 anything, so nothing was changed.",
+                names.join(", ")
+            ),
+        ))
+    }
 }
 
 const INCLUDE: Options = Options {
@@ -267,6 +286,7 @@ impl CompareSchemas {
             INCLUDE,
             Renames::default(),
             connection.dialect(),
+            (&now.server(), &wanted.server()),
         );
         let is_chosen = |state: State| match state {
             State::Same => false,
@@ -275,6 +295,26 @@ impl CompareSchemas {
         };
         let items = diff.items().iter().filter(|item| is_chosen(item.state));
         let chosen = diff.choose(&items.map(|item| item.object.clone()).collect::<Vec<_>>());
+        // A routine that only takes other arguments is still the same one.
+        let is_remade = |object: &ObjectRef| {
+            let mut others = chosen.objects.iter();
+            matches!(object.kind, ObjectKind::Routine(_))
+                && others.any(|other| {
+                    (other.kind, &other.name) == (object.kind, &object.name)
+                        && diff.item(other).is_some_and(|i| i.state == State::Missing)
+                })
+        };
+        let is_extra = |object: &&ObjectRef| {
+            let item = diff.item(object);
+            item.is_some_and(|item| item.state == State::Extra)
+        };
+        let in_the_way: Vec<_> = match self.drops {
+            true => Vec::new(),
+            false => {
+                let objects = chosen.objects.iter().filter(is_extra);
+                objects.filter(|o| !is_remade(o)).cloned().collect()
+            }
+        };
         let options = ChangeOptions {
             include: INCLUDE,
             major: connection.server().major,
@@ -285,6 +325,7 @@ impl CompareSchemas {
             notes: std::mem::take(&mut wanted.notes),
             diff,
             migration,
+            in_the_way,
             now,
         })
     }
@@ -324,6 +365,7 @@ impl CompareSchemas {
             return Ok(String::new());
         }
         let ready = self.prepare(connection, control)?;
+        ready.check()?;
         let migration = ready.migration.as_ref();
         let sql = migration.map(|migration| migration.plan.to_string());
         self.ready.set(ready);
@@ -335,11 +377,15 @@ impl CompareSchemas {
             Some(ready) => ready,
             None => self.prepare(connection, control)?,
         };
+        if self.then != Then::Report {
+            ready.check()?;
+        }
         let Ready {
             diff,
             migration,
             now,
             mut notes,
+            ..
         } = ready;
         let different = diff.items().iter().filter(|item| item.state != State::Same);
         let extra = different.clone().filter(|item| item.state == State::Extra);
@@ -377,10 +423,10 @@ impl CompareSchemas {
             return Ok(report);
         }
         let migration = migration.ok_or_else(|| {
-            JobError::invalid(format!(
-                "Changes to {} can't be written yet, only compared.",
-                connection.driver().name()
-            ))
+            JobError::invalid(
+                "The two servers write definitions differently, so there is no script. They \
+                 can only be compared.",
+            )
         })?;
         if extra > 0 && !self.drops {
             let things = if extra == 1 {
@@ -448,6 +494,7 @@ fn change(
 ) -> Result<(), JobError> {
     let steps = migration.plan.steps.iter();
     let names: Vec<String> = steps.map(|step| called(&step.step.object)).collect();
+    let plan = migration.plan.clone();
     let running = apply(connection, migration.plan, baseline);
     let events = running.events();
     let result = loop {
@@ -468,6 +515,7 @@ fn change(
         }
     };
     let Err(error) = result else { return Ok(()) };
+    let mut restored = String::new();
     let (applied, step, uncertain) = match &error {
         ApplyError::Connect(error) => {
             return Err(JobError::new(ErrorKind::Connection, error.to_string()));
@@ -477,8 +525,23 @@ fn change(
             applied,
             step,
             uncertain,
+            restored: way_back,
             ..
-        } => (*applied, *step, *uncertain),
+        } => {
+            let rescue = step.and_then(|step| plan.steps.get(step)?.rescue.as_ref());
+            match (way_back, rescue) {
+                (Some(Ok(())), _) => restored = "\nWhat had to go for it was put back.".into(),
+                (Some(Err(error)), Some(rescue)) => {
+                    restored = format!(
+                        "\nWhat had to go for it couldn't be put back: {error}\nRun this to \
+                         make it again:\n{}",
+                        rescue.sql.join(";\n")
+                    );
+                }
+                _ => {}
+            }
+            (plan.count(*applied), *step, *uncertain)
+        }
     };
     let what = step.map_or(String::new(), |step| format!("{}: ", names[step]));
     let how_far = match applied {
@@ -491,7 +554,10 @@ fn change(
         true => ErrorKind::Cancelled,
         false => ErrorKind::Database,
     };
-    Err(JobError::new(kind, format!("{what}{error}\n{how_far}")))
+    Err(JobError::new(
+        kind,
+        format!("{what}{error}{restored}\n{how_far}"),
+    ))
 }
 
 /// An object as people read it.

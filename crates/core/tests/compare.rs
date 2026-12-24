@@ -5,9 +5,12 @@ mod common;
 use common::{fetch, place::Place, run};
 use otterbase_core::{
     catalog::*,
-    compare::{Loaded, SchemaDiff, SchemaPair, Scratch, Snapshot, State},
-    ddl::{Options, Renames},
-    transfer::{IfExists, JobError, Running},
+    compare::{
+        self, CompareSchemas, Loaded, SchemaDiff, SchemaPair, Scratch, Snapshot, State, Then,
+        Wanted,
+    },
+    ddl::{ChangeOptions, Options, Renames},
+    transfer::{IfExists, Job, JobError, Running},
 };
 
 /// What only this test asks a server for.
@@ -51,6 +54,7 @@ fn differences(
     pairs: &[SchemaPair],
 ) -> Vec<String> {
     let dialect = place.connection.dialect();
+    let server = place.connection.server();
     let diff = SchemaDiff::new(
         now,
         wanted,
@@ -58,6 +62,7 @@ fn differences(
         Options::default(),
         Renames::default(),
         dialect,
+        (server, server),
     );
     let items = diff.items().iter().filter(|item| item.state != State::Same);
     items
@@ -218,5 +223,153 @@ fn scripts_and_snapshots_say_what_a_schema_says() {
                 false => format!("drop schema {name}"),
             },
         );
+    }
+}
+
+/// Everything a schedule or the command line would do.
+#[test]
+fn a_job_changes_a_schema_and_says_what_it_did() {
+    for place in Place::all() {
+        let on = place.connection.label().to_string();
+        let folder = tempfile::tempdir().unwrap();
+        let job = |script: &str, name: &str, change: fn(&mut CompareSchemas)| {
+            let path = folder.path().join("wanted.sql");
+            std::fs::write(&path, script).unwrap();
+            let mut job = CompareSchemas::new(Wanted::Script(path));
+            job.schemas = vec![SchemaPair::new(name, name)];
+            job.then = Then::Run;
+            change(&mut job);
+            Job::CompareSchemas(job)
+                .start(place.connection.clone())
+                .result_blocking()
+        };
+        let named = |sql: &str, name: &str| match place.is_postgres() {
+            true => format!("create schema {name}; {}", sql.replace("NAME", name)),
+            false => format!(
+                "create database {name}; use {name}; {}",
+                sql.replace("NAME", name)
+            ),
+        };
+        let names = |name: &str| -> Vec<String> {
+            let catalog = place.read(&[name]).catalog;
+            let tables = &catalog.schema(name).unwrap().relations;
+            tables
+                .iter()
+                .map(|table| {
+                    let columns = table.columns.iter().map(|c| c.name.as_str());
+                    format!("{} {}", table.name, columns.collect::<Vec<_>>().join(" "))
+                })
+                .collect()
+        };
+
+        let name = "compare_job";
+        place.schema(name);
+        run(
+            &place.session,
+            "create table compare_job.a (id int primary key, old int);
+             create table compare_job.own (id int); insert into compare_job.a values (1, 2)",
+        );
+        let wanted = named(
+            "create table NAME.a (id int primary key, new int); create table NAME.b (id int);",
+            name,
+        );
+        // Without a word about it, neither rows nor tables go.
+        let error = job(&wanted, name, |_| ()).unwrap_err();
+        assert!(!error.message.is_empty());
+        assert_eq!(names(name), ["a id old", "own id"], "{on}: {error:?}");
+        job(&wanted, name, |job| job.loses_data = true).unwrap();
+        assert_eq!(names(name), ["a id new", "b id", "own id"], "{on}");
+        job(&wanted, name, |job| {
+            (job.loses_data, job.drops) = (true, true);
+        })
+        .unwrap();
+        assert_eq!(names(name), ["a id new", "b id"], "{on}");
+        let report = job(&wanted, name, |_| ()).unwrap();
+        assert!(!report.summary.is_empty());
+
+        // What fails in the middle says how far it came, and tells the truth.
+        run(
+            &place.session,
+            "drop table compare_job.a; drop table compare_job.b;
+             create table compare_job.z (a int); insert into compare_job.z values (1), (1)",
+        );
+        let wanted = named(
+            "create table NAME.a (id int); create table NAME.z (a int, constraint u unique (a));",
+            name,
+        );
+        let error = job(&wanted, name, |_| ()).unwrap_err().message;
+        let now = names(name);
+        match place.is_postgres() {
+            true => {
+                assert!(error.ends_with("Nothing was changed."), "{error}");
+                assert_eq!(now, ["z a"]);
+            }
+            false => {
+                let is_made = now.contains(&"a id".to_owned());
+                let says = error.ends_with("The first change is final.");
+                assert_eq!(is_made, says, "{on}: {error}");
+            }
+        }
+
+        // A key keeps its name until the table goes, which nobody allowed.
+        if !place.is_postgres() {
+            place.schema(name);
+            let tables = "create table NAME.p (id int primary key);
+                create table NAME.HOLDER (x int, constraint f foreign key (x) references NAME.p (id));";
+            let live = tables.replace("NAME", name).replace("HOLDER", "own");
+            run(&place.session, &live);
+            let wanted = named(&tables.replace("HOLDER", "other"), name);
+            let error = job(&wanted, name, |job| job.loses_data = true).unwrap_err();
+            assert!(error.message.contains("compare_job.own"), "{on}: {error:?}");
+            assert_eq!(names(name), ["own x", "p id"], "{on}");
+        }
+        assert_eq!(place.scratches(), 0, "{on}");
+        run(
+            &place.session,
+            &match place.is_postgres() {
+                true => format!("drop schema {name} cascade"),
+                false => format!("drop schema {name}"),
+            },
+        );
+    }
+}
+
+/// They write some things differently, so nobody pretends to have a script.
+#[test]
+fn different_products_are_only_compared() {
+    let places: Vec<_> = Place::all()
+        .into_iter()
+        .filter(|place| !place.is_postgres())
+        .collect();
+    let [one, other] = &places[..] else {
+        eprintln!("SKIPPED: this needs MySQL and MariaDB");
+        return;
+    };
+    let name = "compare_products";
+    for (place, column) in [(one, "a"), (other, "b")] {
+        place.schema(name);
+        run(
+            &place.session,
+            &format!("create table {name}.t ({column} int)"),
+        );
+    }
+    let (now, wanted) = (one.read(&[name]), other.read(&[name]));
+    let diff = SchemaDiff::new(
+        &now.catalog,
+        &wanted.catalog,
+        &[SchemaPair::new(name, name)],
+        Options::default(),
+        Renames::default(),
+        one.connection.dialect(),
+        (&now.server(), &wanted.server()),
+    );
+    let table = |item: &&compare::Item| item.object.name.name == "t";
+    let item = diff.items().iter().find(table).unwrap();
+    assert_eq!(item.state, State::Different);
+    let chosen = diff.choose(std::slice::from_ref(&item.object));
+    assert!(!diff.can_migrate());
+    assert!(diff.migrate(&chosen, &ChangeOptions::default()).is_none());
+    for place in [one, other] {
+        run(&place.session, &format!("drop schema {name}"));
     }
 }

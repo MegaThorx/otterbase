@@ -867,7 +867,8 @@ impl SchemasPage {
             .map_or(0, |ready| ready.migration.plan.steps.len());
         let text = match (&self.ready, &self.writing) {
             _ if !can_migrate => {
-                "Changes to this kind of database can't be written yet, only compared.".to_owned()
+                "The two servers write definitions differently, so they are only compared."
+                    .to_owned()
             }
             (_, Some(_)) => "Writing the script…".to_owned(),
             (Some(ready), _) if ready.objects > 0 => {

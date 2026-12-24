@@ -111,6 +111,12 @@ pub trait DdlWriter: Send + Sync + 'static {
         catalog.clone()
     }
 
+    /// `wanted` with the owners that its objects have in `now`, and without any
+    /// for new ones. `None` if definitions don't mention owners.
+    fn keep_owners(&self, _now: &Catalog, _wanted: &Catalog) -> Option<Catalog> {
+        None
+    }
+
     /// The statement that keeps others from changing the definition of an
     /// object until the end of the transaction, if there is one for it.
     fn lock(&self, _object: &ObjectRef) -> Option<String> {

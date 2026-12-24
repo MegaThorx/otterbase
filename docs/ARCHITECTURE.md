@@ -24,6 +24,7 @@ crates/core/src
   data/        rows as text, files, and SQL; filters; saving changed rows
   ddl/         DDL written from the catalog, comparing catalogs, and running the changes
   admin/       sessions, metrics, plans, roles, maintenance, value search: the trait and its model
+  compare/     what differs between two schemas or tables, making it the same, copying tables
   transfer/    export, import, backup, and test data, as jobs that are plain data
   schedule/    when a job runs, what it does, and which of its files may go
   mail.rs      mail over SMTP
@@ -337,6 +338,30 @@ about generated columns can't be restored into MySQL, so such a backup is refuse
 `BackupTerms` has the words and the abilities of a database's programs, for the dialogs and the
 command line.
 
+### Comparing and copying
+
+`otterbase_core::compare` has three jobs that need two databases. The connection of the job is
+always the side that changes, and `Other` is the one that is only read.
+
+- `schema` compares two catalogs. `SchemaPair` says which schemas belong together, `SchemaDiff`
+  has an `Item` for each object. `choose` draws in what the chosen objects can't do without,
+  `migrate` writes the way there and back with `DdlWriter::alter`. A rename is only suggested:
+  until somebody accepts it, it is one object less and one more. Servers whose `is_same_ddl` is
+  false, such as MySQL and MariaDB, are only compared.
+- `Loaded` is a side: a connection, a `Snapshot` in a file, or a script. A script has to be run to
+  be understood, so `Scratch` makes a database for it and drops it again in any case.
+- `rows` compares tables of any size with little memory. Both servers send their rows in the order
+  of the key, and `RowDialect` writes that order so that all of them agree on it, whatever their
+  collations. The client checks the order as it reads and stops if a server breaks it. Values are
+  the same if they mean the same; what was treated like that is in the notes.
+- `Spool` keeps the differences on disk. `Sync` loads them into temporary tables and changes the
+  rows in one transaction, tables in the order of their foreign keys.
+- `copy` finds a type for each column, lists what can't come along, and says for each row what
+  doesn't fit. Nothing is changed silently. On PostgreSQL all of it is one transaction. MySQL and
+  MariaDB fill tables under other names and rename them at the end. Then both sides are compared.
+
+`ui/diff` shows differences as a tree and two texts side by side, for any feature that has some.
+
 ### Command line
 
 `cli/args.rs` has the arguments, `cli/jobs.rs` turns them into a `Job`. It runs before anything
@@ -596,7 +621,8 @@ and back, from nothing and to nothing, and compares the result with the target.
 `OTTERBASE_ALTER_CASE` picks one. The same test makes random pairs: `OTTERBASE_ALTER_PAIRS` says
 how many, and `OTTERBASE_ALTER_SEED` repeats one. `alter_mysql.sql`, `mysql/alter.rs`, and
 `mysql/random.rs` do the same for MySQL and MariaDB, and also measure whether a step copies the
-table or blocks others as it says.
+table or blocks others as it says. `chosen.rs` next to each of them makes only some of the
+differences, and takes them back.
 
 In the app, `features/design` has the tabs (`table`, `text`) and the dialogs (`objects.rs`).
 `Form` shows a model as fields, `ask` is a dialog with a form and the SQL it leads to, and

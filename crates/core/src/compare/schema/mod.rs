@@ -15,9 +15,9 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Dialect,
+    Dialect, ServerInfo,
     catalog::*,
-    ddl::{DdlWriter, Options, Renames},
+    ddl::{DdlWriter, Features, Options, Renames},
 };
 
 pub use choose::{Chosen, Migration, Reason};
@@ -103,7 +103,11 @@ pub struct SchemaDiff {
     renames: Renames,
     include: Options,
     items: Vec<Item>,
-    dialect: &'static dyn Dialect,
+    ddl: Option<&'static dyn DdlWriter>,
+    /// Both servers write definitions in the same way.
+    is_same_kind: bool,
+    /// `wanted` has the owners of `now`, as definitions hold them.
+    keeps_owners: bool,
 }
 
 impl Item {
@@ -317,6 +321,8 @@ impl SchemaDiff {
     /// Both catalogs have to be read with
     /// [`definitions`](crate::catalog::Introspect::definitions). Extensions
     /// are compared if both have [`Catalog::server`].
+    ///
+    /// The servers are the one that changes and the one that `wanted` is from.
     pub fn new(
         now: &Catalog,
         wanted: &Catalog,
@@ -324,6 +330,7 @@ impl SchemaDiff {
         include: Options,
         renames: Renames,
         dialect: &'static dyn Dialect,
+        (server, other): (&ServerInfo, &ServerInfo),
     ) -> Self {
         let has_server = now.server.is_some() && wanted.server.is_some();
         let pick = |catalog: &Catalog, names: Vec<&String>| Catalog {
@@ -355,7 +362,9 @@ impl SchemaDiff {
             renames: Renames::default(),
             include,
             items: Vec::new(),
-            dialect,
+            ddl: dialect.ddl_for(server),
+            keeps_owners: false,
+            is_same_kind: dialect.is_same_ddl(server, other),
         };
         diff.set_renames(renames);
         diff
@@ -373,6 +382,13 @@ impl SchemaDiff {
             Some(ddl) if !renames.is_empty() => sorted(ddl.rename(&self.now, &renames)),
             _ => self.now.clone(),
         };
+        if !self.include.owners
+            && let Some(ddl) = self.writer()
+            && let Some(wanted) = ddl.keep_owners(&self.renamed, &self.wanted)
+        {
+            self.wanted = wanted;
+            self.keeps_owners = true;
+        }
         self.renames = renames;
         self.items = self.compare();
     }
@@ -397,7 +413,7 @@ impl SchemaDiff {
 
     /// Whether a script can be written for this database.
     pub fn can_migrate(&self) -> bool {
-        self.writer().is_some_and(DdlWriter::can_alter)
+        self.is_same_kind && self.writer().is_some_and(DdlWriter::can_alter)
     }
 
     /// The statements that create an object as it is, and as it should be.
@@ -428,7 +444,11 @@ impl SchemaDiff {
     }
 
     fn writer(&self) -> Option<&'static dyn DdlWriter> {
-        self.dialect.ddl()
+        self.ddl
+    }
+
+    fn features(&self) -> Features {
+        self.writer().map(DdlWriter::features).unwrap_or_default()
     }
 
     fn compare(&self) -> Vec<Item> {
@@ -450,6 +470,7 @@ impl SchemaDiff {
                 (*old, &owned(&self.renamed, object)),
                 (*new, &owned(&self.wanted, object)),
                 self.include,
+                self.features(),
             );
             self.name_parts(object, &mut parts);
             let state = match parts.is_empty() {

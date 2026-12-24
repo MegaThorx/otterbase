@@ -26,6 +26,7 @@ fn diff(server: &Server, now: &Catalog, wanted: &Catalog, renames: &Renames) -> 
         Options::default(),
         renames.clone(),
         dialect,
+        (&Default::default(), &Default::default()),
     )
 }
 
