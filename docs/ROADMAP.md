@@ -157,7 +157,7 @@ Each phase ends with something usable.
 ### Phase 5: MySQL, comparing, and moving data
 
 - [ ] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
-  (what is ticked in phases 1 to 3 works. Of phase 4 only charts do: value search, plans,
+  (what is ticked in phases 1 to 3 works, designing tables and other objects too. Of phase 4 only charts do: value search, plans,
   sessions, monitoring, roles, and maintenance are for PostgreSQL only so far)
 - [x] 6.3 Import Excel, JSON, and XML
 - [ ] 6.5 Compare two schemas and generate a migration
