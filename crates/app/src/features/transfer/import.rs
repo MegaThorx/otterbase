@@ -459,8 +459,16 @@ impl ImportForm {
                     Ok(looked) => looked,
                     Err(error) => return this.error = Some(error),
                 };
-                let before = this.found.as_ref().map(|found| &found.columns);
-                let is_same = this.details == details && before == Some(&found.columns);
+                // Types that were guessed differ as soon as a wrong value is
+                // corrected, which says nothing about the choices.
+                let names = found.columns.iter().map(|column| &column.name);
+                let is_same =
+                    this.details == details && names.eq(this.lines.iter().map(|line| &line.from));
+                if is_same {
+                    for (line, column) in this.lines.iter_mut().zip(&found.columns) {
+                        line.kind = column.kind;
+                    }
+                }
                 (this.details, this.found) = (details, Some(found));
                 match is_same {
                     true => this.show_rows(cx),
@@ -1428,11 +1436,12 @@ mod tests {
         let failed = outcome(&mut app);
         assert!(matches!(failed, EntryState::Failed(_)), "{failed:?}");
 
-        // Everything is as it was, and says what went wrong.
+        // Everything is as it was, and says what went wrong, although the
+        // corrected file has a number where it had text.
+        std::fs::write(&path, "id,name,note\n1,a,x\n2,b,y\n").unwrap();
         app.pass(Duration::from_millis(500));
         app.click_label("Try again…");
         app.wait(|window, cx| window.has_active_dialog(cx) && form.read(cx).reading.is_none());
-        std::fs::write(&path, "id,name,note\n1,a,x\n2,b,y\n").unwrap();
         app.update(|_, cx| {
             form.update(cx, |form, cx| {
                 assert!(form.error.as_ref().unwrap().contains("zwei"));
