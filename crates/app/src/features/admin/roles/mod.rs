@@ -105,12 +105,11 @@ impl RolesView {
             role.name.to_lowercase().contains(&text) && (self.shows_system || !role.is_system)
         };
         let roles = self.roles.roles.iter().filter(fits);
+        let has_everyone = self.server.read(cx).terms().roles.has_everyone;
         self.shown = roles
             .map(|role| Grantee::Role(role.name.clone()))
             .chain(
-                "everyone (public)"
-                    .contains(&text)
-                    .then_some(Grantee::Everyone),
+                (has_everyone && "everyone (public)".contains(&text)).then_some(Grantee::Everyone),
             )
             .collect();
         cx.notify();
@@ -325,9 +324,13 @@ impl RolesView {
 
     fn summary(&self, role: &RoleDetails, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        let terms = self.server.read(cx).terms().roles;
+        // Where users and roles are different things, one can be locked.
+        let is_group = role.is_group || !role.can_login && !terms.only_members;
         let attributes = [
             (role.can_login, "may log in"),
-            (!role.can_login, "group, may not log in"),
+            (is_group, "group, may not log in"),
+            (!role.can_login && !is_group, "may not log in"),
             (role.superuser, "superuser"),
             (role.create_databases, "creates databases"),
             (role.create_roles, "creates roles"),
@@ -342,13 +345,12 @@ impl RolesView {
         }
         if role.can_login {
             facts.extend(match role.password {
-                PasswordState::None => Some("no password".to_owned()),
-                PasswordState::Weak => {
-                    Some("password is kept as MD5, which is easy to break: set it again".into())
-                }
+                PasswordState::None => Some(terms.no_password.to_owned()),
+                PasswordState::Weak => Some(terms.weak_password.to_owned()),
                 PasswordState::Unknown | PasswordState::Set => None,
             });
         }
+        facts.extend(role.notes.iter().cloned());
         if let Some(until) = &role.valid_until {
             facts.push(format!("password works until {until}"));
         }
@@ -356,7 +358,15 @@ impl RolesView {
             true => "nobody".to_owned(),
             false => names.join(", "),
         };
-        let groups = role.member_of.iter().map(|member| member.role.clone());
+        let groups = role.member_of.iter().map(|member| {
+            let is_off = terms.membership_options.iter().any(|option| {
+                option.is_only_for_logins && (option.field)(&mut member.clone()) == &Some(false)
+            });
+            match is_off && role.can_login {
+                true => format!("{} (not active from login)", member.role),
+                false => member.role.clone(),
+            }
+        });
         let is_member = |member: &Membership| member.role == role.name;
         let members = self.roles.roles.iter();
         let members = members.filter(|other| other.member_of.iter().any(is_member));
@@ -486,6 +496,12 @@ impl Render for RolesView {
                     .error
                     .clone()
                     .map(|error| ui::banner(error, true, cx)),
+            )
+            .children(
+                self.roles
+                    .note
+                    .clone()
+                    .map(|note| ui::banner(note, false, cx)),
             )
             .child(
                 h_flex()

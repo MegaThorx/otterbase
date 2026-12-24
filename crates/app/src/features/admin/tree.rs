@@ -3,8 +3,8 @@
 use gpui_kit::{App, Window};
 use otterbase_core::{
     Capabilities,
-    admin::{GrantKind, GrantObject, Grantee, MaintenanceTarget, MaintenanceTask},
-    catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind},
+    admin::{GrantKind, GrantObject, Grantee, MaintenanceTarget, MaintenanceTask, RoleTerms},
+    catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
 };
 
 use super::{Section, can_show, maintenance, open};
@@ -77,14 +77,16 @@ pub fn register(registry: &mut Registry) {
         "6 privileges",
         |node, cx| {
             let object = can(node, |can| can.roles, cx);
-            object.is_some_and(|it| it.kind == ObjectKind::Role || grant_object(it).is_some())
+            object
+                .is_some_and(|it| it.kind == ObjectKind::Role || granted_on(node, it, cx).is_some())
         },
         |node, window, cx| {
             let TreeNode::Object { connection, object } = node else {
                 return;
             };
+            let granted = granted_on(node, object, cx);
             let tab = open(*connection, Section::Roles, window, cx);
-            tab.update(cx, |tab, cx| match grant_object(object) {
+            tab.update(cx, |tab, cx| match granted {
                 Some(object) => tab.show_object(object, window, cx),
                 None => tab.show_role(Grantee::Role(object.name.name.clone()), window, cx),
             });
@@ -148,8 +150,15 @@ fn maintain(node: &TreeNode, task: MaintenanceTask, window: &mut Window, cx: &mu
     maintenance::ask(*connection, task, Some(target(object)), window, cx);
 }
 
+fn granted_on(node: &TreeNode, object: &ObjectRef, cx: &App) -> Option<GrantObject> {
+    let connections = State::global(cx).connections.read(cx);
+    let open = connections.connection(node.connection())?;
+    let admin = open.driver().administration()?;
+    grant_object(object, &admin.terms(open.server()).roles)
+}
+
 /// `None` if privileges aren't granted on it by itself.
-fn grant_object(object: &ObjectRef) -> Option<GrantObject> {
+fn grant_object(object: &ObjectRef, terms: &RoleTerms) -> Option<GrantObject> {
     let name = &object.name;
     let (kind, name) = match object.kind {
         ObjectKind::Schema => (GrantKind::Schema, ObjectName::new("", &name.schema)),
@@ -157,29 +166,63 @@ fn grant_object(object: &ObjectRef) -> Option<GrantObject> {
         ObjectKind::ForeignServer => (GrantKind::ForeignServer, ObjectName::new("", &name.name)),
         ObjectKind::Relation(_) => (GrantKind::Table, name.clone()),
         ObjectKind::Column => (GrantKind::Column, name.clone()),
+        ObjectKind::Routine(RoutineKind::Procedure) if terms.has(GrantKind::Procedure) => {
+            (GrantKind::Procedure, name.clone())
+        }
         ObjectKind::Routine(_) => (GrantKind::Routine, name.clone()),
         ObjectKind::Sequence => (GrantKind::Sequence, name.clone()),
         ObjectKind::Type(_) => (GrantKind::Type, name.clone()),
         _ => return None,
     };
-    Some(GrantObject {
-        kind,
-        name,
-        detail: object.detail.clone(),
-    })
+    // Where procedures are on their own, a name is enough to find them.
+    let has_arguments = matches!(object.kind, ObjectKind::Routine(_));
+    let detail = match has_arguments && terms.has(GrantKind::Procedure) {
+        true => None,
+        false => object.detail.clone(),
+    };
+    terms
+        .has(kind)
+        .then_some(GrantObject { kind, name, detail })
 }
 
 #[cfg(test)]
 mod tests {
+    use otterbase_core::admin::Terms;
+
     use super::*;
 
     #[test]
     fn objects_have_the_names_that_grants_use() {
-        let title = |object: ObjectRef| grant_object(&object).map(|object| object.title());
-        assert_eq!(title(ObjectRef::schema("shop")).as_deref(), Some("shop"));
+        let kinds = &[
+            (GrantKind::Schema, ""),
+            (GrantKind::Column, ""),
+            (GrantKind::Routine, ""),
+        ];
+        let mut terms = RoleTerms {
+            kinds,
+            ..Terms::default().roles
+        };
+        let title = |object: &ObjectRef, terms: &RoleTerms| {
+            grant_object(object, terms).map(|object| (object.kind, object.title()))
+        };
+        let schema = ObjectRef::schema("shop");
+        let is = |kind, title: &str| Some((kind, title.to_owned()));
+        assert_eq!(title(&schema, &terms), is(GrantKind::Schema, "shop"));
         let name = ObjectName::new("shop", "orders");
-        let column = ObjectRef::new(ObjectKind::Column, name.clone()).with_detail("total");
-        assert_eq!(title(column).as_deref(), Some("shop.orders.total"));
-        assert_eq!(title(ObjectRef::new(ObjectKind::Index, name)), None);
+        let object = |kind| ObjectRef::new(kind, name.clone());
+        let column = object(ObjectKind::Column).with_detail("total");
+        assert_eq!(
+            title(&column, &terms),
+            is(GrantKind::Column, "shop.orders.total")
+        );
+        assert_eq!(title(&object(ObjectKind::Index), &terms), None);
+        // The server knows nothing about privileges on them.
+        assert_eq!(title(&object(ObjectKind::Sequence), &terms), None);
+        let procedure = object(ObjectKind::Routine(RoutineKind::Procedure)).with_detail("a int");
+        let found = title(&procedure, &terms);
+        assert_eq!(found, is(GrantKind::Routine, "shop.orders(a int)"));
+        terms.kinds = &[(GrantKind::Routine, ""), (GrantKind::Procedure, "")];
+        let found = title(&procedure, &terms);
+        assert_eq!(found, is(GrantKind::Procedure, "shop.orders"));
     }
 }

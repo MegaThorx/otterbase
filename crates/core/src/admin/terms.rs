@@ -45,6 +45,7 @@ pub struct RoleTerms {
     /// is a privilege of its own.
     pub has_grant_options: bool,
     /// What it means to have none.
+    pub no_password: &'static str,
     pub remove_password: &'static str,
     pub weak_password: &'static str,
     /// Objects belong to roles, and can be given to others. Otherwise, some
@@ -78,6 +79,8 @@ pub struct MembershipOption {
     pub field: fn(&mut Membership) -> &mut Option<bool>,
     /// Only for one group at a time.
     pub is_exclusive: bool,
+    /// It says nothing about a role that may not log in.
+    pub is_only_for_logins: bool,
 }
 
 impl RoleTerms {
@@ -90,6 +93,7 @@ impl RoleTerms {
         has_expiry: false,
         membership_options: &[],
         has_grant_options: false,
+        no_password: "no password",
         remove_password: "Remove the password",
         weak_password: "",
         has_owners: false,

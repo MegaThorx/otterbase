@@ -126,6 +126,7 @@ impl Picker {
 impl Render for Picker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kind = self.kind;
+        let kinds = self.server.read(cx).terms().roles;
         let this = cx.weak_entity();
         let rows = cx.processor(|this: &mut Self, range: Range<usize>, _, cx| {
             let rows = range.filter_map(|place| {
@@ -158,21 +159,21 @@ impl Render for Picker {
                     .gap_2()
                     .child(
                         Button::new("kind")
-                            .label(kind.name())
+                            .label(kinds.name_of(kind))
                             .outline()
                             .dropdown_caret(true)
                             .dropdown_menu(move |mut menu, _, _| {
-                                for other in GrantKind::ALL {
+                                for (other, name) in kinds.kinds.iter().copied() {
                                     let this = this.clone();
                                     menu = menu.item(
-                                        PopupMenuItem::new(other.name())
-                                            .checked(other == kind)
-                                            .on_click(move |_, _, cx| {
+                                        PopupMenuItem::new(name).checked(other == kind).on_click(
+                                            move |_, _, cx| {
                                                 let _ = this.update(cx, |this, cx| {
                                                     this.kind = other;
                                                     this.read(cx);
                                                 });
-                                            }),
+                                            },
+                                        ),
                                     );
                                 }
                                 menu.scrollable(true)

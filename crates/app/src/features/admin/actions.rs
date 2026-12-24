@@ -3,7 +3,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::{Connection, QueryError, Rows};
+use otterbase_core::{Connection, QueryError, Rows, Session};
 use uuid::Uuid;
 
 use crate::{
@@ -13,8 +13,8 @@ use crate::{
 };
 
 /// Runs statements on a session of their own, after the guard had a look at
-/// them. Several run in one transaction, so that all of them count or none.
-/// `None` if the user declined.
+/// them. Several run in one transaction, so that all of them count or none, if
+/// the server can do that. `None` if the user declined.
 pub async fn change(
     connection: &Connection,
     statements: &[String],
@@ -32,9 +32,54 @@ pub async fn change(
     if statements.len() < 2 {
         return session.fetch(&sql).await.map(Some);
     }
+    if !connection.capabilities().transactional_ddl {
+        return one_by_one(&session, statements).await.map(Some);
+    }
     // If one fails, the transaction ends with the session.
     let rows = session.fetch(&format!("begin;\n{sql};\ncommit")).await?;
     Ok(Some(rows))
+}
+
+/// Each of them counts at once, so whoever reads of a failure has to know how
+/// far this came.
+async fn one_by_one(session: &Session, statements: &[String]) -> Result<Rows, QueryError> {
+    let mut rows = Rows::default();
+    for (ix, sql) in statements.iter().enumerate() {
+        rows = session.fetch(sql).await.map_err(|mut error| {
+            let count = statements.len();
+            error.message = match ix {
+                0 => format!(
+                    "{} None of the {count} statements counts.",
+                    ended(&error.message)
+                ),
+                1 => format!(
+                    "{} The first of the {count} statements already ran, and stays.",
+                    ended(&error.message)
+                ),
+                _ => format!(
+                    "{} The first {ix} of the {count} statements already ran, and stay.",
+                    ended(&error.message)
+                ),
+            };
+            error
+        })?;
+    }
+    Ok(rows)
+}
+
+fn ended(message: &str) -> String {
+    match message.trim_end() {
+        text if text.ends_with(['.', '!', '?']) => text.to_owned(),
+        text => format!("{text}."),
+    }
+}
+
+/// How several statements count, for the previews of them.
+pub fn how_they_count(connection: &Connection) -> &'static str {
+    match connection.capabilities().transactional_ddl {
+        true => "in one transaction",
+        false => "each counts at once",
+    }
 }
 
 /// Does the same from a view, tells the user if it failed, and calls `done` if

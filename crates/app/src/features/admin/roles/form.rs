@@ -90,6 +90,7 @@ impl RoleForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let after = before.clone().unwrap_or_default();
+        let terms = link.terms().roles;
         let mut input = |text: String, placeholder: &'static str, is_secret: bool| {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -112,7 +113,7 @@ impl RoleForm {
         };
         let limit = after.connection_limit.map(|limit| limit.to_string());
         let mut this = Self {
-            name: input(after.name.clone(), "", false),
+            name: input(after.name.clone(), terms.name_hint, false),
             password: input(String::new(), kept, true),
             repeated: input(String::new(), "", true),
             limit: input(limit.unwrap_or_default(), "no limit", false),
@@ -194,9 +195,10 @@ impl RoleForm {
             (true, false) => PasswordChange::Keep,
         };
         let connection = self.link.connection.clone();
-        let (admin, name) = (self.link.admin, self.after.name.clone());
+        let admin = self.link.admin;
         let (before, after) = (self.before.clone(), self.after.clone());
         let server = connection.server().clone();
+        let name = admin.role_name(&server, before.as_ref(), &after);
         // Hashing takes some milliseconds.
         let write = cx.background_spawn(async move {
             admin.change_role(&server, before.as_ref(), &after, &password)
@@ -222,26 +224,54 @@ impl RoleForm {
         true
     }
 
+    fn join(&mut self, role: String, cx: &mut Context<Self>) {
+        let mut new = Membership {
+            role,
+            ..Membership::default()
+        };
+        for option in self.link.terms().roles.membership_options {
+            let is_on = |member: &Membership| *(option.field)(&mut member.clone()) != Some(false);
+            if option.is_exclusive && self.after.member_of.iter().any(is_on) {
+                *(option.field)(&mut new) = Some(false);
+            }
+        }
+        self.after.member_of.push(new);
+        self.changed(cx);
+    }
+
+    /// Whether it is nothing but a name that others can be members of.
+    fn is_bare(&self) -> bool {
+        let is_group = self.before.as_ref().map(|role| role.is_group);
+        self.link.terms().roles.only_members && is_group.unwrap_or(!self.after.can_login)
+    }
+
     fn groups(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let has_options = self
-            .link
-            .admin
-            .has_membership_options(self.link.connection.server());
-        type Change = fn(&mut Membership, bool);
+        let options = self.link.terms().roles.membership_options;
         let rows = self.after.member_of.iter().enumerate().map(|(ix, member)| {
-            let mut options: Vec<(&'static str, bool, Change)> = Vec::new();
-            if has_options {
-                options.push(("inherits", member.inherit.unwrap_or(true), |member, on| {
-                    member.inherit = Some(on);
-                }));
-                options.push(("may become it", member.set.unwrap_or(true), |member, on| {
-                    member.set = Some(on);
-                }));
-            }
-            options.push(("may add others", member.admin, |member, on| {
-                member.admin = on
-            }));
+            // Roles that nobody logs in with have those of others anyway.
+            let of_login = options
+                .iter()
+                .filter(|it| self.after.can_login || !it.is_only_for_logins);
+            let options = of_login.map(|option| {
+                let is_on = (option.field)(&mut member.clone()).unwrap_or(true);
+                let id = SharedString::from(format!("{}-{ix}", option.label));
+                gpui_kit::component::checkbox::Checkbox::new(id)
+                    .label(option.label)
+                    .checked(is_on)
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        let all = this.after.member_of.iter_mut().enumerate();
+                        for (other, member) in all {
+                            if other == ix {
+                                *(option.field)(member) = Some(*on);
+                            } else if *on && option.is_exclusive {
+                                *(option.field)(member) = Some(false);
+                            }
+                        }
+                        this.changed(cx);
+                    }))
+            });
+            let options: Vec<_> = options.collect();
             h_flex()
                 .gap_3()
                 .child(
@@ -252,17 +282,16 @@ impl RoleForm {
                         .text_sm()
                         .child(member.role.clone()),
                 )
-                .children(options.into_iter().map(|(label, is_on, change)| {
-                    gpui_kit::component::checkbox::Checkbox::new(SharedString::from(format!(
-                        "{label}-{ix}"
-                    )))
-                    .label(label)
-                    .checked(is_on)
-                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                        change(&mut this.after.member_of[ix], *on);
-                        this.changed(cx);
-                    }))
-                }))
+                .children(options)
+                .child(
+                    gpui_kit::component::checkbox::Checkbox::new(("may-add", ix))
+                        .label("may add others")
+                        .checked(member.admin)
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            this.after.member_of[ix].admin = *on;
+                            this.changed(cx);
+                        })),
+                )
                 .child(
                     Button::new(("leave", ix))
                         .icon(gpui_kit::assets::IconName::X)
@@ -312,13 +341,7 @@ impl RoleForm {
                                 menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
                                     move |_, _, cx| {
                                         let role = name.clone();
-                                        let _ = this.update(cx, |this, cx| {
-                                            this.after.member_of.push(Membership {
-                                                role,
-                                                ..Membership::default()
-                                            });
-                                            this.changed(cx);
-                                        });
+                                        let _ = this.update(cx, |this, cx| this.join(role, cx));
                                     },
                                 ));
                             }
@@ -331,60 +354,24 @@ impl RoleForm {
 
 impl Render for RoleForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        type Field = fn(&mut RoleDetails) -> &mut bool;
-        let options: [(&'static str, &'static str, Field, bool); 7] = [
-            ("login", "May log in", |r| &mut r.can_login, false),
-            (
-                "inherit",
-                "Has the privileges of its groups",
-                |r| &mut r.inherits,
-                false,
-            ),
-            (
-                "createdb",
-                "May create databases",
-                |r| &mut r.create_databases,
-                false,
-            ),
-            (
-                "createrole",
-                "May create other roles",
-                |r| &mut r.create_roles,
-                false,
-            ),
-            (
-                "replication",
-                "May start replication and backups",
-                |r| &mut r.replication,
-                true,
-            ),
-            (
-                "bypassrls",
-                "Bypasses row security",
-                |r| &mut r.bypasses_policies,
-                true,
-            ),
-            (
-                "superuser",
-                "Superuser: may do everything",
-                |r| &mut r.superuser,
-                true,
-            ),
-        ];
+        let terms = self.link.terms().roles;
+        let is_bare = self.is_bare();
+        let is_group = self.before.as_ref().is_some_and(|role| role.is_group);
         let is_superuser = self.roles.is_superuser;
         let mut role = self.after.clone();
-        let boxes = options.map(|(id, label, field, is_special)| {
+        let boxes = terms.attributes.iter().map(|attribute| {
+            let field = attribute.field;
             div().w(relative(0.5)).child(
-                ui::checkbox(id, label)
+                ui::checkbox(attribute.id, attribute.label)
                     .checked(*field(&mut role))
-                    // Only a superuser can hand these out.
-                    .disabled(is_special && !is_superuser)
+                    .disabled(is_group || attribute.is_special && !is_superuser)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| {
                         *field(&mut this.after) = *on;
                         this.changed(cx);
                     })),
             )
         });
+        let boxes: Vec<_> = boxes.collect();
         let groups = self.groups(cx).into_any_element();
         let theme = cx.theme();
         let field = |label: &'static str, input: &Entity<InputState>| {
@@ -400,6 +387,9 @@ impl Render for RoleForm {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
+        let several = (self.statements.len() > 1
+            && !self.link.connection.capabilities().transactional_ddl)
+            .then_some("Each statement counts at once. If one fails, those before it stay.");
         let rules = self.link.connection.dialect().lex_rules();
         let sql = redact(&self.statements.join(";\n"), rules).into_owned();
         let had_password = self
@@ -409,13 +399,23 @@ impl Render for RoleForm {
         v_flex()
             .gap_2()
             .pr_2()
-            .child(field("Name", &self.name))
-            .child(field("Password", &self.password))
-            .child(field("Repeat password", &self.repeated))
-            .when(had_password, |this| {
+            .child(match is_group {
+                // The server can't rename those.
+                true => h_flex()
+                    .gap_3()
+                    .text_sm()
+                    .child(div().w(px(160.)).flex_shrink_0().child("Name"))
+                    .child(self.after.name.clone()),
+                false => field("Name", &self.name),
+            })
+            .when(!is_bare, |this| {
+                this.child(field("Password", &self.password))
+                    .child(field("Repeat password", &self.repeated))
+            })
+            .when(had_password && !is_bare, |this| {
                 this.child(
                     h_flex().pl(px(172.)).child(
-                        ui::checkbox("no-password", "Remove the password")
+                        ui::checkbox("no-password", terms.remove_password)
                             .checked(self.removes_password)
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 this.removes_password = *on;
@@ -424,9 +424,15 @@ impl Render for RoleForm {
                     ),
                 )
             })
-            .child(field("Password works until", &self.until))
-            .child(field("Most connections", &self.limit))
-            .child(field("Comment", &self.comment))
+            .when(terms.has_expiry, |this| {
+                this.child(field("Password works until", &self.until))
+            })
+            .when(!is_bare, |this| {
+                this.child(field("Most connections", &self.limit))
+            })
+            .when(terms.has_comment, |this| {
+                this.child(field("Comment", &self.comment))
+            })
             .child(heading("Attributes"))
             .child(h_flex().flex_wrap().gap_y_1p5().children(boxes))
             .child(heading("Groups"))
@@ -445,6 +451,12 @@ impl Render for RoleForm {
                     .into_any_element(),
                 false => ui::code_block((sql + ";").into(), cx).into_any_element(),
             })
+            .children(several.map(|text| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text)
+            }))
     }
 }
 
@@ -511,7 +523,15 @@ impl DropForm {
 impl Render for DropForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let terms = self.link.terms().roles;
         let ties = self.ties.iter().map(|tie| {
+            if !terms.has_owners {
+                let place = tie.database.as_deref().unwrap_or_default();
+                return format!(
+                    "In {place}: {}",
+                    ui::count(tie.owns as usize, "object", "objects")
+                );
+            }
             let place = match &tie.database {
                 Some(name) => format!("In {name}"),
                 None => "On the server, such as databases".into(),
@@ -540,11 +560,20 @@ impl Render for DropForm {
         v_flex()
             .gap_3()
             .text_sm()
-            .map(|this| match ties.is_empty() {
-                true => this.child("This role owns nothing and has no privileges."),
-                false => this.children(ties),
+            .map(|this| match (ties.is_empty(), terms.has_owners) {
+                (true, true) => this.child("This role owns nothing and has no privileges."),
+                (true, false) => {
+                    this.child("No view, routine, trigger, or event runs with its rights.")
+                }
+                (false, true) => this.children(ties),
+                (false, false) => this
+                    .child(
+                        "Views, routines, triggers, or events run with its rights. They stay, \
+                         but they fail once it is gone, and some servers refuse to drop it.",
+                    )
+                    .children(ties),
             })
-            .when(!self.ties.is_empty(), |parent| {
+            .when(!self.ties.is_empty() && terms.has_owners, |parent| {
                 parent.child(
                     Button::new("heir")
                         .label(label)

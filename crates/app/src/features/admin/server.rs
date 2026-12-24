@@ -32,6 +32,12 @@ pub struct Link {
     pub admin: &'static dyn Administration,
 }
 
+impl Link {
+    pub fn terms(&self) -> Terms {
+        self.admin.terms(self.connection.server())
+    }
+}
+
 impl Server {
     pub fn new(id: Uuid, cx: &mut Context<Self>) -> Self {
         let connections = State::global(cx).connections.clone();
@@ -74,9 +80,7 @@ impl Server {
     /// How to speak about it, once it is known.
     pub fn terms(&self) -> Terms {
         let link = self.link();
-        link.map_or_else(Terms::default, |link| {
-            link.admin.terms(link.connection.server())
-        })
+        link.map_or_else(Terms::default, |link| link.terms())
     }
 
     pub fn is_opening(&self) -> bool {

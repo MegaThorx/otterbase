@@ -714,3 +714,109 @@ fn looks_after_mysql_8(cx: &mut TestAppContext) {
 fn looks_after_mariadb(cx: &mut TestAppContext) {
     looks_after_mysql(1, cx);
 }
+
+fn accounts_of_mysql(which: usize, cx: &mut TestAppContext) {
+    let Ok(urls) = std::env::var("OTTERBASE_TEST_ADMIN_MYSQL") else {
+        eprintln!("SKIPPED: OTTERBASE_TEST_ADMIN_MYSQL is not set");
+        return;
+    };
+    let url = urls.split_whitespace().nth(which).unwrap();
+    let Some(mut setup) = Setup::start_at(url, Environment::Production, cx) else {
+        return;
+    };
+    setup.sql("drop database if exists app_acc");
+    setup.sql("create database app_acc");
+    setup.sql("create table app_acc.t (a int)");
+    setup.sql("drop user if exists app_secret");
+    let tab = setup.open(Section::Roles);
+    let read = tab.clone();
+    setup
+        .app
+        .wait(move |_, cx| !read.read(cx).roles.read(cx).roles.roles.is_empty());
+    setup.app.update(|window, cx| {
+        let roles = tab.read(cx).roles.clone();
+        roles.update(cx, |roles, cx| roles.edit(true, window, cx));
+    });
+    setup.wait_for_dialog(true);
+    for text in ["app_secret", "Tr0ub4dor", "Tr0ub4dor"] {
+        setup.app.input(text);
+        setup.app.press("tab");
+    }
+    setup.click("ok");
+    let count = "select if(count(*) = 1, 't', 'f') from mysql.user where user = 'app_secret'";
+    for _ in 0..50 {
+        setup.app.update(|_, _| ());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(setup.sql(count).as_deref(), Some("f"));
+    setup.wait_for_dialog(true);
+    setup.click("run-anyway");
+    setup.wait_for(count);
+    let hash = "select authentication_string from mysql.user where user = 'app_secret'";
+    let hash = setup.sql(hash).unwrap();
+    assert!(hash.len() > 40);
+    let log = setup.log();
+    assert!(log.iter().any(|entry| entry.sql.contains("create user")));
+    for entry in &log {
+        assert!(!entry.sql.contains("Tr0ub4dor") && !entry.sql.contains(&hash));
+    }
+
+    // An object goes first, and is named as grants need it.
+    let node = TreeNode::Object {
+        connection: setup.id,
+        object: ObjectRef::schema("app_acc"),
+    };
+    setup.app.update(|window, cx| {
+        let actions = crate::registry().tree_actions;
+        let action = actions.iter().find(|action| action.title == "Privileges");
+        let action = action.unwrap();
+        assert!((action.applies)(&node, cx));
+        (action.run)(&node, window, cx);
+    });
+    let grantee = Grantee::Role("app_secret@%".into());
+    setup.app.update(|window, cx| {
+        tab.update(cx, |tab, cx| tab.show_role(grantee.clone(), window, cx));
+    });
+    let privileges = setup
+        .app
+        .update(|_, cx| tab.read(cx).roles.read(cx).privileges.clone());
+    let shown = privileges.clone();
+    setup.app.wait(move |_, cx| {
+        let first = shown.read(cx).first();
+        first.is_some_and(|object| object.title() == "app_acc")
+            && shown.read(cx).grantee() == Some(&grantee)
+            && shown.read(cx).has_read()
+    });
+    setup.app.update(|_, cx| {
+        privileges.update(cx, |privileges, cx| {
+            privileges.toggle_named("app_acc", "SELECT", cx);
+            privileges.toggle_named("every database", "PROCESS", cx);
+            assert!(privileges.has_changes());
+            privileges.apply(cx);
+        });
+    });
+    setup.wait_for_dialog(true);
+    setup.click("run-anyway");
+    let on = |table: &str, what: &str| {
+        format!(
+            "select if(count(*) = 1, 't', 'f') from information_schema.{table}
+            where grantee = '\\'app_secret\\'@\\'%\\'' and privilege_type = '{what}'"
+        )
+    };
+    setup.wait_for(&on("schema_privileges", "SELECT"));
+    setup.wait_for(&on("user_privileges", "PROCESS"));
+    let applied = privileges.clone();
+    setup.app.wait(move |_, cx| !applied.read(cx).has_changes());
+    setup.sql("drop database app_acc");
+    setup.sql("drop user app_secret");
+}
+
+#[gpui_kit::test]
+fn accounts_of_mysql_8(cx: &mut TestAppContext) {
+    accounts_of_mysql(0, cx);
+}
+
+#[gpui_kit::test]
+fn accounts_of_mariadb(cx: &mut TestAppContext) {
+    accounts_of_mysql(1, cx);
+}

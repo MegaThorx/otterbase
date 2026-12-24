@@ -47,11 +47,13 @@ const ROLES: RoleTerms = RoleTerms {
     has_comment: true,
     has_expiry: false,
     membership_options: &[MembershipOption {
-        label: "on from login",
+        label: "active from login",
         field: |member| &mut member.inherit,
         is_exclusive: false,
+        is_only_for_logins: true,
     }],
     has_grant_options: false,
+    no_password: "no password, so whoever knows the name can log in",
     remove_password: "No password: whoever knows the name can log in",
     weak_password: "password is kept in the old way, which is easy to break: set it again",
     has_owners: false,
@@ -66,9 +68,10 @@ pub fn mariadb(version: Version) -> Terms {
             has_everyone: version.number >= (10, 11, 0),
             has_comment: false,
             membership_options: &[MembershipOption {
-                label: "on from login",
+                label: "active from login",
                 field: |member| &mut member.inherit,
                 is_exclusive: true,
+                is_only_for_logins: true,
             }],
             only_members: true,
             ..ROLES
