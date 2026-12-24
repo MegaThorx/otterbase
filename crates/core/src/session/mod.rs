@@ -49,8 +49,8 @@ pub(crate) struct Context {
     pub read_only: bool,
     pub log: StatementLog,
     pub handle: Handle,
-    /// Turns true when the app quits, which waits for those that listen.
-    pub give_up: watch::Sender<bool>,
+    /// Tells when the app quits, which waits for those that listen.
+    pub give_up: watch::Sender<()>,
     /// Leads to a session that can look something up in the catalog while this
     /// one is busy. `None` for that session itself.
     pub way: Option<Arc<Way>>,
@@ -175,7 +175,7 @@ impl Session {
             });
             tokio::select! {
                 () = &mut run => return,
-                _ = give_up.wait_for(|give_up| *give_up) => cancel(),
+                _ = give_up.changed() => cancel(),
             }
             run.await;
         });

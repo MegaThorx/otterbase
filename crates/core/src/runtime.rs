@@ -14,9 +14,9 @@ pub struct Core {
     log: StatementLog,
     /// Turns true when the app quits. Every tunnel watches it.
     stop: watch::Sender<bool>,
-    /// Turns true a moment earlier. Every session listens to it while it runs
+    /// Says so a moment earlier. Every session listens to it while it runs
     /// something, and gives that up then.
-    give_up: watch::Sender<bool>,
+    give_up: watch::Sender<()>,
 }
 
 impl Core {
@@ -30,7 +30,7 @@ impl Core {
             runtime,
             log: StatementLog::default(),
             stop: watch::Sender::new(false),
-            give_up: watch::Sender::new(false),
+            give_up: watch::Sender::new(()),
         })
     }
 
@@ -107,7 +107,7 @@ impl Core {
     /// Stops every query, and then every SSH process, and waits for each of
     /// that for a moment. Call it when the app quits.
     pub fn shut_down(&self) {
-        self.give_up.send_replace(true);
+        self.give_up.send_replace(());
         self.runtime.block_on(async {
             let _ = tokio::time::timeout(Duration::from_secs(2), self.give_up.closed()).await;
             self.stop.send_replace(true);

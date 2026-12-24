@@ -48,7 +48,7 @@ pub(crate) struct Way {
     transport: Arc<dyn Transport>,
     log: StatementLog,
     handle: Handle,
-    give_up: watch::Sender<bool>,
+    give_up: watch::Sender<()>,
     /// The session for the app's own reading.
     metadata: OnceCell<Session>,
 }
@@ -66,7 +66,7 @@ impl Way {
         log: StatementLog,
         handle: Handle,
         stop: watch::Sender<bool>,
-        give_up: watch::Sender<bool>,
+        give_up: watch::Sender<()>,
     ) -> Result<Self, ConnectError> {
         let id = &profile.params.driver;
         let driver = driver::by_id(id).ok_or_else(|| {
@@ -160,7 +160,7 @@ impl Connection {
         log: StatementLog,
         handle: Handle,
         stop: watch::Sender<bool>,
-        give_up: watch::Sender<bool>,
+        give_up: watch::Sender<()>,
     ) -> Result<Self, ConnectError> {
         let way = Arc::new(Way::new(profile, access, log, handle, stop, give_up)?);
         let metadata = way.metadata().await?.clone();
