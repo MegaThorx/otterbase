@@ -442,23 +442,12 @@ fn open(
     environment.insert("TERM".into(), "xterm-256color".into());
     environment.insert("COLORTERM".into(), "truecolor".into());
     environment.insert("TERM_PROGRAM".into(), "Otterbase".into());
-    let shell = start.program.map(|(program, arguments)| {
-        let program = program.display().to_string();
-        if start.without.is_empty() {
-            return Shell::new(program, arguments);
-        }
-        // The library can only add variables.
-        let mut all = Vec::new();
-        for name in start.without {
-            // What we set ourselves comes later and stays.
-            if !environment.contains_key(&name) {
-                all.extend(["-u".into(), name]);
-            }
-        }
-        all.push(program);
-        all.extend(arguments);
-        Shell::new("/usr/bin/env".into(), all)
-    });
+    // What we set ourselves stays.
+    let mut without = start.without;
+    without.retain(|name| !environment.contains_key(name));
+    let shell = start
+        .program
+        .map(|(program, arguments)| shell(&program.display().to_string(), arguments, &without));
     let options = Options {
         shell,
         working_directory: std::env::home_dir(),
@@ -468,9 +457,57 @@ fn open(
         #[cfg(windows)]
         escape_args: true,
     };
-    let terminal = tty::new(&options, extent.into(), 0)?;
+    let terminal = start_without(&without, || tty::new(&options, extent.into(), 0))?;
     let work = EventLoop::new(screen, listener, terminal, options.drain_on_exit, false)?;
     let program = work.channel();
     drop(work.spawn());
     Ok(program)
+}
+
+/// The library can only add variables, so another program takes these away.
+#[cfg(unix)]
+fn shell(program: &str, arguments: Vec<String>, without: &[String]) -> Shell {
+    if without.is_empty() {
+        return Shell::new(program.into(), arguments);
+    }
+    let without = without.iter().flat_map(|name| ["-u", name]);
+    let mut all: Vec<_> = without.map(ToOwned::to_owned).collect();
+    all.push(program.into());
+    all.extend(arguments);
+    Shell::new("/usr/bin/env".into(), all)
+}
+
+#[cfg(unix)]
+fn start_without<T>(_: &[String], start: impl FnOnce() -> T) -> T {
+    start()
+}
+
+/// The library quotes the arguments, but not the program.
+#[cfg(windows)]
+fn shell(program: &str, arguments: Vec<String>, _: &[String]) -> Shell {
+    Shell::new(format!("\"{program}\""), arguments)
+}
+
+/// The library can only add variables, and there is no program here that takes
+/// them away. So they are gone for the moment in which the program starts.
+#[cfg(windows)]
+fn start_without<T>(without: &[String], start: impl FnOnce() -> T) -> T {
+    use std::sync::{Mutex, PoisonError};
+
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept: Vec<_> = without
+        .iter()
+        .filter_map(|name| Some((name, std::env::var_os(name)?)))
+        .collect();
+    for (name, _) in &kept {
+        // SAFETY: on Windows, this is fine at any time.
+        unsafe { std::env::remove_var(name) };
+    }
+    let result = start();
+    for (name, value) in kept {
+        // SAFETY: as above.
+        unsafe { std::env::set_var(name, value) };
+    }
+    result
 }
