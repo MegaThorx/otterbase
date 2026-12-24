@@ -426,7 +426,7 @@ impl DiagramDocument {
         let Some(catalog) = links::linked(connection, cx) else {
             return;
         };
-        let near = Graph::read(&catalog, &Contents::around(table.clone()));
+        let near = Graph::read(catalog.catalog(), &Contents::around(table.clone()));
         self.change(
             |contents| {
                 near.tables

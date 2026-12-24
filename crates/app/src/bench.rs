@@ -163,7 +163,7 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
     })
     .await?;
 
-        let connection = cx.update(|_, cx| view.read(cx).connection())?;
+    let connection = cx.update(|_, cx| view.read(cx).connection())?;
     let connection = connection.ok_or_else(|| anyhow::anyhow!("no connection"))?;
     designer(connection, cx).await?;
     diagram(connection, cx).await?;

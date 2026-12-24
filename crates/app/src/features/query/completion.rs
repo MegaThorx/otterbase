@@ -19,7 +19,10 @@ use otterbase_core::{
 use uuid::Uuid;
 
 use super::{ALIASES, KEYWORDS, QueryEditor, SUGGEST, placeholders};
-use crate::{features::snippets, state::State};
+use crate::{
+    features::snippets,
+    state::{State, links},
+};
 
 /// Longer texts are only completed on request, as each key would make a copy.
 const MAX_AUTOMATIC: usize = 2_000_000;
@@ -122,7 +125,7 @@ impl CompletionProvider for Provider {
 }
 
 /// Collects what is known and searches it on another thread.
-fn find(
+pub(in crate::features) fn find(
     scope: Scope,
     text: Rope,
     offset: usize,
@@ -135,9 +138,12 @@ fn find(
         before,
         catalog,
     } = scope;
+    // Virtual keys are as good for joins as real ones.
+    let linked = match catalog {
+        Some(_) => None,
+        None => connection.and_then(|id| links::linked(id, cx)),
+    };
     let state = State::global(cx);
-    let known = |id| state.catalogs.read(cx).catalog(id);
-    let catalog = catalog.or_else(|| connection.and_then(known));
     let connections = state.connections.read(cx);
     // Keywords are the same everywhere, so any dialect is better than none.
     let dialect = connection
@@ -148,6 +154,7 @@ fn find(
     Some(cx.background_spawn(async move {
         let sql = text.to_string();
         let whole = format!("{before}{sql}");
+        let catalog = catalog.or_else(|| Some(linked?.catalog().clone()));
         let mut found = complete(&Request {
             sql: &whole,
             offset: before.len() + offset,

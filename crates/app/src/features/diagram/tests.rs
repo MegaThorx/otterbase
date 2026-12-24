@@ -1,9 +1,9 @@
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui_kit::{Entity, TestAppContext, component::WindowExt as _};
 use otterbase_core::{
     ConnectionProfile, Core, QueryEvent, Session,
-    catalog::{ObjectName, ObjectRef, VirtualKey},
+    catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind, VirtualKey},
     diagram::{Contents, Detail, Point},
     parse_url,
 };
@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{DiagramDocument, export::Format, open};
 use crate::{
-    features::virtual_keys,
+    features::{query::completion, usages, virtual_keys},
     registry::{Document as _, TreeNode},
     shell,
     state::{State, links},
@@ -379,8 +379,45 @@ fn the_database_never_hears_of_virtual_keys(cx: &mut TestAppContext) {
     let schema = t.schema;
     let (real, linked) = t.app.update(|_, cx| {
         let real = State::global(cx).catalogs.read(cx).catalog(id).unwrap();
-        (real, links::linked(id, cx).unwrap())
+        (real, links::linked(id, cx).unwrap().catalog().clone())
     });
+    // Completion knows how to join over it, and it counts as a usage.
+    let sql = format!("select * from {schema}.visits v join {schema}.customers c on ");
+    let scope = completion::Scope {
+        connection: Some(id),
+        ..completion::Scope::default()
+    };
+    let found = t
+        .app
+        .update(|_, cx| completion::find(scope, sql.as_str().into(), sql.len(), false, cx));
+    let labels = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = labels.clone();
+    t.app.update(|_, cx| {
+        cx.spawn(async move |_| {
+            let (items, _) = found.unwrap().await;
+            seen.replace(items.into_iter().map(|item| item.label).collect());
+        })
+        .detach()
+    });
+    t.app.wait(|_, _| !labels.borrow().is_empty());
+    let labels = labels.take();
+    assert!(
+        labels.iter().any(|label| label.contains("customer_id")),
+        "{labels:?}"
+    );
+    let node = TreeNode::Object {
+        connection: id,
+        object: ObjectRef::new(
+            ObjectKind::Relation(RelationKind::Table),
+            t.table("customers"),
+        ),
+    };
+    t.app.update(|window, cx| usages::find(&node, window, cx));
+    t.app.wait(|_, cx| {
+        let found = shell::tool::<usages::Usages>(cx).map(|tool| tool.read(cx).found());
+        found.is_some_and(|found| found.contains(&"visits".to_owned()))
+    });
+
     let visits = t.table("visits");
     assert!(real.relation(&visits).unwrap().foreign_keys.is_empty());
     assert_eq!(linked.relation(&visits).unwrap().foreign_keys.len(), 1);

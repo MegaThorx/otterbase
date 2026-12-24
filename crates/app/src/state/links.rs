@@ -1,6 +1,9 @@
 //! Relations that only Otterbase knows, and which database they belong to.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 use gpui_kit::{App, Context, EventEmitter};
 use otterbase_core::catalog::{Catalog, VirtualKey};
@@ -14,14 +17,29 @@ use super::{State, notices};
 pub struct Links {
     store: Store,
     known: HashMap<Place, Arc<Vec<VirtualKey>>>,
-    /// The last catalog that was made, for a connection.
+    /// The last one that was asked for, for each connection.
     linked: HashMap<Uuid, Linked>,
 }
 
-struct Linked {
+/// A catalog with virtual keys among the real ones, made when it is first
+/// needed.
+#[derive(Clone)]
+pub struct Linked {
     real: Arc<Catalog>,
     keys: Arc<Vec<VirtualKey>>,
-    catalog: Arc<Catalog>,
+    made: Arc<OnceLock<Arc<Catalog>>>,
+}
+
+impl Linked {
+    /// Only for looking at: never write DDL from it. The first time takes a
+    /// while with many tables, so ask for it on another thread.
+    pub fn catalog(&self) -> &Arc<Catalog> {
+        if self.keys.is_empty() {
+            return &self.real;
+        }
+        let make = || Arc::new(self.real.with_virtual_keys(&self.keys));
+        self.made.get_or_init(make)
+    }
 }
 
 pub enum LinksEvent {
@@ -114,32 +132,27 @@ pub fn keys(connection: Uuid, cx: &App) -> Arc<Vec<VirtualKey>> {
 }
 
 /// What is known about a connection, with virtual keys among the real ones.
-/// Only for looking at: never write DDL from it.
-pub fn linked(connection: Uuid, cx: &mut App) -> Option<Arc<Catalog>> {
+pub fn linked(connection: Uuid, cx: &mut App) -> Option<Linked> {
     let links = State::global(cx).links.clone();
     let Some(real) = State::global(cx).catalogs.read(cx).catalog(connection) else {
         links.update(cx, |links, _| links.linked.remove(&connection));
         return None;
     };
     let keys = keys(connection, cx);
-    if keys.is_empty() {
-        return Some(real);
-    }
     links.update(cx, |links, _| {
         let known = links.linked.get(&connection);
         if let Some(known) = known
             && Arc::ptr_eq(&known.real, &real)
             && Arc::ptr_eq(&known.keys, &keys)
         {
-            return Some(known.catalog.clone());
+            return Some(known.clone());
         }
-        let catalog = Arc::new(real.with_virtual_keys(&keys));
         let linked = Linked {
             real,
             keys,
-            catalog: catalog.clone(),
+            made: Arc::default(),
         };
-        links.linked.insert(connection, linked);
-        Some(catalog)
+        links.linked.insert(connection, linked.clone());
+        Some(linked)
     })
 }
