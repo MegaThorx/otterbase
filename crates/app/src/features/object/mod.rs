@@ -262,6 +262,32 @@ impl ObjectTab {
         })
     }
 
+    /// Follows an object that got another name, also if this tab shows it or
+    /// a part of it.
+    pub fn got_name(
+        &mut self,
+        connection: Uuid,
+        old: &ObjectRef,
+        new: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(object) = &mut self.object else {
+            return;
+        };
+        if self.connection != Some(connection) || object.name != old.name {
+            return;
+        }
+        let is_it = *object == *old;
+        if is_it && old.kind.is_part() {
+            object.detail = Some(new.to_owned());
+        } else if is_it || (object.kind.is_part() && matches!(old.kind, ObjectKind::Relation(_))) {
+            object.name.name = new.to_owned();
+        }
+        cx.emit(DocumentEvent::Changed);
+        self.read(window, cx);
+    }
+
     fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;

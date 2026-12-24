@@ -10,7 +10,11 @@ mod split;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{QueryError, TypeCategory, catalog::ObjectName, ddl::DdlWriter};
+use crate::{
+    QueryError, TypeCategory,
+    catalog::{ObjectName, ObjectRef},
+    ddl::DdlWriter,
+};
 
 pub use class::StatementClass;
 pub use lexer::{LexRules, Token, TokenKind, tokens};
@@ -235,6 +239,12 @@ pub trait Dialect: Send + Sync + 'static {
     /// now. Each row has `schema`, `relation`, or `routine`, then the schema,
     /// the name, and for relations the columns with a comma between them.
     fn names_query(&self, _names: &[&str]) -> Option<String> {
+        None
+    }
+
+    /// The statement that gives an object another name, which is quoted if
+    /// needed. `None` if there is none for this kind.
+    fn rename(&self, _object: &ObjectRef, _new: &str) -> Option<String> {
         None
     }
 

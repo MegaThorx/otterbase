@@ -17,7 +17,7 @@ pub use content::Content;
 #[cfg(test)]
 pub use documents::unkept;
 pub use documents::{
-    Documents, active, active_tab, contents, find, focus_active, open, show, show_content,
+    Documents, active, active_tab, all, contents, find, focus_active, open, show, show_content,
     show_single,
 };
 pub use groups::is_split;

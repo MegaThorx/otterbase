@@ -19,6 +19,7 @@ use gpui_kit::{
 use lsp_types::{CodeAction, Hover, HoverContents, LocationLink, MarkupContent, MarkupKind, Uri};
 use otterbase_core::{
     catalog::{Catalog, ObjectKind, ObjectRef},
+    rename::{Place, places},
     sql::navigate::{Description, Script, Symbol, Target},
 };
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,10 @@ use super::{
     problems::{Facts, apply_edits, fixes_at, markdown},
 };
 use crate::{
-    features::object::{self, Page},
+    features::{
+        object::{self, Page},
+        rename,
+    },
     registry::RunCommand,
     state::notices,
     ui,
@@ -486,7 +490,7 @@ impl QueryEditor {
                         let connection = this.next_connection(cx);
                         window.defer(cx, move |window, cx| {
                             if let Some(connection) = connection {
-                                crate::features::rename::start(connection, object, window, cx);
+                                rename::start(connection, object, window, cx);
                             }
                         });
                     }
@@ -540,6 +544,44 @@ impl QueryEditor {
             }),
             Err(why) => notices::info("Nothing was renamed", why, cx),
         }
+    }
+
+    /// Whether the statements in this tab go to the connection.
+    pub fn works_on(&self, connection: Uuid, cx: &App) -> bool {
+        self.next_connection(cx) == Some(connection)
+    }
+
+    /// Where the text names an object of the database, and that text.
+    pub fn places_of(&self, object: &ObjectRef, cx: &App) -> Task<(Rope, Vec<Place>)> {
+        let (facts, object) = (self.facts(cx), object.clone());
+        cx.background_spawn(async move {
+            let sql = facts.text.to_string();
+            let found = with_script(&facts, &sql, |script| places(script, &object));
+            (facts.text, found)
+        })
+    }
+
+    /// Writes something else at some places. Not if the text isn't the one in
+    /// which they were found.
+    pub fn replace_places(
+        &mut self,
+        before: &Rope,
+        edits: &[(Range<usize>, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_same = self.editor.read(cx).text() == before;
+        if is_same && !edits.is_empty() {
+            self.editor.update(cx, |editor, cx| {
+                apply_edits(editor, edits, None, window, cx);
+            });
+        }
+        is_same || edits.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn sql(&self, cx: &App) -> String {
+        self.editor.read(cx).value().to_string()
     }
 
     /// Applies a fix that was chosen with the mouse.

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     QueryError, TypeCategory,
-    catalog::ObjectName,
+    catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
     ddl::DdlWriter,
     dialect::{
         Destruction, Dialect, Keyword, LexRules, Merge, MergeSql, OnConflict, Risk, Shortened,
@@ -358,6 +358,45 @@ impl Dialect for PostgresDialect {
              else pg_catalog.current_schemas(true) end) with ordinality as path (name, place) \
              order by path.place",
         )
+    }
+
+    fn rename(&self, object: &ObjectRef, new: &str) -> Option<String> {
+        let name = self.qualified_name(&object.name.schema, &object.name.name);
+        let new = self.identifier(new);
+        let detail = object.detail.as_deref();
+        let what = match object.kind {
+            ObjectKind::Schema => {
+                let schema = self.quote_identifier(&object.name.schema);
+                return Some(format!("alter schema {schema} rename to {new}"));
+            }
+            // `alter table` takes any of them.
+            ObjectKind::Column => {
+                let column = self.quote_identifier(detail?);
+                return Some(format!(
+                    "alter table {name} rename column {column} to {new}"
+                ));
+            }
+            ObjectKind::Relation(RelationKind::View) => "view",
+            ObjectKind::Relation(RelationKind::MaterializedView) => "materialized view",
+            ObjectKind::Relation(RelationKind::ForeignTable) => "foreign table",
+            ObjectKind::Relation(_) => "table",
+            ObjectKind::Routine(kind) => {
+                let kind = match kind {
+                    RoutineKind::Procedure => "procedure",
+                    RoutineKind::Aggregate => "aggregate",
+                    _ => "function",
+                };
+                let arguments = detail.unwrap_or_default();
+                // `count(*)` has no arguments.
+                let arguments = match (kind, arguments) {
+                    ("aggregate", "") => "*",
+                    (_, arguments) => arguments,
+                };
+                return Some(format!("alter {kind} {name}({arguments}) rename to {new}"));
+            }
+            _ => return None,
+        };
+        Some(format!("alter {what} {name} rename to {new}"))
     }
 
     fn examining_settings(&self) -> Option<&'static str> {

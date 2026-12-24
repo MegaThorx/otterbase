@@ -42,6 +42,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     object::register,
     object_tree::register,
     query::register,
+    rename::register,
     settings::register,
     shortcuts::register,
     sizes::register,

@@ -206,7 +206,7 @@ impl Script<'_> {
     }
 
     /// The names of all statements that have this one somewhere.
-    fn names_like(&self, name: &str) -> Vec<Found> {
+    pub(crate) fn names_like(&self, name: &str) -> Vec<Found> {
         let name = name.trim_matches(['"', '`']).to_ascii_lowercase();
         let mut names = Vec::new();
         for statement in self.statements {

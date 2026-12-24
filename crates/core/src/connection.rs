@@ -209,6 +209,14 @@ impl Connection {
         })
     }
 
+    /// Runs work on the network threads.
+    pub(crate) fn spawn<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Pending<T> {
+        Pending::spawn(&self.inner.way.handle, work)
+    }
+
     /// Looks up the names of types, tables, and columns that a result only
     /// describes by number.
     pub fn resolve_columns(

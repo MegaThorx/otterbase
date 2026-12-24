@@ -21,6 +21,7 @@ mod params;
 mod postgres;
 #[cfg(unix)]
 mod process;
+pub mod rename;
 mod result;
 mod runtime;
 mod session;

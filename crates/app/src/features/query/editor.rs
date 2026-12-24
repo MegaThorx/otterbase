@@ -355,7 +355,7 @@ fn end_of(editor: &Entity<EditorState>, cx: &App) -> usize {
 }
 
 impl QueryEditor {
-    fn plain_title(&self) -> String {
+    pub fn plain_title(&self) -> String {
         let file = self.file.as_ref().and_then(|file| file.path.file_name());
         match (&self.name, file) {
             (Some(name), _) => name.clone(),
