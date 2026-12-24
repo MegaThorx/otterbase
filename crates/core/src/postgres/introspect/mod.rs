@@ -166,7 +166,9 @@ async fn contents(session: &Session, scope: &Scope) -> Result<Contents, QueryErr
 /// query has found, so they fail if somebody else drops a table at that moment.
 /// It also tries again if somebody has something locked, see [`prepare`].
 pub(super) async fn read(session: &Session, sql: &str) -> Result<Rows, QueryError> {
-    let started = Instant::now();
+    // Only from then on it waits for somebody. Before, it may have waited for
+    // its turn behind other queries of this session.
+    let mut locked_since = None;
     let mut dropped = 0;
     let mut locked = 0;
     loop {
@@ -177,7 +179,7 @@ pub(super) async fn read(session: &Session, sql: &str) -> Result<Rows, QueryErro
             Err(error) => error,
         };
         let attempts = if is_about_a_lock(&error) {
-            if started.elapsed() > PATIENCE {
+            if locked_since.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
                 return Err(QueryError {
                     message: "Somebody has changed a table here and not committed it yet, or \
                               is still changing it. Try again when that is done."
