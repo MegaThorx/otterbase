@@ -171,6 +171,21 @@ impl DdlWriter for SqliteDdl {
         alter::alter(change)
     }
 
+    fn is_same(&self, now: &Relation, wanted: &Relation) -> Option<bool> {
+        Some(alter::is_same(now, wanted))
+    }
+
+    fn unseen(&self, now: &Relation, wanted: &Relation) -> Option<&'static str> {
+        (alter::conflicts(now) != alter::conflicts(wanted)).then_some(
+            "NOT NULL has another ON CONFLICT on the other side. That isn't changed, so it \
+             doesn't count.",
+        )
+    }
+
+    fn is_same_text(&self, a: &str, b: &str) -> bool {
+        super::definition::same_sql(a, b)
+    }
+
     fn act(&self, action: &Action<'_>) -> Vec<PlanStep> {
         act(action)
     }

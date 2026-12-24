@@ -9,6 +9,7 @@
 mod admin;
 mod backup;
 mod client;
+mod compare;
 mod copy;
 mod ddl;
 mod definition;
@@ -40,6 +41,7 @@ use crate::{
     admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     client::ClientProgram,
+    compare::Workbench,
     data::TableDetails,
     driver::Watcher,
     transport::{Target, Transport},
@@ -124,6 +126,10 @@ impl Driver for Sqlite {
 
     fn client(&self) -> Option<&'static dyn ClientProgram> {
         Some(&client::Shell)
+    }
+
+    fn workbench(&self) -> Option<&'static dyn Workbench> {
+        Some(&compare::SqliteWorkbench)
     }
 
     fn watcher(&self, params: &ConnectionParams) -> Option<Box<dyn Watcher>> {

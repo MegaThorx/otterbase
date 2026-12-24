@@ -1,7 +1,10 @@
 //! Finds out what a script defines, by running it in an empty database that
 //! is made for the occasion and dropped again.
+//!
+//! That is on the server, unless the program can do it alone, see
+//! [`Workbench`].
 
-use std::{sync::Arc, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use uuid::Uuid;
 
@@ -10,11 +13,27 @@ use super::{
     schema::respell::{Speller, qualifiers},
 };
 use crate::{
-    Connection, Dialect,
+    Connection, Dialect, QueryError,
     catalog::*,
     dialect::{Risk, TokenKind, tokens},
     transfer::{Control, JobError, closed},
 };
+
+/// A database of the program's own, which is gone as soon as a script was tried
+/// out. Nothing in the script may reach anything else.
+pub trait Workbench: Send + Sync {
+    /// The schema that is there after these statements. An error comes with
+    /// the place of the statement that it is about.
+    fn define(
+        &self,
+        statements: &[String],
+        control: &Control,
+    ) -> Result<Schema, (usize, QueryError)>;
+
+    /// The definition that is meant by a statement which looks like no more
+    /// than a new row.
+    fn hidden(&self, sql: &str) -> Option<String>;
+}
 
 /// A script, made ready to run where it can't harm anything.
 #[derive(Debug, Clone)]
@@ -27,8 +46,27 @@ pub struct Scratch {
     lines: Vec<usize>,
     /// What was left out.
     notes: Vec<String>,
-    create: String,
-    drop: String,
+    place: Place,
+}
+
+/// Where a script is tried out.
+#[derive(Clone)]
+enum Place {
+    /// With what makes the database there, and drops it.
+    Server {
+        create: String,
+        drop: String,
+    },
+    Here(&'static dyn Workbench),
+}
+
+impl fmt::Debug for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Server { .. } => "Server",
+            Self::Here(_) => "Here",
+        })
+    }
 }
 
 /// What to do with a statement of the script.
@@ -81,7 +119,7 @@ fn judge(sql: &str, dialect: &dyn Dialect) -> Verdict {
         "" | "insert" | "update" | "delete" | "replace" | "copy" | "load" | "select" | "values"
         | "analyze" | "vacuum" | "refresh" | "begin" | "start" | "commit" | "end" | "rollback"
         | "savepoint" | "release" | "lock" | "unlock" | "show" | "explain" | "use" | "flush"
-        | "optimize" | "check" | "reindex" | "cluster" => Verdict::Skip,
+        | "optimize" | "check" | "reindex" | "cluster" | "pragma" => Verdict::Skip,
         "grant" | "revoke" | "reassign" => Verdict::Leave("privileges"),
         "alter" if words.windows(2).any(|pair| pair == ["owner", "to"]) => Verdict::Leave("owners"),
         "alter" if word(1) == "default" && word(2) == "privileges" => Verdict::Leave("privileges"),
@@ -142,6 +180,7 @@ impl Scratch {
         like: Option<&Schema>,
     ) -> Result<Self, JobError> {
         let dialect = connection.dialect();
+        let workbench = connection.driver().workbench();
         let has_schemas = !connection.capabilities().schemas_are_databases;
         let database = format!("otterbase_compare_{}", Uuid::new_v4().simple());
         let name = dialect.quote_identifier(&database);
@@ -149,7 +188,7 @@ impl Scratch {
             true => without_rows(script),
             false => script.to_owned(),
         };
-        let mut scratch = Self {
+        let on_server = || Place::Server {
             create: match (
                 has_schemas,
                 like.and_then(|schema| schema.collation.as_ref()),
@@ -162,6 +201,9 @@ impl Scratch {
                 true => format!("drop database if exists {name} with (force)"),
                 false => format!("drop database if exists {name}"),
             },
+        };
+        let mut scratch = Self {
+            place: workbench.map_or_else(on_server, Place::Here),
             database,
             statements: Vec::new(),
             lines: Vec::new(),
@@ -170,6 +212,8 @@ impl Scratch {
         let mut left: Vec<&str> = Vec::new();
         for statement in dialect.split(&script) {
             let sql = &script[statement.body.clone()];
+            let hidden = workbench.and_then(|workbench| workbench.hidden(sql));
+            let sql = hidden.as_deref().unwrap_or(sql);
             match judge(&unfold(sql, dialect), dialect) {
                 Verdict::Run => {
                     let line = script[..statement.body.start].matches('\n').count() + 1;
@@ -252,11 +296,15 @@ impl Scratch {
         }
     }
 
-    /// Everything that will run, for asking whether it may.
+    /// Everything that will run on the server, for asking whether it may. Empty
+    /// if it doesn't get to see the script.
     pub fn sql(&self) -> String {
-        let mut all = vec![self.create.as_str()];
+        let Place::Server { create, drop } = &self.place else {
+            return String::new();
+        };
+        let mut all = vec![create.as_str()];
         all.extend(self.statements.iter().map(String::as_str));
-        all.push(&self.drop);
+        all.push(drop);
         all.join(";\n")
     }
 
@@ -269,9 +317,13 @@ impl Scratch {
     pub fn run(&self, connection: &Connection, control: &Control) -> Result<Loaded, JobError> {
         control.check()?;
         control.progress(|progress| progress.step = "Trying out the script".into());
-        let result = self.try_run(connection, control);
+        let (create, drop) = match &self.place {
+            Place::Server { create, drop } => (create, drop),
+            Place::Here(workbench) => return self.run_here(*workbench, connection, control),
+        };
+        let result = self.try_run(create, connection, control);
         // Even if the job was cancelled, so this doesn't ask.
-        let (owned, sql) = (connection.clone(), self.drop.clone());
+        let (owned, sql) = (connection.clone(), drop.clone());
         let dropped = connection.spawn(async move {
             let session = owned
                 .new_session()
@@ -295,9 +347,37 @@ impl Scratch {
         Ok(loaded)
     }
 
-    fn try_run(&self, connection: &Connection, control: &Control) -> Result<Loaded, JobError> {
+    fn run_here(
+        &self,
+        workbench: &dyn Workbench,
+        connection: &Connection,
+        control: &Control,
+    ) -> Result<Loaded, JobError> {
+        let made = workbench.define(&self.statements, control);
+        control.check()?;
+        let schema = made.map_err(|(ix, error)| {
+            JobError::from(error).during(format!("Line {}", self.lines[ix]))
+        })?;
+        Ok(Loaded {
+            catalog: Arc::new(Catalog {
+                schemas: vec![Arc::new(schema)],
+                server: None,
+            }),
+            driver: connection.driver().id().to_owned(),
+            version: connection.server().version.clone(),
+            what: None,
+            notes: self.notes.clone(),
+        })
+    }
+
+    fn try_run(
+        &self,
+        create: &str,
+        connection: &Connection,
+        control: &Control,
+    ) -> Result<Loaded, JobError> {
         control
-            .wait(connection.metadata().fetch(&self.create))?
+            .wait(connection.metadata().fetch(create))?
             .map_err(|error| {
                 let error = JobError::from(error);
                 let what = "To find out what a script defines, it runs in a new database. \

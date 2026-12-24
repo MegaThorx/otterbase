@@ -93,6 +93,24 @@ pub trait DdlWriter: Send + Sync + 'static {
         &[]
     }
 
+    /// Whether [`alter`](Self::alter) has nothing to do for a table or view.
+    /// `None` if whatever is written differently is different, too.
+    fn is_same(&self, _now: &Relation, _wanted: &Relation) -> Option<bool> {
+        None
+    }
+
+    /// What differs about two tables although [`Relation`] doesn't say so, and
+    /// no script changes it.
+    fn unseen(&self, _now: &Relation, _wanted: &Relation) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether two texts of a part mean the same, for a database that keeps definitions
+    /// as somebody wrote them.
+    fn is_same_text(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+
     /// The steps of something that needs no comparison. None if the database
     /// can't do it.
     fn act(&self, _action: &Action<'_>) -> Vec<PlanStep> {

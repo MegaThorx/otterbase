@@ -7,6 +7,7 @@ mod common;
 mod admin;
 mod assist;
 mod catalog;
+mod compare_schemas;
 mod connecting;
 mod data;
 mod design;

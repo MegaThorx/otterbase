@@ -101,7 +101,7 @@ fn space(dice: &mut Dice) -> &'static str {
     ])
 }
 
-struct Made {
+pub struct Made {
     /// The table, then the rest.
     sql: Vec<String>,
 }
@@ -292,7 +292,7 @@ fn table(dice: &mut Dice, name: &str, others: &[&str]) -> Made {
 
 const TABLES: [&str; 3] = ["one", "Two 2", "three"];
 
-fn schema(dice: &mut Dice) -> Vec<Made> {
+pub fn schema(dice: &mut Dice) -> Vec<Made> {
     let mut all = vec![Made {
         sql: vec!["create table log (id integer primary key, what)".into()],
     }];
@@ -328,7 +328,7 @@ const VALUES: [&str; 20] = [
 ];
 
 /// Puts in what the table takes.
-fn fill(dice: &mut Dice, db: &rusqlite::Connection) {
+pub fn fill(dice: &mut Dice, db: &rusqlite::Connection) {
     db.execute_batch("pragma foreign_keys = off").unwrap();
     for name in tables(db) {
         let columns = columns(db, &name);
@@ -357,7 +357,7 @@ fn strings(db: &rusqlite::Connection, sql: &str) -> Vec<String> {
     rows.map(Result::unwrap).collect()
 }
 
-fn tables(db: &rusqlite::Connection) -> Vec<String> {
+pub fn tables(db: &rusqlite::Connection) -> Vec<String> {
     let sql = "select name from sqlite_schema where type = 'table' and name not like 'sqlite_%' \
                order by name";
     strings(db, sql)
@@ -398,7 +398,7 @@ fn rowid(db: &rusqlite::Connection, table: &str) -> Option<&'static str> {
 }
 
 /// Everything in a table, with the kind of each value.
-fn rows(db: &rusqlite::Connection, table: &str) -> Vec<String> {
+pub fn rows(db: &rusqlite::Connection, table: &str) -> Vec<String> {
     let mut parts: Vec<String> = all_columns(db, table)
         .iter()
         .map(|name| quote(name))
@@ -441,7 +441,7 @@ fn sequences(db: &rusqlite::Connection) -> Vec<String> {
     }
 }
 
-fn state(db: &rusqlite::Connection) -> Vec<String> {
+pub fn state(db: &rusqlite::Connection) -> Vec<String> {
     let mut all = definitions(db);
     for table in tables(db) {
         all.push(table.clone());
@@ -471,7 +471,7 @@ pub fn read(connection: &Connection) -> Catalog {
         .unwrap()
 }
 
-fn play(connection: &Connection, plan: Plan) -> Result<(), ApplyError> {
+pub fn play(connection: &Connection, plan: Plan) -> Result<(), ApplyError> {
     block_on(apply(connection, plan, None).finish()).map(|_| ())
 }
 
@@ -572,14 +572,14 @@ fn expected(from: &str, to: &rusqlite::Connection) -> Result<(), String> {
     result
 }
 
-fn statements(made: &[Made]) -> String {
+pub fn statements(made: &[Made]) -> String {
     let all = made.iter().flat_map(|made| &made.sql);
     // The last line can be a comment.
     all.fold(String::new(), |text, sql| text + sql + "\n;\n")
 }
 
 /// Whether SQLite takes it.
-fn works(sql: &str) -> bool {
+pub fn works(sql: &str) -> bool {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch(sql).is_ok()
 }

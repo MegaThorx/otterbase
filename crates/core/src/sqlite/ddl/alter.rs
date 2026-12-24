@@ -10,6 +10,8 @@
 //! what it should be. `legacy_alter_table` keeps SQLite from changing
 //! whatever refers to it along with it.
 
+use std::collections::BTreeSet;
+
 use super::{
     Dialect as _, SqliteDialect, objects,
     rename::{Own, rename},
@@ -20,7 +22,7 @@ use crate::{
     catalog::*,
     ddl::{Change, Plan, PlanStep, Renames, Warning},
     sqlite::{
-        definition::{same_sql, structure_mentions},
+        definition::{Rule, TableText, same_sql, structure_mentions},
         introspect::{STRICT, WITHOUT_ROWID, quoted_list, structure},
         value::Affinity,
     },
@@ -692,6 +694,63 @@ fn with_source(table: &Relation, old: &Relation) -> Relation {
         name: old.name.clone(),
         ..table.clone()
     }
+}
+
+/// What columns do about rows without a value, where that isn't the usual. Only
+/// the text of a table says so.
+pub fn conflicts(table: &Relation) -> BTreeSet<(String, String)> {
+    let source = table.source.as_deref().unwrap_or_default();
+    let read = TableText::read(source);
+    let columns = read.iter().flat_map(|read| &read.columns);
+    let found = columns.flat_map(|column| {
+        let rules = column
+            .parts
+            .iter()
+            .filter(|part| part.rule == Rule::NotNull);
+        let words = rules.filter_map(|part| part.conflict.as_ref());
+        words.map(|word| (column.name.to_ascii_lowercase(), word.to_ascii_lowercase()))
+    });
+    found.filter(|(_, word)| word != "abort").collect()
+}
+
+/// Whether nothing would be done to make one like the other.
+pub fn is_same(old: &Relation, new: &Relation) -> bool {
+    let is_all = |old: &[(&str, &str)], new: &[(&str, &str)]| {
+        let has = |all: &[(&str, &str)], one: &(&str, &str)| {
+            all.iter()
+                .any(|other| other.0 == one.0 && same_sql(other.1, one.1))
+        };
+        old.len() == new.len() && old.iter().all(|one| has(new, one))
+    };
+    fn triggers(relation: &Relation) -> Vec<(&str, &str)> {
+        let all = relation.triggers.iter();
+        all.map(|trigger| (&*trigger.name, &*trigger.definition))
+            .collect()
+    }
+    fn indexes(relation: &Relation) -> Vec<(&str, &str)> {
+        let own = relation.indexes.iter().filter(|index| !index.constraint);
+        own.map(|index| (&*index.name, &*index.definition))
+            .collect()
+    }
+    if old.kind != new.kind || !is_all(&triggers(old), &triggers(new)) {
+        return false;
+    }
+    if old.kind != RelationKind::Table {
+        let sql = |view: &Relation| objects::create_relation("v", view);
+        return same_sql(&sql(old), &sql(new));
+    }
+    let known = old
+        .source
+        .as_deref()
+        .filter(|sql| old.access_method.is_none() && structure(&old.name, sql).is_some());
+    let is_table = match known {
+        Some(sql) => {
+            let wanted = text::create("t", &with_source(new, old));
+            same_sql(&wanted, &objects::renamed(sql, "t"))
+        }
+        None => is_same_shape(old, new),
+    };
+    is_table && is_all(&indexes(old), &indexes(new))
 }
 
 /// For tables that can't be read in full.

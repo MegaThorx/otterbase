@@ -14,6 +14,7 @@ use crate::{
     admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     client::ClientProgram,
+    compare::Workbench,
     data::TableDetails,
     debug::Debugger,
     dialect::Dialect,
@@ -141,6 +142,11 @@ pub trait Driver: Send + Sync + 'static {
     /// lets a password go to a server that can't prove who it is without
     /// encryption. `None` if a login never needs that.
     fn trust_option(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Finds out what a script defines, if that takes no server.
+    fn workbench(&self) -> Option<&'static dyn Workbench> {
         None
     }
 

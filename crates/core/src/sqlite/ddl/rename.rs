@@ -1,6 +1,6 @@
 //! What a catalog looks like once things have other names.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{Dialect as _, SqliteDialect, objects, scratch::Scratch, text};
 use crate::{
@@ -229,7 +229,70 @@ pub fn rename(catalog: &Catalog, renames: &Renames) -> Catalog {
         follow(&mut new, schema, &own);
         *schema = new.into();
     }
+    let schemas = renames.objects.iter();
+    let schemas = schemas.filter(|(object, _)| object.kind == ObjectKind::Schema);
+    let schemas: Vec<_> = schemas
+        .map(|(object, new)| (object.name.schema.as_str(), new.schema.as_str()))
+        .collect();
+    for schema in &mut result.schemas {
+        if let Some((_, new)) = schemas.iter().find(|(old, _)| *old == schema.name) {
+            move_schema(std::sync::Arc::make_mut(schema), new);
+        }
+    }
     result
+}
+
+/// The same schema as another database. Files don't know what they are called,
+/// so only views and triggers may name it. Without the name, they mean their
+/// own file wherever that is attached.
+fn move_schema(schema: &mut Schema, new: &str) {
+    let old = std::mem::replace(&mut schema.name, new.to_owned());
+    let names = schema.relations.iter();
+    let names: HashSet<_> = names
+        .map(|relation| relation.name.to_ascii_lowercase())
+        .collect();
+    let respell = |sql: &mut String| *sql = unqualified(sql, &old, &names);
+    let follow = |schema: &mut String| {
+        if *schema == old {
+            new.clone_into(schema);
+        }
+    };
+    for relation in &mut schema.relations {
+        for key in &mut relation.foreign_keys {
+            follow(&mut key.references.schema);
+        }
+        for object in &mut relation.depends_on {
+            follow(&mut object.name.schema);
+        }
+        if relation.kind == RelationKind::View {
+            let texts = [&mut relation.definition, &mut relation.source];
+            texts.into_iter().flatten().for_each(respell);
+        }
+        for trigger in &mut relation.triggers {
+            respell(&mut trigger.definition);
+        }
+    }
+}
+
+/// Writes `table` for `schema.table`. Something else can be called like the
+/// schema, but it has no tables.
+fn unqualified(sql: &str, schema: &str, tables: &HashSet<String>) -> String {
+    let all: Vec<_> = tokens(sql, &RULES)
+        .filter(|token| token.kind != TokenKind::Comment)
+        .collect();
+    let text = |ix: usize| all.get(ix).map_or("", |token| &sql[token.range.clone()]);
+    let (mut result, mut at) = (String::new(), 0);
+    for (ix, token) in all.iter().enumerate() {
+        let is_it = unquoted(text(ix)).eq_ignore_ascii_case(schema)
+            && text(ix + 1) == "."
+            && (ix == 0 || text(ix - 1) != ".")
+            && tables.contains(&unquoted(text(ix + 2)).to_ascii_lowercase());
+        if is_it {
+            result.push_str(&sql[at..token.range.start]);
+            at = all[ix + 2].range.start;
+        }
+    }
+    result + &sql[at..]
 }
 
 /// Takes over the definitions as SQLite itself writes them, where it can be
@@ -471,5 +534,20 @@ mod tests {
             replaced_in_constraint("PRIMARY KEY (key, b)", &names),
             "PRIMARY KEY (\"No 1\", b)"
         );
+    }
+
+    #[test]
+    fn a_view_forgets_the_name_of_its_file() {
+        let tables = HashSet::from(["t".to_owned(), "main".to_owned()]);
+        for (sql, wanted) in [
+            ("select main.t.a from main . \"T\"", "select t.a from \"T\""),
+            (
+                "select main.a from \"main\".main",
+                "select main.a from main",
+            ),
+            ("select 'main.t', x.main.t", "select 'main.t', x.main.t"),
+        ] {
+            assert_eq!(unqualified(sql, "main", &tables), wanted);
+        }
     }
 }

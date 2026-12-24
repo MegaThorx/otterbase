@@ -186,8 +186,10 @@ pub async fn compare(
         Source::Script(scratch) => Some(scratch.sql()),
         _ => None,
     });
-    let scripts: Vec<_> = scripts.collect();
+    // Nobody has to agree to what no server gets to see.
+    let scripts: Vec<_> = scripts.filter(|sql| !sql.is_empty()).collect();
     if let Some((id, _)) = &server
+        && !scripts.is_empty()
         && !may_try(*id, scripts.join(";\n"), cx).await
     {
         return Err(cancelled());
@@ -257,12 +259,13 @@ fn finish(ask: Ask, now: Loaded, wanted: Loaded, control: &Control) -> Result<Co
         ));
     };
     control.progress(|progress| progress.step = "Comparing".into());
-    let pairs = pair_up(
+    let mut pairs = pair_up(
         (&now.catalog, ask.now.schema.as_deref()),
         (&wanted.catalog, ask.wanted.schema.as_deref()),
         &ask.by_hand,
     )
     .map_err(JobError::invalid)?;
+    let left_out = SchemaPair::keep_possible(&mut pairs, dialect);
     let diff = SchemaDiff::new(
         &now.catalog,
         &wanted.catalog,
@@ -272,7 +275,8 @@ fn finish(ask: Ask, now: Loaded, wanted: Loaded, control: &Control) -> Result<Co
         dialect,
         (&now.server(), &wanted.server()),
     );
-    let notes = now.notes.iter().chain(&wanted.notes).cloned().collect();
+    let notes = now.notes.iter().chain(&wanted.notes).chain(&left_out);
+    let notes = notes.cloned().collect();
     Ok(Compared {
         now,
         wanted,
