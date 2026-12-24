@@ -1,3 +1,7 @@
+// Otherwise a console opens next to the window. `otterbase.com` is for those
+// who want one, see `crates/console`.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod bench;
 mod cli;
 mod features;
@@ -24,6 +28,13 @@ use shell::Workspace;
 
 fn main() -> ExitCode {
     otterbase_core::transport::askpass::answer_if_asked();
+    #[cfg(windows)]
+    if std::env::args_os().len() > 1 {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // SAFETY: it has no conditions. Without a console, there is none to
+        // write to, which is fine.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
     // Before anything that needs a display.
     if let Some(code) = cli::run() {
         return code;
@@ -82,7 +93,10 @@ fn main() -> ExitCode {
                     title: Some("Otterbase".into()),
                     ..Default::default()
                 }),
+                // The name of the `.desktop` file, which has the icon.
                 app_id: Some("otterbase".into()),
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                icon: icon(),
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
@@ -98,6 +112,14 @@ fn main() -> ExitCode {
             .detach_and_log_err(cx);
         });
     ExitCode::SUCCESS
+}
+
+/// For X11, which gets it from the program itself.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn icon() -> Option<Arc<image::RgbaImage>> {
+    let picture = include_bytes!("../../../assets/icon/128.png");
+    let picture = image::load_from_memory_with_format(picture, image::ImageFormat::Png);
+    Some(Arc::new(picture.ok()?.into_rgba8()))
 }
 
 /// Sets up everything that doesn't need a window.
