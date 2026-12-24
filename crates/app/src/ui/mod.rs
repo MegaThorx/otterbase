@@ -8,6 +8,7 @@ pub mod diff;
 mod dragged;
 mod environment;
 pub mod grid;
+pub mod menus;
 mod names;
 mod note;
 mod records;

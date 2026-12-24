@@ -444,6 +444,57 @@ fn showing_an_object_does_not_hold_the_active_connection(cx: &mut TestAppContext
     assert_eq!(selected, Some(TreeNode::Connection(other_id)));
 }
 
+#[gpui_kit::test]
+fn the_schema_is_that_of_the_selection(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let Some(id) = connect(&mut app) else {
+        return;
+    };
+    assert_eq!(
+        app.update(|_, cx| super::schema(id, cx)).as_deref(),
+        Some("public")
+    );
+    let table = ObjectRef::new(
+        ObjectKind::Relation(RelationKind::View),
+        ObjectName::new("information_schema", "tables"),
+    );
+    app.update(|window, cx| super::reveal(id, table, window, cx));
+    app.wait(|_, cx| super::schema(id, cx).as_deref() == Some("information_schema"));
+    app.update(|_, cx| super::SYSTEM.set(false, cx));
+}
+
+#[gpui_kit::test]
+fn a_new_connection_is_scrolled_into_view(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let last = app.update(|_, cx| {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| {
+            let mut last = Uuid::nil();
+            for ix in 0..80 {
+                let url = format!("postgres://a@localhost/db{ix}");
+                let profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+                last = profile.id;
+                connections.save(profile, cx);
+                if ix == 0 {
+                    connections.set_active(last, cx);
+                }
+            }
+            last
+        })
+    });
+    let tree = app.update(|_, cx| shell::tool::<ObjectTree>(cx).unwrap());
+    app.wait(|_, cx| tree.read(cx).rows.len() == 80);
+    app.update(|_, cx| {
+        tree.update(cx, |tree, cx| tree.select(0, cx));
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| connections.set_active(last, cx));
+    });
+    app.wait(|_, cx| {
+        let scroll = tree.read(cx).scroll.0.borrow();
+        scroll.base_handle.offset().y < gpui_kit::px(-100.)
+    });
+}
+
 /// The whole name is only of use if the tree cuts it off, and it must never
 /// cover the menu.
 #[gpui_kit::test]

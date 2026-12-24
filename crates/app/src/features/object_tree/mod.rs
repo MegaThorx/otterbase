@@ -24,6 +24,7 @@ use gpui_kit::{
 use otterbase_core::{
     ConnectionProfile,
     catalog::{Catalog, ObjectKind, ObjectRef},
+    driver,
 };
 use uuid::Uuid;
 
@@ -83,6 +84,24 @@ pub fn reveal(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut
             tree.update(cx, |tree, cx| tree.reveal(connection, object, window, cx));
         }
     });
+}
+
+/// The schema that the user is in: that of the selected row, or the one that
+/// is meant when nobody names one.
+pub fn schema(connection: Uuid, cx: &App) -> Option<String> {
+    let tree = shell::tool::<ObjectTree>(cx);
+    let selected = tree.and_then(|tree| tree.read(cx).selected_schema(connection));
+    let state = State::global(cx);
+    let usual = || {
+        let params = &state.connections.read(cx).profile(connection)?.params;
+        driver::by_id(&params.driver)?.default_schema(params)
+    };
+    let first = || {
+        let catalog = state.catalogs.read(cx).catalog(connection)?;
+        let schema = catalog.schemas.iter().find(|schema| !schema.system)?;
+        Some(schema.name.clone())
+    };
+    selected.or_else(usual).or_else(first)
 }
 
 /// Whether the user is in the tree right now.
@@ -308,6 +327,21 @@ impl ObjectTree {
         self.selected_row()?.1.node.as_ref()
     }
 
+    /// The schema that the selected row is or is in.
+    fn selected_schema(&self, of: Uuid) -> Option<String> {
+        let mut at = self.selected_row().map(|(ix, _)| ix);
+        while let Some(ix) = at {
+            if let Some(TreeNode::Object { connection, object }) = &self.rows[ix].node
+                && *connection == of
+                && (object.kind == ObjectKind::Schema || object.kind.is_in_schema())
+            {
+                return Some(object.name.schema.clone());
+            }
+            at = self.parent_of(ix);
+        }
+        None
+    }
+
     /// The connection of a row, also if it only groups others.
     fn connection_of(&self, ix: usize) -> Option<Uuid> {
         let mut at = Some(ix);
@@ -332,7 +366,7 @@ impl ObjectTree {
 
     /// The selection follows the active connection, if that changed elsewhere,
     /// such as by going to another tab.
-    fn follow_active(&mut self, cx: &App) {
+    fn follow_active(&mut self, cx: &mut Context<Self>) {
         let active = State::global(cx).connections.read(cx).active();
         let has_changed = std::mem::replace(&mut self.active, active) != active;
         let (Some(active), Some(selected), true) = (active, self.selected, has_changed) else {
@@ -346,6 +380,8 @@ impl ObjectTree {
         }
         self.selected = Some(rows::connection_id(active));
         self.revealing = None;
+        // It can be a new one, far below.
+        self.scroll_to_selected(cx);
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {

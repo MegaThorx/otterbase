@@ -466,7 +466,7 @@ impl ConnectionForm {
     }
 
     /// What went wrong, or how the test went.
-    fn message(&self, cx: &App) -> Option<Div> {
+    pub(super) fn message(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let theme = cx.theme();
         let (icon, color, text) = match (&self.error, &self.test) {
             (Some(error), _) | (None, Some(Test::Failed(error))) => {
@@ -476,6 +476,9 @@ impl ConnectionForm {
             (None, Some(Test::Running(_)) | None) => return None,
         };
         let message = h_flex()
+            .id("message")
+            .max_h(px(110.))
+            .overflow_y_scroll()
             .gap_2()
             .items_start()
             .text_sm()
@@ -512,6 +515,5 @@ impl Render for ConnectionForm {
             )
             // All pages are as tall as the tallest, so that nothing jumps.
             .child(page.min_h(px(446.)))
-            .children(self.message(cx))
     }
 }

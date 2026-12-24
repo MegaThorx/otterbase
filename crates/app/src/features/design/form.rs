@@ -596,8 +596,6 @@ impl<M: 'static> Form<M> {
                     .outline()
                     .dropdown_caret(true)
                     .dropdown_menu(move |menu, _, _| {
-                        let many = options.len() > 12;
-                        let menu = menu.when(many, |menu| menu.scrollable(true).max_h(px(320.)));
                         options.iter().cloned().fold(menu, |menu, (value, title)| {
                             let (this, set, id) = (this.clone(), set.clone(), id.clone());
                             let checked = value == current;
@@ -762,7 +760,6 @@ impl<M: 'static> Form<M> {
             .accessibility_label("Add a column")
             .disabled(left.is_empty())
             .dropdown_menu(move |menu, _, _| {
-                let menu = menu.scrollable(true).max_h(px(320.));
                 left.iter().cloned().fold(menu, |menu, name| {
                     let (this, set, id) = (this.clone(), set.clone(), id.clone());
                     let mut all = chosen.clone();

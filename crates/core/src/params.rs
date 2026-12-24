@@ -6,6 +6,8 @@ use std::{collections::BTreeMap, fmt, time::Duration};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::driver;
+
 /// Fields missing from an older or newer file take their defaults, so adding
 /// one needs no migration.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -94,7 +96,8 @@ impl ConnectionParams {
         !self.file.is_empty()
     }
 
-    /// `user@host/database`, or the name of the file.
+    /// `user@host/database`, or the name of the file. With the port if it isn't
+    /// the usual one: servers in containers often differ in nothing else.
     pub fn label(&self) -> String {
         if self.file == Self::IN_MEMORY {
             return "In memory".into();
@@ -104,13 +107,19 @@ impl ConnectionParams {
             let name = path.file_name().map(|name| name.to_string_lossy());
             return name.map_or_else(|| self.file.clone(), |name| name.into_owned());
         }
+        let usual = driver::by_id(&self.driver).and_then(|driver| driver.default_port());
+        let host = match self.port {
+            0 => self.host.clone(),
+            port if usual == Some(port) || self.host.starts_with('/') => self.host.clone(),
+            port => format!("{}:{port}", self.host),
+        };
         let database = match self.database.is_empty() {
             // Only Postgres has a default, which is named like the user.
-            true if self.driver == "mysql" => return format!("{}@{}", self.user, self.host),
+            true if self.driver == "mysql" => return format!("{}@{host}", self.user),
             true => &self.user,
             false => &self.database,
         };
-        format!("{}@{}/{database}", self.user, self.host)
+        format!("{}@{host}/{database}", self.user)
     }
 
     /// The server and user that the password is for, and the way there: behind

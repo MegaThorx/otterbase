@@ -5,7 +5,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Theme,
         input::{
-            Editor, EditorState, GutterDecoration, GutterDecorationCollection, IndentInline,
+            Editor, EditorState, Enter, GutterDecoration, GutterDecorationCollection, IndentInline,
             InputEvent, RangeDecoration, RangeDecorationCollection, RopeExt as _,
         },
         resizable::{resizable_panel, v_resizable},
@@ -1289,10 +1289,18 @@ impl Render for QueryEditor {
         let editor = div()
             .size_full()
             .on_drop(cx.listener(Self::take_name))
-            .capture_action(cx.listener(|this, _: &IndentInline, _, cx| {
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 let editor = this.editor.clone();
                 if !this.placeholders.is_empty() && this.placeholders.next(&editor, cx) {
                     cx.stop_propagation();
+                } else if editor.read(cx).completion_menu_state().open {
+                    // Many are used to Tab, and nobody wants to indent then.
+                    cx.stop_propagation();
+                    let enter = Enter {
+                        secondary: false,
+                        shift: false,
+                    };
+                    window.dispatch_action(Box::new(enter), cx);
                 }
             }))
             .capture_action(

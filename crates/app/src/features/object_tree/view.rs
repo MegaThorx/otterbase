@@ -414,21 +414,15 @@ impl Render for ObjectTree {
                     .children(nothing)
                     .child(list)
                     .vertical_scrollbar(&self.scroll)
-                    .context_menu(move |menu, window, cx| {
+                    .context_menu(move |menu, _, cx| {
                         let own = cx.weak_entity();
-                        // Otherwise a long menu hides its end, even with room left.
-                        let menu = menu.max_h(window.viewport_size().height - px(40.));
                         let node = this.update(cx, |this, _| {
                             this.menu = Some(own);
                             let row = this.context.take().or(this.selected)?;
                             this.rows[this.index_of(row)?].node.clone()
                         });
                         match node.ok().flatten() {
-                            Some(node) => {
-                                let height = window.viewport_size().height - px(40.);
-                                let menu = menu.scrollable(true).max_h(height);
-                                actions(&node, menu, cx)
-                            }
+                            Some(node) => actions(&node, menu, cx),
                             None => menu,
                         }
                     }),

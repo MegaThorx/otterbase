@@ -215,11 +215,15 @@ pub fn show(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = format!("Back up {}", name_of(connection, cx));
     let Some(terms) = terms(connection, cx) else {
         return;
     };
     let form = cx.new(|cx| BackupForm::new(connection, terms, schema, table, window, cx));
+    open(form, window, cx);
+}
+
+fn open(form: Entity<BackupForm>, window: &mut Window, cx: &mut App) {
+    let title = format!("Back up {}", name_of(form.read(cx).connection, cx));
     let start = form.read(cx).target.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let (submitted, scheduled) = (form.clone(), form.clone());
@@ -555,7 +559,11 @@ impl BackupForm {
         keep_folder(&mut kept, &self.terms, job.programs.as_ref());
         KEPT.set(Some(kept), cx);
         let connection = self.connection;
-        cx.defer(move |cx| run::run("Back up", connection, Job::Backup(job), cx));
+        let again = run::again(cx, open, |form, problem, _, cx| {
+            form.look(cx);
+            form.error = run::problem(problem);
+        });
+        cx.defer(move |cx| run::run("Back up", connection, Job::Backup(job), again, cx));
         true
     }
 
@@ -767,11 +775,15 @@ struct RestoreForm {
 }
 
 pub fn restore(connection: Uuid, window: &mut Window, cx: &mut App) {
-    let title = format!("Restore into {}", name_of(connection, cx));
     let Some(terms) = terms(connection, cx) else {
         return;
     };
     let form = cx.new(|cx| RestoreForm::new(connection, terms, window, cx));
+    open_restore(form, window, cx);
+}
+
+fn open_restore(form: Entity<RestoreForm>, window: &mut Window, cx: &mut App) {
+    let title = format!("Restore into {}", name_of(form.read(cx).connection, cx));
     let start = form.read(cx).file.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let (submitted, scheduled) = (form.clone(), form.clone());
@@ -1054,7 +1066,12 @@ impl RestoreForm {
                 keep_folder(&mut kept, &self.terms, job.programs.as_ref());
                 KEPT.set(Some(kept), cx);
                 let connection = self.connection;
-                cx.defer(move |cx| run::run("Restore", connection, Job::Restore(job), cx));
+                let again = run::again(cx, open_restore, |form, problem, _, _| {
+                    // It would replace everything, so it asks once more.
+                    form.is_warned = false;
+                    form.error = run::problem(problem);
+                });
+                cx.defer(move |cx| run::run("Restore", connection, Job::Restore(job), again, cx));
                 true
             }
             Err(error) => {

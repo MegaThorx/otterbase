@@ -292,8 +292,12 @@ struct GenerateForm {
 }
 
 pub fn show(connection: Uuid, table: ObjectName, window: &mut Window, cx: &mut App) {
-    let title = format!("Test data for {}", table.name);
     let form = cx.new(|cx| GenerateForm::new(connection, table, window, cx));
+    open(form, window, cx);
+}
+
+fn open(form: Entity<GenerateForm>, window: &mut Window, cx: &mut App) {
+    let title = format!("Test data for {}", form.read(cx).table.name);
     let start = form.read(cx).rows.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let (submitted, scheduled) = (form.clone(), form.clone());
@@ -572,7 +576,10 @@ impl GenerateForm {
             Ok(job) => {
                 let title = format!("Test data for {}", self.table.name);
                 let connection = self.connection;
-                cx.defer(move |cx| run::run(title, connection, Job::Generate(job), cx));
+                let again = run::again(cx, open, |form, problem, _, _| {
+                    form.error = run::problem(problem);
+                });
+                cx.defer(move |cx| run::run(title, connection, Job::Generate(job), again, cx));
                 true
             }
             Err(error) => {
@@ -764,7 +771,7 @@ mod tests {
         });
         let done = outcome(&mut app);
         assert!(
-            matches!(&done, EntryState::Done(text) if text.contains("1000 rows")),
+            matches!(&done, EntryState::Done(text) if text.contains("1,000 rows")),
             "{done:?}"
         );
         finish(&mut app, id, &schema);

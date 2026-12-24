@@ -2,6 +2,7 @@
 //! belong into its own module and can use [`TestApp`] as well.
 
 mod connections;
+mod notices;
 mod restart;
 mod server;
 mod shell;
@@ -114,6 +115,12 @@ impl TestApp {
             false => keys.to_owned(),
         };
         self.update(|window, cx| window.press(&keys, cx));
+    }
+
+    pub fn resize(&mut self, width: f32, height: f32) {
+        let size = size(px(width), px(height));
+        self.cx.simulate_window_resize(self.window, size);
+        self.cx.run_until_parked();
     }
 
     /// Clicks in the middle of what has this label.

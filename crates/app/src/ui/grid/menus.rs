@@ -490,8 +490,6 @@ fn columns_menu(view: &WeakEntity<GridView>, menu: PopupMenu, cx: &App) -> Popup
     let hidden = model.hidden();
     let all = view.clone();
     let mut menu = menu
-        .scrollable(true)
-        .max_h(px(420.))
         .item(
             PopupMenuItem::new("Show all columns")
                 .disabled(hidden.is_empty())

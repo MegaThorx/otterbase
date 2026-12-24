@@ -176,7 +176,7 @@ impl Render for Picker {
                                         ),
                                     );
                                 }
-                                menu.scrollable(true)
+                                menu
                             }),
                     )
                     .child(

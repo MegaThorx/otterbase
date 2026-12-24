@@ -29,6 +29,7 @@ use otterbase_core::{
 use uuid::Uuid;
 
 use crate::{
+    features::object_tree,
     registry::{Command, Menu, Registry},
     shell,
     state::State,
@@ -86,7 +87,8 @@ pub fn register(registry: &mut Registry) {
         Command::new("design.new_table", "New table", |window, cx| {
             let active = State::global(cx).connections.read(cx).active();
             if let Some(connection) = active {
-                table::create(connection, "public", window, cx);
+                let schema = object_tree::schema(connection, cx);
+                table::create(connection, &schema.unwrap_or_default(), window, cx);
             }
         })
         .menu(Menu::Connection, "3 new")

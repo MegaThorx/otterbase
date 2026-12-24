@@ -134,7 +134,8 @@ impl Names {
         }));
     }
 
-    /// Searches everywhere, off the UI thread.
+    /// Searches everywhere, off the UI thread. The connection in front comes
+    /// first where names fit equally well.
     pub fn search(
         &self,
         query: NameQuery,
@@ -142,7 +143,9 @@ impl Names {
         limit: usize,
         cx: &App,
     ) -> Task<Vec<Hit>> {
-        let known = self.known.clone();
+        let mut known = self.known.clone();
+        let front = State::global(cx).connections.read(cx).active();
+        known.sort_by_key(|known| Some(known.connection) != front);
         cx.background_spawn(async move { search(&known, &query, kinds, limit) })
     }
 }

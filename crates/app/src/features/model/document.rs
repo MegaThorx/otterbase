@@ -1080,7 +1080,6 @@ fn pick_connection(
         let none = PopupMenuItem::new("There is no connection to such a database");
         return menu.item(none.disabled(true));
     }
-    let menu = menu.scrollable(all.len() > 12).max_h(px(420.));
     all.iter().fold(menu, |menu, (id, name)| {
         let (this, id) = (this.clone(), *id);
         menu.item(

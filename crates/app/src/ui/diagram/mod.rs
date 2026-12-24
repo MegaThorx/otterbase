@@ -1339,8 +1339,7 @@ impl Render for DiagramView {
                 else {
                     return menu;
                 };
-                let height = window.viewport_size().height - px(40.);
-                let menu = more(&target, menu.max_h(height), window, cx);
+                let menu = more(&target, menu, window, cx);
                 let view = view.clone();
                 match target {
                     Target::Tables(..) => {

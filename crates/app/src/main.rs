@@ -154,11 +154,13 @@ fn icon() -> Option<Arc<image::RgbaImage>> {
 fn init(core: Core, store: Store, vault: Vault, cx: &mut App) {
     cx.set_global(registry());
     ui::grid::bind(cx);
+    ui::menus::init(cx);
     commands::bind(cx);
-    // Above the status bar, where they cover no toolbar and no "Save".
+    // Above the status bar, the panel below when it is closed, and the lowest
+    // buttons of the panel on the right.
     let notices = &mut Theme::global_mut(cx).notification;
     notices.placement = Anchor::BottomRight;
-    notices.margins.bottom = px(44.);
+    notices.margins.bottom = px(120.);
     state::init(core, store, vault, cx);
 }
 

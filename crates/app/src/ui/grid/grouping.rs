@@ -177,7 +177,6 @@ impl GroupView {
             return menu;
         };
         let view = view.read(cx);
-        menu = menu.scrollable(true).max_h(px(400.));
         for column in view.model.columns.iter() {
             let name = column.key.to_string();
             let is_chosen = view.grouping.by.contains(&name);
@@ -219,7 +218,6 @@ impl GroupView {
                 Function::Max => "Largest",
             };
             menu = menu.submenu(title, window, cx, move |mut menu, _, _| {
-                menu = menu.scrollable(true).max_h(px(400.));
                 let suitable = columns
                     .iter()
                     .filter(|column| function.suits(column.info.category));

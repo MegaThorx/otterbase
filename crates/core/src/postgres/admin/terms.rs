@@ -153,7 +153,7 @@ const PANELS: [Panel; 9] = [
     ROWS_CHANGED,
     Panel::new(
         "Blocks per second",
-        "Blocks of 8 kB that weren't in the cache, and those written back",
+        "Blocks of 8 KB that weren't in the cache, and those written back",
         &[
             ("read", |_, rates| Some(rates?.blocks_read)),
             ("written", |_, rates| rates?.blocks_written),

@@ -345,7 +345,7 @@ impl RoleForm {
                                     },
                                 ));
                             }
-                            menu.scrollable(true)
+                            menu
                         }),
                 ),
             )
@@ -608,7 +608,7 @@ impl Render for DropForm {
                                     ),
                                 );
                             }
-                            menu.scrollable(true)
+                            menu
                         }),
                 )
             })

@@ -206,7 +206,6 @@ impl FilterBar {
                     .ghost()
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
-                        menu = menu.scrollable(true).max_h(px(360.));
                         for (name, _) in &columns {
                             let (this, name) = (this.clone(), name.clone());
                             menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
@@ -340,7 +339,6 @@ impl Render for FilterBar {
                             .xsmall()
                             .ghost()
                             .dropdown_menu(move |mut menu, _, _| {
-                                menu = menu.scrollable(true).max_h(px(360.));
                                 for (name, _) in &columns {
                                     let (this, name) = (this.clone(), name.clone());
                                     menu = menu.item(PopupMenuItem::new(name.clone()).on_click(

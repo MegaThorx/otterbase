@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    TestAppContext,
+    Role, TestAppContext,
+    base::{self, ScrollbarMode},
     component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _},
     px,
     test::{TestQueryExt as _, TestWindowExt as _},
@@ -404,4 +405,39 @@ fn commands_work_while_the_palette_closes(cx: &mut TestAppContext) {
     app.press("ctrl-t");
     app.pass(Duration::from_millis(1000));
     assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 0);
+}
+
+#[gpui_kit::test]
+fn menus_use_the_height_of_the_window(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    // How many entries there are, how many are in view, and the bar that says
+    // so if some aren't.
+    let mut open = |height: f32| {
+        app.resize(1000., height);
+        app.click_label("Data");
+        app.pass(Duration::from_millis(500));
+        let menu = app.update(|window, cx| {
+            let items = window.find_all_by_role(Role::MenuItem);
+            let menu = window.find_all_by_role(Role::Menu)[0].bounds();
+            // The menu bar has entries as well.
+            let items = items
+                .iter()
+                .filter(|item| menu.contains(&item.bounds().origin));
+            let seen = items
+                .filter(|item| item.bounds().bottom() <= menu.bottom())
+                .count();
+            let mode = base::Theme::global(cx).scrollbar.mode();
+            (menu.size.height, seen, mode)
+        });
+        app.press("escape");
+        menu
+    };
+    let (high, all, _) = open(1400.);
+    assert!(high > px(450.) && all > 15, "{high} {all}");
+    let (low, some, mode) = open(400.);
+    assert!(
+        low > px(350.) && low < px(400.) && some < all,
+        "{low} {some}"
+    );
+    assert_eq!(mode, ScrollbarMode::Always);
 }

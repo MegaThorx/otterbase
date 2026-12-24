@@ -122,6 +122,8 @@ pub struct Panel {
     problem: Option<SharedString>,
     /// Reads a value on another thread.
     reading: Task<()>,
+    /// Gets the rest of a picture.
+    loading: Task<()>,
 
     row: Option<RowId>,
     fields: Vec<Field>,
@@ -166,6 +168,7 @@ impl Panel {
             items_changed: false,
             problem: None,
             reading: Task::ready(()),
+            loading: Task::ready(()),
             row: None,
             fields: Vec::new(),
             _subscriptions: subscriptions,
@@ -194,6 +197,7 @@ impl Panel {
             self.at = at;
             self.value = value;
             self.is_cut = is_cut;
+            self.loading = Task::ready(());
             self.read_value(is_same_column, window, cx);
         }
         if self.shows_row {
@@ -347,17 +351,25 @@ impl Panel {
         self.reading = cx.spawn_in(window, async move |this, cx| {
             let read = cx.background_spawn(async move {
                 let bytes = values::decode(&text)?;
-                let format = values::picture(&bytes).filter(|_| !is_cut);
-                let picture =
-                    format.map(|format| Arc::new(Image::from_bytes(format, bytes.clone())));
-                Some((Arc::new(bytes), picture))
+                let format = values::picture(&bytes);
+                let goes_on = is_cut && format.is_some();
+                let picture = format
+                    .filter(|_| !is_cut)
+                    .map(|format| Arc::new(Image::from_bytes(format, bytes.clone())));
+                Some((Arc::new(bytes), picture, goes_on))
             });
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.at != at {
                     return;
                 }
-                if let Some((bytes, picture)) = read {
+                if let Some((bytes, picture, goes_on)) = read {
+                    if goes_on && let Some((RowId::Read(row), column)) = at {
+                        let view = this.view.clone();
+                        let loading =
+                            view.update(cx, |view, cx| view.load_picture(row, column, cx));
+                        this.loading = loading.unwrap_or_else(|_| Task::ready(()));
+                    }
                     if picture.is_some() {
                         this.modes = vec![Mode::Picture, Mode::Hex];
                         this.mode = Mode::Picture;
@@ -842,7 +854,6 @@ impl Panel {
                                     .dropdown_menu_with_anchor(
                                         Anchor::TopRight,
                                         move |mut menu, _, _| {
-                                            menu = menu.scrollable(true).max_h(px(320.));
                                             for choice in &choices {
                                                 let (view, choice) = (view.clone(), choice.clone());
                                                 menu = menu.item(
@@ -1189,6 +1200,8 @@ impl Panel {
         let is_binary = self.category() == TypeCategory::Binary;
         let is_null = self.value.as_ref().and_then(NewValue::text).is_none();
         let size = match (&self.shown, &self.value) {
+            // Only the size of the start is known.
+            _ if self.is_cut => String::new(),
             (Shown::Bytes { bytes, .. }, _) => values::size(bytes.len()),
             (_, Some(NewValue::Text(_) | NewValue::Stored(_)))
                 if is_binary && self.mode == Mode::Hex =>

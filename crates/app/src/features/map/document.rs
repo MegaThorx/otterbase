@@ -637,7 +637,7 @@ impl MapDocument {
                         },
                     ));
                 }
-                menu.scrollable(true)
+                menu
             })
     }
 

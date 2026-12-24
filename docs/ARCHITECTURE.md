@@ -195,6 +195,9 @@ registry.tree_action(TreeAction::new("Copy name", "3 copy", applies, run));
 connections, which has no connection. The command palette offers it for the selected object, too.
 `.on_double_click()` also runs it on a double click; the first that applies wins.
 
+`ui/menus.rs` lets every menu be as tall as the window and scroll beyond that, so don't limit one
+yourself.
+
 ### Setting
 
 ```rust
@@ -413,7 +416,8 @@ codes are part of the interface: scripts rely on them, so never change one. They
 `otterbase --help`.
 
 In the app, `features/transfer/run.rs` runs any `Job` with the guard, progress, and a notice, and
-keeps what became of it for the panel “Transfers”.
+keeps what became of it for the panel “Transfers”. A dialog gives it `run::again`, which opens the
+dialog as it was after a failure.
 
 ### Scheduled jobs
 
@@ -452,7 +456,9 @@ the button in the settings.
 - `catalogs`: the latest `Arc<Catalog>` of each open connection. Snapshots never change, so
   take one to a background thread freely. `want_schema` reads a schema unless it is there.
 - `jobs`: work the user can watch and stop.
-- `notices`: `notices::error(title, message, cx)` tells the user something.
+- `notices`: `notices::error(title, message, cx)` tells the user something. An error goes by
+  itself after 15 seconds, unless the pointer is on it, and “Recent notices” lists the latest
+  ones. `notices::trouble` is for a connection, and goes once that is open again.
 
 ### Long work
 

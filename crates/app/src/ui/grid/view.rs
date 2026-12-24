@@ -45,6 +45,9 @@ pub struct GridView {
     pub(super) is_group: bool,
     pub(super) status: SharedString,
     pub(super) is_failure: bool,
+    /// The cell that was selected when something was refused, and what `status`
+    /// said before. It says that again once another cell is selected.
+    pub(super) refused: Option<(Option<(RowId, usize)>, SharedString)>,
     pub(super) totals: Option<Totals>,
     pub(super) summing: Task<()>,
     /// What is being done right now, such as saving. Dropping it stops it.
@@ -165,6 +168,7 @@ impl GridView {
             is_group: false,
             status: "Ready".into(),
             is_failure: false,
+            refused: None,
             totals: None,
             summing: Task::ready(()),
             work: None,
@@ -201,6 +205,11 @@ impl GridView {
     /// The rows as they are now, for work on another thread.
     pub fn snapshot(&self, cx: &App) -> Model {
         self.model(cx).clone()
+    }
+
+    /// How many rows were read so far.
+    pub fn loaded(&self, cx: &App) -> usize {
+        self.model(cx).loaded()
     }
 
     /// Whether the server holds more rows back.
@@ -256,6 +265,10 @@ impl GridView {
             self.seen = version;
             if self.grid(cx).needs_fit && self.model(cx).rows() > 0 {
                 self.fit_new_columns(window, cx);
+            }
+            let head = self.head_cell(cx);
+            if let Some((_, before)) = self.refused.take_if(|(cell, _)| *cell != head) {
+                self.set_status(before, false, cx);
             }
             self.sum_up(cx);
             if self.has_panel {
@@ -426,6 +439,7 @@ impl GridView {
     ) {
         self.status = status.into();
         self.is_failure = is_failure;
+        self.refused = None;
         cx.notify();
     }
 

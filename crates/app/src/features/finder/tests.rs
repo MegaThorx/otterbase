@@ -6,6 +6,7 @@ use crate::{
     features::object::ObjectTab,
     registry::Document as _,
     shell,
+    state::State,
     tests::{TestApp, connect},
 };
 
@@ -77,4 +78,31 @@ fn an_object_opens_even_if_enter_comes_early(cx: &mut TestAppContext) {
     app.input("x");
     app.press("escape");
     app.wait(|_, cx| current(cx).is_none());
+}
+
+#[gpui_kit::test]
+fn the_connection_in_front_comes_first(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let Some(one) = connect(&mut app) else {
+        return;
+    };
+    let two = connect(&mut app).unwrap();
+    for id in [one, two] {
+        app.update(|_, cx| {
+            let connections = State::global(cx).connections.clone();
+            connections.update(cx, |connections, cx| connections.set_active(id, cx));
+        });
+        app.press("ctrl-p");
+        let names = app.update(|_, cx| Names::global(cx));
+        app.wait(|_, cx| names.read(cx).len() > 20 && !names.read(cx).is_reading(cx));
+        app.input("pg_monitor");
+        app.wait(|_, cx| {
+            let finder = current(cx).unwrap().read(cx);
+            finder.searching.is_none() && finder.hits.len() > 1
+        });
+        let first = app.update(|_, cx| current(cx).unwrap().read(cx).hits[0].connection);
+        assert_eq!(first, id);
+        app.press("escape");
+        app.wait(|_, cx| current(cx).is_none());
+    }
 }

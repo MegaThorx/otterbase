@@ -1,6 +1,9 @@
 //! Runs jobs, and remembers what became of them.
 
-use std::time::{Instant, SystemTime};
+use std::{
+    rc::Rc,
+    time::{Instant, SystemTime},
+};
 
 use gpui_kit::{
     component::{WindowExt as _, button::Button},
@@ -15,7 +18,7 @@ use otterbase_core::{
 use uuid::Uuid;
 
 use crate::{
-    features::schedule,
+    features::{schedule, table_data},
     guard, shell,
     state::{State, jobs, jobs::JobHandle, notices},
     ui,
@@ -42,6 +45,35 @@ pub struct Entry {
     pub state: EntryState,
     /// What programs said, and what the user should know.
     pub lines: Vec<SharedString>,
+    /// Names the notice about it.
+    trouble: Uuid,
+    again: Option<Again>,
+}
+
+/// Opens the dialog that a job came from, with everything as it was, and says
+/// there what went wrong.
+pub type Again = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+
+/// What a dialog says that was opened again. Nothing went wrong if the user
+/// stopped it.
+pub fn problem(text: SharedString) -> Option<SharedString> {
+    (!text.is_empty()).then_some(text)
+}
+
+/// Does this for the form of a dialog.
+pub fn again<T: 'static>(
+    cx: &Context<T>,
+    open: fn(Entity<T>, &mut Window, &mut App),
+    prepare: fn(&mut T, SharedString, &mut Window, &mut Context<T>),
+) -> Option<Again> {
+    let form = cx.entity();
+    Some(Rc::new(move |problem, window, cx| {
+        form.update(cx, |form, cx| {
+            prepare(form, problem, window, cx);
+            cx.notify();
+        });
+        open(form.clone(), window, cx);
+    }))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +119,7 @@ impl Log {
         &mut self,
         title: SharedString,
         connection: SharedString,
+        again: Option<Again>,
         cx: &mut Context<Self>,
     ) -> u64 {
         self.next += 1;
@@ -103,6 +136,8 @@ impl Log {
             started: SystemTime::now(),
             state: EntryState::Running("Starting".into()),
             lines: Vec::new(),
+            trouble: Uuid::new_v4(),
+            again,
         });
         cx.notify();
         self.next
@@ -124,6 +159,20 @@ impl Log {
 impl Entry {
     pub fn is_running(&self) -> bool {
         matches!(self.state, EntryState::Running(_))
+    }
+
+    /// Opens its dialog again, if it has one and there is a reason to.
+    pub fn again(&self) -> Option<notices::Again> {
+        let problem = match &self.state {
+            EntryState::Failed(problem) => problem.clone(),
+            EntryState::Cancelled => SharedString::default(),
+            _ => return None,
+        };
+        let (again, trouble) = (self.again.clone()?, self.trouble);
+        Some(Rc::new(move |window, cx| {
+            notices::over(trouble, cx);
+            again(problem.clone(), window, cx);
+        }))
     }
 
     fn say(&mut self, lines: impl IntoIterator<Item = String>) {
@@ -164,16 +213,11 @@ pub fn is_scheduled(cx: &App) -> bool {
 }
 
 /// Runs a job once the user agrees, and tells how it went.
-pub fn run(title: impl Into<SharedString>, connection: Uuid, job: Job, cx: &mut App) {
-    run_then(title, connection, job, |_, _| {}, cx);
-}
-
-/// The same, and tells `done` whether it worked, unless it was stopped.
-pub fn run_then(
+pub fn run(
     title: impl Into<SharedString>,
     connection: Uuid,
     mut job: Job,
-    done: impl FnOnce(bool, &mut App) + 'static,
+    again: Option<Again>,
     cx: &mut App,
 ) {
     if is_scheduled(cx) {
@@ -190,6 +234,11 @@ pub fn run_then(
         },
         _ => None,
     };
+    let filled = match &job {
+        Job::Import(job) => Some(job.table.clone()),
+        Job::Generate(job) => Some(job.table.clone()),
+        _ => None,
+    };
     // It is only read from, so nobody has to agree.
     let other = job.other().map(|other| other.connection);
     let other = other.map(|other| {
@@ -200,6 +249,7 @@ pub fn run_then(
         title.into(),
         connection,
         shows_output,
+        again,
         cx,
         async move |opened: Connection, cx| {
             if let Some(connection) = other {
@@ -219,13 +269,17 @@ pub fn run_then(
             }
             Ok(Some(job.start(opened)))
         },
-        move |is_done, cx| {
-            done(is_done, cx);
+        move |_, cx| {
+            if let Some(table) = filled {
+                table_data::read_again(connection, &table, cx);
+            }
             // What the tree shows is no longer all there is.
             let Some(schema) = &changes else { return };
             let what = match schema.is_empty() {
+                // A restore can bring extensions along.
                 true => Introspect {
                     schemas: Schemas::User,
+                    server_objects: true,
                     ..Introspect::default()
                 },
                 false => Introspect::schema(schema.clone()),
@@ -250,6 +304,7 @@ pub fn run_prepared(
         title.into(),
         connection,
         false,
+        None,
         cx,
         async move |opened: Connection, cx| {
             let allowed = cx.update(|cx| match seen {
@@ -271,10 +326,11 @@ pub fn run_local(
     title: impl Into<SharedString>,
     connection: SharedString,
     begin: impl FnOnce() -> Running<Report> + 'static,
+    again: Option<Again>,
     cx: &mut App,
 ) {
     let title = title.into();
-    let id = log(cx).update(cx, |log, cx| log.add(title.clone(), connection, cx));
+    let id = log(cx).update(cx, |log, cx| log.add(title.clone(), connection, again, cx));
     let job = jobs::start(title.clone(), cx, async move |handle, cx| {
         let result = watch(begin(), id, &handle, cx).await;
         finish(id, &title, result, cx);
@@ -287,6 +343,7 @@ fn start(
     title: SharedString,
     connection: Uuid,
     shows_output: bool,
+    again: Option<Again>,
     cx: &mut App,
     begin: impl AsyncFnOnce(Connection, &mut AsyncApp) -> Result<Option<Running<Report>>, JobError>
     + 'static,
@@ -297,7 +354,7 @@ fn start(
     let name = name.map_or(SharedString::default(), |profile| {
         profile.name.clone().into()
     });
-    let id = log(cx).update(cx, |log, cx| log.add(title.clone(), name, cx));
+    let id = log(cx).update(cx, |log, cx| log.add(title.clone(), name, again, cx));
     let opened = connections.update(cx, |connections, cx| connections.open(connection, cx));
     let job = jobs::start(title.clone(), cx, async move |handle, cx| {
         let result = async {
@@ -399,13 +456,9 @@ fn add_first(message: &mut String, notes: &[String]) {
 fn finish(id: u64, title: &SharedString, result: Result<Report, JobError>, cx: &mut AsyncApp) {
     let title = title.clone();
     cx.update(|cx| {
-        let log = log(cx);
         let (state, notes) = match result {
             Ok(report) => {
                 let summary = SharedString::from(report.summary);
-                let mut message = summary.to_string();
-                add_first(&mut message, &report.notes);
-                notices::info(title, message, cx);
                 let state = match report.is_partial {
                     true => EntryState::Partial(summary),
                     false => EntryState::Done(summary),
@@ -416,19 +469,37 @@ fn finish(id: u64, title: &SharedString, result: Result<Report, JobError>, cx: &
             Err(error) => {
                 let mut lines = error.message.lines().map(str::to_owned);
                 let summary = lines.next().unwrap_or_default();
-                let notes: Vec<_> = lines.collect();
-                let mut message = summary.clone();
-                add_first(&mut message, &notes);
-                notices::error(title, message, cx);
-                (EntryState::Failed(summary.into()), notes)
+                (EntryState::Failed(summary.into()), lines.collect())
             }
         };
-        log.update(cx, |log, cx| {
+        let log = log(cx);
+        let again = log.update(cx, |log, cx| {
+            let mut again = (Uuid::nil(), None);
             log.change(id, cx, |entry| {
-                entry.state = state;
-                entry.say(notes);
+                entry.state = state.clone();
+                entry.say(notes.clone());
+                again = (entry.trouble, entry.again());
+                if matches!(state, EntryState::Done(_) | EntryState::Partial(_)) {
+                    entry.again = None;
+                }
             });
+            again
         });
+        let with_notes = |summary: &SharedString| {
+            let mut message = summary.to_string();
+            add_first(&mut message, &notes);
+            message
+        };
+        match &state {
+            EntryState::Done(summary) | EntryState::Partial(summary) => {
+                notices::info(title, with_notes(summary), cx);
+            }
+            EntryState::Failed(summary) => {
+                let (trouble, again) = again;
+                notices::error_again(trouble, title, with_notes(summary), again, cx);
+            }
+            EntryState::Running(_) | EntryState::Cancelled => {}
+        }
     });
 }
 

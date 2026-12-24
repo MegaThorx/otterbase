@@ -7,6 +7,7 @@ mod document_tab;
 mod documents;
 mod groups;
 mod layout;
+mod notices;
 mod start;
 mod status_bar;
 mod tool_panel;

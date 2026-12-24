@@ -1,6 +1,6 @@
 //! Sending changes to the server, and reading values that were cut.
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
     component::{
@@ -27,6 +27,10 @@ const PREVIEWED: usize = 500;
 
 /// More values than should be fetched one by one.
 const MAX_WHOLE_VALUES: usize = 2_000;
+
+/// Larger pictures are only loaded if the user asks for it.
+const MAX_PICTURE: usize = 5 << 20;
+const PICTURE_AFTER: Duration = Duration::from_millis(150);
 
 /// The changes in the order they are made, each with its row.
 pub(super) struct Plan {
@@ -584,25 +588,12 @@ impl GridView {
                 cx,
             );
         };
-        let locator = source.locator();
         let queries: Vec<_> = wanted
             .into_iter()
             .map(|(row, columns)| {
-                let values: Known = locator
-                    .iter()
-                    .map(|(name, column)| (name.clone(), model.stored(row, *column)))
-                    .collect();
-                let dialect = source.dialect;
-                let names = columns.iter().map(|column| {
-                    let name = source.columns[*column].as_deref().unwrap_or_default();
-                    dialect.quote_identifier(name)
-                });
-                let sql = format!(
-                    "select {} from {} where {}",
-                    names.collect::<Vec<_>>().join(", "),
-                    dialect.qualified_name(&finder.name.schema, &finder.name.name),
-                    finder.locate(&values, dialect)
-                );
+                let names = columns.iter().map(|column| source.quoted(*column));
+                let names: Vec<_> = names.collect();
+                let sql = whole_values(&names.join(", "), row, &source, &finder, model);
                 (row, columns, sql)
             })
             .collect();
@@ -658,6 +649,70 @@ impl GridView {
         self.work = Some(("Loading long values…".into(), work));
         self.need_session("Loading long values…", cx);
     }
+
+    /// Reads the rest of a picture without being asked, unless it is very
+    /// large or something else goes on. What goes wrong is of no interest: the
+    /// user can still ask for it.
+    pub(super) fn load_picture(
+        &mut self,
+        row: u32,
+        column: usize,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let is_same = |source: &Source| matches!(source.worker, Worker::Same(_));
+        let source = self.source.clone().filter(|source| {
+            // The rows that are still to come would be given up for it.
+            self.work.is_none() && !(is_same(source) && self.grid(cx).is_waiting_for_more())
+        });
+        let Some((source, finder)) =
+            source.and_then(|source| source.finder.clone().map(|finder| (source, finder)))
+        else {
+            return Task::ready(());
+        };
+        let name = source.quoted(column);
+        let value = format!("case when octet_length({name}) <= {MAX_PICTURE} then {name} end");
+        let sql = whole_values(&value, row, &source, &finder, self.model(cx));
+        cx.spawn(async move |this, cx| {
+            // Whoever goes through the rows doesn't stop at each.
+            cx.background_executor().timer(PICTURE_AFTER).await;
+            let Ok(session) = source.worker.session().await else {
+                return;
+            };
+            let Ok(rows) = session.fetch(&sql).await else {
+                return;
+            };
+            let value = rows.iter().next().and_then(|first| first.stored(0));
+            let _ = this.update(cx, |this, cx| {
+                let is_cut = |model: &Model| {
+                    (row as usize) < model.loaded() && model.is_cut_originally(row, column)
+                };
+                if value.is_some() && is_cut(this.model(cx)) {
+                    this.change_model(cx, |model| model.complete(row, column, value));
+                }
+            });
+        })
+    }
+}
+
+/// SQL that reads something from one row again.
+fn whole_values(
+    what: &str,
+    row: u32,
+    source: &Source,
+    finder: &EditTarget,
+    model: &Model,
+) -> String {
+    let locator = source.locator();
+    let values = locator.iter();
+    let values: Known = values
+        .map(|(name, column)| (name.clone(), model.stored(row, *column)))
+        .collect();
+    let dialect = source.dialect;
+    format!(
+        "select {what} from {} where {}",
+        dialect.qualified_name(&finder.name.schema, &finder.name.name),
+        finder.locate(&values, dialect)
+    )
 }
 
 type Described = (SharedString, Option<SharedString>, Vec<Vec<SharedString>>);

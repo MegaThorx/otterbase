@@ -82,7 +82,8 @@ pub fn register(registry: &mut Registry) {
     registry.command(
         Command::new("transfer.import", "Import…", |window, cx| {
             let node = object::any_current(cx);
-            let target = node.as_ref().and_then(import_target);
+            let open = open_table(cx).map(|(id, name)| (id, name.schema.clone(), Some(name)));
+            let target = open.or_else(|| node.as_ref().and_then(import_target));
             let front = || {
                 let connection = front_connection(cx)?;
                 Some((connection, usual_schema(connection, cx), None))

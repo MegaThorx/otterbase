@@ -95,6 +95,27 @@ fn completes_while_typing(cx: &mut TestAppContext) {
         text(&mut app, &editor),
         "select 'é🦦'; select count(*) from a where a.id > 7;"
     );
+
+    // Tab takes what the list offers, too.
+    let editor = tab(&mut app, "");
+    for c in ["c", "n", "t"] {
+        app.input(c);
+    }
+    let shown = editor.clone();
+    app.wait(move |_, cx| {
+        let editor = shown.read(cx).editor.read(cx);
+        editor.completion_menu_state().open
+    });
+    app.press("tab");
+    let inserted = editor.clone();
+    app.wait(move |_, cx| {
+        let editor = inserted.read(cx).editor.read(cx);
+        editor.value().starts_with("select")
+    });
+    assert_eq!(
+        text(&mut app, &editor),
+        "select count(*) from table where table.id > id"
+    );
 }
 
 #[gpui_kit::test]

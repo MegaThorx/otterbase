@@ -259,13 +259,13 @@ fn start(window: &mut Window, cx: &mut App) {
     cx.subscribe(&connections, |_, event, cx| match event.clone() {
         ConnectionsEvent::Failed(id, error) => {
             let title = format!("Can't connect to {}", name(id, cx));
-            notices::error(title, error.message, cx);
+            notices::trouble(id, title, error.message, cx);
         }
         ConnectionsEvent::Closed { id, lost: true } => {
             let title = format!("The connection to {} was lost", name(id, cx));
             let message = "If a transaction was open, it is gone. Otterbase tries to connect \
                            again, but never repeats a statement.";
-            notices::error(title, message, cx);
+            notices::trouble(id, title, message, cx);
         }
         ConnectionsEvent::Opened(id) => {
             let connections = State::global(cx).connections.read(cx);

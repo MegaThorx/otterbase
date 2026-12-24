@@ -426,7 +426,6 @@ impl Compare {
                         .disabled(self.is_busy(cx))
                         .tooltip("The schema there to compare with")
                         .dropdown_menu(move |menu, _, _| {
-                            let menu = menu.scrollable(schemas.len() > 12).max_h(px(420.));
                             schemas.iter().fold(menu, |menu, name| {
                                 let (this, name) = (this.clone(), name.clone());
                                 let item = PopupMenuItem::new(name.clone())
