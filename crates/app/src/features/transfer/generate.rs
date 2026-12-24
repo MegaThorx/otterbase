@@ -587,6 +587,8 @@ impl GenerateForm {
         let theme = cx.theme();
         let labels = fields_of(line.current);
         let has_short = labels.len() > 1 || line.current == Kind::Boolean;
+        // Numbers have the most to fit into a line.
+        let width = if labels.len() > 2 { 84. } else { 104. };
         let fields = line.fields.iter().zip(labels).map(|(field, (label, _))| {
             let input = Input::new(field).small().aria_label(*label);
             match has_short {
@@ -594,7 +596,7 @@ impl GenerateForm {
                 true => h_flex()
                     .gap_1p5()
                     .child(parts::note(*label, cx).text_xs())
-                    .child(div().w(px(104.)).child(input)),
+                    .child(div().w(px(width)).child(input)),
             }
         });
         h_flex()
