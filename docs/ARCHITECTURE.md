@@ -195,6 +195,9 @@ registry.tree_action(TreeAction::new("Copy name", "3 copy", applies, run));
 connections, which has no connection. The command palette offers it for the selected object, too.
 `.on_double_click()` also runs it on a double click; the first that applies wins.
 
+`ui/menus.rs` lets every menu be as tall as the window and scroll beyond that, so don't limit one
+yourself.
+
 ### Setting
 
 ```rust
