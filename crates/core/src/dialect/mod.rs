@@ -297,6 +297,11 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// The same for the columns of a key.
+    fn key_type_for(&self, kind: ValueKind) -> &'static str {
+        self.type_for(kind)
+    }
+
     /// The usual type for new columns with such values.
     fn type_for(&self, kind: ValueKind) -> &'static str {
         match kind {

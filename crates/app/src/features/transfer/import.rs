@@ -737,6 +737,26 @@ impl ImportForm {
         self.show_rows(cx);
     }
 
+    fn set_key(&mut self, ix: usize, is: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let dialect = ui::dialect(self.connection, cx);
+        let line = &mut self.lines[ix];
+        if let Goes::New {
+            is_key, type_name, ..
+        } = &mut line.goes
+        {
+            *is_key = is;
+            // Not every type can be in a key. What the user wrote stays.
+            if let Some(dialect) = dialect {
+                let (usual, key) = (dialect.type_for(line.kind), dialect.key_type_for(line.kind));
+                let (before, after) = if is { (usual, key) } else { (key, usual) };
+                if before != after && parts::text(type_name, cx).as_deref() == Some(before) {
+                    parts::set(&type_name.clone(), after, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// Where a column goes, with its type. `None` if it is left out.
     fn target(&self, line: &Line, cx: &App) -> Option<(String, Wanted)> {
         let from_json = self
@@ -763,7 +783,9 @@ impl ImportForm {
                 let written = parts::text(type_name, cx).unwrap_or_default();
                 // The server knows best what another type takes.
                 let dialect = ui::dialect(self.connection, cx);
-                let is_guess = dialect.is_some_and(|d| d.type_for(line.kind) == written);
+                let is_guess = dialect.is_some_and(|d| {
+                    [d.type_for(line.kind), d.key_type_for(line.kind)].contains(&&*written)
+                });
                 let kind = if is_guess { line.kind } else { ValueKind::Text };
                 let type_name = Wanted {
                     type_name: written,
@@ -1104,11 +1126,8 @@ impl ImportForm {
                         .label("Key")
                         .checked(*is_key)
                         .disabled(!wanted)
-                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            if let Goes::New { is_key, .. } = &mut this.lines[ix].goes {
-                                *is_key = *checked;
-                            }
-                            cx.notify();
+                        .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                            this.set_key(ix, *checked, window, cx);
                         })),
                 ),
         };
@@ -1229,7 +1248,7 @@ mod tests {
     use crate::{
         features::transfer::run::{
             EntryState,
-            testing::{finish, outcome, start},
+            testing::{finish, outcome, start, start_on},
         },
         tests::TestApp,
     };
@@ -1297,6 +1316,62 @@ mod tests {
         });
         let done = outcome(&mut app);
         assert!(matches!(done, EntryState::Partial(_)), "{done:?}");
+        finish(&mut app, id, &schema);
+    }
+
+    #[gpui_kit::test]
+    fn files_go_into_mysql(cx: &mut TestAppContext) {
+        files_go_into("OTTERBASE_TEST_MYSQL_URL", cx);
+    }
+
+    #[gpui_kit::test]
+    fn files_go_into_mariadb(cx: &mut TestAppContext) {
+        files_go_into("OTTERBASE_TEST_MARIADB_URL", cx);
+    }
+
+    fn files_go_into(server: &str, cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let Some((id, schema)) = start_on(server, &mut app, "") else {
+            return;
+        };
+        let path = folder.path().join("stock.csv");
+        std::fs::write(
+            &path,
+            "Sku;Since;Active;Price\na;24.12.2025;yes;1,5\nb;;no;2\n",
+        )
+        .unwrap();
+        let form = open(&mut app, id, &schema, None);
+        choose(&mut app, &form, &path);
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.set_key(0, true, window, cx);
+                let new = form.job(cx).unwrap().create.unwrap();
+                let types: Vec<_> = new.columns.iter().map(|c| c.type_name.as_str()).collect();
+                let wanted = ["varchar(255)", "date", "boolean", "decimal(38, 10)"];
+                assert_eq!(types, wanted);
+                assert!(form.submit(cx));
+            });
+        });
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Done(_)), "{done:?}");
+
+        std::fs::write(&path, "Sku;Price\na;9\nc;x\nd;4\n").unwrap();
+        let form = open(&mut app, id, &schema, Some("stock"));
+        app.wait(|_, cx| form.read(cx).details.is_some());
+        choose(&mut app, &form, &path);
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.mode.select(Mode::Update, window, cx);
+                form.skip_errors = true;
+                assert!(form.submit(cx));
+            });
+        });
+        let done = outcome(&mut app);
+        assert!(
+            matches!(&done, EntryState::Partial(text) if text.contains("2 rows")),
+            "{done:?}"
+        );
         finish(&mut app, id, &schema);
     }
 

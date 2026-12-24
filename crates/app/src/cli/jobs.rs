@@ -279,9 +279,14 @@ pub fn import(
                     to
                 }
             };
+            let dialect = connection.dialect();
+            let type_name = match new.primary_key.contains(&to) {
+                true => dialect.key_type_for(column.kind),
+                false => dialect.type_for(column.kind),
+            };
             new.columns.push(NewColumn {
                 name: to,
-                type_name: connection.dialect().type_for(column.kind).into(),
+                type_name: type_name.into(),
             });
         }
         create = Some(new);
@@ -412,6 +417,8 @@ pub fn restore(
     connection: &Connection,
     control: &Control,
 ) -> Result<Job, Failure> {
+    let tools = connection.driver().backup_tools();
+    let takes_back = tools.is_none_or(|tools| tools.terms().takes_back);
     let mut items = (!args.items.is_empty()).then(|| args.items.clone());
     if !args.table.is_empty() {
         let archive = super::contents(connection.driver(), args, control)?;
@@ -442,7 +449,7 @@ pub fn restore(
         privileges: !args.parts.no_privileges,
         on_error: match args.skip_errors {
             true => RestoreErrors::Skip,
-            false if args.parts.jobs > 1 => RestoreErrors::Stop,
+            false if args.parts.jobs > 1 || !takes_back => RestoreErrors::Stop,
             false => RestoreErrors::TakeBack,
         },
         disable_triggers: args.disable_triggers,

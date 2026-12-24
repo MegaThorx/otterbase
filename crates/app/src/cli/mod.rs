@@ -160,6 +160,13 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
             // What is checked is what runs, even if the file changes.
             run.sql = Sql::Text(run.sql.read()?);
         }
+        if let (Job::Backup(backup), Command::Backup(args)) = (&mut job, &cli.command)
+            && args.format.is_none()
+            && let Some(tools) = opened.driver().backup_tools()
+            && !tools.terms().formats.contains(&backup.format)
+        {
+            backup.format = tools.terms().formats[0];
+        }
         if let Some(problem) = job.problem(&opened) {
             return Err(Failure::usage(problem));
         }

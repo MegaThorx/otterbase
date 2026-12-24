@@ -529,6 +529,14 @@ impl Dialect for MySqlDialect {
         )
     }
 
+    fn key_type_for(&self, kind: ValueKind) -> &'static str {
+        match kind {
+            // Longer ones can't be in a key.
+            ValueKind::Text => "varchar(255)",
+            kind => self.type_for(kind),
+        }
+    }
+
     fn type_for(&self, kind: ValueKind) -> &'static str {
         match kind {
             ValueKind::Boolean => "boolean",
