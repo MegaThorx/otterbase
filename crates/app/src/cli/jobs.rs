@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use otterbase_core::{
-    Connection,
+    Connection, ConnectionParams,
     catalog::ObjectName,
+    driver,
     transfer::{
         Backup, BackupFormat, Commit, Compression, Content, Control, CsvOptions, ExcelOptions,
         Export, ExportFormat, Generate, IfExists, Import, ImportMode, InsertOptions, Job,
@@ -23,7 +24,8 @@ use super::{
     },
 };
 
-/// `schema.table`, with quotes around names that hold a point.
+/// `schema.table`, with quotes around names that hold a point. The schema is
+/// empty if none is named, until [`settle`] or [`placed`] fills it in.
 pub fn table(text: &str) -> Result<ObjectName, Failure> {
     let mut parts = vec![String::new()];
     let mut quoted = false;
@@ -39,12 +41,80 @@ pub fn table(text: &str) -> Result<ObjectName, Failure> {
     }
     let bad = quoted || parts.iter().any(String::is_empty);
     match &parts[..] {
-        [name] if !bad => Ok(ObjectName::new("public", name)),
+        [name] if !bad => Ok(ObjectName::new("", name)),
         [schema, name] if !bad => Ok(ObjectName::new(schema, name)),
         _ => Err(Failure::usage(format!(
             "“{text}” isn't a table. Write it as schema.table."
         ))),
     }
+}
+
+/// The schema that is meant when nobody names one.
+fn usual_schema(params: &ConnectionParams) -> Option<String> {
+    driver::by_id(&params.driver)?.default_schema(params)
+}
+
+fn place(table: &mut ObjectName, usual: Option<&str>) -> Result<(), Failure> {
+    if table.schema.is_empty() {
+        usual
+            .ok_or_else(|| {
+                Failure::usage(format!(
+                    "In which database is “{0}”? Write it as database.{0}, or name the \
+                     database of the connection.",
+                    table.name
+                ))
+            })?
+            .clone_into(&mut table.schema);
+    }
+    Ok(())
+}
+
+fn placed(text: &str, connection: &Connection) -> Result<ObjectName, Failure> {
+    let mut table = table(text)?;
+    let usual = usual_schema(&connection.profile().params);
+    place(&mut table, usual.as_deref())?;
+    Ok(table)
+}
+
+/// Fills in what depends on the server and wasn't said: the schema of tables
+/// and the format of a backup. Without a connection, Postgres is meant.
+pub fn settle(
+    job: &mut Job,
+    has_format: bool,
+    params: Option<&ConnectionParams>,
+) -> Result<(), Failure> {
+    let usual = params.map_or_else(|| Some("public".into()), usual_schema);
+    let tables: Vec<&mut ObjectName> = match job {
+        Job::Export(export) => {
+            let named = export.sources.iter_mut().filter_map(|source| match source {
+                Source::Table { table, .. } => Some(table),
+                Source::Query { .. } => None,
+            });
+            named.collect()
+        }
+        Job::Backup(backup) => {
+            let tools = params
+                .and_then(|params| driver::by_id(&params.driver))
+                .and_then(|driver| driver.backup_tools());
+            if let Some(tools) = tools
+                && !has_format
+                && !tools.terms().formats.contains(&backup.format)
+            {
+                backup.format = tools.terms().formats[0];
+            }
+            let lists = [
+                &mut backup.tables,
+                &mut backup.exclude_tables,
+                &mut backup.exclude_rows,
+            ];
+            lists.into_iter().flatten().collect()
+        }
+        _ => Vec::new(),
+    };
+    for table in tables {
+        place(table, usual.as_deref())?;
+    }
+    Ok(())
 }
 
 fn tables(texts: &[String]) -> Result<Vec<ObjectName>, Failure> {
@@ -205,7 +275,7 @@ pub fn import(
     connection: &Connection,
     control: &Control,
 ) -> Result<Job, Failure> {
-    let table = table(&args.table)?;
+    let table = placed(&args.table, connection)?;
     let mut format = detect(&args.file)?;
     set_format(args, &mut format)?;
     let mut names = sample(&args.file, &format, 1000)?.columns;
@@ -423,7 +493,8 @@ pub fn restore(
     if !args.table.is_empty() {
         let archive = super::contents(connection.driver(), args, control)?;
         let mut found = Vec::new();
-        for table in tables(&args.table)? {
+        for table in &args.table {
+            let table = placed(table, connection)?;
             let before = found.len();
             // Keys and indexes are named after the table by their owner only.
             found.extend(archive.items.iter().filter_map(|item| {
@@ -464,7 +535,7 @@ pub fn generate(
     connection: &Connection,
     control: &Control,
 ) -> Result<Generate, Failure> {
-    let table = table(&args.table)?;
+    let table = placed(&args.table, connection)?;
     let (mut job, _) = Generate::propose(connection, &table, args.rows, control)?;
     job.seed = args.seed;
     job.truncate = args.truncate;
@@ -477,7 +548,7 @@ mod tests {
 
     #[test]
     fn names_of_tables() {
-        assert_eq!(table("a").unwrap(), ObjectName::new("public", "a"));
+        assert_eq!(table("a").unwrap(), ObjectName::new("", "a"));
         assert_eq!(table("s.A b").unwrap(), ObjectName::new("s", "A b"));
         assert_eq!(
             table("\"a.b\".\"c\"\"\"").unwrap(),
@@ -486,6 +557,29 @@ mod tests {
         for bad in ["", ".", "a.", "a.b.c", "\"a"] {
             assert!(table(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_schema_nobody_names() {
+        let place = |url: &str| {
+            let params = otterbase_core::parse_url(url).unwrap().0;
+            let mut backup = Backup::new("a".into());
+            backup.tables = vec![table("a").unwrap(), table("s.b").unwrap()];
+            let mut job = Job::Backup(backup);
+            settle(&mut job, false, Some(&params)).ok()?;
+            let Job::Backup(backup) = job else {
+                unreachable!()
+            };
+            assert_eq!(backup.tables[1].schema, "s");
+            Some((backup.tables[0].schema.clone(), backup.format))
+        };
+        let postgres = Some(("public".into(), BackupFormat::Custom));
+        assert_eq!(place("postgres://h/shop"), postgres);
+        assert_eq!(
+            place("mysql://h/shop"),
+            Some(("shop".into(), BackupFormat::Sql))
+        );
+        assert_eq!(place("mysql://h"), None);
     }
 
     #[test]

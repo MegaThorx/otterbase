@@ -64,6 +64,10 @@ impl Driver for Postgres {
         &PostgresDialect
     }
 
+    fn default_schema(&self, _: &ConnectionParams) -> Option<String> {
+        Some("public".into())
+    }
+
     fn administration(&self) -> Option<&'static dyn Administration> {
         Some(&admin::PostgresAdministration)
     }

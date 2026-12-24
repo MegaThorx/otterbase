@@ -102,6 +102,8 @@ pub fn problem(text: Option<SharedString>, cx: &App) -> Div {
         .text_sm()
         .children(text.map(|text| {
             h_flex()
+                .flex_1()
+                .min_w_0()
                 .gap_2()
                 .items_start()
                 .child(

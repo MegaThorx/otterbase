@@ -263,7 +263,10 @@ impl ImportForm {
         };
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(format!("{schema}.new_table"))
+                .placeholder(match schema {
+                    "" => "database.new_table".to_owned(),
+                    schema => format!("{schema}.new_table"),
+                })
                 .default_value(start)
         });
         let names = tables
@@ -330,7 +333,8 @@ impl ImportForm {
         known.cloned().or_else(|| {
             Some(match text.split_once('.') {
                 Some((schema, name)) => ObjectName::new(schema, name),
-                None => ObjectName::new("public", &text),
+                None if self.schema.is_empty() => return None,
+                None => ObjectName::new(&self.schema, &text),
             })
         })
     }
@@ -436,7 +440,10 @@ impl ImportForm {
             {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let name = tidy_name(name.split('.').next().unwrap_or_default());
-                let name = format!("{}.{name}", self.schema);
+                let name = match self.schema.is_empty() {
+                    true => name,
+                    false => format!("{}.{name}", self.schema),
+                };
                 parts::set(&self.table, name.clone(), window, cx);
                 self.proposed = Some(name);
             }
@@ -834,7 +841,12 @@ impl ImportForm {
         let Some(format) = self.format(cx) else {
             return Err("Choose a file that can be read.".into());
         };
-        let table = self.table_name(cx).ok_or("Enter the name of a table.")?;
+        let table = self.table_name(cx).ok_or_else(|| {
+            match self.schema.is_empty() && parts::text(&self.table, cx).is_some() {
+                true => "Write the table as database.table.",
+                false => "Enter the name of a table.",
+            }
+        })?;
         let mut columns = Vec::new();
         let mut new = NewTable::default();
         for line in &self.lines {

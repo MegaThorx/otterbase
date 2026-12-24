@@ -545,6 +545,12 @@ impl Render for BackupForm {
                     cx,
                 ))
             })
+            .when(terms.formats == [BackupFormat::Sql], |left| {
+                left.child(parts::hint(
+                    "With .gz or .zst at the end, it is compressed.",
+                    cx,
+                ))
+            })
             .child(parts::row("Content", self.content.field("Content").small()))
             .when(
                 matches!(format, BackupFormat::Custom | BackupFormat::Directory),
@@ -557,12 +563,6 @@ impl Render for BackupForm {
             )
             .when(format == BackupFormat::Directory, |left| {
                 left.child(parts::input("Jobs", &self.jobs))
-            })
-            .when(terms.formats == [BackupFormat::Sql], |left| {
-                left.child(parts::hint(
-                    "With .gz or .zst at the end, it is compressed.",
-                    cx,
-                ))
             })
             .child(self.tick(
                 "owners",

@@ -114,7 +114,7 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
         Command::Job { connection, .. } => connection,
     };
     // Mistakes in the arguments show before anyone is asked for a password.
-    let ready = match &cli.command {
+    let mut ready = match &cli.command {
         Command::Run(args) => Some(jobs::run(args)?),
         Command::Export(args) => Some(jobs::export(args)?),
         Command::Backup(args) => Some(jobs::backup(args)?),
@@ -129,7 +129,11 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
         }
         _ => None,
     };
-    if let (Some(job), Some(path)) = (&ready, &connection.save_job) {
+    let has_format = !matches!(&cli.command, Command::Backup(args) if args.format.is_none());
+    if let (Some(job), Some(path)) = (&mut ready, &connection.save_job) {
+        // It can be saved without a connection, too.
+        let params = connect::params(connection)?;
+        jobs::settle(job, has_format, params.as_ref())?;
         return save(job, path);
     }
     let core = Core::new()
@@ -137,6 +141,9 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
     let interrupted = core.interrupted();
     let result = (|| {
         let (profile, credentials) = connect::choose(connection)?;
+        if let Some(job) = &mut ready {
+            jobs::settle(job, has_format, Some(&profile.params))?;
+        }
         let opened = connect::open(&core, &profile, credentials)?;
         let interrupted = || async {
             let _ = interrupted.recv().await;
@@ -159,13 +166,6 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
         if let Job::RunSql(run) = &mut job {
             // What is checked is what runs, even if the file changes.
             run.sql = Sql::Text(run.sql.read()?);
-        }
-        if let (Job::Backup(backup), Command::Backup(args)) = (&mut job, &cli.command)
-            && args.format.is_none()
-            && let Some(tools) = opened.driver().backup_tools()
-            && !tools.terms().formats.contains(&backup.format)
-        {
-            backup.format = tools.terms().formats[0];
         }
         if let Some(problem) = job.problem(&opened) {
             return Err(Failure::usage(problem));

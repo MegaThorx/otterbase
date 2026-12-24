@@ -214,7 +214,8 @@ pub struct ExportArgs {
     #[command(flatten)]
     pub connection: ConnectionArgs,
 
-    /// Tables, as schema.table. Without a schema, “public” is meant
+    /// Tables, as schema.table. Without a schema, “public” is meant, and for
+    /// MySQL the database of the connection
     #[arg(required_unless_present = "query", conflicts_with = "query")]
     pub tables: Vec<String>,
 

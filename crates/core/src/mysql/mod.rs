@@ -65,6 +65,10 @@ impl Driver for MySql {
         &MySqlDialect
     }
 
+    fn default_schema(&self, params: &ConnectionParams) -> Option<String> {
+        (!params.database.is_empty()).then(|| params.database.clone())
+    }
+
     fn administration(&self) -> Option<&'static dyn Administration> {
         Some(&admin::MySqlAdministration)
     }
