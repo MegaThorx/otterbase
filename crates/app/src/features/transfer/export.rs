@@ -841,4 +841,43 @@ mod tests {
         app.update(|_, cx| assert_eq!(form.read(cx).kind.value(cx), Some(Kind::Csv)));
         finish(&mut app, id, &schema);
     }
+
+    /// A statement that changes something must not run for a preview.
+    #[gpui_kit::test]
+    fn a_query_runs_again_only_when_asked(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let sql = "create table $schema.t (id int)";
+        let Some((id, schema)) = start(&mut app, sql) else {
+            return;
+        };
+        let mut open = |sql: String| {
+            let subject = Subject::Rows {
+                title: "result".into(),
+                source: super::Source::Query {
+                    sql,
+                    name: "result".into(),
+                    table: None,
+                },
+                loaded: None,
+            };
+            app.update(|window, cx| cx.new(|cx| ExportForm::new(id, subject, window, cx)))
+        };
+        let adds = open(format!("insert into {schema}.t values (1) returning id"));
+        let counts = open(format!("select count(*) as n from {schema}.t"));
+        let path = folder.path().join("n.csv");
+        app.wait(|_, cx| counts.read(cx).previewing.is_none());
+        app.update(|window, cx| {
+            assert!(adds.read(cx).is_risky && adds.read(cx).preview.is_err());
+            assert_eq!(counts.read(cx).preview.as_deref(), Ok("n\n0\n"));
+            let input = counts.read(cx).path.read(cx).input().clone();
+            let path = path.display().to_string();
+            input.update(cx, |input, cx| input.replace_all(path, window, cx));
+            assert!(counts.update(cx, ExportForm::submit));
+        });
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Done(_)), "{done:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "n\n0\n");
+        finish(&mut app, id, &schema);
+    }
 }
