@@ -360,6 +360,10 @@ impl Dialect for PostgresDialect {
         )
     }
 
+    fn examining_settings(&self) -> Option<&'static str> {
+        Some("set lock_timeout = '100ms'; set statement_timeout = '2s'")
+    }
+
     fn names_query(&self, names: &[&str]) -> Option<String> {
         let names: Vec<_> = names.iter().map(|name| self.quote_literal(name)).collect();
         let names = names.join(", ");

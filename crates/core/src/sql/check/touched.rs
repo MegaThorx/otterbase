@@ -86,7 +86,7 @@ impl Touched {
         if HARMLESS.contains(&first.as_str()) || first == "(" {
             self.path |= has("set_config");
             // `select … into t`
-            if !has("into") || first == "insert" {
+            if !has("into") || first == "insert" || first == "merge" {
                 return;
             }
         } else if first == "set" || first == "reset" {
@@ -106,6 +106,11 @@ impl Touched {
                 _ => false,
             };
         }
+    }
+
+    /// Whether everything is as it was before.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 
     /// Also counts what somebody else did, such as the session of a tab.

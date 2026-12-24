@@ -238,6 +238,12 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Prepares a session of its own for [`examine`](crate::Session::examine),
+    /// so that it never waits long. `None` if the database can't do that.
+    fn examining_settings(&self) -> Option<&'static str> {
+        None
+    }
+
     /// `schema.name`, always quoted.
     fn qualified_name(&self, schema: &str, name: &str) -> String {
         let name = self.quote_identifier(name);

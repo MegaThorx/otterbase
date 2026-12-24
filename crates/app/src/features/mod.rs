@@ -14,6 +14,7 @@ pub mod jobs;
 pub mod object;
 pub mod object_tree;
 pub mod query;
+pub mod rename;
 pub mod settings;
 pub mod shortcuts;
 pub mod sizes;

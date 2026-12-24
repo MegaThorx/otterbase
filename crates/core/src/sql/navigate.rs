@@ -227,10 +227,23 @@ impl Script<'_> {
             Symbol::Object(object) => match self.declared(&name, offset) {
                 // The script makes it, which says more than what is there now.
                 Some(place) if !name.declares => Target::Place(place),
-                _ => Target::Object(object.clone()),
+                _ => Target::Object(self.first_of(object)),
             },
         };
         Some((name.range, target))
+    }
+
+    /// Calls don't tell which of several functions they mean.
+    fn first_of(&self, object: &ObjectRef) -> ObjectRef {
+        let name = &object.name;
+        let schema = self.catalog.schema(&name.schema);
+        let mut routines = schema.iter().flat_map(|schema| &schema.routines);
+        match { &mut routines }.find(|routine| routine.name == name.name) {
+            Some(routine) if matches!(object.kind, ObjectKind::Routine(_)) => {
+                object.clone().with_detail(routine.signature.clone())
+            }
+            _ => object.clone(),
+        }
     }
 
     /// The place in the text that declares it.

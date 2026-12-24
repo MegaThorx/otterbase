@@ -4,12 +4,17 @@ mod completion;
 mod editor;
 mod explain;
 mod files;
+mod names;
 mod outcome;
 mod parameters;
 mod placeholders;
 mod prepare;
+mod problem_list;
+mod problems;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_assist;
 mod toolbar;
 
 use std::path::PathBuf;
@@ -94,8 +99,11 @@ pub fn register(registry: &mut Registry) {
         .enabled(has_editor),
     );
     register_text(registry);
+    register_names(registry);
+    problem_list::register(registry);
     register_transaction(registry);
     register_settings(registry);
+    register_checks(registry);
     registry.command(
         Command::new("query.cancel", "Cancel", |_, cx| {
             with_active(cx, QueryEditor::cancel);
@@ -164,6 +172,82 @@ fn register_text(registry: &mut Registry) {
         Command::new("query.open", "Open file…", choose_files)
             .menu(Menu::File, "2 file")
             .shortcut("secondary-o"),
+    );
+}
+
+/// What can be done with the name at the cursor.
+fn register_names(registry: &mut Registry) {
+    let mut act = |command: Command, group| {
+        let command = command.menu(Menu::Query, group).context(CONTEXT);
+        registry.command(command.enabled(has_editor));
+    };
+    act(
+        Command::new("query.definition", "Go to definition", |window, cx| {
+            in_active(window, cx, QueryEditor::go_to_definition);
+        })
+        .shortcut("f12"),
+        "4 names",
+    );
+    act(
+        Command::new("query.describe", "Describe the name", |window, cx| {
+            in_active(window, cx, QueryEditor::show_description);
+        })
+        .shortcut("alt-f12"),
+        "4 names",
+    );
+    act(
+        Command::new("query.next_use", "Go to next use", |window, cx| {
+            in_active(window, cx, |editor, window, cx| {
+                editor.step_use(true, window, cx);
+            });
+        })
+        .shortcut("alt-down"),
+        "4 names",
+    );
+    act(
+        Command::new("query.previous_use", "Go to previous use", |window, cx| {
+            in_active(window, cx, |editor, window, cx| {
+                editor.step_use(false, window, cx);
+            });
+        })
+        .shortcut("alt-up"),
+        "4 names",
+    );
+    act(
+        Command::new("query.rename_name", "Rename the name…", |window, cx| {
+            in_active(window, cx, QueryEditor::rename_name);
+        })
+        .shortcut("shift-f6"),
+        "4 names",
+    );
+    act(
+        Command::new("query.fixes", "Fixes and changes…", |window, cx| {
+            in_active(window, cx, QueryEditor::show_fixes);
+        })
+        .shortcut("secondary-."),
+        "5 problems",
+    );
+    act(
+        Command::new("query.next_problem", "Go to next problem", |window, cx| {
+            in_active(window, cx, |editor, window, cx| {
+                editor.step_problem(true, window, cx);
+            });
+        })
+        .shortcut("f8"),
+        "5 problems",
+    );
+    act(
+        Command::new(
+            "query.previous_problem",
+            "Go to previous problem",
+            |window, cx| {
+                in_active(window, cx, |editor, window, cx| {
+                    editor.step_problem(false, window, cx);
+                });
+            },
+        )
+        .shortcut("shift-f8"),
+        "5 problems",
     );
 }
 
@@ -258,6 +342,28 @@ fn register_settings(registry: &mut Registry) {
                 max: 8.,
                 step: 1.,
             },
+        )
+    });
+}
+
+/// One switch for each check.
+fn register_checks(registry: &mut Registry) {
+    let mut row = |item| registry.setting(SettingRow::new("Checks", item));
+    macro_rules! check {
+        ($($ix:literal)*) => {
+            $(row(|_| {
+                let (_, setting, title, description) = &problems::CHECKS[$ix];
+                switch(setting, title, description)
+            });)*
+        };
+    }
+    check!(0 1 2 3 4 5 6 7);
+    row(|_| {
+        switch(
+            &problems::ASK_SERVER,
+            "Let the server read statements, too",
+            "It finds more mistakes. Nothing is run, but servers may write mistakes into \
+             their log.",
         )
     });
 }
