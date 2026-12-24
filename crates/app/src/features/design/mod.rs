@@ -49,10 +49,7 @@ fn unavailable(connection: Uuid, cx: &App) -> Option<SharedString> {
         return None;
     }
     let profile = State::global(cx).connections.read(cx).profile(connection)?;
-    let name = match driver::by_id(&profile.params.driver)? {
-        driver if driver.id() == "mysql" => "MySQL and MariaDB",
-        driver => driver.name(),
-    };
+    let name = driver::by_id(&profile.params.driver)?.name();
     Some(format!("Changing objects isn't available for {name} yet.").into())
 }
 

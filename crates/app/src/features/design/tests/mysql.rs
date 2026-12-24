@@ -206,8 +206,8 @@ fn a_failure_shows_what_is_done(variable: &str, cx: &mut TestAppContext) {
     assert!(plan.matches("ALTER TABLE").count() > 1, "{plan}");
     setup.app.update(|_, cx| {
         let pane = tab.read(cx).pane.read(cx);
-        let mut notices = pane.notices().into_iter();
-        assert!(notices.any(|text| text.starts_with("Each step is final")));
+        let first = pane.notices().into_iter().next().unwrap();
+        assert!(first.starts_with("Each step is final"), "{first}");
     });
     setup.save(&tab);
     let error = setup.error(&tab).unwrap();

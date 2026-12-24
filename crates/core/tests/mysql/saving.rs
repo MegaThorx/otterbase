@@ -373,6 +373,34 @@ fn a_table_takes_its_views_along() {
 }
 
 #[test]
+fn partitions_and_foreign_keys_are_told_apart() {
+    each("saving_partitions", |server| {
+        let bench = Bench::new(
+            server,
+            "create table o (id int primary key); create table t (id int primary key, o int, \
+             constraint f foreign key (o) references o (id))",
+        );
+        let table = ObjectRef::new(ObjectKind::Relation(RelationKind::Table), bench.name("t"));
+        let opened = bench.open(table);
+        let mut design = TableDesign::open(opened.catalog.clone(), &bench.name("t")).unwrap();
+        design.table.kind = RelationKind::PartitionedTable;
+        design.table.partitions = Some("PARTITION BY HASH (id) PARTITIONS 2".into());
+        let options = ChangeOptions {
+            major: bench.connection.server().major,
+            ..ChangeOptions::default()
+        };
+        let plan = design.plan(bench.connection.ddl().unwrap(), &options);
+        let plan = plan.unwrap();
+        let mut warnings = plan.steps.iter().flat_map(|step| &step.warnings);
+        assert!(
+            warnings.any(|warning| warning.to_string().contains("can't have foreign keys")),
+            "{plan}"
+        );
+        assert!(bench.run(Some(&opened), plan).is_err());
+    });
+}
+
+#[test]
 fn a_trigger_that_misses_its_column_is_named() {
     each("saving_trigger", |server| {
         let bench = Bench::new(

@@ -154,9 +154,9 @@ impl Document for DefinitionEditor {
                 .line_number(true)
                 .default_value(saved.text.clone());
             let scope = move |cx: &App| {
-                this.read_with(cx, |this, _| Scope {
+                this.read_with(cx, |this, cx| Scope {
                     connection: this.connection,
-                    search_path: ["pg_catalog".into(), "public".into()].into(),
+                    search_path: this.search_path(cx),
                     ..Scope::default()
                 })
                 .ok()
@@ -277,6 +277,20 @@ impl DefinitionEditor {
         cx.notify();
     }
 
+    /// Where names without a schema are looked up.
+    fn search_path(&self, cx: &App) -> Arc<[String]> {
+        let is_mysql = self.connection.is_some_and(|id| {
+            // Only there, the body of an object looks in its own schema.
+            super::has(id, cx, |has| !has.engines.is_empty())
+        });
+        match (is_mysql, &self.object) {
+            (true, Some(object)) => [object.name.schema.clone()].into(),
+            (true, None) => [].into(),
+            _ => ["pg_catalog".into(), "public".into()].into(),
+        }
+    }
+
+    /// Reads the object, or looks whether it is still the same.
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.connection.and_then(|id| super::unavailable(id, cx)) {
             self.reading = Reading::Failed(text);

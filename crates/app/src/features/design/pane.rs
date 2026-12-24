@@ -68,13 +68,6 @@ fn shown(plan: &Plan) -> Vec<Shown> {
         }
     }
     let is_final = plan.steps.iter().all(|step| step.alone);
-    if is_final && plan.can_stop_halfway() {
-        all.push(Shown {
-            level: Level::Warning,
-            text: "Each step is final once it has run. If one fails, those before it stay.".into(),
-            about: SharedString::default(),
-        });
-    }
     let recreated = plan.recreated();
     if !is_final && !recreated.is_empty() {
         let names: Vec<_> = recreated.iter().map(|o| o.name.to_string()).collect();
@@ -85,6 +78,15 @@ fn shown(plan: &Plan) -> Vec<Shown> {
         });
     }
     all.sort_by_key(|warning| warning.level);
+    // Goes for everything, and must not end up out of sight.
+    if is_final && plan.can_stop_halfway() {
+        let final_steps = Shown {
+            level: Level::Warning,
+            text: "Each step is final once it has run. If one fails, those before it stay.".into(),
+            about: SharedString::default(),
+        };
+        all.insert(0, final_steps);
+    }
     all
 }
 

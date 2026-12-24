@@ -1238,6 +1238,12 @@ impl Pair<'_> {
                 "Fails if the table has rows that fit into no partition.".into(),
             ));
         }
+        if !self.new.foreign_keys.is_empty() {
+            clause = clause.warn(Warning::MayFail(
+                "Fails, as a table with partitions can't have foreign keys. Remove them first."
+                    .into(),
+            ));
+        }
         changes.partitions = Some(clause);
     }
 }
