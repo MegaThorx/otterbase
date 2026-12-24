@@ -49,7 +49,7 @@ fn export(file: &File, sources: Vec<Source>, format: ExportFormat, name: &str) -
 }
 
 fn restore(file: &File, path: &Path) -> Result<Vec<String>, JobError> {
-    Restore::new(path.clone())
+    Restore::new(path.to_owned())
         .start(file.connection.clone())
         .result_blocking()
 }

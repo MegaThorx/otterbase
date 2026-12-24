@@ -746,6 +746,8 @@ struct RestoreForm {
     is_there: bool,
     /// The archive is a database, which replaces the one that is there.
     is_copy: bool,
+    /// The user was told what this replaces.
+    is_warned: bool,
     items: Entity<PickList<i32>>,
     content: Choice<Content>,
     on_error: Choice<RestoreErrors>,
@@ -861,6 +863,7 @@ impl RestoreForm {
             is_sql: terms.formats == [BackupFormat::Sql],
             is_there: false,
             is_copy: false,
+            is_warned: false,
             items: cx.new(|cx| PickList::new("Objects", window, cx)),
             content: choice(CONTENTS, Content::All, window, cx),
             on_error,
@@ -909,6 +912,7 @@ impl RestoreForm {
         self.archive = None;
         self.is_there = false;
         self.is_copy = false;
+        self.is_warned = false;
         self.is_sql = self.terms.formats == [BackupFormat::Sql];
         cx.notify();
         let Some(path) = self.file.read(cx).path(cx) else {
@@ -942,7 +946,7 @@ impl RestoreForm {
                     Ok(Some(Some(archive))) => this.take(archive, cx),
                     Ok(Some(None)) => (this.is_sql, this.is_there) = (true, true),
                     Ok(None) => {}
-                    Err(error) => this.error = Some(error),
+                    Err(error) => (this.error, this.is_there) = (Some(error), true),
                 }
                 cx.notify();
             });
@@ -971,7 +975,7 @@ impl RestoreForm {
         if self.reading.is_some() {
             return Err("The backup is still being looked at.".into());
         }
-        if self.is_sql && !self.is_there {
+        if self.archive.is_none() && !self.is_there {
             return Err("There is no such file.".into());
         }
         if self.is_sql {
@@ -1007,6 +1011,22 @@ impl RestoreForm {
         }
     }
 
+    /// What a whole copy takes the place of, unless nothing is there.
+    fn warning(&self, cx: &App) -> Option<SharedString> {
+        if !self.is_copy {
+            return None;
+        }
+        let catalogs = State::global(cx).catalogs.read(cx);
+        let catalog = catalogs.catalog(self.connection);
+        let main = catalog.as_ref().and_then(|catalog| catalog.schema("main"));
+        // Nobody may have looked yet.
+        let is_empty = main.is_some_and(|main| main.loaded && main.relations.is_empty());
+        let name = name_of(self.connection, cx);
+        (!is_empty).then(|| {
+            format!("Everything in {name} will be lost. Press Restore again if you want that.").into()
+        })
+    }
+
     /// Whether the dialog can close.
     fn submit(&mut self, cx: &mut Context<Self>) -> bool {
         cx.notify();
@@ -1015,6 +1035,14 @@ impl RestoreForm {
             true => Err("Without the program nothing can be restored.".into()),
             false => self.job(cx),
         };
+        if job.is_ok()
+            && !run::is_scheduled(cx)
+            && !std::mem::replace(&mut self.is_warned, true)
+            && let Some(warning) = self.warning(cx)
+        {
+            self.error = Some(warning);
+            return false;
+        }
         match job {
             Ok(job) => {
                 let mut kept = KEPT.get(cx).unwrap_or_default();
