@@ -1183,6 +1183,8 @@ impl Panel {
         let is_binary = self.category() == TypeCategory::Binary;
         let is_null = !matches!(self.value, Some(NewValue::Text(_)));
         let size = match (&self.shown, &self.value) {
+            // Only the size of the start is known.
+            _ if self.is_cut => String::new(),
             (Shown::Bytes { bytes, .. }, _) => values::size(bytes.len()),
             (_, Some(NewValue::Text(_))) if is_binary && self.mode == Mode::Hex => {
                 "Reading…".into()
