@@ -291,7 +291,8 @@ impl BackupForm {
             owners: !kept.without_owners,
             privileges: !kept.without_privileges,
             inserts: false,
-            clean: false,
+            // Restoring a script can't do that by itself.
+            clean: terms.formats == [BackupFormat::Sql],
             create: false,
             exists: false,
             replace: false,
@@ -412,6 +413,7 @@ impl BackupForm {
             return Err("Tick what to back up, or choose the whole database.".into());
         }
         let is_sql = format == BackupFormat::Sql;
+        let content = self.content.value(cx).unwrap_or_default();
         let job = Backup {
             format,
             if_exists: match self.replace {
@@ -431,11 +433,11 @@ impl BackupForm {
                 Scope::WithoutRows => tables,
                 _ => Vec::new(),
             },
-            content: self.content.value(cx).unwrap_or_default(),
+            content,
             owners: self.owners,
             privileges: self.privileges,
             inserts: self.inserts && is_sql,
-            clean: self.clean && is_sql,
+            clean: self.clean && is_sql && content != Content::Rows,
             create_database: self.create && is_sql,
             compression: match format {
                 BackupFormat::Tar | BackupFormat::Sql => None,
@@ -1053,16 +1055,16 @@ mod tests {
             return;
         };
         let path = folder.path().join("t.sql");
-        let table = Some(ObjectName::new(&schema, "t"));
+        let table = ObjectName::new(&schema, "t");
         let form = app.update(|window, cx| {
             let terms = terms(id, cx).unwrap();
-            cx.new(|cx| BackupForm::new(id, terms, None, table.clone(), window, cx))
+            cx.new(|cx| BackupForm::new(id, terms, None, Some(table.clone()), window, cx))
         });
         app.update(|window, cx| {
             form.update(cx, |form, cx| {
                 assert_eq!(form.format(cx), BackupFormat::Sql);
                 let item = super::PickItem {
-                    value: table.unwrap(),
+                    value: table,
                     name: "t".into(),
                     detail: "".into(),
                     icon: super::IconName::Table2,
