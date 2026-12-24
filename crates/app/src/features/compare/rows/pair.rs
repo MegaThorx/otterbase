@@ -218,7 +218,10 @@ impl PairForm {
                     pair.columns.push((line.column.clone(), other));
                 }
                 None if line.is_key => {
-                    let text = format!("{} is part of the key, so it has to be compared.", line.column);
+                    let text = format!(
+                        "{} is part of the key, so it has to be compared.",
+                        line.column
+                    );
                     self.error = Some(text.into());
                     return None;
                 }

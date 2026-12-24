@@ -31,7 +31,7 @@ use super::{
     list::{ListPlace, TableList, table_list},
     load,
     rows::tables_of,
-    side::{Chosen, Side, SideChanged, Takes, connection_name},
+    side::{Chosen, Side, SideChanged, Takes, connection_name, short_names},
 };
 use crate::{
     features::{
@@ -101,7 +101,7 @@ impl Kept {
 
     pub fn saved(&self) -> Saved {
         Saved {
-            connection: self.from.connection,
+            connection: self.to.connection.or(self.from.connection),
             state: serde_json::to_value(self).unwrap_or_default(),
             text: String::new(),
         }
@@ -225,10 +225,9 @@ impl Document for CopyPage {
     }
 
     fn title(&self, cx: &App) -> SharedString {
-        let (from, to) = (self.from.read(cx).name(cx), self.to.read(cx).name(cx));
-        match from.is_empty() || to.is_empty() {
-            true => "Copy tables".into(),
-            false => format!("Copy {from} → {to}").into(),
+        match short_names([&self.from, &self.to], cx) {
+            Some([from, to]) => format!("Copy {from} → {to}").into(),
+            None => "Copy tables".into(),
         }
     }
 
@@ -237,7 +236,8 @@ impl Document for CopyPage {
     }
 
     fn connection(&self) -> Option<Uuid> {
-        self.kept.from.connection
+        // It is the one that changes.
+        self.kept.to.connection.or(self.kept.from.connection)
     }
 }
 
@@ -338,7 +338,11 @@ impl CopyPage {
         let lines = relation.columns.iter().map(|column| {
             let own = chosen.types.iter().find(|(name, _)| *name == column.name);
             let own = own.map_or(String::new(), |(_, own)| own.clone());
-            let input = cx.new(|cx| InputState::new(window, cx).default_value(own));
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Automatic")
+                    .default_value(own)
+            });
             let name = column.name.clone();
             cx.subscribe(&input, move |this: &mut Self, input, event, cx| {
                 if matches!(event, InputEvent::Change) {

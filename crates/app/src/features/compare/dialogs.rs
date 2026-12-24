@@ -195,7 +195,10 @@ pub fn review(review: Review, yes: impl Fn(bool, &mut App) + 'static, cx: &mut A
     let Some(window) = crate::shell::window(cx) else {
         return;
     };
-    let _ = window.update(cx, |_, window, cx| open_review(review, yes, window, cx));
+    // A click is still using the window.
+    cx.defer(move |cx| {
+        let _ = window.update(cx, |_, window, cx| open_review(review, yes, window, cx));
+    });
 }
 
 fn open_review(

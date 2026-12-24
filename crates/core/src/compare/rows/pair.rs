@@ -95,14 +95,14 @@ impl TablePair {
                 match find(new, |other| &other.name, &column.name) {
                     _ if self.without.contains(&column.name) => {}
                     Some(other) => pairs.push((column, other)),
-                    None => notes.push(format!("{} is only in {table}.", column.name)),
+                    None => notes.push(format!("The other side has no column {}.", column.name)),
                 }
             }
             let is_paired = |column: &&Column| pairs.iter().any(|(_, new)| new.name == column.name);
             let left_out = |name: &str| self.without.iter().any(|w| w.eq_ignore_ascii_case(name));
             let missing: Vec<_> = new.iter().filter(|c| !is_paired(c)).collect();
             for column in missing.into_iter().filter(|column| !left_out(&column.name)) {
-                notes.push(format!("{} is only in {}.", column.name, self.wanted));
+                notes.push(format!("{} is only on the other side.", column.name));
             }
         } else {
             for (a, b) in &self.columns {

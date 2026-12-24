@@ -242,6 +242,10 @@ impl TableDelegate for DiffRows {
             let value = value.and_then(Option::as_ref);
             div()
                 .min_w_0()
+                // Only what is long has to give way.
+                .when(short(value).chars().count() <= 6, |part| {
+                    part.flex_shrink_0()
+                })
                 .truncate()
                 .px_1()
                 .rounded(px(3.))

@@ -296,6 +296,23 @@ impl Side {
     }
 }
 
+/// Names of two sides that are short enough for a tab: without the schemas if
+/// the connections tell them apart.
+pub fn short_names(sides: [&Entity<Side>; 2], cx: &App) -> Option<[String; 2]> {
+    let names = sides.map(|side| side.read(cx).name(cx));
+    if names.iter().any(String::is_empty) {
+        return None;
+    }
+    let chosen = sides.map(|side| side.read(cx).chosen(cx));
+    let [Some(a), Some(b)] = chosen.map(|side| side.connection) else {
+        return Some(names);
+    };
+    Some(match a == b {
+        true => names,
+        false => [a, b].map(|id| connection_name(id, cx)),
+    })
+}
+
 /// All schemas of the user's.
 pub fn names(catalog: &Catalog) -> Vec<String> {
     let schemas = catalog.schemas.iter();

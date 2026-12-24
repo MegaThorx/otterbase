@@ -386,6 +386,16 @@ async fn watch(
     running.result().await
 }
 
+/// A notice has only room for a few lines.
+fn add_first(message: &mut String, notes: &[String]) {
+    for note in notes.iter().take(3) {
+        message.push_str(&format!("\n{note}"));
+    }
+    if notes.len() > 3 {
+        message.push_str("\nThe rest is in the panel “Transfers”.");
+    }
+}
+
 fn finish(id: u64, title: &SharedString, result: Result<Report, JobError>, cx: &mut AsyncApp) {
     let title = title.clone();
     cx.update(|cx| {
@@ -394,13 +404,7 @@ fn finish(id: u64, title: &SharedString, result: Result<Report, JobError>, cx: &
             Ok(report) => {
                 let summary = SharedString::from(report.summary);
                 let mut message = summary.to_string();
-                let first = report.notes.iter().take(3);
-                for note in first {
-                    message.push_str(&format!("\n{note}"));
-                }
-                if report.notes.len() > 3 {
-                    message.push_str("\nThe rest is in the panel “Transfers”.");
-                }
+                add_first(&mut message, &report.notes);
                 notices::info(title, message, cx);
                 let state = match report.is_partial {
                     true => EntryState::Partial(summary),
@@ -410,9 +414,13 @@ fn finish(id: u64, title: &SharedString, result: Result<Report, JobError>, cx: &
             }
             Err(error) if error.kind == ErrorKind::Cancelled => (EntryState::Cancelled, Vec::new()),
             Err(error) => {
-                let message = SharedString::from(error.message);
-                notices::error(title, message.clone(), cx);
-                (EntryState::Failed(message), Vec::new())
+                let mut lines = error.message.lines().map(str::to_owned);
+                let summary = lines.next().unwrap_or_default();
+                let notes: Vec<_> = lines.collect();
+                let mut message = summary.clone();
+                add_first(&mut message, &notes);
+                notices::error(title, message, cx);
+                (EntryState::Failed(summary.into()), notes)
             }
         };
         log.update(cx, |log, cx| {

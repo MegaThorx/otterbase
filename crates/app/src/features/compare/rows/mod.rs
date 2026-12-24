@@ -41,7 +41,7 @@ use super::{
     dialogs::{AskFile, Review, ask_file, review},
     list::{ListPlace, TableList, table_list},
     load,
-    side::{Chosen, Side, SideChanged, Takes, connection_name},
+    side::{Chosen, Side, SideChanged, Takes, connection_name, short_names},
 };
 use crate::{
     features::{schedule, transfer::run},
@@ -268,10 +268,9 @@ impl Document for RowsPage {
     }
 
     fn title(&self, cx: &App) -> SharedString {
-        let (now, wanted) = (self.now.read(cx).name(cx), self.wanted.read(cx).name(cx));
-        match now.is_empty() || wanted.is_empty() {
-            true => "Compare rows".into(),
-            false => format!("Rows of {now} ⇄ {wanted}").into(),
+        match short_names([&self.now, &self.wanted], cx) {
+            Some([now, wanted]) => format!("Rows of {now} ⇄ {wanted}").into(),
+            None => "Compare rows".into(),
         }
     }
 
@@ -933,6 +932,21 @@ impl RowsPage {
             )
     }
 
+    /// Space ticks the selected row.
+    fn on_grid_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key != "space" || event.keystroke.modifiers.modified() {
+            return;
+        }
+        self.grid.update(cx, |grid, cx| {
+            if let Some(ix) = grid.selected_row() {
+                grid.delegate_mut().tick(ix);
+                cx.emit(Ticked);
+                cx.notify();
+            }
+        });
+        cx.stop_propagation();
+    }
+
     /// The values of the selected row, one below the other.
     fn values(&self, cx: &App) -> Option<AnyElement> {
         const LONGEST: usize = 5_000;
@@ -1158,7 +1172,14 @@ impl RowsPage {
             .child(
                 div().flex_1().min_h_0().child(
                     v_resizable("row-panels")
-                        .child(resizable_panel().child(table))
+                        .child(
+                            resizable_panel().child(
+                                div()
+                                    .size_full()
+                                    .on_key_down(cx.listener(Self::on_grid_key))
+                                    .child(table),
+                            ),
+                        )
                         .child(resizable_panel().size(px(190.)).child(values)),
                 ),
             )
