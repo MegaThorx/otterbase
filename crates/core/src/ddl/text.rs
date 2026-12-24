@@ -1,6 +1,8 @@
 //! Views, routines, triggers, and rules that somebody edits as text.
 
-use super::{ChangeOptions, Changed, Plan, PlanStep, Renames, design::put, edit::edit_table};
+use super::{
+    ChangeOptions, Changed, DdlWriter, Plan, PlanStep, Renames, design::put, edit::edit_table,
+};
 use crate::{Dialect, catalog::*};
 
 /// What the first words of a `CREATE` statement say.
@@ -13,6 +15,17 @@ pub struct TextHeader {
     /// Where `OR REPLACE` goes if it isn't there.
     pub replace_at: usize,
     pub or_replace: bool,
+}
+
+/// A definition that somebody has written.
+#[derive(Clone, Copy)]
+pub struct TextChange<'a> {
+    /// What was opened, and the catalog it is in. `None` for something new.
+    pub old: Option<(&'a Catalog, &'a ObjectRef)>,
+    /// What the text creates, with its schema.
+    pub object: &'a ObjectRef,
+    pub sql: &'a str,
+    pub options: &'a ChangeOptions,
 }
 
 /// How to save a definition.
@@ -36,18 +49,24 @@ pub fn has_text(kind: ObjectKind) -> bool {
             )
             | ObjectKind::Trigger
             | ObjectKind::Rule
+            | ObjectKind::Event
     )
 }
 
 /// The statement that creates an object, ready to be edited.
-pub fn definition(dialect: &dyn Dialect, catalog: &Catalog, object: &ObjectRef) -> Option<String> {
+pub fn definition(ddl: &dyn DdlWriter, catalog: &Catalog, object: &ObjectRef) -> Option<String> {
     let options = super::Options {
         owners: false,
         privileges: false,
-        comments: false,
+        // Some databases have them as a part of the statement. Saving a text
+        // that leaves them out would delete them.
+        comments: true,
     };
-    let script = dialect.ddl()?.create(catalog, object, options)?;
-    let sql = script.steps.into_iter().next()?.sql;
+    let script = ddl.create(catalog, object, options)?;
+    // Others set the session up for it.
+    let mut steps = script.steps.into_iter();
+    let step = steps.find(|step| !step.sql.starts_with("SET "))?;
+    let sql = step.sql;
     let sql = sql.trim_end();
     Some(format!(
         "{sql}{}",
@@ -59,11 +78,11 @@ pub fn definition(dialect: &dyn Dialect, catalog: &Catalog, object: &ObjectRef) 
 /// was opened, `None` for something new. The error is ready to show.
 pub fn save_text(
     dialect: &dyn Dialect,
+    ddl: &dyn DdlWriter,
     old: Option<(&Catalog, &ObjectRef)>,
     text: &str,
     options: &ChangeOptions,
 ) -> Result<TextPlan, String> {
-    let ddl = dialect.ddl().ok_or("This database isn't supported yet.")?;
     let statements = dialect.split(text);
     let [statement] = statements.as_slice() else {
         return Err(match statements.is_empty() {
@@ -77,7 +96,7 @@ pub fn save_text(
         .trim_end_matches(';')
         .trim_end();
     let header = ddl.text_header(sql).ok_or(
-        "This has to be one CREATE statement for a view, function, procedure, trigger, or rule.",
+        "This has to be one CREATE statement for a view, function, procedure, trigger, event, or rule.",
     )?;
     let mut object = header.object.clone();
     if object.name.schema.is_empty() {
@@ -87,29 +106,45 @@ pub fn save_text(
         };
     }
     let step = |object: &ObjectRef, sql: &str| PlanStep::new(object.clone(), sql);
-    let Some((catalog, old)) = old else {
-        return Ok(TextPlan {
-            plan: Plan {
-                steps: vec![step(&object, sql)],
-            },
-            otherwise: None,
-            object,
-        });
-    };
     let family = |kind: ObjectKind| match kind {
         ObjectKind::Routine(_) => 0,
         ObjectKind::Relation(_) => 1,
         ObjectKind::Trigger => 2,
-        _ => 3,
+        ObjectKind::Event => 3,
+        _ => 4,
     };
-    if family(object.kind) != family(old.kind) {
+    if let Some((_, old)) = old
+        && family(object.kind) != family(old.kind)
+    {
         return Err(format!(
             "This was opened as a {}, so it can't be saved as a {}.",
             old.kind.label(),
             object.kind.label()
         ));
     }
-
+    let change = TextChange {
+        old,
+        object: &object,
+        sql,
+        options,
+    };
+    if let Some(plan) = ddl.save_text(&change) {
+        return plan.map(|plan| TextPlan {
+            plan,
+            otherwise: None,
+            object,
+        });
+    }
+    let Some((catalog, old)) = old else {
+        return Ok(TextPlan {
+            plan: Plan {
+                steps: vec![step(&object, sql)],
+                delimiter: None,
+            },
+            otherwise: None,
+            object,
+        });
+    };
     let mut options = options.clone();
     if matches!(object.kind, ObjectKind::Trigger | ObjectKind::Rule) {
         let replaces = object == *old && (object.kind == ObjectKind::Rule || options.major >= 14);
@@ -122,13 +157,13 @@ pub fn save_text(
                 comments: false,
             };
             let script = ddl.create(catalog, old, bare).unwrap_or_default();
-            steps.extend(script.steps.into_iter().skip(1).map(|step| PlanStep {
-                step,
-                warnings: Vec::new(),
-                alone: false,
-            }));
+            let others = script.steps.into_iter().skip(1);
+            steps.extend(others.map(|step| PlanStep::new(step.object, step.sql)));
             return Ok(TextPlan {
-                plan: Plan { steps },
+                plan: Plan {
+                    steps,
+                    delimiter: None,
+                },
                 otherwise: None,
                 object,
             });
@@ -252,7 +287,7 @@ fn or_replace(sql: &str, header: &TextHeader) -> String {
     }
 }
 
-fn signature_types(ddl: &dyn super::DdlWriter, signature: Option<&str>) -> Vec<String> {
+fn signature_types(ddl: &dyn DdlWriter, signature: Option<&str>) -> Vec<String> {
     let mut types = Vec::new();
     let (mut depth, mut start) = (0, 0);
     let mut quoted = false;

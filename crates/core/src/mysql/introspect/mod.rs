@@ -3,13 +3,20 @@
 
 mod build;
 mod queries;
+mod repair;
 
-use super::dialect::MySqlDialect;
+use std::collections::BTreeMap;
+
+use super::{
+    ddl::{qualified_calls, references},
+    dialect::MySqlDialect,
+};
 use crate::{
-    Dialect as _, QueryError, Rows, ServerInfo, Session,
-    catalog::{Catalog, Introspect, ObjectKind, ObjectName, ObjectRef, Schemas},
+    Dialect as _, QueryError, Row, Rows, ServerInfo, Session,
+    catalog::{Catalog, Introspect, ObjectKind, ObjectName, ObjectRef, RelationKind, Schemas},
     data::TableDetails,
 };
+pub(super) use build::comment_clause;
 use queries::Granted;
 pub(super) use queries::SYSTEM;
 
@@ -21,7 +28,8 @@ const MAX_ATTEMPTS: u32 = 3;
 struct Answers {
     is_maria: bool,
     schemas: Rows,
-    contents: Option<Contents>,
+    /// One for each schema if only some objects are read.
+    contents: Vec<Contents>,
     /// Users and roles, if asked for.
     roles: Option<Roles>,
 }
@@ -39,12 +47,15 @@ struct Contents {
     triggers: Rows,
     routines: Rows,
     parameters: Rows,
+    /// `None` if this user may not read them.
+    routine_privileges: Option<Rows>,
     events: Rows,
     sequence_types: Rows,
     sequences: Vec<Rows>,
     schema_privileges: Rows,
     table_privileges: Rows,
     column_privileges: Rows,
+    repaired: repair::Repaired,
 }
 
 #[derive(Default)]
@@ -84,7 +95,7 @@ impl Version {
 struct Scope<'a> {
     /// A condition on the schema, such as `= 'shop'`.
     schemas: String,
-    only: Option<&'a ObjectRef>,
+    only: Option<Vec<&'a ObjectRef>>,
 }
 
 impl<'a> Scope<'a> {
@@ -108,19 +119,42 @@ impl<'a> Scope<'a> {
         };
         Some(Self {
             schemas,
-            only: what.only.as_ref(),
+            only: what.only.as_ref().map(|object| vec![object]),
         })
+    }
+
+    /// These objects, in one scope for each schema. MariaDB opens every table
+    /// there is if a query is about more than one.
+    fn of(objects: &'a [ObjectRef]) -> Vec<Self> {
+        let mut scopes: BTreeMap<&str, Vec<&ObjectRef>> = BTreeMap::new();
+        for object in objects {
+            scopes.entry(&object.name.schema).or_default().push(object);
+        }
+        let scopes = scopes.into_iter().map(|(schema, objects)| Self {
+            schemas: format!("= {}", MySqlDialect.quote_literal(schema)),
+            only: Some(objects),
+        });
+        scopes.collect()
     }
 
     /// What stands behind the name of a schema, or `None` if there is nothing
     /// to read. `column` holds the names of the objects.
     fn filter(&self, column: &str, holds: impl Fn(ObjectKind) -> bool) -> Option<String> {
-        match self.only {
-            None => Some(self.schemas.clone()),
-            Some(object) => holds(object.kind).then(|| {
-                let name = MySqlDialect.quote_literal(&object.name.name);
-                format!("{} and {column} = {name}", self.schemas)
-            }),
+        let Some(objects) = &self.only else {
+            return Some(self.schemas.clone());
+        };
+        let names = objects.iter().filter(|object| holds(object.kind));
+        let names: Vec<_> = names
+            .map(|object| MySqlDialect.quote_literal(&object.name.name))
+            .collect();
+        match names.as_slice() {
+            [] => None,
+            [name] => Some(format!("{} and {column} = {name}", self.schemas)),
+            _ => Some(format!(
+                "{} and {column} in ({})",
+                self.schemas,
+                names.join(", ")
+            )),
         }
     }
 
@@ -138,21 +172,27 @@ pub(super) async fn introspect(
     what: &Introspect,
 ) -> Result<Catalog, QueryError> {
     let version = Version::of(session.server());
-    let contents = match Scope::new(what) {
-        Some(scope) => {
-            let mut attempt = 1;
-            loop {
-                let contents = contents(session, version, &scope, what.definitions).await?;
-                // A table that somebody drops and creates again meanwhile can
-                // be there in one answer and gone in the next.
-                if attempt == MAX_ATTEMPTS || build::incomplete(&contents).is_empty() {
-                    break Some(contents);
-                }
-                attempt += 1;
-            }
-        }
-        None => None,
+    let objects = match &what.only {
+        Some(object) if what.dependents => dependents(session, object).await?,
+        _ => Vec::new(),
     };
+    let scopes = match objects.is_empty() {
+        true => Scope::new(what).into_iter().collect(),
+        false => Scope::of(&objects),
+    };
+    let mut all = Vec::with_capacity(scopes.len());
+    for scope in &scopes {
+        let mut attempt = 1;
+        all.push(loop {
+            let contents = contents(session, version, scope, what.definitions).await?;
+            // A table that somebody drops and creates again meanwhile can
+            // be there in one answer and gone in the next.
+            if attempt == MAX_ATTEMPTS || build::incomplete(&contents).is_empty() {
+                break contents;
+            }
+            attempt += 1;
+        });
+    }
     // Last, so that a schema that was dropped meanwhile isn't listed.
     let schemas = session.fetch(&queries::schemas(version)).await?;
     let roles = match what.server_objects {
@@ -175,13 +215,67 @@ pub(super) async fn introspect(
     let answers = Answers {
         is_maria: version.is_maria,
         schemas,
-        contents,
+        contents: all,
         roles,
     };
     let wanted = what.schemas.clone();
     tokio::task::spawn_blocking(move || build::catalog(&answers, &wanted))
         .await
         .map_err(|_| QueryError::new("The catalog couldn't be read."))
+}
+
+/// The object, the tables with foreign keys to it, and the views that need it,
+/// also through other views.
+async fn dependents(session: &Session, object: &ObjectRef) -> Result<Vec<ObjectRef>, QueryError> {
+    let mut found = vec![object.clone()];
+    let literal = |text: &str| MySqlDialect.quote_literal(text);
+    if matches!(object.kind, ObjectKind::Relation(_)) || object.kind.is_part() {
+        let (schema, name) = (literal(&object.name.schema), literal(&object.name.name));
+        for row in session
+            .fetch(&queries::references(&schema, &name))
+            .await?
+            .iter()
+        {
+            let kind = ObjectKind::Relation(RelationKind::Table);
+            let table = ObjectRef::new(kind, ObjectName::new(row.text(0), row.text(1)));
+            if !found.iter().any(|other| other.name == table.name) {
+                found.push(table);
+            }
+        }
+    }
+    let mut open = vec![object.clone()];
+    while !open.is_empty() {
+        let names = open.iter().map(|object| {
+            let name = literal(&object.name.name.to_lowercase());
+            format!("locate({name}, lower(view_definition)) > 0")
+        });
+        let names: Vec<_> = names.collect();
+        let views = session
+            .fetch(&queries::views_with(&names.join(" or ")))
+            .await?;
+        let mut next = Vec::new();
+        for row in views.iter() {
+            let query = qualified_calls(row.text(2), row.text(0));
+            let needs = references(&query);
+            let is_routine = |kind| matches!(kind, ObjectKind::Routine(_));
+            let needs_it = needs.iter().any(|need| {
+                open.iter().any(|object| {
+                    need.name == object.name && is_routine(need.kind) == is_routine(object.kind)
+                })
+            });
+            let kind = ObjectKind::Relation(RelationKind::View);
+            let view = ObjectRef::new(kind, ObjectName::new(row.text(0), row.text(1)));
+            let is_known = found
+                .iter()
+                .any(|other| other.name == view.name && !is_routine(other.kind));
+            if needs_it && !is_known {
+                found.push(view.clone());
+                next.push(view);
+            }
+        }
+        open = next;
+    }
+    Ok(found)
 }
 
 /// Reads one table with everything that matters for its rows.
@@ -284,6 +378,16 @@ async fn contents(
                 .map(|filter| queries::parameters(&filter)),
         )
         .await?,
+        routine_privileges: match scope.filter("routine_name", routine) {
+            Some(filter) if definitions => {
+                // Only administrators may read these.
+                session
+                    .fetch(&queries::routine_privileges(&filter))
+                    .await
+                    .ok()
+            }
+            _ => Some(Rows::default()),
+        },
         events: fetch(
             scope
                 .filter("event_name", |kind| kind == ObjectKind::Event)
@@ -315,6 +419,16 @@ async fn contents(
                 }
             }
         }
+    }
+    if definitions && !version.is_maria {
+        let all = &mut contents.repaired;
+        let of_routine = |row: Row<'_>| match row.text(2) {
+            "PROCEDURE" => "procedure",
+            _ => "function",
+        };
+        repair::repair(session, &contents.triggers, [0, 2, 5], |_| "trigger", all).await;
+        repair::repair(session, &contents.routines, [0, 1, 9], of_routine, all).await;
+        repair::repair(session, &contents.events, [0, 1, 12], |_| "event", all).await;
     }
     Ok(contents)
 }

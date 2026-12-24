@@ -6,7 +6,7 @@ use gpui_kit::{App, SharedString, assets::IconName};
 use otterbase_core::{
     Dialect,
     catalog::*,
-    ddl::{DdlWriter, TableDesign},
+    ddl::{DdlWriter, Features, TableDesign},
 };
 use uuid::Uuid;
 
@@ -28,15 +28,24 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 7] = [
-        Self::Columns,
-        Self::Keys,
-        Self::ForeignKeys,
-        Self::Indexes,
-        Self::Checks,
-        Self::Policies,
-        Self::Table,
-    ];
+    pub fn all(has: &Features) -> Vec<Self> {
+        let mut all = vec![
+            Self::Columns,
+            Self::Keys,
+            Self::ForeignKeys,
+            Self::Indexes,
+            Self::Checks,
+            Self::Policies,
+            Self::Table,
+        ];
+        all.retain(|page| match page {
+            Self::Policies => has.policies,
+            // The primary key is all there would be, and columns show it.
+            Self::Keys => has.unique_constraints,
+            _ => true,
+        });
+        all
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -80,6 +89,10 @@ pub struct Model {
 }
 
 impl Model {
+    pub fn has(&self) -> Features {
+        self.ddl.features()
+    }
+
     /// Where the rows of the page are in the table.
     pub fn rows(&self, page: Page) -> Vec<usize> {
         let table = &self.design.table;
@@ -95,7 +108,8 @@ impl Model {
             Page::ForeignKeys => (0..table.foreign_keys.len()).collect(),
             Page::Indexes => {
                 let all = table.indexes.iter().enumerate();
-                all.filter(|(_, index)| !index.constraint)
+                let own = self.has().unique_constraints;
+                all.filter(|(_, index)| !index.primary && !(own && index.constraint))
                     .map(|(ix, _)| ix)
                     .collect()
             }
@@ -173,13 +187,14 @@ impl Model {
 
     /// Puts another one on the page, and selects it.
     pub fn add(&mut self, page: Page) {
+        let anywhere = self.has().column_order;
         let table = &mut self.design.table;
         match page {
             Page::Columns => {
                 let ix = match table.columns.is_empty() {
                     true => 0,
                     // Only at the end of a table that exists.
-                    false if self.design.baseline.is_some() => table.columns.len(),
+                    false if self.design.baseline.is_some() && !anywhere => table.columns.len(),
                     false => self.selected + 1,
                 };
                 self.design.add_column(ix);
@@ -233,7 +248,13 @@ impl Model {
             Page::Columns => self.design.remove_column(ix),
             Page::Keys | Page::Checks => drop(table.constraints.remove(ix)),
             Page::ForeignKeys => drop(table.foreign_keys.remove(ix)),
-            Page::Indexes => drop(table.indexes.remove(ix)),
+            Page::Indexes => {
+                let index = table.indexes.remove(ix);
+                // Where a unique key is nothing more than that.
+                table
+                    .constraints
+                    .retain(|key| key.kind != ConstraintKind::Unique || key.name != index.name);
+            }
             Page::Policies => drop(table.policies.remove(ix)),
             Page::Table => {}
         }
@@ -248,7 +269,7 @@ impl Model {
             false => Some(from + 1),
         };
         if let Some(to) = to
-            && self.design.move_column(from, to)
+            && self.design.move_column(self.ddl, from, to)
         {
             self.selected = to;
         }
@@ -361,6 +382,7 @@ fn command(policy: &Policy) -> &str {
 
 /// What stands in `CHECK (…)`, if there is nothing else.
 pub fn condition(definition: &str) -> Option<&str> {
+    let definition = definition.strip_suffix(IDLE).unwrap_or(definition);
     let text = definition.strip_prefix("CHECK (")?.strip_suffix(')')?;
     is_whole(text).then(|| inner(text))
 }
@@ -371,7 +393,7 @@ fn is_whole(text: &str) -> bool {
     for c in text.chars() {
         match (c, quote) {
             (c, Some(open)) if c == open => quote = None,
-            ('\'' | '"', None) => quote = Some(c),
+            ('\'' | '"' | '`', None) => quote = Some(c),
             ('(', None) => depth += 1,
             (')', None) => depth -= 1,
             _ => {}
@@ -397,7 +419,8 @@ fn some(text: String) -> Option<String> {
 
 pub fn fields(model: &Model) -> Vec<Field<Model>> {
     match (model.page, model.at()) {
-        (Page::Table, _) => table_fields(model),
+        (Page::Table, _) if model.has().engines.is_empty() => table_fields(model),
+        (Page::Table, _) => engine_fields(model),
         (Page::Columns, Some(ix)) => column_fields(model, ix),
         (Page::Keys, Some(ix)) => key_fields(ix),
         (Page::ForeignKeys, Some(ix)) => foreign_key_fields(model, ix),
@@ -415,6 +438,16 @@ pub const IN_ROW: [&str; 6] = ["name", "type", "not null", "primary", "default",
 /// ends up in the wrong place.
 pub fn id_of(field: &str, key: &str) -> SharedString {
     format!("{field} {key}").into()
+}
+
+/// In [`Column::options`].
+const INVISIBLE: &str = "INVISIBLE";
+
+/// What a numbered column is called where no sequence belongs to it.
+pub const COUNTS: &str = "Counts up";
+
+fn list(names: &[&'static str]) -> Vec<SharedString> {
+    names.iter().map(|name| (*name).into()).collect()
 }
 
 fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
@@ -501,19 +534,7 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                     }
                 },
             )
-            .suggest(|_| {
-                [
-                    "now()",
-                    "CURRENT_DATE",
-                    "gen_random_uuid()",
-                    "true",
-                    "false",
-                    "0",
-                    "''",
-                ]
-                .map(Into::into)
-                .to_vec()
-            })
+            .suggest(|m: &Model| list(m.has().defaults))
             .mono(),
         );
     }
@@ -521,13 +542,19 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         id("value"),
         "Value",
         |m: &Model| {
-            let mut all = vec![
-                ("no".into(), "Plain".into()),
-                ("always".into(), "Identity, always".into()),
-                ("default".into(), "Identity, by default".into()),
-                ("stored".into(), "Computed, stored".into()),
-            ];
-            if m.major >= 18 {
+            let has = m.has();
+            let mut all = vec![("no".into(), "Plain".into())];
+            if has.identity {
+                all.push(("always".into(), "Identity, always".into()));
+            }
+            let counts = if has.identity {
+                "Identity, by default"
+            } else {
+                COUNTS
+            };
+            all.push(("default".into(), counts.into()));
+            all.push(("stored".into(), "Computed, stored".into()));
+            if m.major >= 18 || !has.identity {
                 all.push(("virtual".into(), "Computed, virtual".into()));
             }
             all
@@ -564,6 +591,7 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                 column.type_name = "bigint".into();
             }
             let (key, counts) = (column.name.clone(), is_identity(column));
+            let counts = counts && m.has().identity;
             let has = m.design.sequences.iter().any(|(column, _)| *column == key);
             if counts && !has {
                 let sequence = Sequence {
@@ -597,7 +625,7 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                 }
             },
         )),
-        Generated::IdentityAlways | Generated::IdentityByDefault => {
+        Generated::IdentityAlways | Generated::IdentityByDefault if model.has().identity => {
             type Number = fn(&mut Sequence) -> &mut i64;
             let numbers: [(&str, &str, Number); 2] = [
                 ("start", "Start with", |sequence| &mut sequence.start),
@@ -626,8 +654,27 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                 ));
             }
         }
-        Generated::No => {}
+        _ => {}
     }
+    if model.has().column_order {
+        fields.push(Field::flag(
+            id("invisible"),
+            "Hidden from SELECT *",
+            move |m: &Model| of(m).options.iter().any(|option| option == INVISIBLE),
+            move |m, on| {
+                if let Some(column) = m.design.table.columns.get_mut(ix) {
+                    column.options.retain(|option| option != INVISIBLE);
+                    if on {
+                        column.options.push(INVISIBLE.into());
+                    }
+                }
+            },
+        ));
+    }
+    let usual = match model.has().engines.is_empty() {
+        true => "As in the database",
+        false => "As in the table",
+    };
     fields.push(
         Field::text(
             id("collation"),
@@ -635,18 +682,8 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             move |m| of(m).collation.unwrap_or_default(),
             change(ix, |column, text| column.collation = some(text)),
         )
-        .placeholder("As in the database")
-        .suggest(|_| {
-            [
-                "\"C\"",
-                "\"POSIX\"",
-                "\"und-x-icu\"",
-                "\"en-x-icu\"",
-                "\"de-x-icu\"",
-            ]
-            .map(Into::into)
-            .to_vec()
-        })
+        .placeholder(usual)
+        .suggest(|m: &Model| list(m.has().collations))
         .mono(),
     );
     if column.column.inherited {
@@ -931,9 +968,12 @@ fn foreign_key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         fields.push(Field::choice(
             format!("fk {id} {ix}"),
             label,
-            |_| {
+            |m: &Model| {
                 let all = ACTIONS
                     .iter()
+                    .filter(|(action, _)| {
+                        *action != ForeignKeyAction::SetDefault || m.has().deferrable
+                    })
                     .map(|(_, title)| ((*title).into(), (*title).into()));
                 all.collect()
             },
@@ -949,6 +989,9 @@ fn foreign_key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                 }
             },
         ));
+    }
+    if !model.has().deferrable {
+        return fields;
     }
     fields.extend([
         Field::flag(
@@ -1023,7 +1066,10 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         ),
         Field::note(
             format!("index hint {ix}"),
-            "Columns or expressions, such as: lower(name), created DESC",
+            match model.has().partial_indexes {
+                true => "Columns or expressions, such as: lower(name), created DESC",
+                false => "Columns, such as: name, note(10), created DESC",
+            },
         ),
         Field::choice(
             format!("index method {ix}"),
@@ -1041,6 +1087,22 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             move |m| of(m).unique,
             move |m, on| on_index(ix, |index| index.unique = on)(m),
         ),
+        comment(
+            format!("index comment {ix}"),
+            move |m| Some(&mut m.design.table.indexes.get_mut(ix)?.comment),
+            move |m| of(m).comment,
+        ),
+    ];
+    if model.has().idle_indexes {
+        fields.push(Field::flag(
+            format!("index used {ix}"),
+            "Used by queries",
+            move |m| of(m).valid,
+            move |m, on| on_index(ix, |index| index.valid = on)(m),
+        ));
+        return fields;
+    }
+    let more = [
         Field::list(
             format!("index include {ix}"),
             "Include",
@@ -1062,12 +1124,10 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                 on_index(ix, |index| index.predicate.clone_from(&sql))(m);
             },
         ),
-        comment(
-            format!("index comment {ix}"),
-            move |m| Some(&mut m.design.table.indexes.get_mut(ix)?.comment),
-            move |m| of(m).comment,
-        ),
     ];
+    // The comment stays last.
+    let at = fields.len() - 1;
+    fields.splice(at..at, more);
     if model.major >= 15 && of(model).unique {
         fields.push(Field::flag(
             format!("index nulls {ix}"),
@@ -1082,6 +1142,9 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
     }
     fields
 }
+
+/// Stands behind the condition of a check that is switched off.
+const IDLE: &str = " NOT ENFORCED";
 
 fn check_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
     let of = move |m: &Model| {
@@ -1103,7 +1166,9 @@ fn check_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             },
         )
         .placeholder("Chosen by the server"),
-        Field::choice(
+    ];
+    if model.has().exclusions {
+        fields.push(Field::choice(
             format!("check kind {ix}"),
             "Kind",
             |_| {
@@ -1128,8 +1193,8 @@ fn check_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                     _ => (ConstraintKind::Check, String::new()),
                 };
             },
-        ),
-    ];
+        ));
+    }
     fields.push(match simple {
         true => Field::code(
             format!("check condition {ix}"),
@@ -1140,9 +1205,14 @@ fn check_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             move |m, text| {
                 let sql = m.design.keyed(m.ddl, &text);
                 if let Some(check) = m.design.table.constraints.get_mut(ix) {
+                    let idle = if check.definition.ends_with(IDLE) {
+                        IDLE
+                    } else {
+                        ""
+                    };
                     check.definition = match sql.trim().is_empty() {
                         true => String::new(),
-                        false => format!("CHECK ({sql})"),
+                        false => format!("CHECK ({sql}){idle}"),
                     };
                 }
             },
@@ -1161,11 +1231,27 @@ fn check_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             },
         ),
     });
-    fields.push(comment(
-        format!("check comment {ix}"),
-        move |m| Some(&mut m.design.table.constraints.get_mut(ix)?.comment),
-        move |m| of(m).comment,
-    ));
+    if model.has().idle_checks {
+        fields.push(Field::flag(
+            format!("check enforced {ix}"),
+            "Enforced",
+            move |m| of(m).validated,
+            move |m, on| {
+                if let Some(check) = m.design.table.constraints.get_mut(ix) {
+                    check.validated = on;
+                    let bare = check.definition.trim_end_matches(IDLE);
+                    check.definition = format!("{bare}{}", if on { "" } else { IDLE });
+                }
+            },
+        ));
+    }
+    if model.has().deferrable {
+        fields.push(comment(
+            format!("check comment {ix}"),
+            move |m| Some(&mut m.design.table.constraints.get_mut(ix)?.comment),
+            move |m| of(m).comment,
+        ));
+    }
     fields
 }
 
@@ -1271,6 +1357,97 @@ fn policy_fields(ix: Option<usize>) -> Vec<Field<Model>> {
             format!("policy comment {ix}"),
             move |m| Some(&mut m.design.table.policies.get_mut(ix)?.comment),
             move |m| of(m).comment,
+        ),
+    ]);
+    fields
+}
+
+/// One of [`Relation::options`], such as `engine=InnoDB`.
+fn option(m: &Model, name: &str) -> String {
+    let mut all = m.design.table.options.iter();
+    let found = all.find_map(|option| option.strip_prefix(name)?.strip_prefix('='));
+    found.unwrap_or_default().to_owned()
+}
+
+fn set_option(m: &mut Model, name: &str, value: &str) {
+    let options = &mut m.design.table.options;
+    let own = |option: &String| {
+        let rest = option.strip_prefix(name);
+        rest.is_some_and(|rest| rest.starts_with('='))
+    };
+    let at = options.iter().position(own);
+    let new = some(value.trim().to_owned()).map(|value| format!("{name}={value}"));
+    match (at, new) {
+        (Some(at), Some(new)) => options[at] = new,
+        (Some(at), None) => drop(options.remove(at)),
+        (None, Some(new)) => options.insert(0, new),
+        (None, None) => {}
+    }
+}
+
+/// Options with a field of their own.
+fn is_shown(option: &str) -> bool {
+    option.starts_with("engine=") || option.starts_with("collate=")
+}
+
+/// For databases where tables have an engine.
+fn engine_fields(model: &Model) -> Vec<Field<Model>> {
+    let mut fields = table_fields(model);
+    let own = ["table name", "table schema", "table comment"];
+    fields.retain(|field| own.contains(&&*field.id));
+    fields.extend([
+        Field::text(
+            "table engine",
+            "Engine",
+            |m: &Model| option(m, "engine"),
+            |m, text| set_option(m, "engine", &text),
+        )
+        .placeholder("As usual on the server")
+        .suggest(|m: &Model| list(m.has().engines)),
+        Field::text(
+            "table collation",
+            "Collation",
+            |m: &Model| option(m, "collate"),
+            |m, text| set_option(m, "collate", &text),
+        )
+        .placeholder("As in the schema")
+        .suggest(|m: &Model| list(m.has().collations)),
+        Field::text(
+            "table options",
+            "Options",
+            |m: &Model| {
+                let all = m.design.table.options.iter();
+                let others: Vec<_> = all.filter(|o| !is_shown(o)).cloned().collect();
+                others.join(", ")
+            },
+            |m, text| {
+                let options = &mut m.design.table.options;
+                options.retain(|option| is_shown(option));
+                let all = text.split(',').map(str::trim).filter(|one| !one.is_empty());
+                options.extend(all.map(str::to_owned));
+            },
+        )
+        .placeholder("row_format=COMPRESSED, max_rows=1000")
+        .mono(),
+        Field::code(
+            "table partitions",
+            "Partitions",
+            8.,
+            Model::scope,
+            |m: &Model| m.shown(m.design.table.partitions.as_deref().unwrap_or_default()),
+            |m, text| {
+                let sql = some(m.design.keyed(m.ddl, &text));
+                let table = &mut m.design.table;
+                table.kind = match sql {
+                    Some(_) => RelationKind::PartitionedTable,
+                    None => RelationKind::Table,
+                };
+                table.partitions = sql;
+            },
+        ),
+        Field::note(
+            "partitions hint",
+            "Such as: PARTITION BY HASH (id) PARTITIONS 4",
         ),
     ]);
     fields
@@ -1395,6 +1572,10 @@ mod tests {
             Some("(a > 0) AND (b > 0)")
         );
         assert_eq!(condition("CHECK ((a = ')'))"), Some("a = ')'"));
+        assert_eq!(
+            condition("CHECK ((`a)` > 0)) NOT ENFORCED"),
+            Some("`a)` > 0")
+        );
         assert_eq!(condition("CHECK ((a > 0)) NO INHERIT"), None);
         assert_eq!(condition("EXCLUDE USING gist (a WITH =)"), None);
         assert_eq!(inner("(a) OR (b)"), "(a) OR (b)");

@@ -26,8 +26,7 @@ pub fn definitions(
     tables: &[ObjectName],
     control: &Control,
 ) -> Result<Definitions, JobError> {
-    let dialect = connection.dialect();
-    let Some(ddl) = dialect.ddl() else {
+    let Some(ddl) = connection.ddl() else {
         return Err(JobError::invalid(
             "The definitions of tables aren't supported for this database.",
         ));
@@ -49,7 +48,7 @@ pub fn definitions(
         let missing = needed.iter().map(|object| &object.name.schema);
         let missing: Vec<_> = missing.filter(|name| !schemas.contains(name)).collect();
         let Some(next) = missing.first() else {
-            return Ok(write(ddl, dialect, &catalog, &needed));
+            return Ok(write(ddl, connection.dialect(), &catalog, &needed));
         };
         schemas.push((*next).clone());
     }

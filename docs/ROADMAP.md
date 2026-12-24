@@ -60,7 +60,7 @@ display on the development machine, 2026-12-23:
 | Drawing a frame while typing | under 16 ms | 1.0 ms busy on average, no dropped frames |
 | The same in a script of 10,000 lines, checked against 10,000 tables | under 16 ms | 2.1 to 3.0 ms busy on average, with other builds running; the check takes 10 to 25 ms on another thread, 1 to 3 ms after a change |
 | Drawing a frame while scrolling 1 million rows | under 16 ms | 1.6 to 2.1 ms busy on average, no dropped frames |
-| A diagram of 500 tables with 717 relations, moving a table, going around, zooming | under 16 ms | 1.4 to 2.0 ms busy on average, with other builds running; it is there after 0.6 s, laid out on another thread |
+| A diagram of 500 tables with 625 relations, moving a table, going around, zooming | under 16 ms | 1.4 to 2.0 ms busy on average, with other builds running; it is there after 0.6 s, laid out on another thread |
 | Memory when idle with one connection | under 150 MB | about 127 MB |
 | First rows on screen after the server sends them | under 50 ms | not measured on its own yet |
 | Autocomplete list, with 10,000 tables cached | under 50 ms | 1 to 5 ms; 11 ms with other builds running |
@@ -163,8 +163,7 @@ Each phase ends with something usable.
 
 - [ ] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
   (phases 1, 2, and 4 work on MySQL 8.4 and MariaDB 11. Of phase 3, renaming, the
-  terminal, the table designer, the editors for definitions, and checks by the server are for
-  PostgreSQL only so far)
+  terminal, and checks by the server are for PostgreSQL only so far)
 - [x] 6.3 Import Excel, JSON, and XML
 - [ ] 6.5 Compare two schemas and generate a migration
 - [ ] 6.6 Compare and sync data between databases

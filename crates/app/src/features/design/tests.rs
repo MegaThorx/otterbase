@@ -1,5 +1,7 @@
 //! Against the server in OTTERBASE_TEST_URL. Each test has a schema of its own.
 
+mod mysql;
+
 use std::{
     pin::pin,
     sync::Arc,
@@ -8,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_kit::{Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
+use gpui_kit::{App, Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
 use otterbase_core::{
     ConnectionProfile, Core, Environment, Session,
     catalog::{DataTypeKind, ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
@@ -125,6 +127,12 @@ impl Setup {
         sql: &str,
         cx: &mut TestAppContext,
     ) -> Self {
+        let this = Self::connect(profile, name, cx);
+        this.sql(&format!("create schema $s; {sql}"));
+        this
+    }
+
+    fn connect(profile: ConnectionProfile, name: &str, cx: &mut TestAppContext) -> Self {
         let mut app = TestApp::start(Store::in_memory(), cx);
         let id = connect_to(&mut app, profile);
         let opened = app.update(|_, cx| {
@@ -133,14 +141,12 @@ impl Setup {
         });
         let session = opened.recv_blocking().unwrap().unwrap();
         let schema = format!("design_app_{name}_{}", std::process::id());
-        let this = Self {
+        Self {
             app,
             id,
             session,
             schema,
-        };
-        this.sql(&format!("create schema $s; {sql}"));
-        this
+        }
     }
 
     fn sql(&self, sql: &str) -> Option<String> {
@@ -225,6 +231,15 @@ impl Setup {
         });
         self.app.input(&text);
         self.app.wait(|_, cx| value(tab, cx) == text);
+    }
+
+    /// Waits for the designer, and says what it was doing if that is in vain.
+    #[track_caller]
+    fn wait_for(&mut self, tab: &Entity<TableDesigner>, done: fn(&TableDesigner, &App) -> bool) {
+        self.app.wait_or(
+            |_, cx| done(tab.read(cx), cx),
+            |_, cx| tab.read(cx).doing(cx),
+        );
     }
 
     fn wait_for_dialog(&mut self, is_there: bool) {
@@ -850,88 +865,4 @@ fn a_save_can_take_a_while(cx: &mut TestAppContext) {
         assert!(design.names.iter().any(|name| name == "heading"));
     });
     setup.finish();
-}
-
-/// There is no designer for them yet. Nothing may lead there, as it would write
-/// SQL for Postgres.
-fn offers_no_changes(variable: &str, cx: &mut TestAppContext) {
-    let Ok(url) = std::env::var(variable) else {
-        eprintln!("skipped: {variable} is not set");
-        return;
-    };
-    let mut app = TestApp::start(Store::in_memory(), cx);
-    let id = connect_to(&mut app, ConnectionProfile::new(parse_url(&url).unwrap().0));
-    app.wait(|_, cx| State::global(cx).catalogs.read(cx).catalog(id).is_some());
-    let relation = ObjectKind::Relation;
-    let kinds = [
-        ObjectKind::Schema,
-        TABLE,
-        relation(RelationKind::View),
-        relation(RelationKind::PartitionedTable),
-        ObjectKind::Column,
-        ObjectKind::Constraint,
-        ObjectKind::ForeignKey,
-        ObjectKind::Index,
-        ObjectKind::Trigger,
-        ObjectKind::Event,
-        ObjectKind::Sequence,
-        ObjectKind::Routine(RoutineKind::Function),
-        ObjectKind::Routine(RoutineKind::Procedure),
-    ];
-    let mut nodes = vec![TreeNode::Connection(id)];
-    nodes.extend(kinds.map(|kind| TreeNode::Object {
-        connection: id,
-        object: ObjectRef::new(kind, ObjectName::new("test", "t")),
-    }));
-    let table = ObjectName::new("test", "t");
-    app.update(|window, cx| {
-        let mut registry = Registry::default();
-        super::actions::register(&mut registry);
-        assert!(registry.tree_actions.len() > 15);
-        for (node, action) in nodes.iter().flat_map(|node| {
-            registry
-                .tree_actions
-                .iter()
-                .map(move |action| (node, action))
-        }) {
-            assert!(!(action.applies)(node, cx), "{}: {node:?}", action.title);
-        }
-        let commands = Registry::global(cx).commands.iter();
-        let mut enabled = commands.map(|c| c.id).zip(commands::enabled(cx));
-        assert!(enabled.any(|(id, enabled)| id == "design.new_table" && !enabled));
-        // What asks for a name first does nothing at all.
-        objects::drop_object(id, ObjectRef::new(TABLE, table.clone()), window, cx);
-        objects::new_schema(id, window, cx);
-        assert!(!window.has_active_dialog(cx));
-        assert!(text::create(id, Template::View, "test", None, window, cx).is_none());
-    });
-    // A tab could still come from somewhere, and has to say so.
-    let (designer, editor) = app.update(|window, cx| {
-        let object = ObjectRef::new(relation(RelationKind::View), table.clone());
-        (
-            table::open(id, table.clone(), window, cx),
-            text::open(id, object, window, cx),
-        )
-    });
-    for problem in app.update(|_, cx| [designer.read(cx).problem(), editor.read(cx).problem()]) {
-        let problem = problem.unwrap();
-        assert!(problem.contains("isn't available for MySQL"), "{problem}");
-    }
-    let new = app.update(|window, cx| table::create(id, "test", window, cx));
-    app.update(|window, cx| new.update(cx, |tab, cx| tab.save_changes(window, cx)));
-    app.update(|_, cx| {
-        let problem = new.read(cx).problem().unwrap();
-        assert!(problem.contains("isn't available for MySQL"), "{problem}");
-        assert!(!new.read(cx).runner.read(cx).is_running());
-    });
-}
-
-#[gpui_kit::test]
-fn mysql_offers_no_changes(cx: &mut TestAppContext) {
-    offers_no_changes("OTTERBASE_TEST_MYSQL_URL", cx);
-}
-
-#[gpui_kit::test]
-fn mariadb_offers_no_changes(cx: &mut TestAppContext) {
-    offers_no_changes("OTTERBASE_TEST_MARIADB_URL", cx);
 }

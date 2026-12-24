@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 
 use super::{
-    ddl::{MySqlDdl, account},
+    ddl::{MARIADB, MYSQL, account},
     keywords::KEYWORDS,
     split,
     vocabulary::VOCABULARY,
 };
 use crate::{
-    QueryError, TypeCategory,
+    QueryError, ServerInfo, TypeCategory,
     data::split_offset,
     ddl::DdlWriter,
     dialect::{
@@ -352,7 +352,14 @@ impl Dialect for MySqlDialect {
     }
 
     fn ddl(&self) -> Option<&'static dyn DdlWriter> {
-        Some(&MySqlDdl)
+        Some(&MYSQL)
+    }
+
+    fn ddl_for(&self, server: &ServerInfo) -> Option<&'static dyn DdlWriter> {
+        Some(match server.version.contains("MariaDB") {
+            true => &MARIADB,
+            false => &MYSQL,
+        })
     }
 
     fn role(&self, name: &str) -> String {

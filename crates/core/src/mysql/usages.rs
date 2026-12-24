@@ -273,7 +273,12 @@ fn in_body(
     let mut found = mentions(body, &RULES, &object.name.name, Some(&object.name.schema));
     if !schema.eq_ignore_ascii_case(&object.name.schema) {
         // A name alone means something in the schema of the body.
-        found.retain(|mention| body[..mention.range.start].trim_end().ends_with('.'));
+        found.retain(|mention| {
+            // In a string, the quote before a name isn't part of the mention.
+            let before = &body[..mention.range.start];
+            let before = before.strip_suffix('`').unwrap_or(before);
+            before.trim_end().ends_with('.')
+        });
     }
     match column {
         None => found,

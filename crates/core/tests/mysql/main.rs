@@ -4,13 +4,16 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod alter;
 mod backup;
 mod catalog;
 mod data;
 mod ddl;
 mod encryption;
+mod random;
 mod read_only;
 mod runs;
+mod saving;
 mod server;
 mod transfer;
 mod usages;

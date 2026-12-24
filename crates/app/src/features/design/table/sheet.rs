@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use otterbase_core::catalog::Generated;
 
-use super::fields::{IN_ROW, Model, Page, fields, id_of};
+use super::fields::{COUNTS, IN_ROW, Model, Page, fields, id_of};
 use crate::features::{design::form::Form, query::one_line};
 
 const ROW: Pixels = px(32.);
@@ -74,14 +74,16 @@ impl Sheet {
     pub fn tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let model = &self.form.read(cx).model;
         let page = model.page;
-        let tabs = Page::ALL.map(|page| {
-            let count = model.rows(page).len();
+        let pages = Page::all(&model.has());
+        let tabs = pages.iter().map(|page| {
+            let count = model.rows(*page).len();
             Tab::new().label(match count {
                 0 => page.title().to_owned(),
                 _ => format!("{} {count}", page.title()),
             })
         });
-        let at = Page::ALL.iter().position(|other| *other == page);
+        let tabs: Vec<_> = tabs.collect();
+        let at = pages.iter().position(|other| *other == page);
         let form = self.form.clone();
         div()
             .min_w_0()
@@ -93,7 +95,7 @@ impl Sheet {
                     .selected_index(at.unwrap_or_default())
                     .children(tabs)
                     .on_click(move |ix: &usize, window, cx| {
-                        let page = Page::ALL[(*ix).min(Page::ALL.len() - 1)];
+                        let page = pages[(*ix).min(pages.len() - 1)];
                         form.update(cx, |form, cx| {
                             form.model.page = page;
                             form.model.selected = 0;
@@ -109,10 +111,10 @@ impl Sheet {
         let model = &self.form.read(cx).model;
         let page = model.page;
         let (selected, count) = (model.selected, model.rows(page).len());
-        let is_new = |ix: usize| model.design.column(ix).is_some_and(|column| !column.exists);
         let is_columns = page == Page::Columns;
-        let up = is_columns && selected > 0 && is_new(selected) && is_new(selected - 1);
-        let down = is_columns && is_new(selected) && is_new(selected + 1);
+        let can_move = |to: usize| is_columns && model.design.can_move(model.ddl, selected, to);
+        let up = selected > 0 && can_move(selected - 1);
+        let down = can_move(selected + 1);
         let button = |id: &'static str, icon, label: String| {
             Button::new(id).icon(icon).label(label).xsmall().ghost()
         };
@@ -168,8 +170,13 @@ impl Sheet {
         };
         let key = column.column.name.clone();
         let selected = model.selected == ix;
+        let counts = matches!(
+            column.column.generated,
+            Generated::IdentityAlways | Generated::IdentityByDefault
+        );
         let default = match &column.column.generated {
             Generated::No => column.column.default.clone().unwrap_or_default(),
+            _ if counts && !model.has().identity => COUNTS.into(),
             Generated::IdentityAlways => "Identity, always".into(),
             Generated::IdentityByDefault => "Identity, by default".into(),
             Generated::Stored(sql) | Generated::Virtual(sql) => format!("= {sql}"),
@@ -343,6 +350,9 @@ impl Sheet {
                 Page::Columns => "This table has no columns.",
                 Page::Keys => "This table has no primary key.",
                 Page::ForeignKeys => "This table refers to no other.",
+                Page::Indexes if !model.has().unique_constraints => {
+                    "There are no indexes besides the primary key."
+                }
                 Page::Indexes => "There are no indexes besides those of the keys.",
                 Page::Checks => "There are no conditions that rows have to meet.",
                 _ => "There are no policies.",

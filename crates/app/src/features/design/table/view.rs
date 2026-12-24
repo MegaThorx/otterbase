@@ -127,7 +127,8 @@ impl TableDesigner {
 
     fn sql(&self, form: &Entity<Form<Model>>, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let exists = form.read(cx).model.exists();
+        let model = &form.read(cx).model;
+        let concurrently = model.exists() && model.has().concurrent_indexes;
         let runner = self.runner.read(cx);
         let has_news = runner.is_running() || runner.error().is_some();
         v_flex()
@@ -144,7 +145,7 @@ impl TableDesigner {
                 )
             })
             .child(div().flex_1().min_h_0().child(self.pane.clone()))
-            .when(exists, |view| {
+            .when(concurrently, |view| {
                 view.child(
                     h_flex()
                         .flex_shrink_0()

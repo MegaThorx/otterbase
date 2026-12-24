@@ -2,6 +2,7 @@ use gpui_kit::App;
 use otterbase_core::{
     Dialect,
     catalog::{ObjectKind, ObjectRef},
+    ddl::DdlWriter,
     driver,
 };
 use uuid::Uuid;
@@ -13,6 +14,16 @@ pub fn dialect(connection: Uuid, cx: &App) -> Option<&'static dyn Dialect> {
     let connections = State::global(cx).connections.read(cx);
     let profile = connections.profile(connection)?;
     Some(driver::by_id(&profile.params.driver)?.dialect())
+}
+
+/// What writes SQL for the server of a connection. Until it is open, nobody
+/// knows which server that is exactly.
+pub fn ddl(connection: Uuid, cx: &App) -> Option<&'static dyn DdlWriter> {
+    let connections = State::global(cx).connections.read(cx);
+    match connections.connection(connection) {
+        Some(open) => open.ddl(),
+        None => dialect(connection, cx)?.ddl(),
+    }
 }
 
 /// The name of an object as it has to be written in SQL, with its schema.
