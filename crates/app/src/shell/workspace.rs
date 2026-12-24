@@ -193,15 +193,18 @@ impl Render for Workspace {
             .on_action(|action: &RunCommand, window, cx| commands::run(action.id, window, cx))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                h_flex()
-                    .h_8()
-                    .flex_shrink_0()
-                    .px_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(self.menu_bar.clone()),
-            )
+            // macOS shows the menus at the top of the screen.
+            .when(!cfg!(target_os = "macos"), |this| {
+                this.child(
+                    h_flex()
+                        .h_8()
+                        .flex_shrink_0()
+                        .px_1()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(self.menu_bar.clone()),
+                )
+            })
             .child(
                 div()
                     .relative()
