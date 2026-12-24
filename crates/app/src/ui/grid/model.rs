@@ -5,14 +5,14 @@ use std::{
 
 use gpui_kit::{Pixels, SharedString, px};
 use otterbase_core::{
-    ColumnInfo, RowBatch, TypeCategory,
+    ColumnInfo, RowBatch, Stored, TypeCategory,
     data::{Filter, NewValue, OutputColumn, SortKey},
 };
 
 use super::edits::{Edits, RowId};
 
 /// A row whose values are known in full, in place of the one that was read.
-type Row = Arc<[Option<Box<str>>]>;
+type Row = Arc<[Option<Stored>]>;
 
 /// Rows as they arrived, in their compact form. Never changes once it is
 /// there, so copies are cheap and can go to other threads.
@@ -34,6 +34,15 @@ impl Data {
     fn cell(&self, row: usize, column: usize) -> Option<&str> {
         let batch = self.starts.partition_point(|start| *start <= row) - 1;
         self.batches[batch].cell(row - self.starts[batch], column)
+    }
+
+    fn stored(&self, row: usize, column: usize) -> Option<Stored> {
+        let batch = self.starts.partition_point(|start| *start <= row) - 1;
+        let (batch, row) = (&self.batches[batch], row - self.starts[batch]);
+        Some(Stored::new(
+            batch.cell(row, column)?,
+            batch.storage(row, column),
+        ))
     }
 }
 
@@ -74,6 +83,7 @@ impl<'a> Cell<'a> {
     fn of(value: &'a NewValue) -> Self {
         match value {
             NewValue::Text(text) => Self::Text(text),
+            NewValue::Stored(value) => Self::Text(&value.text),
             NewValue::Null => Self::Null,
             NewValue::Default => Self::Default,
         }
@@ -227,6 +237,16 @@ impl Model {
         self.data.cell(row as usize, column)
     }
 
+    /// The same with what it takes to write exactly this value again.
+    pub fn stored(&self, row: u32, column: usize) -> Option<Stored> {
+        if !self.replaced.is_empty()
+            && let Some(row) = self.replaced.get(&row)
+        {
+            return row.get(column)?.clone();
+        }
+        self.data.stored(row as usize, column)
+    }
+
     /// A cell as the user sees it.
     pub fn cell(&self, row: RowId, column: usize) -> Cell<'_> {
         if !self.edits.is_empty()
@@ -269,35 +289,27 @@ impl Model {
     }
 
     /// Puts other values in place of a row that was read.
-    pub fn replace(&mut self, row: u32, mut values: Vec<Option<String>>) {
+    pub fn replace(&mut self, row: u32, mut values: Vec<Option<Stored>>) {
         values.resize(self.width(), None);
-        let values = values
-            .into_iter()
-            .map(|value| value.map(String::into_boxed_str));
-        Arc::make_mut(&mut self.replaced).insert(row, values.collect());
+        Arc::make_mut(&mut self.replaced).insert(row, values.into());
     }
 
     /// Fills in a value of which only the start was read.
-    pub fn complete(&mut self, row: u32, column: usize, value: Option<String>) {
-        let mut values: Vec<_> = (0..self.width())
-            .map(|ix| self.original(row, ix).map(str::to_owned))
-            .collect();
+    pub fn complete(&mut self, row: u32, column: usize, value: Option<Stored>) {
+        let mut values: Vec<_> = (0..self.width()).map(|ix| self.stored(row, ix)).collect();
         values[column] = value;
         if let Some(Some(flags)) = self.cut_flags.map(|flags| &mut values[flags]) {
-            flags.replace_range(column..=column, "0");
+            flags.text.replace_range(column..=column, "0");
         }
         self.replace(row, values);
     }
 
     /// Adds rows that were just saved in front of the others.
-    pub fn add_saved(&mut self, rows: Vec<Vec<Option<String>>>) {
+    pub fn add_saved(&mut self, rows: Vec<Vec<Option<Stored>>>) {
         let first = self.data.rows as u32;
         let width = self.width();
         let count = rows.len() as u32;
-        let rows = rows
-            .iter()
-            .map(|row| (0..width).map(|ix| row.get(ix).and_then(|value| value.as_deref())));
-        let batch = RowBatch::from_rows(width, rows);
+        let batch = RowBatch::from_stored(width, &rows);
         let new = first..first + count;
         self.all = Some(Arc::new(new.clone().chain(self.existing_rows()).collect()));
         if let Some(order) = &self.order {
@@ -386,17 +398,30 @@ impl Model {
         Some(rows)
     }
 
+    /// A cell as it would be written.
+    pub fn value(&self, row: RowId, column: usize) -> NewValue {
+        if !self.edits.is_empty()
+            && let Some(value) = self.edits.value(row, column)
+        {
+            return value.clone();
+        }
+        match row {
+            RowId::Read(row) => match self.stored(row, column) {
+                Some(value) if value.storage.is_some() => NewValue::Stored(value),
+                Some(value) => NewValue::Text(value.text),
+                None => NewValue::Null,
+            },
+            RowId::New(_) => NewValue::Default,
+        }
+    }
+
     /// The values of a row as a new one would get them, for duplicating.
     pub fn values(&self, row: RowId, columns: &[usize]) -> BTreeMap<usize, NewValue> {
         columns
             .iter()
-            .filter_map(|column| {
-                let value = match self.cell(row, *column) {
-                    Cell::Text(text) => NewValue::Text(text.to_owned()),
-                    Cell::Null => NewValue::Null,
-                    Cell::Default => return None,
-                };
-                Some((*column, value))
+            .filter_map(|column| match self.value(row, *column) {
+                NewValue::Default => None,
+                value => Some((*column, value)),
             })
             .collect()
     }

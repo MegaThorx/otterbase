@@ -16,6 +16,9 @@ use crate::{
 
 /// Who can read along, in a sentence.
 pub fn encryption_text(connection: &Connection) -> String {
+    if connection.driver().is_file() {
+        return String::new();
+    }
     let through = match connection.profile().params.ssh {
         Some(_) => " It goes through an SSH tunnel.",
         None => "",
@@ -81,7 +84,20 @@ pub fn render(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .when(read_only, |this| {
             this.child(div().flex_shrink_0().child("Read-only"))
         })
-        .children(open.map(|open| {
+        .when_some(
+            open.filter(|open| open.server().is_protected && !read_only),
+            |this, _| {
+                let text = "The file can't be written, so it was opened for reading only.";
+                this.child(
+                    div()
+                        .id("protected")
+                        .flex_shrink_0()
+                        .child("Can't be written")
+                        .tooltip(move |window, cx| Tooltip::new(text).build(window, cx)),
+                )
+            },
+        )
+        .children(open.filter(|open| !open.driver().is_file()).map(|open| {
             let encryption = &open.server().encryption;
             let (icon, color) = match encryption {
                 Some(encryption) if encryption.identity != Identity::Unchecked => {

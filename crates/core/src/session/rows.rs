@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use crate::{ColumnInfo, RowBatch};
+use crate::{ColumnInfo, RowBatch, Stored};
 
 /// A whole result, for the app's own small queries.
 #[derive(Debug, Default)]
@@ -83,6 +83,12 @@ impl<'a> Row<'a> {
 
     pub fn string(&self, column: usize) -> Option<String> {
         self.get(column).map(str::to_owned)
+    }
+
+    /// The same with its kind, to write it again.
+    pub fn stored(&self, column: usize) -> Option<Stored> {
+        let text = self.get(column)?;
+        Some(Stored::new(text, self.batch.storage(self.row, column)))
     }
 
     /// `None` for NULL and for text that isn't a `T`.

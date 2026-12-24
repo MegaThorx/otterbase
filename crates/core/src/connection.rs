@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{any::Any, path::PathBuf, sync::Arc};
 
 use tokio::{
     runtime::Handle,
@@ -6,8 +6,8 @@ use tokio::{
 };
 
 use crate::{
-    Access, Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionProfile,
-    Credentials, Dialect, Driver, QueryError, ServerInfo, Session, StatementLog,
+    Access, Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionParams,
+    ConnectionProfile, Credentials, Dialect, Driver, QueryError, ServerInfo, Session, StatementLog,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     client::{Client, ClientError},
     data::TableDetails,
@@ -36,6 +36,9 @@ struct Inner {
 /// Everything needed to open another session.
 pub(crate) struct Way {
     profile: ConnectionProfile,
+    /// What sessions really open with. See [`Driver::hold`].
+    params: ConnectionParams,
+    _held: Option<Box<dyn Any + Send + Sync>>,
     driver: &'static dyn Driver,
     access: Arc<Access>,
     /// Shared by all sessions, so that there is only one tunnel.
@@ -67,8 +70,14 @@ impl Way {
         let access = Arc::new(access);
         let targets = driver.targets(&profile.params);
         let transport = transport::for_params(&profile.params, targets, access.clone(), stop)?;
+        let (params, held) = match driver.hold(&profile.params) {
+            Some((params, held)) => (params, Some(held)),
+            None => (profile.params.clone(), None),
+        };
         Ok(Self {
             profile,
+            params,
+            _held: held,
             driver,
             access,
             transport,
@@ -102,7 +111,7 @@ impl Way {
 
     async fn try_session(&self, way: Option<Arc<Self>>) -> Result<Session, ConnectError> {
         self.transport.prepare().await?;
-        let params = &self.profile.params;
+        let params = &self.params;
         let connection = self
             .driver
             .connect(params, &self.access, self.transport.clone())

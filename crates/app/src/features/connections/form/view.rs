@@ -16,7 +16,7 @@ use gpui_kit::{
 use otterbase_core::{ConnectionColor, Environment, Remember, TlsMode, driver};
 use uuid::Uuid;
 
-use super::{ConnectionForm, PAGES, Page, Test};
+use super::{ConnectionForm, Page, Test};
 use crate::{state::connections::Connections, ui};
 
 /// With what each means, from the least to the most safe.
@@ -131,8 +131,12 @@ fn secret(label: &'static str, state: &Entity<InputState>) -> Div {
 
 /// A path, with a button that asks the system for one.
 fn file(label: &'static str, state: &Entity<InputState>) -> Div {
+    row(label, path(label, state))
+}
+
+fn path(label: &'static str, state: &Entity<InputState>) -> Input {
     let picked = state.clone();
-    let choose = Button::new(label)
+    let choose = Button::new((label, state.entity_id()))
         .icon(IconName::FolderOpen)
         .ghost()
         .xsmall()
@@ -160,7 +164,7 @@ fn file(label: &'static str, state: &Entity<InputState>) -> Div {
                 })
                 .detach();
         });
-    row(label, Input::new(state).aria_label(label).suffix(choose))
+    Input::new(state).aria_label(label).suffix(choose)
 }
 
 impl ConnectionForm {
@@ -190,19 +194,23 @@ impl ConnectionForm {
             );
         v_flex()
             .gap_2()
-            .child(row("Server", self.driver.field("Kind of server")))
+            .child(row("Type", self.driver.field("Type of database")))
             .child(input("Name", &self.name))
-            .child(row("Host", address))
-            .child(input("Database", &self.database))
-            .child(input("User", &self.user))
-            .child(secret("Password", &self.password))
-            .children(self.leads_elsewhere(cx).then(|| {
-                hint(
-                    "This leads to another server or user, so a saved password isn't used.",
-                    cx,
-                )
-            }))
-            .child(row("Keep passwords", self.remember.field("Keep passwords")))
+            .map(|this| match self.is_file() {
+                true => this.children(self.place(cx)),
+                false => this
+                    .child(row("Host", address))
+                    .child(input("Database", &self.database))
+                    .child(input("User", &self.user))
+                    .child(secret("Password", &self.password))
+                    .children(self.leads_elsewhere(cx).then(|| {
+                        hint(
+                            "This leads to another server or user, so a saved password isn't used.",
+                            cx,
+                        )
+                    }))
+                    .child(row("Keep passwords", self.remember.field("Keep passwords"))),
+            })
             .child(row("Environment", self.environment.field("Environment")))
             .children(marks.map(|text| hint(text, cx)))
             .child(row("Folder", self.folder.field("Folder")))
@@ -216,6 +224,121 @@ impl ConnectionForm {
                         cx.notify();
                     })),
             ))
+    }
+
+    /// Where the file is.
+    fn place(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let in_memory = ui::checkbox("in-memory", "Only in memory, gone after disconnecting")
+            .checked(self.in_memory)
+            .on_click(cx.listener(|this, checked, _, cx| {
+                this.in_memory = *checked;
+                (this.error, this.test) = (None, None);
+                cx.notify();
+            }));
+        let mut rows = Vec::new();
+        if !self.in_memory {
+            let create = Button::new("create-file")
+                .label("New file…")
+                .outline()
+                .on_click(cx.listener(|this, _, window, cx| this.create_file(window, cx)));
+            let field = h_flex()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(path("File", &self.file)))
+                .child(create);
+            rows.push(row("File", field));
+        }
+        rows.push(row("", in_memory));
+        rows
+    }
+
+    fn attached(&self, cx: &mut Context<Self>) -> Div {
+        let entries = self.attached.iter().map(|attached| {
+            let id = attached.id;
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex_shrink_0()
+                        .child(Input::new(&attached.name).aria_label("Name")),
+                )
+                .child(div().flex_1().min_w_0().child(path("File", &attached.file)))
+                .child(
+                    Button::new(("detach", id))
+                        .icon(IconName::Trash)
+                        .ghost()
+                        .tooltip("Remove")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.attached.retain(|attached| attached.id != id);
+                            cx.notify();
+                        })),
+                )
+        });
+        let text = "Each file here is a schema of its own, next to main. Queries can use tables \
+                    of several files.";
+        v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text),
+            )
+            .children(entries.collect::<Vec<_>>())
+            .child(
+                h_flex().child(
+                    Button::new("attach")
+                        .label("Attach a database")
+                        .icon(IconName::Plus)
+                        .outline()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.attach("", "", window, cx);
+                            if let Some(last) = this.attached.last() {
+                                last.name.update(cx, |input, cx| input.focus(window, cx));
+                            }
+                        })),
+                ),
+            )
+    }
+
+    fn file_options(&self, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .gap_2()
+            .child(input("Busy timeout", &self.busy_timeout))
+            .child(hint(
+                "Seconds to wait while another program has the file locked.",
+                cx,
+            ))
+            .child(row(
+                "",
+                ui::checkbox("foreign-keys", "Check foreign keys")
+                    .checked(self.checks_keys)
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.checks_keys = *checked;
+                        cx.notify();
+                    })),
+            ))
+            .child(hint(
+                "SQLite leaves this to each program. Without it, changes can leave rows that \
+                 refer to nothing.",
+                cx,
+            ))
+            .when(!self.in_memory, |this| {
+                this.child(row(
+                    "",
+                    ui::checkbox("never-changes", "Read without locks")
+                        .checked(self.never_changes)
+                        .on_click(cx.listener(|this, checked, _, cx| {
+                            this.never_changes = *checked;
+                            cx.notify();
+                        })),
+                ))
+                .child(hint(
+                    "Only for files that no program changes, such as those on a disk that can't \
+                     be written. Otherwise results can be wrong.",
+                    cx,
+                ))
+            })
     }
 
     fn colors(&self, cx: &mut Context<Self>) -> Div {
@@ -364,11 +487,14 @@ impl ConnectionForm {
 
 impl Render for ConnectionForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = PAGES.iter().position(|(page, _)| *page == self.page);
+        let pages = self.pages();
+        let selected = pages.iter().position(|(page, _)| *page == self.page);
         let page = match self.page {
             Page::General => self.general(cx),
             Page::Encryption => self.encryption(cx),
             Page::Ssh => self.ssh(cx),
+            Page::Attached => self.attached(cx),
+            Page::Options if self.is_file() => self.file_options(cx),
             Page::Options => self.options(cx),
         };
         v_flex()
@@ -378,9 +504,9 @@ impl Render for ConnectionForm {
                 TabBar::new("pages")
                     .underline()
                     .selected_index(selected.unwrap_or(0))
-                    .children(PAGES.map(|(_, title)| title))
+                    .children(pages.iter().map(|(_, title)| *title))
                     .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.page = PAGES[*ix].0;
+                        this.page = pages[*ix].0;
                         cx.notify();
                     })),
             )

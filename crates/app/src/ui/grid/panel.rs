@@ -18,7 +18,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    TypeCategory,
+    Stored, TypeCategory,
     data::{ArrayText, ArrayValue, NewValue, json, parse_array, write_array},
 };
 
@@ -186,11 +186,7 @@ impl Panel {
         self.model = model;
         self.source = source;
         self.fixed = fixed;
-        let value = at.map(|(row, column)| match self.model.cell(row, column) {
-            Cell::Text(text) => NewValue::Text(text.to_owned()),
-            Cell::Null => NewValue::Null,
-            Cell::Default => NewValue::Default,
-        });
+        let value = at.map(|(row, column)| self.model.value(row, column));
         let is_cut = at.is_some_and(|(row, column)| self.model.is_cut(row, column));
         let is_other = self.at != at || self.value != value || self.is_cut != is_cut;
         if is_other {
@@ -249,8 +245,8 @@ impl Panel {
         self.reading = Task::ready(());
         let category = self.category();
         let text = match &self.value {
-            Some(NewValue::Text(text)) => text.clone(),
-            _ => String::new(),
+            Some(value) => value.text().unwrap_or_default().to_owned(),
+            None => String::new(),
         };
         if category == TypeCategory::Binary && (text.is_empty() || text.starts_with("\\x")) {
             self.modes = vec![Mode::Hex];
@@ -1167,11 +1163,11 @@ impl Panel {
         let locked = self.locked();
         let is_locked = locked.is_some() || self.is_cut;
         let is_binary = self.category() == TypeCategory::Binary;
-        let is_null = !matches!(self.value, Some(NewValue::Text(_)));
+        let is_null = self.value.as_ref().and_then(NewValue::text).is_none();
         let size = match (&self.shown, &self.value) {
             (Shown::Bytes { bytes, .. }, _) => values::size(bytes.len()),
-            (_, Some(NewValue::Text(_))) if is_binary => "Reading…".into(),
-            (_, Some(NewValue::Text(text))) => {
+            (_, Some(NewValue::Text(_) | NewValue::Stored(_))) if is_binary => "Reading…".into(),
+            (_, Some(NewValue::Text(text) | NewValue::Stored(Stored { text, .. }))) => {
                 ui::count(text.chars().count(), "character", "characters")
             }
             (_, Some(NewValue::Default)) => "DEFAULT".into(),

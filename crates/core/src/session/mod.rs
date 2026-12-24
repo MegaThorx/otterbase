@@ -301,10 +301,12 @@ impl Inner {
                     return output.emit(QueryEvent::Failed(error)).await;
                 }
             }
-            // Stopping it would break an open transaction, and take back what
-            // its functions have written.
+            // For most, stopping it would break an open transaction, and take
+            // back what its functions have written.
+            let keeps_transaction = self.driver.dialect().stopping_keeps_transaction()
+                || self.status.transaction() == TransactionState::None;
             let can_stop = class == StatementClass::Query
-                && self.status.transaction() == TransactionState::None
+                && keeps_transaction
                 && self.driver.dialect().only_reads(text);
             output.start_statement(Ending {
                 more_statements: ix + 1 < statements.len(),

@@ -381,12 +381,16 @@ impl TableData {
         let dialect = link.connection.dialect();
         let columns = details.columns();
         // A key is a better way to find a row, and views have no addresses.
-        let with_address = details.keys.is_empty()
-            && !dialect.row_address().is_empty()
+        let can_have_address = details.keys.is_empty()
             && matches!(
                 details.relation.kind,
                 RelationKind::Table | RelationKind::PartitionedTable
             );
+        let row_address = match can_have_address {
+            true => details.row_address(dialect),
+            false => Vec::new(),
+        };
+        let with_address = !row_address.is_empty();
         let is_known = |name: &str| columns.iter().any(|column| column.name == name);
         self.place.sort.retain(|sort| is_known(&sort.column));
         let query = TableQuery {
@@ -395,7 +399,7 @@ impl TableData {
             filter: self.place.filter.clone(),
             sort: self.place.sort.clone(),
             index: details.index_for(&self.place.sort),
-            with_address,
+            address: row_address,
             cut_after: Some(CUT_AFTER),
         };
         let sort = query.sort.iter().filter_map(|sort| {

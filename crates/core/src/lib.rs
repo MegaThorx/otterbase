@@ -32,17 +32,19 @@ mod runtime;
 pub mod schedule;
 mod session;
 pub mod sql;
+mod sqlite;
 pub mod transfer;
 pub mod transport;
 
 pub use access::{Access, Prompt, Prompts, Question};
-pub use batch::RowBatch;
+pub use batch::{RowBatch, Storage, Stored};
 pub use connection::Connection;
 pub use dialect::Dialect;
 pub use driver::{
     Capabilities, Driver, DriverConnection, Encryption, Identity, Outcome, ServerInfo,
 };
 pub use error::{ConnectError, ConnectErrorKind, QueryError};
+pub use params::file_options;
 pub use params::{
     ConnectionColor, ConnectionParams, ConnectionProfile, Credentials, Environment, HostPort,
     Outdated, Password, Remember, SshSettings, TlsMode, TlsSettings,

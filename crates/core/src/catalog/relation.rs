@@ -32,6 +32,10 @@ pub struct Relation {
     pub estimated_rows: Option<u64>,
     /// The query of a view, if definitions were asked for.
     pub definition: Option<String>,
+    /// The whole statement that created it, for databases that keep nothing
+    /// else, if definitions were asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// Its rows don't survive a crash.
     pub unlogged: bool,
     /// Policies apply to the owner as well.
@@ -195,6 +199,9 @@ pub enum Generated {
 #[serde(default)]
 pub struct Constraint {
     pub name: String,
+    /// The database doesn't have this name, it only tells it from others here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unnamed: bool,
     pub kind: ConstraintKind,
     pub columns: Vec<String>,
     /// As it would be written in SQL, such as `CHECK (a > 0)`.
@@ -222,6 +229,9 @@ pub enum ConstraintKind {
 #[serde(default)]
 pub struct ForeignKey {
     pub name: String,
+    /// The database doesn't have this name, it only tells it from others here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unnamed: bool,
     pub columns: Vec<String>,
     pub references: ObjectName,
     /// In the order of `columns`.

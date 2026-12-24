@@ -1,14 +1,14 @@
 use std::fmt;
 
 use super::{Change, EditTarget};
-use crate::{QueryError, Rows, Session, TransactionState, session::Exclusive};
+use crate::{QueryError, Rows, Session, Stored, TransactionState, session::Exclusive};
 
 /// A row after it was saved: what the server made of it, with defaults,
 /// triggers, and computed columns applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SavedRow {
     /// One value for each of the expressions given to [`save`].
-    Now(Vec<Option<String>>),
+    Now(Vec<Option<Stored>>),
     Deleted,
     /// It was written but can't be read back, for example because a row
     /// policy hides it.
@@ -52,7 +52,7 @@ pub enum ConflictKind {
     /// The row is gone, or it has another key or address now.
     Gone,
     /// The row as it is now, with one value for each expression.
-    Changed(Vec<Option<String>>),
+    Changed(Vec<Option<Stored>>),
     /// More than one row has this key.
     Several(usize),
 }
@@ -164,7 +164,7 @@ impl Work {
             ));
         }
         let (start, finish, undo) = match own_transaction {
-            true => ("begin", "commit", "rollback"),
+            true => (dialect.begin_writing(), "commit", "rollback"),
             false => (
                 "savepoint otterbase_save",
                 "release savepoint otterbase_save",
@@ -230,14 +230,14 @@ impl Work {
                 continue;
             }
             let rows = match self.target.find_written(change, dialect) {
-                _ if dialect.has_returning() => rows,
+                _ if self.target.returns(dialect) => rows,
                 Some(sql) => self.run(Some(ix), &sql).await?,
                 None => Rows::default(),
             };
             let place = rows.iter().next().map(|row| {
                 let columns = self.target.locator.columns().iter().enumerate();
                 columns
-                    .map(|(ix, name)| (name.clone(), row.string(ix)))
+                    .map(|(ix, name)| (name.clone(), row.stored(ix)))
                     .collect::<Vec<_>>()
             });
             places.push(place);
@@ -318,7 +318,7 @@ impl Work {
     }
 }
 
-fn first(rows: &Rows) -> Option<Vec<Option<String>>> {
+fn first(rows: &Rows) -> Option<Vec<Option<Stored>>> {
     let row = rows.iter().next()?;
-    Some((0..rows.columns().len()).map(|ix| row.string(ix)).collect())
+    Some((0..rows.columns().len()).map(|ix| row.stored(ix)).collect())
 }

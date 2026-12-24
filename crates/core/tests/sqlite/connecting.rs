@@ -1,0 +1,209 @@
+use std::path::Path;
+
+use otterbase_core::{
+    ConnectError, ConnectErrorKind, ConnectionProfile, Core, Credentials, parse_url,
+};
+
+use crate::{File, all, common::fetch, one, setup};
+
+fn fails(url: &str) -> ConnectError {
+    fails_with(url, |_| {})
+}
+
+fn fails_with(url: &str, change: impl FnOnce(&mut ConnectionProfile)) -> ConnectError {
+    let core = Core::new().unwrap();
+    let mut profile = ConnectionProfile::new(parse_url(url).unwrap().0);
+    change(&mut profile);
+    let result = core
+        .open(&profile, Credentials::default())
+        .recv_blocking()
+        .unwrap();
+    result.err().unwrap()
+}
+
+#[test]
+fn a_path_with_a_mistake_never_creates_a_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("missing.db");
+    let url = path.to_str().unwrap();
+    for url in [url.to_owned(), format!("sqlite://{url}?mode=rwc")] {
+        let error = fails(&url);
+        assert_eq!(error.kind, ConnectErrorKind::Unreachable);
+        assert!(error.message.starts_with("There is no file"), "{error}");
+    }
+    let file = File::new("");
+    let error = fails_with(&file.path, |profile| {
+        profile
+            .params
+            .options
+            .insert("attach:old".into(), url.into());
+    });
+    assert!(
+        error
+            .message
+            .contains("The attached database old can't be opened. There is no")
+    );
+    let session = file.session();
+    assert!(fetch(&session, &format!("attach '{url}' as b")).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn says_what_is_wrong_with_a_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+    std::fs::write(path("text.db"), "This is only some text.\n".repeat(400)).unwrap();
+    let error = fails(&path("text.db"));
+    assert_eq!(error.kind, ConnectErrorKind::Refused);
+    assert!(
+        error
+            .message
+            .ends_with("isn't an SQLite database, or it is encrypted."),
+        "{error}"
+    );
+    let error = fails(&format!("sqlite://{}", folder.path().to_str().unwrap()));
+    assert!(error.message.ends_with("is a folder."), "{error}");
+
+    let file = File::new("create table t (a)");
+    let other = file.other();
+    other.execute_batch("begin exclusive").unwrap();
+    let error = fails_with(&file.path, |profile| {
+        profile
+            .params
+            .options
+            .insert("busy_timeout".into(), "1".into());
+    });
+    assert!(
+        error.message.contains("locked by another program"),
+        "{error}"
+    );
+}
+
+#[test]
+fn new_files_are_databases_and_replace_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("new.db");
+    let sqlite = otterbase_core::driver::by_id("sqlite").unwrap();
+    sqlite.create_file(path.to_str().unwrap()).unwrap();
+    assert!(
+        std::fs::read(&path)
+            .unwrap()
+            .starts_with(b"SQLite format 3\0")
+    );
+    std::fs::write(&path, "mine").unwrap();
+    let error = sqlite.create_file(path.to_str().unwrap()).unwrap_err();
+    assert!(error.message.ends_with("exists already."));
+    assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+}
+
+#[test]
+fn sessions_share_a_database_in_memory_and_connections_dont() {
+    let (_core, connection) = crate::common::open_url(":memory:", |_| {});
+    let first = connection.open_session().recv_blocking().unwrap().unwrap();
+    setup(&first, "create table t (a); insert into t values (1)");
+    drop(first);
+    let second = connection.open_session().recv_blocking().unwrap().unwrap();
+    assert_eq!(one(&second, "select a from t"), "1");
+    assert_eq!(connection.label(), "In memory");
+    let (_core, another) = crate::common::open_url(":memory:", |_| {});
+    let session = another.open_session().recv_blocking().unwrap().unwrap();
+    assert!(fetch(&session, "select a from t").is_err());
+
+    // A path would be taken for the name of another database in memory.
+    let file = File::new("create table f (a)");
+    let error = fetch(&second, &format!("attach '{}' as f", file.path)).unwrap_err();
+    assert!(error.message.contains("vfs="), "{error}");
+    setup(
+        &second,
+        &format!("attach 'file:{}?vfs=unix' as f", file.path),
+    );
+    assert_eq!(one(&second, "select count(*) from f.f"), "0");
+}
+
+#[test]
+fn read_only_means_that() {
+    let file = File::with("create table t (a)", |profile| {
+        profile.params.read_only = true
+    });
+    let session = file.session();
+    assert_eq!(one(&session, "select count(*) from t"), "0");
+    for sql in [
+        "insert into t values (1)",
+        "pragma query_only = off",
+        "pragma user_version = 3",
+    ] {
+        let error = fetch(&session, sql).unwrap_err();
+        assert!(
+            error.message.starts_with("This connection is read-only"),
+            "{error}"
+        );
+    }
+    // What gets by the check is stopped by SQLite.
+    let own = File::new("create table t (a)");
+    setup(&session, &format!("attach '{}' as own", own.path));
+    assert!(fetch(&session, "explain insert into own.t values (1)").is_ok());
+    assert!(!session.server().is_protected);
+}
+
+#[cfg(unix)]
+#[test]
+fn protected_files_open_for_reading_and_say_so() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let protect = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let file = File::new("create table t (a); insert into t values (1)");
+    protect(Path::new(&file.path), 0o444);
+    let (_core, connection) = crate::common::open_url(&file.path, |_| {});
+    assert!(connection.server().is_protected);
+    let session = connection.open_session().recv_blocking().unwrap().unwrap();
+    let error = fetch(&session, "insert into t values (1)").unwrap_err();
+    assert!(error.message.contains("can't be written"), "{error}");
+
+    // A log needs a folder that can be written, unless nobody changes the file.
+    let file = File::new("pragma journal_mode = wal; create table t (a); insert into t values (1)");
+    let folder = file.folder.path().to_owned();
+    drop(file.connection);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    for name in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{name}", file.path));
+    }
+    protect(Path::new(&file.path), 0o444);
+    protect(&folder, 0o555);
+    let error = fails(&file.path);
+    let (_core, connection) = crate::common::open_url(&file.path, |profile| {
+        profile
+            .params
+            .options
+            .insert("immutable".into(), "true".into());
+        profile.params.read_only = true;
+    });
+    let rows = fetch(connection.metadata(), "select a from t")
+        .unwrap()
+        .len();
+    protect(&folder, 0o755);
+    assert!(error.message.contains("write-ahead log"), "{error}");
+    assert_eq!(rows, 1);
+}
+
+#[test]
+fn settings_hold_for_every_session() {
+    let old = File::new("create table o (a); insert into o values (7)");
+    let file = File::with("create table t (a)", |profile| {
+        let options = &mut profile.params.options;
+        options.insert("foreign_keys".into(), "off".into());
+        options.insert("attach:old one".into(), old.path.clone());
+    });
+    for _ in 0..2 {
+        let session = file.session();
+        assert_eq!(one(&session, "pragma foreign_keys"), "0");
+        assert_eq!(one(&session, "select a from \"old one\".o"), "7");
+    }
+    let schemas = all(
+        file.connection.metadata(),
+        "select name from pragma_database_list",
+    );
+    assert_eq!(schemas, [["main"], ["old one"]]);
+    let usual = File::new("");
+    assert_eq!(one(&usual.session(), "pragma foreign_keys"), "1");
+}

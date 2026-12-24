@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Sort, TableColumn};
 use crate::{
-    Dialect,
+    Dialect, Stored,
     catalog::{ForeignKey, Generated, Index, ObjectName, Relation, RelationKind},
     dialect::{TokenKind, tokens},
 };
@@ -29,6 +29,11 @@ pub struct TableDetails {
     pub may_update: BTreeSet<String>,
     /// The table is kept in a way that can't undo anything.
     pub is_final: bool,
+    /// What finds a row where that differs between tables. `None` for
+    /// [`Dialect::row_address`], and empty if this one has nothing like that.
+    pub address: Option<Vec<String>>,
+    /// `returning` doesn't work here, although the database has it.
+    pub no_returning: bool,
 }
 
 /// A foreign key, seen from the table it points at.
@@ -39,6 +44,12 @@ pub struct Reference {
 }
 
 impl TableDetails {
+    /// See [`Dialect::row_address`].
+    pub fn row_address(&self, dialect: &dyn Dialect) -> Vec<String> {
+        let usual = || dialect.row_address().iter().map(|name| (*name).to_owned());
+        self.address.clone().unwrap_or_else(|| usual().collect())
+    }
+
     pub fn columns(&self) -> Vec<TableColumn> {
         self.relation
             .columns
@@ -91,6 +102,11 @@ pub struct EditTarget {
     pub numbered: Option<String>,
     /// See [`TableDetails::is_final`].
     pub is_final: bool,
+    /// What columns get by themselves, in SQL, for databases without the
+    /// keyword `default`.
+    pub defaults: BTreeMap<String, String>,
+    /// See [`TableDetails::no_returning`].
+    pub no_returning: bool,
 }
 
 impl EditTarget {
@@ -103,12 +119,25 @@ impl EditTarget {
                 Generated::IdentityAlways | Generated::IdentityByDefault
             )
         });
+        let numbered = numbered.map(|column| column.name.clone());
+        let numbered = match &locator {
+            // Without `returning`, this is what tells a new row's place.
+            Locator::Address(address) if details.no_returning => address.first().cloned(),
+            _ => numbered,
+        };
         Self {
             name: details.name.clone(),
             columns: details.columns(),
             locator,
-            numbered: numbered.map(|column| column.name.clone()),
+            numbered,
+            no_returning: details.no_returning,
             is_final: details.is_final,
+            defaults: details
+                .relation
+                .columns
+                .iter()
+                .filter_map(|column| Some((column.name.clone(), column.default.clone()?)))
+                .collect(),
         }
     }
 
@@ -140,9 +169,8 @@ impl EditTarget {
         let key = keys.find(|key| key.iter().all(|column| shown.contains(&column.as_str())));
         let locator = match key {
             Some(key) => Locator::Key(key.clone()),
-            None if with_address && !dialect.row_address().is_empty() => {
-                let address = dialect.row_address().iter();
-                Locator::Address(address.map(|column| (*column).to_owned()).collect())
+            None if with_address && !details.row_address(dialect).is_empty() => {
+                Locator::Address(details.row_address(dialect))
             }
             None => {
                 return Err(match details.keys.first() {
@@ -174,6 +202,14 @@ impl EditTarget {
         }
     }
 
+    fn literal(&self, column: &str, value: &Stored, dialect: &dyn Dialect) -> String {
+        let type_name = self.type_name(column);
+        match value.storage {
+            Some(storage) => dialect.stored_literal(type_name, &value.text, storage),
+            None => dialect.literal(type_name, &value.text),
+        }
+    }
+
     fn table(&self, dialect: &dyn Dialect) -> String {
         dialect.qualified_name(&self.name.schema, &self.name.name)
     }
@@ -188,11 +224,15 @@ impl EditTarget {
 
     /// A condition for a row with this value, comparing exactly what the user
     /// saw.
-    fn unchanged(&self, column: &str, value: Option<&str>, dialect: &dyn Dialect) -> String {
+    fn unchanged(&self, column: &str, value: Option<&Stored>, dialect: &dyn Dialect) -> String {
         let name = self.column(column, dialect);
         let type_name = self.type_name(column);
         match value {
             None => self.is_null(column, dialect),
+            Some(Stored {
+                text,
+                storage: Some(storage),
+            }) => dialect.holds(&name, type_name, text, *storage),
             Some(text) if dialect.compares_exactly(type_name) => {
                 format!("{name} = {}", dialect.literal(type_name, text))
             }
@@ -202,14 +242,12 @@ impl EditTarget {
 
     /// The condition that finds a row by what `values` say about the columns of
     /// the locator.
-    pub fn locate(&self, values: &[(String, Option<String>)], dialect: &dyn Dialect) -> String {
+    pub fn locate(&self, values: &[(String, Option<Stored>)], dialect: &dyn Dialect) -> String {
         let conditions = values.iter().map(|(column, value)| {
             let name = self.column(column, dialect);
             match value {
                 None => self.is_null(column, dialect),
-                Some(text) => {
-                    format!("{name} = {}", dialect.literal(self.type_name(column), text))
-                }
+                Some(value) => format!("{name} = {}", self.literal(column, value, dialect)),
             }
         });
         conditions.collect::<Vec<_>>().join(" and ")
@@ -220,8 +258,13 @@ impl EditTarget {
         let table = self.table(dialect);
         let value = |(column, value): &(String, NewValue)| match value {
             NewValue::Text(text) => dialect.literal(self.type_name(column), text),
+            NewValue::Stored(value) => self.literal(column, value, dialect),
             NewValue::Null => "null".to_owned(),
-            NewValue::Default => "default".to_owned(),
+            NewValue::Default if dialect.has_default_keyword() => "default".to_owned(),
+            NewValue::Default => match self.defaults.get(column) {
+                Some(default) => format!("({default})"),
+                None => "null".to_owned(),
+            },
         };
         let condition = |change: &Change| {
             let mut conditions = vec![self.locate(change.locator(), dialect)];
@@ -234,11 +277,20 @@ impl EditTarget {
                 .iter()
                 .filter(|(column, _)| !known(column));
             conditions.extend(
-                compared.map(|(column, value)| self.unchanged(column, value.as_deref(), dialect)),
+                compared.map(|(column, value)| self.unchanged(column, value.as_ref(), dialect)),
             );
             conditions.join(" and ")
         };
         let sql = match change {
+            // To leave a column out means the same.
+            Change::Insert { values }
+                if !dialect.has_default_keyword()
+                    && values.iter().any(|(_, value)| *value == NewValue::Default) =>
+            {
+                let mut values = values.clone();
+                values.retain(|(_, value)| *value != NewValue::Default);
+                return self.statement(&Change::Insert { values }, dialect);
+            }
             Change::Insert { values } if values.is_empty() => {
                 format!("insert into {table} {}", dialect.insert_defaults())
             }
@@ -266,7 +318,7 @@ impl EditTarget {
                 return format!("delete from {table}\nwhere {}", condition(change));
             }
         };
-        if !dialect.has_returning() {
+        if !self.returns(dialect) {
             return sql;
         }
         let returned = self.locator.columns().iter();
@@ -274,6 +326,11 @@ impl EditTarget {
             .map(|column| self.column(column, dialect))
             .collect();
         format!("{sql}\nreturning {}", returned.join(", "))
+    }
+
+    /// Whether a statement gives back the locator of its row.
+    pub(super) fn returns(&self, dialect: &dyn Dialect) -> bool {
+        dialect.has_returning() && !self.no_returning
     }
 
     /// Without `returning`: a query for the locator of the row that a change has
@@ -289,20 +346,23 @@ impl EditTarget {
             let is_numbered = self.numbered.as_ref() == Some(column);
             let old = change.locator().iter().find(|(old, _)| old == column);
             let new = set.iter().find(|(new, _)| new == column);
-            let text = match (new, old) {
-                (Some((_, value)), _) => value.text(),
-                (None, Some((_, value))) => value.as_deref(),
+            let literal = match (new, old) {
+                (Some((_, value)), _) => match value {
+                    NewValue::Text(text) => Some(dialect.literal(self.type_name(column), text)),
+                    NewValue::Stored(value) => Some(self.literal(column, value, dialect)),
+                    NewValue::Null | NewValue::Default => None,
+                },
+                (None, Some((_, value))) => value
+                    .as_ref()
+                    .map(|value| self.literal(column, value, dialect)),
                 (None, None) => None,
             };
             let is_insert = matches!(change, Change::Insert { .. });
-            match text {
-                Some(text) => {
-                    let literal = dialect.literal(self.type_name(column), text);
-                    Some(match is_numbered && is_insert {
-                        true => format!("{name} = {}", dialect.numbered(Some(&literal))),
-                        false => format!("{name} = {literal}"),
-                    })
-                }
+            match literal {
+                Some(literal) => Some(match is_numbered && is_insert {
+                    true => format!("{name} = {}", dialect.numbered(Some(&literal))),
+                    false => format!("{name} = {literal}"),
+                }),
                 None if is_numbered && is_insert => {
                     Some(format!("{name} = {}", dialect.numbered(None)))
                 }
@@ -333,7 +393,7 @@ impl EditTarget {
     pub(super) fn read_row(
         &self,
         expressions: &[String],
-        row: &[(String, Option<String>)],
+        row: &[(String, Option<Stored>)],
         dialect: &dyn Dialect,
     ) -> String {
         format!(
@@ -349,7 +409,10 @@ impl EditTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NewValue {
+    /// As the user typed it. The column decides what it is.
     Text(String),
+    /// As it was read, to be written as exactly the same.
+    Stored(Stored),
     Null,
     /// What the table gives the column by itself.
     Default,
@@ -360,6 +423,7 @@ impl NewValue {
     pub fn text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
+            Self::Stored(value) => Some(&value.text),
             Self::Null | Self::Default => None,
         }
     }
@@ -372,7 +436,7 @@ impl From<Option<&str>> for NewValue {
 }
 
 /// Columns with the values that were read from the server.
-pub type Known = Vec<(String, Option<String>)>;
+pub type Known = Vec<(String, Option<Stored>)>;
 
 /// A change to one row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,14 +459,14 @@ pub enum Change {
 }
 
 impl Change {
-    pub(super) fn locator(&self) -> &[(String, Option<String>)] {
+    pub(super) fn locator(&self) -> &[(String, Option<Stored>)] {
         match self {
             Self::Insert { .. } => &[],
             Self::Update { row, .. } | Self::Delete { row, .. } => row,
         }
     }
 
-    pub(super) fn compared(&self) -> &[(String, Option<String>)] {
+    pub(super) fn compared(&self) -> &[(String, Option<Stored>)] {
         match self {
             Self::Insert { .. } => &[],
             Self::Update { compared, .. } | Self::Delete { compared, .. } => compared,
@@ -533,7 +597,7 @@ mod tests {
     fn known(values: &[(&str, Option<&str>)]) -> Known {
         let values = values.iter();
         values
-            .map(|(name, value)| ((*name).into(), value.map(str::to_owned)))
+            .map(|(name, value)| ((*name).into(), value.map(Stored::from)))
             .collect()
     }
 

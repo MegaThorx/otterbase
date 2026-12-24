@@ -8,7 +8,7 @@ use futures_util::{FutureExt as _, Stream, StreamExt as _, future::BoxFuture};
 use tokio::sync::{Semaphore, watch};
 
 use super::query::Wish;
-use crate::{ColumnInfo, Notice, QueryEvent, RowBatch};
+use crate::{ColumnInfo, Notice, QueryEvent, RowBatch, Storage};
 
 /// How long rows may wait for a batch to fill before they are sent anyway.
 const FLUSH_AFTER: Duration = Duration::from_millis(8);
@@ -148,6 +148,24 @@ impl Output {
     where
         I: Iterator<Item = Option<&'a str>>,
     {
+        self.add(|batch| batch.push_row(cells())).await;
+    }
+
+    /// The same for databases where a value can be of another kind than its
+    /// column.
+    pub async fn stored_row<'a, I>(&mut self, cells: impl Fn() -> I)
+    where
+        I: Iterator<Item = Option<(&'a str, Storage)>> + Clone,
+    {
+        self.add(|batch| batch.push_stored(cells())).await;
+    }
+
+    /// Whether more rows would be thrown away, now or by the time they come.
+    pub fn is_skipping(&self) -> bool {
+        self.skipping || self.is_cancelled()
+    }
+
+    async fn add(&mut self, push: impl Fn(&mut RowBatch) -> bool) {
         if self.is_cancelled() || self.skipping {
             // Rows already on their way are dropped, not delivered.
             return;
@@ -160,10 +178,10 @@ impl Output {
         if self.batch.rows() == 0 {
             self.batch_started = Instant::now();
         }
-        if !self.batch.push_row(cells()) {
+        if !push(&mut self.batch) {
             self.flush().await;
             // Servers limit a row to far less than an empty batch can hold.
-            let fits = self.batch.push_row(cells());
+            let fits = push(&mut self.batch);
             debug_assert!(fits);
         }
         if self.batch.is_full() || self.batch_started.elapsed() >= FLUSH_AFTER {

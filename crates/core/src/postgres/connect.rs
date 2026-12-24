@@ -499,6 +499,7 @@ fn server_info(connection: &Connection<Tap, BoundStream<Tap>>) -> ServerInfo {
         .and_then(|major| major.parse().ok())
         .unwrap_or_default();
     ServerInfo {
+        is_protected: false,
         version: version.to_owned(),
         major,
         capabilities: Capabilities {

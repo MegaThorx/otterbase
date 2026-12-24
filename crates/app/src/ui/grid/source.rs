@@ -274,10 +274,7 @@ impl Source {
         let finder = target.clone().ok().or_else(|| {
             let mut keys = details.keys.iter();
             let key = keys.find(|key| key.iter().all(|name| shown.contains(&name.as_str())));
-            let address = || {
-                let names = dialect.row_address().iter();
-                Locator::Address(names.map(|name| (*name).to_owned()).collect())
-            };
+            let address = || Locator::Address(details.row_address(dialect));
             let locator = match key {
                 Some(key) => Some(Locator::Key(key.clone())),
                 None => address_at.map(|_| address()),

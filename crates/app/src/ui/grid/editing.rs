@@ -230,8 +230,13 @@ impl GridView {
             let model = self.model(cx);
             let is_original = match row {
                 RowId::Read(number) if !model.is_cut_originally(number, column) => {
-                    let original = NewValue::from(model.original(number, column));
-                    original == value
+                    // The same text can be another value, if the column takes any kind.
+                    match &value {
+                        NewValue::Stored(value) => {
+                            model.stored(number, column).as_ref() == Some(value)
+                        }
+                        value => NewValue::from(model.original(number, column)) == *value,
+                    }
                 }
                 RowId::Read(_) => false,
                 RowId::New(_) => value == NewValue::Default,

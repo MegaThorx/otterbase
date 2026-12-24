@@ -399,6 +399,7 @@ fn server_info(version: &str) -> ServerInfo {
     let mut next = || parts.next().unwrap_or(0);
     let (major, minor): (u32, u32) = (next(), next());
     ServerInfo {
+        is_protected: false,
         version: match is_maria {
             true => format!("{number}-MariaDB"),
             false => number.to_owned(),

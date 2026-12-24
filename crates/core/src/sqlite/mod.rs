@@ -1,0 +1,148 @@
+//! The driver for SQLite, which is built in: version and extensions are those
+//! of `libsqlite3-sys`.
+//!
+//! There is no server. Every session has a thread that owns its connection to
+//! the file, see [`worker`]. Rows go through a [`pipe`] that makes the thread
+//! wait, and a result that nobody reads on lets go of the file, so that
+//! others can write.
+
+mod definition;
+mod dialect;
+mod error;
+mod introspect;
+mod keywords;
+mod open;
+mod pipe;
+mod place;
+mod run;
+mod split;
+mod spool;
+mod value;
+mod vocabulary;
+mod worker;
+
+use std::{any::Any, sync::Arc};
+
+use async_trait::async_trait;
+
+use crate::{
+    Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver,
+    DriverConnection, QueryError, Session,
+    catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
+    data::TableDetails,
+    transport::{Target, Transport},
+};
+
+pub use dialect::SqliteDialect;
+
+pub struct Sqlite;
+
+#[async_trait]
+impl Driver for Sqlite {
+    fn id(&self) -> &'static str {
+        "sqlite"
+    }
+
+    fn name(&self) -> &'static str {
+        "SQLite"
+    }
+
+    fn url_schemes(&self) -> &'static [&'static str] {
+        &["sqlite", "sqlite3", "file"]
+    }
+
+    fn default_port(&self) -> Option<u16> {
+        None
+    }
+
+    fn file_endings(&self) -> &'static [&'static str] {
+        &place::ENDINGS
+    }
+
+    fn create_file(&self, path: &str) -> Result<(), ConnectError> {
+        open::create(path)
+    }
+
+    fn hold(
+        &self,
+        params: &ConnectionParams,
+    ) -> Option<(ConnectionParams, Box<dyn Any + Send + Sync>)> {
+        let (params, connection) = open::hold(params)?;
+        Some((params, Box::new(connection)))
+    }
+
+    fn dialect(&self) -> &'static dyn Dialect {
+        &SqliteDialect
+    }
+
+    fn default_schema(&self, _: &ConnectionParams) -> Option<String> {
+        Some("main".into())
+    }
+
+    fn recognizes(&self, url: &str) -> bool {
+        place::recognizes(url)
+    }
+
+    fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Credentials), ConnectError> {
+        place::parse(url)
+    }
+
+    fn targets(&self, _: &ConnectionParams) -> Vec<Target> {
+        Vec::new()
+    }
+
+    async fn connect(
+        &self,
+        params: &ConnectionParams,
+        _: &Access,
+        _: Arc<dyn Transport>,
+    ) -> Result<Box<dyn DriverConnection>, ConnectError> {
+        Ok(Box::new(run::connect(params).await?))
+    }
+
+    async fn introspect(
+        &self,
+        session: &Session,
+        what: &Introspect,
+    ) -> Result<Catalog, QueryError> {
+        introspect::introspect(session, what).await
+    }
+
+    async fn sizes(
+        &self,
+        _session: &Session,
+        _schema: &str,
+        _table: Option<&str>,
+    ) -> Result<Vec<RelationSize>, QueryError> {
+        Ok(Vec::new())
+    }
+
+    async fn usages(
+        &self,
+        _session: &Session,
+        _object: &ObjectRef,
+    ) -> Result<Vec<Usage>, QueryError> {
+        Ok(Vec::new())
+    }
+
+    /// No function changes anything, so the text says it all.
+    async fn only_reads(&self, _: &Session, _: &str) -> bool {
+        true
+    }
+
+    async fn describe_table(
+        &self,
+        session: &Session,
+        table: &ObjectName,
+    ) -> Result<Option<TableDetails>, QueryError> {
+        introspect::describe_table(session, table).await
+    }
+
+    async fn resolve_columns(
+        &self,
+        session: &Session,
+        columns: &mut [ColumnInfo],
+    ) -> Result<(), QueryError> {
+        introspect::resolve_columns(session, columns).await
+    }
+}

@@ -12,7 +12,7 @@ mod vocabulary;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    QueryError, ServerInfo, TypeCategory,
+    QueryError, ServerInfo, Storage, TypeCategory,
     catalog::{ObjectName, ObjectRef},
     ddl::DdlWriter,
 };
@@ -48,6 +48,29 @@ pub trait Dialect: Send + Sync + 'static {
     /// long and rounds numbers without a word.
     fn literal(&self, _type_name: &str, text: &str) -> String {
         self.quote_literal(text)
+    }
+
+    /// The same for a value that was read, where a row can hold another kind of
+    /// value than its column says. See [`RowBatch::storage`](crate::RowBatch::storage).
+    fn stored_literal(&self, type_name: &str, text: &str, _storage: Storage) -> String {
+        self.literal(type_name, text)
+    }
+
+    /// Whether an expression is a value like this, of the same kind and down to
+    /// upper and lower case.
+    fn holds(&self, expression: &str, type_name: &str, text: &str, _storage: Storage) -> String {
+        self.prints(expression, type_name, text)
+    }
+
+    /// Whether `default` works in place of a value.
+    fn has_default_keyword(&self) -> bool {
+        true
+    }
+
+    /// Whether a column can hold different kinds of values, so that text alone
+    /// doesn't say what a value is.
+    fn has_dynamic_types(&self) -> bool {
+        false
     }
 
     /// Text that is exactly what a result shows for this expression, unless it
@@ -336,6 +359,22 @@ pub trait Dialect: Send + Sync + 'static {
             Isolation::Default => "begin".to_owned(),
             level => format!("begin isolation level {}", level.name()),
         }
+    }
+
+    /// Whether transactions can see more or less of each other.
+    fn has_isolation(&self) -> bool {
+        true
+    }
+
+    /// Starts a transaction that is going to change something.
+    fn begin_writing(&self) -> &'static str {
+        "begin"
+    }
+
+    /// Whether a query that is stopped leaves the transaction around it as it
+    /// was.
+    fn stopping_keeps_transaction(&self) -> bool {
+        false
     }
 
     /// Whether a query certainly changes nothing, so that stopping it halfway

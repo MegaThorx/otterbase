@@ -1,11 +1,11 @@
 //! Showing, changing, and writing out rows of real tables.
 
-use otterbase_core::{Connection, Session, TransactionState, catalog::ObjectName, data::*};
+use otterbase_core::{Connection, Session, Stored, TransactionState, catalog::ObjectName, data::*};
 
 use super::{Server, each, series};
 use crate::common::{block_on, fetch, run};
 
-type Cells = Vec<Option<String>>;
+type Cells = Vec<Option<Stored>>;
 
 /// The table `t` of the test's database, unless the test says otherwise.
 struct Table {
@@ -62,12 +62,12 @@ impl Table {
         let rows = fetch(&self.session, sql).unwrap();
         let columns = rows.columns().len();
         rows.iter()
-            .map(|row| (0..columns).map(|ix| row.string(ix)).collect())
+            .map(|row| (0..columns).map(|ix| row.stored(ix)).collect())
             .collect()
     }
 
     fn text(&self, sql: &str) -> String {
-        self.all(sql)[0][0].clone().unwrap()
+        self.all(sql)[0][0].clone().unwrap().text
     }
 
     fn save(&self, changes: Vec<Change>) -> Result<Vec<SavedRow>, SaveError> {
@@ -102,14 +102,14 @@ impl Table {
     }
 }
 
-fn some(text: &str) -> Option<String> {
-    Some(text.to_owned())
+fn some(text: &str) -> Option<Stored> {
+    Some(text.into())
 }
 
 fn known(values: &[(&str, Option<&str>)]) -> Known {
     let values = values.iter();
     values
-        .map(|(name, value)| ((*name).into(), value.map(str::to_owned)))
+        .map(|(name, value)| ((*name).into(), value.map(Stored::from)))
         .collect()
 }
 
@@ -232,7 +232,7 @@ fn every_type_survives_insert_update_and_delete() {
                 let SavedRow::Now(cells) = saved else {
                     panic!("{saved:?}");
                 };
-                assert_eq!(cells[0], Some(row.to_string()));
+                assert_eq!(cells[0], some(&row.to_string()));
                 for (ix, cell) in cells[1..].iter().enumerate() {
                     assert_eq!(
                         cell.as_deref(),

@@ -41,8 +41,8 @@ pub struct TableQuery {
     pub filter: Filter,
     /// The first counts most.
     pub sort: Vec<Sort>,
-    /// Also select what [`Dialect::row_address`] names, after the columns.
-    pub with_address: bool,
+    /// Also select what [`TableDetails::row_address`] names, after the columns.
+    pub address: Vec<String>,
     /// Only show the start of values longer than so many bytes. One more
     /// column at the very end then has a `1` for each column that was cut in
     /// this row and a `0` for the others.
@@ -88,10 +88,7 @@ impl TableQuery {
                 }
             })
             .collect();
-        if self.with_address {
-            let address = dialect.row_address().iter();
-            expressions.extend(address.map(|column| (*column).to_owned()));
-        }
+        expressions.extend(self.address.iter().cloned());
         if self.cut_after.is_some() {
             // Runs of columns that are never cut need no expression each.
             let mut parts: Vec<String> = Vec::new();
@@ -215,7 +212,7 @@ mod tests {
                 descending: false,
             },
         ];
-        query.with_address = true;
+        query.address = vec!["tableoid".into(), "ctid".into()];
         assert_eq!(
             query.select(&PostgresDialect).unwrap(),
             "select \"id\", \"n\", \"Note\", tableoid, ctid\nfrom \"S\".\"order\"\n\

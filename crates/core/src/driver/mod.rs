@@ -5,7 +5,7 @@
 
 mod capabilities;
 
-use std::sync::Arc;
+use std::{any::Any, sync::Arc};
 
 use async_trait::async_trait;
 
@@ -19,6 +19,7 @@ use crate::{
     mysql::MySql,
     postgres::Postgres,
     session::{CopyError, CopySink, CopySource, Output, Session, Status},
+    sqlite::Sqlite,
     transfer::BackupTools,
     transport::{Target, Transport},
 };
@@ -27,7 +28,7 @@ pub use capabilities::Capabilities;
 
 /// Every driver in this build.
 pub const ALL: &[&dyn Driver] = &[
-    &Postgres, &MySql,
+    &Postgres, &MySql, &Sqlite,
     //
 ];
 
@@ -56,7 +57,35 @@ pub trait Driver: Send + Sync + 'static {
         scheme.is_some_and(|scheme| self.url_schemes().contains(&scheme))
     }
 
-    fn default_port(&self) -> u16;
+    /// `None` if there is no server: the database is a file, which
+    /// [`ConnectionParams::file`] names.
+    fn default_port(&self) -> Option<u16>;
+
+    /// Whether the database is a file.
+    fn is_file(&self) -> bool {
+        self.default_port().is_none()
+    }
+
+    /// How the names of its files usually end.
+    fn file_endings(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Makes a file with an empty database. Never replaces one.
+    fn create_file(&self, _path: &str) -> Result<(), ConnectError> {
+        Err(ConnectError::unsupported(
+            "There are no files for this database.",
+        ))
+    }
+
+    /// What has to stay open for as long as a connection does, even if it has
+    /// no session, and the settings that its sessions open with then.
+    fn hold(
+        &self,
+        _params: &ConnectionParams,
+    ) -> Option<(ConnectionParams, Box<dyn Any + Send + Sync>)> {
+        None
+    }
 
     /// Whether a connection sees all databases of its server, as schemas.
     fn shows_all_databases(&self) -> bool {
@@ -213,6 +242,9 @@ pub struct ServerInfo {
     pub capabilities: Capabilities,
     /// `None` if anyone on the way can read along.
     pub encryption: Option<Encryption>,
+    /// Nothing can be written, though nobody asked for that: the file or its
+    /// disk is protected.
+    pub is_protected: bool,
 }
 
 /// How a connection to a server is encrypted.
