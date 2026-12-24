@@ -738,7 +738,9 @@ asks the server about every error found. Preparing a statement can run functions
 `Connection::naming` finds the code that has to change with the name of an object. On Postgres,
 `Dialect::rename` writes the statement. Where the server doesn't follow names into code,
 `Naming::plan` makes a `Plan` with everything in it: `DdlWriter::code` finds the body in a
-definition, and new texts are tried under another name before anything changes.
+definition, and new texts are tried under another name before anything changes. For each definer
+that a rename sets, something empty is made first, as only some users may do that. A name that
+exists is refused by `Changed::is_taken`, because a plan would drop what has it.
 `features/rename.rs` shows all of it before it runs.
 
 ## Tests
