@@ -513,6 +513,42 @@ fn tables_work_as_before() {
     }
 }
 
+/// They would be useless as text.
+#[test]
+fn shapes_stay_shapes_between_mysql_and_mariadb() {
+    let places = Place::all();
+    let places: Vec<_> = places.iter().filter(|place| !place.is_postgres()).collect();
+    for from in &places {
+        from.schema("copy_shapes");
+        run(
+            &from.session,
+            "create table copy_shapes.a (id int primary key, spot point, area polygon not null, \
+             more geometrycollection, any_kind geometry); \
+             insert into copy_shapes.a values (1, st_geomfromtext('point(9.7 47.4)', 4326), \
+             st_geomfromtext('polygon((0 0,1 0,1 1,0 0))'), \
+             st_geomfromtext('geometrycollection(point(1 2))'), null)",
+        );
+    }
+    let read = "select column_type from information_schema.columns \
+                where table_schema = 'copy_shapes_new' order by ordinal_position limit 1, 2";
+    let sql = "select st_srid(spot), hex(st_aswkb(area)), st_astext(more), any_kind \
+               from copy_shapes";
+    for from in &places {
+        for to in &places {
+            to.schema("copy_shapes_new");
+            let job = one(("copy_shapes", "a"), ("copy_shapes_new", "a"));
+            assert_eq!(copy(from, to, &job).unwrap().rows, 1);
+            assert_eq!(texts(to, read), ["point", "polygon"]);
+            let (old, new) = (format!("{sql}.a"), format!("{sql}_new.a"));
+            assert_eq!(texts(from, &old), texts(to, &new));
+            to.drop_schema("copy_shapes_new");
+        }
+    }
+    for place in &places {
+        place.drop_schema("copy_shapes");
+    }
+}
+
 /// Keys of MySQL are often larger than what counts up elsewhere, and whatever
 /// refers to them needs the same type.
 #[test]

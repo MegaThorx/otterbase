@@ -1271,6 +1271,8 @@ fn is_narrower(from: &Shape, to: &Shape) -> bool {
                 || *padded && !a
         }
         (Text { .. }, _) => true,
+        // They all have the same length.
+        (Uuid, Text { chars, bytes, .. }) => [chars, bytes].into_iter().flatten().any(|n| *n < 36),
         (_, Text { chars, bytes, .. }) => {
             chars.is_some_and(|chars| chars < 64) || bytes.is_some_and(|bytes| bytes < 256)
         }

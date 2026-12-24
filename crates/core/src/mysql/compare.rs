@@ -104,6 +104,8 @@ impl RowDialect for MySqlRows {
             _ => Shape::Own {
                 driver: "mysql",
                 name: match category {
+                    // MariaDB only knows the long name.
+                    _ if base == "geomcollection" => "geometrycollection".into(),
                     // `point` and `geometry` are written the same way.
                     TypeCategory::Geometry => base.to_owned(),
                     _ => lower.clone(),
@@ -333,6 +335,11 @@ impl RowDialect for MySqlRows {
                 mapped.collation = exact();
                 "char(36)".into()
             }
+            // MySQL and MariaDB have the same ones.
+            Shape::Own {
+                driver: "mysql",
+                name,
+            } if MySqlDialect.type_category(name) == TypeCategory::Geometry => name.clone(),
             Shape::Own { name, .. } => {
                 let name = name.clone();
                 let mapped = text(None, &mut note);
