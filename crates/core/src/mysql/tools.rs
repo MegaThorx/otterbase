@@ -49,12 +49,29 @@ impl BackupTools for MySqlTools {
         }
     }
 
+    fn terms_for(&self, server: &ServerInfo) -> BackupTerms {
+        let ours = usize::from(is_maria(&server.version));
+        BackupTerms {
+            dump: DUMP[ours],
+            restore: CLIENT[ours],
+            ..self.terms()
+        }
+    }
+
     fn find(&self, _: u32, folder: Option<&Path>) -> Result<Program, JobError> {
         choose(&DUMP, false, folder)
     }
 
     fn find_for(&self, server: &ServerInfo, folder: Option<&Path>) -> Result<Program, JobError> {
         choose(&DUMP, is_maria(&server.version), folder)
+    }
+
+    fn find_restore(
+        &self,
+        server: &ServerInfo,
+        folder: Option<&Path>,
+    ) -> Result<Program, JobError> {
+        choose(&CLIENT, is_maria(&server.version), folder)
     }
 
     fn backup(

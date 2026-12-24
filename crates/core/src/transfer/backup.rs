@@ -344,12 +344,27 @@ pub struct BackupTerms {
 pub trait BackupTools: Send + Sync {
     fn terms(&self) -> BackupTerms;
 
+    /// The same for one server, as relatives have names of their own.
+    fn terms_for(&self, server: &ServerInfo) -> BackupTerms {
+        let _ = server;
+        self.terms()
+    }
+
     /// The program that would back up such a server, or what is missing.
     fn find(&self, server_major: u32, folder: Option<&Path>) -> Result<Program, JobError>;
 
     /// The same for databases where the version isn't all that counts.
     fn find_for(&self, server: &ServerInfo, folder: Option<&Path>) -> Result<Program, JobError> {
         self.find(server.major, folder)
+    }
+
+    /// The program that would restore a backup there.
+    fn find_restore(
+        &self,
+        server: &ServerInfo,
+        folder: Option<&Path>,
+    ) -> Result<Program, JobError> {
+        self.find_for(server, folder)
     }
 
     fn backup(

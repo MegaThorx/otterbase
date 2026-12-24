@@ -1,7 +1,11 @@
 //! The dialogs for backups, and for restoring them.
 
-use std::path::PathBuf;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
+use async_channel::Receiver;
 use gpui_kit::{
     assets::IconName,
     component::{Sizable as _, WindowExt as _, h_flex, input::InputState, v_flex},
@@ -9,11 +13,12 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
+    ServerInfo,
     catalog::ObjectName,
     driver,
     transfer::{
-        Archive, Backup, BackupFormat, BackupTerms, Content, IfExists, Job, JobError, Restore,
-        RestoreErrors, is_archive,
+        Archive, Backup, BackupFormat, BackupTerms, BackupTools, Content, IfExists, Job, JobError,
+        Program, Restore, RestoreErrors, is_archive,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -25,7 +30,7 @@ use super::{
 };
 use crate::{
     registry::Setting,
-    state::State,
+    state::{State, connections::Opened},
     ui::{self, Choice},
 };
 
@@ -34,8 +39,9 @@ use crate::{
 struct Kept {
     format: BackupFormat,
     folder: Option<PathBuf>,
-    /// Where the programs are, if not in one of the usual places.
-    programs: Option<PathBuf>,
+    /// Where the programs are, if not in one of the usual places, by the name
+    /// of the one that writes backups.
+    programs: BTreeMap<String, PathBuf>,
     without_owners: bool,
     without_privileges: bool,
 }
@@ -104,7 +110,48 @@ fn terms(connection: Uuid, cx: &App) -> Option<BackupTerms> {
     let connections = State::global(cx).connections.read(cx);
     let profile = connections.profile(connection)?;
     let driver = driver::by_id(&profile.params.driver)?;
-    Some(driver.backup_tools()?.terms())
+    let tools = driver.backup_tools()?;
+    Some(match connections.connection(connection) {
+        Some(open) => tools.terms_for(open.server()),
+        None => tools.terms(),
+    })
+}
+
+/// Looks for the program that `find` wants, and tells which one it is or what
+/// is missing.
+async fn look_for(
+    opened: Receiver<Opened>,
+    folder: Option<PathBuf>,
+    find: fn(&dyn BackupTools, &ServerInfo, Option<&Path>) -> Result<Program, JobError>,
+) -> Result<SharedString, SharedString> {
+    let closed = || SharedString::from("The connection was closed.");
+    let connection = opened.recv().await.map_err(|_| closed())?;
+    let connection = connection.map_err(|error| error.message)?;
+    parts::background(move |_| {
+        let missing = || JobError::invalid("This database has no programs for backups.");
+        let tools = connection.driver().backup_tools().ok_or_else(missing)?;
+        let program = find(tools, connection.server(), folder.as_deref())?;
+        Ok(SharedString::from(format!(
+            "Uses {} {} in {}",
+            program.path.file_name().unwrap_or_default().display(),
+            program.version,
+            program.path.parent().unwrap_or(&program.path).display()
+        )))
+    })
+    .await
+}
+
+/// Keeps where the user said the programs are, or that it isn't needed.
+fn keep_folder(kept: &mut Kept, terms: &BackupTerms, folder: Option<&PathBuf>) {
+    match folder {
+        Some(folder) => {
+            let folder = folder.clone();
+            kept.programs.insert(terms.dump.to_owned(), folder);
+        }
+        None => {
+            kept.programs.remove(terms.dump);
+        }
+    }
 }
 
 /// What a backup has.
@@ -253,7 +300,7 @@ impl BackupForm {
         let target = cx.new(|cx| PathField::new("File", Pick::Save, "~/backup.dump", window, cx));
         let programs = cx
             .new(|cx| PathField::new("Programs", Pick::Folder, "Found automatically", window, cx));
-        if let Some(folder) = &kept.programs {
+        if let Some(folder) = kept.programs.get(terms.dump) {
             let input = programs.read(cx).input().clone();
             parts::set(&input, folder.display().to_string(), window, cx);
         }
@@ -372,26 +419,13 @@ impl BackupForm {
         let connections = State::global(cx).connections.clone();
         let opened = connections.update(cx, |c, cx| c.open(self.connection, cx));
         self.finding = cx.spawn(async move |this, cx| {
-            let found = async {
-                let closed = || SharedString::from("The connection was closed.");
-                let connection = opened.recv().await.map_err(|_| closed())?;
-                let connection = connection.map_err(|error| error.message)?;
-                parts::background(move |_| {
-                    let missing =
-                        || JobError::invalid("This database has no programs for backups.");
-                    let tools = connection.driver().backup_tools().ok_or_else(missing)?;
-                    let program = tools.find_for(connection.server(), folder.as_deref())?;
-                    Ok(SharedString::from(format!(
-                        "Uses {} {} in {}",
-                        program.path.file_name().unwrap_or_default().display(),
-                        program.version,
-                        program.path.parent().unwrap_or(&program.path).display()
-                    )))
-                })
-                .await
-            }
+            let found = look_for(opened, folder, |tools, server, folder| {
+                tools.find_for(server, folder)
+            })
             .await;
             let _ = this.update(cx, |this, cx| {
+                // Which of the relatives it is, is known by now.
+                this.terms = terms(this.connection, cx).unwrap_or(this.terms);
                 this.program = Some(found);
                 cx.notify();
             });
@@ -475,16 +509,13 @@ impl BackupForm {
                 return false;
             }
         };
-        KEPT.set(
-            Some(Kept {
-                format: job.format,
-                folder: job.target.parent().map(ToOwned::to_owned),
-                programs: job.programs.clone(),
-                without_owners: !job.owners,
-                without_privileges: !job.privileges,
-            }),
-            cx,
-        );
+        let mut kept = KEPT.get(cx).unwrap_or_default();
+        kept.format = job.format;
+        kept.folder = job.target.parent().map(ToOwned::to_owned);
+        kept.without_owners = !job.owners;
+        kept.without_privileges = !job.privileges;
+        keep_folder(&mut kept, &self.terms, job.programs.as_ref());
+        KEPT.set(Some(kept), cx);
         let connection = self.connection;
         cx.defer(move |cx| run::run("Back up", connection, Job::Backup(job), cx));
         true
@@ -661,6 +692,10 @@ struct RestoreForm {
     disable_triggers: bool,
     jobs: Entity<InputState>,
     programs: Entity<PathField>,
+    /// Which program does the work, or what is missing. Only looked for where
+    /// it is needed for every backup.
+    program: Option<Result<SharedString, SharedString>>,
+    finding: Task<()>,
     reading: Option<Task<()>>,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -720,7 +755,7 @@ impl RestoreForm {
         }
         let programs = cx
             .new(|cx| PathField::new("Programs", Pick::Folder, "Found automatically", window, cx));
-        if let Some(folder) = &kept.programs {
+        if let Some(folder) = kept.programs.get(terms.dump) {
             let input = programs.read(cx).input().clone();
             parts::set(&input, folder.display().to_string(), window, cx);
         }
@@ -746,11 +781,13 @@ impl RestoreForm {
             }),
             cx.subscribe(&programs, |this, _, event, cx| {
                 if matches!(event, PathEvent::Settled) {
+                    this.error = None;
                     this.read(cx);
+                    this.find(cx);
                 }
             }),
         ];
-        Self {
+        let mut this = Self {
             connection,
             terms,
             file,
@@ -766,10 +803,37 @@ impl RestoreForm {
             disable_triggers: false,
             jobs: field("1", "1", window, cx),
             programs,
+            program: None,
+            finding: Task::ready(()),
             reading: None,
             error: None,
             _subscriptions: subscriptions,
+        };
+        this.find(cx);
+        this
+    }
+
+    fn find(&mut self, cx: &mut Context<Self>) {
+        self.program = None;
+        if !self.terms.runs_scripts {
+            return;
         }
+        let folder = self.programs.read(cx).path(cx);
+        let connections = State::global(cx).connections.clone();
+        let opened = connections.update(cx, |c, cx| c.open(self.connection, cx));
+        self.finding = cx.spawn(async move |this, cx| {
+            let found = look_for(opened, folder, |tools, server, folder| {
+                tools.find_restore(server, folder)
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                // Which of the relatives it is, is known by now.
+                this.terms = terms(this.connection, cx).unwrap_or(this.terms);
+                this.program = Some(found);
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     /// Lists what is in the backup.
@@ -874,8 +938,16 @@ impl RestoreForm {
     /// Whether the dialog can close.
     fn submit(&mut self, cx: &mut Context<Self>) -> bool {
         cx.notify();
-        match self.job(cx) {
+        let missing = self.program.as_ref().is_some_and(Result::is_err);
+        let job = match missing {
+            true => Err("Without the program nothing can be restored.".into()),
+            false => self.job(cx),
+        };
+        match job {
             Ok(job) => {
+                let mut kept = KEPT.get(cx).unwrap_or_default();
+                keep_folder(&mut kept, &self.terms, job.programs.as_ref());
+                KEPT.set(Some(kept), cx);
                 let connection = self.connection;
                 cx.defer(move |cx| run::run("Restore", connection, Job::Restore(job), cx));
                 true
@@ -956,6 +1028,9 @@ impl Render for RestoreForm {
                     format!("{} in", terms.restore),
                     self.programs.clone(),
                 ))
+            })
+            .when(terms.runs_scripts, |left| {
+                left.child(program_note(self.program.as_ref(), terms.restore, cx))
             })
             .when(!terms.takes_back, |left| {
                 left.child(parts::note(
