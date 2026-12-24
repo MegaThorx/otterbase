@@ -77,10 +77,15 @@ impl GridView {
 
     /// Says why something didn't happen.
     pub(super) fn refuse(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let before = match self.refused.take() {
+            Some((_, before)) => Some(before),
+            None => (!self.is_failure).then(|| self.status.clone()),
+        };
         self.set_status(why, true, cx);
+        self.refused = before.map(|before| (self.head_cell(cx), before));
     }
 
-    fn head_cell(&self, cx: &App) -> Option<(RowId, usize)> {
+    pub(super) fn head_cell(&self, cx: &App) -> Option<(RowId, usize)> {
         let grid = self.grid(cx);
         let (row, place) = grid.selection.head()?;
         let column = grid.model.shown.get(place)?.column;

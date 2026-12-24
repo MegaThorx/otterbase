@@ -323,6 +323,12 @@ impl Source {
         self.details.relation.column(name)
     }
 
+    /// The name of a column in the table, for SQL.
+    pub fn quoted(&self, column: usize) -> String {
+        let name = self.columns[column].as_deref().unwrap_or_default();
+        self.dialect.quote_identifier(name)
+    }
+
     /// Which column of the grid shows this one of the table.
     pub fn place(&self, name: &str) -> Option<usize> {
         self.columns

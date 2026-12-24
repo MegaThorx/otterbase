@@ -378,6 +378,9 @@ fn changes_are_marked_undone_and_saved(cx: &mut TestAppContext) {
     assert!(t.status().contains("numbers this column"), "{}", t.status());
     t.set(0, 3, "9");
     assert!(t.status().contains("computes"), "{}", t.status());
+    // It is about that cell alone.
+    t.select(1, 1);
+    assert!(t.status().contains("3 rows"), "{}", t.status());
 
     t.app.press("alt-insert");
     assert_eq!(t.cells()[0], "…|…|…|…");
@@ -878,6 +881,36 @@ fn arrays_are_changed_item_by_item(cx: &mut TestAppContext) {
         t.sql("select array_to_json(tags) from t"),
         [Some(r#"["a, b",null,"","say \"hi\""]"#.into())]
     );
+}
+
+#[gpui_kit::test]
+fn pictures_load_by_themselves(cx: &mut TestAppContext) {
+    // Only how it starts matters here.
+    let sql = "create table t (id int primary key, data bytea);
+        insert into t values
+            (1, '\\x89504e470d0a1a0a' || decode(repeat('00', 100000), 'hex')),
+            (2, decode(repeat('01', 100000), 'hex')),
+            (3, '\\x89504e470d0a1a0a' || decode(repeat('00', 6000000), 'hex'))";
+    let Some(mut t) = table("grid_pictures", sql, cx) else {
+        return;
+    };
+    let is_cut = |t: &mut Tester, row: u32| {
+        t.act(move |view, _, cx| view.model(cx).is_cut(RowId::Read(row), 1))
+    };
+    t.app.press("f3");
+    t.select(0, 1);
+    assert!(is_cut(&mut t, 0));
+    let view = t.act(|_, _, cx| cx.entity());
+    t.app
+        .wait(move |_, cx| !view.read(cx).model(cx).is_cut(RowId::Read(0), 1));
+    // Not what is no picture, or too large.
+    for row in [1, 2] {
+        t.select(row as usize, 1);
+        t.app.pass(std::time::Duration::from_secs(1));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        t.app.pass(std::time::Duration::from_secs(1));
+        assert!(is_cut(&mut t, row));
+    }
 }
 
 #[gpui_kit::test]
