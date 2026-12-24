@@ -978,9 +978,18 @@ fn details(answers: &Answers, wanted: &str, is_protected: bool) -> Option<TableD
             })
     });
     let referenced_by = references.collect();
-    let relation = schema.relations.swap_remove(place);
+    let mut relation = schema.relations.swap_remove(place);
     let sql = relation.source.as_deref().unwrap_or_default();
     let text = TableText::read(sql);
+    // Without `autoincrement` it counts just the same. Only a table that
+    // rows go into has to know.
+    let counts = text.as_ref().and_then(rowid_alias).map(str::to_owned);
+    if let Some(column) = counts.and_then(|name| {
+        let mut columns = relation.columns.iter_mut();
+        columns.find(|column| column.name.eq_ignore_ascii_case(&name))
+    }) {
+        column.generated = Generated::IdentityByDefault;
+    }
     let without_rowid = text.as_ref().is_some_and(|text| text.without_rowid);
     let is_own = relation.extension.is_some();
     let may_change = relation.kind == RelationKind::Table && !is_own && !is_protected;

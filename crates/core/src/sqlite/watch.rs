@@ -1,8 +1,12 @@
 //! Notices when somebody else changes, deletes, or replaces the files.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -14,19 +18,43 @@ use crate::{
     driver::{Outside, Watcher},
 };
 
-/// Counts what the sessions of this program change, to tell it from what
-/// others do.
-static OWN: AtomicU64 = AtomicU64::new(0);
+/// Counts what the sessions of this program change in each file, to tell it
+/// from what others do.
+static OWN: LazyLock<Mutex<HashMap<String, Arc<AtomicU64>>>> = LazyLock::new(Mutex::default);
 
-pub(super) fn own_change() {
-    OWN.fetch_add(1, Ordering::AcqRel);
+/// The counters of the files that a session works on.
+pub(super) struct Own(Vec<Arc<AtomicU64>>);
+
+impl Own {
+    pub fn new(params: &ConnectionParams) -> Self {
+        let attached = place::attached(params).map(|(_, path)| path);
+        let paths = [params.file.as_str()].into_iter().chain(attached);
+        let mut known = OWN.lock().unwrap_or_else(PoisonError::into_inner);
+        Self(
+            paths
+                .map(|path| known.entry(path.to_owned()).or_default().clone())
+                .collect(),
+        )
+    }
+
+    pub fn changed(&self) {
+        for count in &self.0 {
+            count.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn count(&self) -> u64 {
+        let counts = self.0.iter().map(|count| count.load(Ordering::Acquire));
+        counts.sum()
+    }
 }
 
 pub(super) struct FileWatcher {
     files: Vec<File>,
     /// How often one of them wasn't there in a row.
     missing: u8,
-    own: u64,
+    own: Own,
+    counted: u64,
 }
 
 struct File {
@@ -102,10 +130,12 @@ impl FileWatcher {
         let main = (!is_memory && !is_immutable).then_some(("main", params.file.as_str()));
         let files = main.into_iter().chain(place::attached(params));
         let files: Vec<_> = files.map(|(name, path)| File::new(name, path)).collect();
+        let own = Own::new(params);
         (!files.is_empty()).then(|| Self {
             files,
             missing: 0,
-            own: OWN.load(Ordering::Acquire),
+            counted: own.count(),
+            own,
         })
     }
 }
@@ -122,8 +152,8 @@ impl Watcher for FileWatcher {
             return (self.missing >= 3).then_some(Outside::Gone(path));
         }
         self.missing = 0;
-        let own = OWN.load(Ordering::Acquire);
-        let by_others = own == self.own;
+        let counted = self.own.count();
+        let by_others = counted == self.counted;
         let (mut rows, mut tables) = (false, false);
         for (file, look) in self.files.iter_mut().zip(looks) {
             if file.looked == look {
@@ -139,7 +169,7 @@ impl Watcher for FileWatcher {
                 tables |= before.1 != versions.1;
             }
         }
-        self.own = own;
+        self.counted = counted;
         (rows || tables).then_some(Outside::Changed { tables, by_others })
     }
 }

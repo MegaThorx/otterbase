@@ -24,8 +24,17 @@ pub(super) struct Tester {
     pub app: TestApp,
     pub connection: Uuid,
     schema: &'static str,
-    is_mysql: bool,
+    server: Server,
     pub view: Entity<GridView>,
+    /// Where the database is, if it is a file.
+    pub folder: Option<tempfile::TempDir>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Server {
+    Postgres,
+    Mysql,
+    Sqlite,
 }
 
 /// Creates a schema with this name, which no other test uses, runs `sql` in
@@ -51,10 +60,41 @@ pub(super) fn start_on(
         eprintln!("skipped: {variable} is not set");
         return None;
     };
-    let mut app = TestApp::start(Store::in_memory(), cx);
     let profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+    let server = match profile.params.driver == "mysql" {
+        true => Server::Mysql,
+        false => Server::Postgres,
+    };
+    Some(start_with(profile, server, schema, sql, cx))
+}
+
+/// In a new file of SQLite.
+pub(super) fn start_in_file(sql: &str, cx: &mut TestAppContext) -> Tester {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("test.db");
+    let made = otterbase_core::driver::by_id("sqlite").unwrap();
+    let path = path.to_str().unwrap();
+    made.create_file(path).unwrap();
+    let params = otterbase_core::ConnectionParams {
+        driver: "sqlite".into(),
+        file: path.to_owned(),
+        ..Default::default()
+    };
+    let profile = ConnectionProfile::new(params);
+    let mut tester = start_with(profile, Server::Sqlite, "main", sql, cx);
+    tester.folder = Some(folder);
+    tester
+}
+
+fn start_with(
+    profile: ConnectionProfile,
+    server: Server,
+    schema: &'static str,
+    sql: &str,
+    cx: &mut TestAppContext,
+) -> Tester {
+    let mut app = TestApp::start(Store::in_memory(), cx);
     let connection = profile.id;
-    let is_mysql = profile.params.driver == "mysql";
     let view = app.update(|window, cx| {
         let connections = State::global(cx).connections.clone();
         connections.update(cx, |connections, cx| {
@@ -71,19 +111,21 @@ pub(super) fn start_on(
         app,
         connection,
         schema,
-        is_mysql,
+        server,
         view,
+        folder: None,
     };
-    tester.sql(&match is_mysql {
-        true => format!(
+    tester.sql(&match server {
+        Server::Sqlite => sql.to_owned(),
+        Server::Mysql => format!(
             "drop database if exists {schema}; create database {schema}; use {schema}; {sql}"
         ),
-        false => format!(
+        Server::Postgres => format!(
             "drop schema if exists \"{schema}\" cascade; create schema \"{schema}\"; \
              set search_path = \"{schema}\"; {sql}"
         ),
     });
-    Some(tester)
+    tester
 }
 
 impl Tester {
@@ -96,11 +138,12 @@ impl Tester {
         });
         let session = connection.open_session().recv_blocking().unwrap().unwrap();
         let schema = self.schema;
-        let sql = match self.is_mysql {
+        let sql = match self.server {
             // It doesn't exist yet when it is about to be created.
-            true if sql.contains("create database") => sql.to_owned(),
-            true => format!("use {schema}; {sql}"),
-            false => format!("set search_path = \"{schema}\", public; {sql}"),
+            Server::Mysql if sql.contains("create database") => sql.to_owned(),
+            Server::Sqlite => sql.to_owned(),
+            Server::Mysql => format!("use {schema}; {sql}"),
+            Server::Postgres => format!("set search_path = \"{schema}\", public; {sql}"),
         };
         let query = session.execute(&sql, usize::MAX);
         let events = query.events();
@@ -1003,7 +1046,11 @@ fn virtual_keys_lead_there_and_back(variable: &str, cx: &mut TestAppContext) {
     t.app.press("f4");
     t.follow_table();
     assert_eq!(t.cells(), ["10|2", "11|2"]);
-    let cascade = if t.is_mysql { "" } else { " cascade" };
+    let cascade = if t.server == Server::Mysql {
+        ""
+    } else {
+        " cascade"
+    };
     t.sql(&format!("drop schema {schema}{cascade}"));
 }
 

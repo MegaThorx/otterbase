@@ -21,6 +21,8 @@ mod places;
 mod saving;
 mod selection;
 mod source;
+#[cfg(test)]
+mod sqlite_tests;
 mod summary;
 #[cfg(test)]
 mod tab_tests;

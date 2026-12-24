@@ -22,7 +22,7 @@ use super::{
     pipe::{Ended, Piece, Pipe, Waited},
     spool::Spool,
     value::show,
-    watch,
+    watch::Own,
 };
 use crate::{
     ColumnInfo, ColumnSource, ConnectError, ConnectionParams, Dialect as _, QueryError, RowBatch,
@@ -89,6 +89,7 @@ impl Worker {
                     shared: &shared,
                     status: &status,
                     writes: Cell::new(false),
+                    own: Own::new(&params),
                     current,
                 }
                 .work(&todo);
@@ -166,6 +167,7 @@ struct Thread<'a> {
     status: &'a Status,
     /// The statement that runs can change something.
     writes: Cell<bool>,
+    own: Own,
     current: Arc<Mutex<Option<Current>>>,
 }
 
@@ -180,7 +182,7 @@ impl Thread<'_> {
                     let result = match Copy::read(&sql) {
                         Some(copy) => {
                             self.writes.set(true);
-                            watch::own_change();
+                            self.own.changed();
                             let copied = copy.run(&mut self.connection, self.shared);
                             copied.map(|()| Ended {
                                 rows: 0,
@@ -191,7 +193,7 @@ impl Thread<'_> {
                         None => self.run(&sql, &pipe),
                     };
                     if self.writes.get() || was_open && self.connection.is_autocommit() {
-                        watch::own_change();
+                        self.own.changed();
                     }
                     *self.lock() = None;
                     // An error can roll back the whole transaction, so only
@@ -244,7 +246,7 @@ impl Thread<'_> {
         let mut statement = self.prepare(sql)?;
         if !statement.readonly() {
             self.writes.set(true);
-            watch::own_change();
+            self.own.changed();
         }
         if statement.parameter_count() > 0 {
             // It would run with NULL in their place.

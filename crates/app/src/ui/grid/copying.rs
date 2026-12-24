@@ -138,7 +138,7 @@ fn format(
                 });
             }
             if columns.is_empty() {
-                return Err("The server computes these columns by itself.".into());
+                return Err("The database computes these columns by itself.".into());
             }
             Format::Insert {
                 table: target,

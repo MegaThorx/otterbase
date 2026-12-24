@@ -79,7 +79,7 @@ impl QueryEditor {
                         .icon(IconName::Workflow)
                         .ghost()
                         .small()
-                        .tooltip("Show how the server runs this statement")
+                        .tooltip("Show how the database runs this statement")
                         .dropdown_menu({
                             let this = cx.weak_entity();
                             let measures = self.can_measure(cx);

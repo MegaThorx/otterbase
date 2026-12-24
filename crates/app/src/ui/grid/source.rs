@@ -342,10 +342,10 @@ impl Source {
         };
         match known.generated {
             Generated::Stored(_) | Generated::Virtual(_) => {
-                return Some("The server computes this column.".into());
+                return Some("The database computes this column.".into());
             }
             Generated::IdentityAlways => {
-                return Some("The server numbers this column by itself.".into());
+                return Some("The database numbers this column by itself.".into());
             }
             Generated::No | Generated::IdentityByDefault => {}
         }
