@@ -85,10 +85,11 @@ fn definition(marked: &str) -> Option<String> {
                 "{} {}{}",
                 object.kind.label(),
                 object.name,
-                object
-                    .detail
-                    .map(|part| format!(".{part}"))
-                    .unwrap_or_default()
+                match (object.kind, object.detail) {
+                    (_, None) => String::new(),
+                    (ObjectKind::Routine(_), Some(signature)) => format!("({signature})"),
+                    (_, Some(part)) => format!(".{part}"),
+                }
             ),
         })
     })
@@ -163,7 +164,7 @@ fn finds_definitions() {
             Some("column public.otters.id"),
         ),
         ("select * from |otters", Some("table public.otters")),
-        ("select |feed(1)", Some("function public.feed")),
+        ("select |feed(1)", Some("function public.feed()")),
         ("with a as (select 1) select * from |a", Some("5: a")),
         (
             "select x| from (select id as x from otters) o",

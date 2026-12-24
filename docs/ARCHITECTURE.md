@@ -26,7 +26,9 @@ crates/core/src
   admin/       sessions, metrics, plans, roles, maintenance, value search: the trait and its model
   transfer/    export, import, backup, and test data, as jobs that are plain data
   chart/       charts from rows: reading, grouping, axes, shapes, and SVG
-  sql/         understanding SQL without a server: analysis, completion, format, parameters
+  sql/         understanding SQL without a server: analysis, checks, names, completion, format
+  rename.rs    which functions and scripts name an object, and their text with another name
+  client.rs    the database's own command line program, ready to start
   transport/   byte streams: direct, through SSH, encrypted with TLS
   postgres/    the first driver, including introspection and administration
 crates/store
@@ -387,6 +389,15 @@ Names for messages come from `ConnectionParams`, never from the URL, which can h
 `copy_in` and `copy_out` move many rows at once, and `Driver::backup_tools` knows the programs for
 backups. Both are optional.
 
+### The database's own programs
+
+`Connection::client` prepares `psql`, or what `Driver::client` names, to connect the way the
+connection does. `postgres/door.rs` does the same for `pg_dump`: a `Door` is a private socket that
+leads through the connection's SSH tunnel and TLS, with the password in a private file. The
+password is never an argument. The door closes when it is dropped, so keep it while the program
+runs. `features/terminal` draws the program with GPUI; `alacritty_terminal` runs and
+understands it.
+
 ### Encryption and SSH
 
 `transport/tls.rs` follows libpq's `sslmode`, including its files in `~/.postgresql`. A
@@ -463,10 +474,26 @@ let resolver = Resolver { analysis: &analysis, catalog: &catalog, search_path: &
 - `Resolver` looks references up in a catalog: `table`, `columns`, `column`, `routines`. It
   tells where a column comes from, also through subqueries and CTEs. Error checks, going to a
   definition, and renaming should build on it instead of reading SQL themselves.
+- `check::check` finds mistakes and offers fixes. A wrong alarm is worse than a missed mistake, so
+  it only speaks where the statement matches `Dialect::grammar` as a whole; without one, it is
+  silent. `Touched` is what a script or session has made or changed itself, which the catalog can't
+  know. `crates/core/tests/check.rs` runs it over valid SQL and compares it with the server:
+  add a line to `fixtures/valid.sql` for every wrong alarm.
+- `navigate::Script` answers what the name at a place is: its definition, description, uses, and
+  the edits that rename it. It refuses to rename what it doesn't understand.
 - `complete(&Request)` gives the completion list. `cargo run --release -p otterbase-core
   --example completion` measures it with 10,000 tables.
 - `format` returns `None` rather than text that could mean something else.
 - `parameters` and `fill` find and replace `:name`, `$1`, and `${name}`.
+
+In the app, `features/query/problems.rs` checks after a short pause, on another thread, and only
+the statements that changed. The catalog can be old, so before it says that a name is unknown it
+asks the server with `Dialect::names_query`, and reads what is outdated again. `Session::examine`
+lets the server read a statement without running it. That is off by default, since servers may write
+mistakes into their log. `features/query/names.rs` has everything about the name at the cursor.
+
+`Connection::routines_naming` finds the functions that have to change with the name of an object,
+and `Dialect::rename` writes the statement. `features/rename.rs` shows all of it before it runs.
 
 ## Tests
 
@@ -497,4 +524,4 @@ Use `app.wait(|window, cx| ...)` for anything from another thread. These tests d
 colors or overlaps, so look at a screenshot as well. In dark mode too: the driver command
 `appearance dark` switches.
 
-Run `otterbase --bench` after changing the shell, the grid, the editor, or the tree.
+Run `otterbase --bench` after changing the shell, the grid, the editor, the tree, or the checks.

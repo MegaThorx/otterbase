@@ -406,7 +406,7 @@ impl QueryEditor {
     }
 
     /// Checks again because something else than the text is different.
-    pub(super) fn check_again(&mut self, cx: &mut Context<Self>) {
+    pub fn check_again(&mut self, cx: &mut Context<Self>) {
         self.check_after(Duration::from_millis(50), false, cx);
     }
 
@@ -461,6 +461,22 @@ impl QueryEditor {
             cx.background_executor().timer(wait).await;
             Self::check_now(&this, typing, cx).await;
         });
+    }
+
+    /// For `--bench`: checks the text as if for the first time, then again with
+    /// one more statement, and says how long both took and what was found.
+    pub fn time_checks(&self, cx: &App) -> Task<(Duration, Duration, usize)> {
+        let mut facts = self.facts(cx);
+        cx.background_spawn(async move {
+            let cache = Mutex::default();
+            let started = Instant::now();
+            let found = facts.clone().check(&cache).found.len();
+            let first = started.elapsed();
+            facts.text = format!("{}select 1;", facts.text).as_str().into();
+            let started = Instant::now();
+            facts.check(&cache);
+            (first, started.elapsed(), found)
+        })
     }
 
     /// `None` if the tab is gone. A change of the text drops all of this.

@@ -182,17 +182,20 @@ async fn script(view: &Entity<QueryEditor>, cx: &mut AsyncWindowContext) -> Resu
     let middle = middle + text[middle..].find(";\n").map_or(0, |at| at + 2);
     text.push_str("delete from bench.table_00001;\n");
     let editor = cx.update(|_, cx| view.read(cx).editor.clone())?;
-    let started = Instant::now();
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        // Text that nobody typed doesn't count as a change.
+        view.update(cx, |view, cx| view.check_again(cx));
     })?;
+    let checks = cx.update(|_, cx| view.read(cx).time_checks(cx))?;
+    let (first, again, count) = checks.await;
+    println!(
+        "{SCRIPT_LINES} lines checked in   {:>8.1} ms, {:.1} ms after a change, {count} found",
+        ms(first),
+        ms(again)
+    );
     // The last statement is the only one with a problem.
     wait(cx, |cx| view.read(cx).problems().count() > 0).await?;
-    let count = cx.update(|_, cx| view.read(cx).problems().count())?;
-    println!(
-        "{SCRIPT_LINES} lines checked in  {:>8.1} ms, with the pause before it, {count} found",
-        ms(started.elapsed())
-    );
     cx.update(|window, cx| view.update(cx, |view, cx| view.go_to(middle, window, cx)))?;
     frames("typing, long script", cx, |ix, window, cx| {
         let text = if ix % 40 == 39 { "\n" } else { "x" };
