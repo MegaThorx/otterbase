@@ -7,7 +7,15 @@ use std::{
 };
 
 use gpui_kit::{
-    component::setting::{SettingField, SettingItem},
+    component::{
+        Sizable as _, WindowExt as _,
+        button::Button,
+        dialog::DialogId,
+        input::InputState,
+        setting::{SettingField, SettingItem},
+        v_flex,
+    },
+    prelude::*,
     *,
 };
 use otterbase_core::geo::{
@@ -15,7 +23,11 @@ use otterbase_core::geo::{
     tiles::{self, CONNECTIONS, Tile, Tiles},
 };
 
-use crate::registry::{Registry, Setting, SettingRow, switch};
+use crate::{
+    features::transfer::parts::{hint, input},
+    registry::{Registry, Setting, SettingRow, switch},
+    ui,
+};
 
 /// Off, as the server learns what is looked at.
 pub static ON: Setting<bool> = Setting::new("map.tiles", false);
@@ -38,33 +50,99 @@ pub fn register(registry: &mut Registry) {
         )
     }));
     registry.setting(SettingRow::new("Map", |_| {
-        let field = SettingField::input(
-            |cx| address(cx).into(),
-            |value, cx| {
-                let value = value.trim();
-                let is_own = value != OSM && tiles::check_address(value).is_ok();
-                // While it is being typed, the last one that works stays.
-                if is_own || value == OSM || value.is_empty() {
-                    SERVER.set(is_own.then(|| value.to_owned()), cx);
-                }
-            },
-        );
-        SettingItem::new("Tile server", field).description(
-            "An address with {z}, {x}, and {y} in it. Follow the rules of the server you choose.",
-        )
+        let field = SettingField::render(|_, _, cx| {
+            let address = address(cx);
+            let host = address.split('/').nth(2).unwrap_or_default().to_owned();
+            Button::new("tile-server")
+                .label(format!("{host}…"))
+                .small()
+                .on_click(|_, window, cx| show(window, cx))
+        });
+        SettingItem::new("Tile server", field)
+            .description("Where the map tiles come from. Follow the rules of the server.")
     }));
-    registry.setting(SettingRow::new("Map", |_| {
-        let field = SettingField::input(
-            |cx| credit(cx).into(),
-            |value, cx| {
-                let value = value.trim();
-                let is_own = !value.is_empty() && value != OSM_CREDIT;
-                CREDIT.set(is_own.then(|| value.to_owned()), cx);
-            },
-        );
-        SettingItem::new("Credit on the map", field)
-            .description("Whom to thank for the tiles, as their license asks for.")
-    }));
+}
+
+struct ServerForm {
+    address: Entity<InputState>,
+    credit: Entity<InputState>,
+    error: Option<SharedString>,
+    dialog: Option<DialogId>,
+}
+
+fn show(window: &mut Window, cx: &mut App) {
+    let (address, credit) = (address(cx), credit(cx));
+    let form = cx.new(|cx| ServerForm {
+        address: cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(OSM)
+                .default_value(address)
+        }),
+        credit: cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(OSM_CREDIT)
+                .default_value(credit)
+        }),
+        error: None,
+        dialog: None,
+    });
+    let first = form.read(cx).address.clone();
+    let shown = form.clone();
+    let id = window.open_dialog(cx, move |dialog, _, _| {
+        let submitted = shown.clone();
+        dialog
+            .title("Tile server")
+            .w(px(620.))
+            .overlay_closable(false)
+            .child(shown.clone())
+            .footer(ui::dialog_footer("Save"))
+            .on_ok(move |_, window, cx| {
+                submitted.update(cx, |form, cx| form.submit(window, cx));
+                false
+            })
+    });
+    form.update(cx, |form, _| form.dialog = Some(id));
+    first.update(cx, |first, cx| {
+        first.focus(window, cx);
+        first.select_all(window, cx);
+    });
+    ui::hold_focus(window, cx);
+}
+
+impl ServerForm {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        let own = |text: String, usual: &str| (!text.is_empty() && text != usual).then_some(text);
+        let address = own(text(&self.address), OSM);
+        let credit = own(text(&self.credit), OSM_CREDIT);
+        let problem = address
+            .as_deref()
+            .and_then(|a| tiles::check_address(a).err());
+        if let Some(problem) = problem {
+            self.error = Some(problem.into());
+            return cx.notify();
+        }
+        SERVER.set(address, cx);
+        CREDIT.set(credit, cx);
+        if let Some(dialog) = self.dialog.take() {
+            window.close_dialog_by_id(dialog, cx);
+        }
+    }
+}
+
+impl Render for ServerForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_2()
+            .child(input("Address", &self.address))
+            .child(hint("With {z}, {x}, and {y} for the place of a tile.", cx))
+            .child(input("Credit", &self.credit))
+            .child(hint(
+                "Whom to thank on the map, as the license asks for.",
+                cx,
+            ))
+            .children(self.error.clone().map(|error| ui::banner(error, true, cx)))
+    }
 }
 
 const OSM_CREDIT: &str = "© OpenStreetMap contributors";

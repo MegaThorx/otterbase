@@ -847,15 +847,16 @@ impl MapDocument {
                     }
                     let mut painting = Painting::default();
                     let color = cx.theme().foreground;
-                    let mut pens = [(0.45, 2.5), (0.15, 2.)].map(|(opacity, width)| {
-                        let style = Style {
-                            fill: Some(color.opacity(opacity)),
-                            line: color,
-                            width,
-                            dot: color,
-                        };
-                        Pen::new(key.camera, bounds, style)
-                    });
+                    let mut pens =
+                        [(0.45, 1., 2.5), (0.12, 0.6, 1.5)].map(|(fill, line, width)| {
+                            let style = Style {
+                                fill: Some(color.opacity(fill)),
+                                line: color.opacity(line),
+                                width,
+                                dot: color,
+                            };
+                            Pen::new(key.camera, bounds, style)
+                        });
                     for (ix, is_selected) in marked {
                         if let Some(Some(drawing)) = key.sketch.drawings.get(ix) {
                             pens[usize::from(!is_selected)].draw(&drawing.shape, &drawing.bounds);
