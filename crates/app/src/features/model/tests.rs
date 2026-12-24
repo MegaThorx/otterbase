@@ -179,6 +179,7 @@ struct Setup {
     id: Uuid,
     session: Session,
     schema: String,
+    is_mysql: bool,
     _core: Core,
 }
 
@@ -204,6 +205,7 @@ impl Setup {
             id,
             session,
             schema,
+            is_mysql: !url.starts_with("postgres"),
             _core: core,
         };
         this.sql("create schema $s");
@@ -237,6 +239,20 @@ impl Setup {
             true
         });
         found
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        for schema in [self.schema.clone(), format!("{}_other", self.schema)] {
+            let sql = match self.is_mysql {
+                true => format!("drop database if exists {schema}"),
+                false => format!("drop schema if exists {schema} cascade"),
+            };
+            let query = self.session.execute(&sql, 1);
+            let events = query.events();
+            while events.recv_blocking().is_ok() {}
+        }
     }
 }
 
@@ -283,6 +299,8 @@ fn both_sides_follow(variable: &str, cx: &mut TestAppContext) {
             ("parts".into(), Side::Missing)
         ]
     );
+    // Whatever happens in other schemas meanwhile is none of our business.
+    t.sql("create schema $s_other; create table $s_other.t (id int)");
     let compare = t.app.update(|_, cx| tab.read(cx).compare.clone().unwrap());
     t.app.update(|window, cx| {
         compare.update(cx, |compare, cx| compare.change_database(window, cx));
@@ -318,10 +336,6 @@ fn both_sides_follow(variable: &str, cx: &mut TestAppContext) {
             .catalog
             .relation(&ObjectName::new(schema.clone(), "orders"));
         assert!(orders.unwrap().column("paid").is_some());
-    });
-    t.sql(match variable {
-        "OTTERBASE_TEST_URL" => "drop schema $s cascade",
-        _ => "drop schema $s",
     });
 }
 

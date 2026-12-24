@@ -12,6 +12,7 @@ use common::{
 use otterbase_core::{
     Session,
     catalog::*,
+    ddl::{self, ApplyError},
     model::{Comparison, Model, State},
 };
 
@@ -75,6 +76,34 @@ fn a_model_of_a_database_is_the_same() {
         let plan = comparison.plan(&all(&comparison));
         server.play(1, &plan).unwrap();
         assert_eq!(compare(server, 1, &back).differences, []);
+    });
+}
+
+#[test]
+fn only_changes_that_matter_stop_a_plan() {
+    on_each("model_others", |server| {
+        server.fill(0, SHOP).unwrap();
+        let now = server.read(0);
+        let mut model = Model::of("postgres", &now, &tables(&now));
+        let mut design = model.design(&name("customers")).unwrap();
+        design.table.comment = Some("People".into());
+        model = model.changed(Some(&name("customers")), &design).unwrap();
+        let (connection, session) = &server.databases[0];
+        let apply = |sql: &str| {
+            let comparison = compare(server, 0, &model);
+            let plan = comparison.plan(&all(&comparison));
+            assert!(!plan.steps.is_empty());
+            let baseline = comparison.baseline(&plan);
+            common::run(session, sql);
+            common::block_on(ddl::apply(connection, plan, Some(baseline)).finish())
+        };
+        let stopped = apply("alter table shop.customers add something int");
+        assert!(
+            matches!(stopped, Err(ApplyError::Changed(_))),
+            "{stopped:?}"
+        );
+        let done = apply("create schema other; create table other.t (id int)");
+        assert!(done.is_ok(), "{done:?}");
     });
 }
 

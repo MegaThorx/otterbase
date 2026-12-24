@@ -1,11 +1,14 @@
 //! A model next to a database.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use super::{Model, bare_relation, is_table, needed, put, replace};
 use crate::{
     catalog::*,
-    ddl::{Change, ChangeOptions, DdlWriter, Options, Plan, Renames},
+    ddl::{Baseline, Change, ChangeOptions, DdlWriter, Options, Plan, Renames},
 };
 
 /// How an object differs, seen from the database.
@@ -348,9 +351,23 @@ impl Comparison {
         self.alter(&to, &renames)
     }
 
-    /// The database that [`plan`](Self::plan) was made for.
-    pub fn now(&self) -> &Catalog {
-        &self.now
+    /// What has to be as it was when a [`plan`](Self::plan) runs. Others may go
+    /// on changing schemas that it has nothing to do with.
+    pub fn baseline(&self, plan: &Plan) -> Baseline {
+        let own = self.model.catalog.schemas.iter();
+        let mut names: BTreeSet<String> = own.map(|schema| schema.name.clone()).collect();
+        let objects = plan.steps.iter().map(|step| &step.step.object);
+        names.extend(objects.map(|object| object.name.schema.clone()));
+        let mut now = self.now.clone();
+        now.schemas.retain(|schema| names.contains(&schema.name));
+        Baseline {
+            what: Introspect {
+                schemas: Schemas::Named(names.into_iter().collect()),
+                definitions: true,
+                ..Introspect::default()
+            },
+            catalog: Arc::new(now),
+        }
     }
 
     /// The database with the name that the schema has in the model.

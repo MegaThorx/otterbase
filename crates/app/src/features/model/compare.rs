@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use otterbase_core::{
     catalog::{Catalog, Introspect, ObjectName, Schemas},
-    ddl::{Baseline, Plan},
+    ddl::Plan,
     model::{Comparison, Difference, State as Side},
 };
 use uuid::Uuid;
@@ -271,7 +271,7 @@ impl Compare {
         let Reading::Done(comparison) = &self.reading else {
             return;
         };
-        let baseline = Arc::new(comparison.now().clone());
+        let baseline = comparison.baseline(&plan);
         let (this, connection) = (cx.weak_entity(), self.connection);
         let title = format!("Change the database “{}”?", self.name(cx));
         let shown = plan.clone();
@@ -279,10 +279,7 @@ impl Compare {
             let work = Work {
                 connection,
                 plan: (*plan).clone(),
-                baseline: Some(Baseline {
-                    what: what(),
-                    catalog: baseline.clone(),
-                }),
+                baseline: Some(baseline.clone()),
                 seen,
             };
             let _ = this.update(cx, |this, cx| {
