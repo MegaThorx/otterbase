@@ -1222,7 +1222,7 @@ impl Parser<'_> {
 }
 
 /// The name inside a quoted identifier, which may lack its end.
-fn unquote(text: &str) -> String {
+pub fn unquote(text: &str) -> String {
     let start = text.find(['"', '`', '[']).unwrap_or(0);
     let Some(quote) = text[start..].chars().next() else {
         return String::new();

@@ -1,5 +1,6 @@
 use super::{
     ddl::PostgresDdl,
+    grammar::GRAMMAR,
     keywords::{KEYWORDS, NOT_FOR_FUNCTIONS},
 };
 use crate::{
@@ -10,6 +11,7 @@ use crate::{
         Destruction, Dialect, Keyword, LexRules, Merge, MergeSql, OnConflict, Risk, Shortened,
         StatementClass, TokenKind, ValueKind, tokens,
     },
+    sql::check::Grammar,
 };
 
 pub struct PostgresDialect;
@@ -333,6 +335,10 @@ impl Dialect for PostgresDialect {
             "record" => Composite,
             _ => Other,
         }
+    }
+
+    fn grammar(&self) -> Option<&'static Grammar> {
+        Some(&GRAMMAR)
     }
 
     fn search_path_query(&self) -> Option<&'static str> {

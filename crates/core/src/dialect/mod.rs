@@ -241,6 +241,12 @@ pub trait Dialect: Send + Sync + 'static {
         ix.ok().map(|ix| keywords[ix])
     }
 
+    /// What [`check`](crate::sql::check::check) has to know. `None` if it can't
+    /// judge the SQL of this database.
+    fn grammar(&self) -> Option<&'static crate::sql::check::Grammar> {
+        None
+    }
+
     fn split(&self, sql: &str) -> Vec<Statement> {
         split(sql, self.lex_rules())
     }

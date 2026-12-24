@@ -7,6 +7,7 @@ mod ddl;
 mod dialect;
 #[cfg(unix)]
 mod door;
+mod grammar;
 mod introspect;
 mod keywords;
 #[cfg(unix)]
