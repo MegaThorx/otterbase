@@ -74,6 +74,29 @@ fn connects_like_the_connection() {
     });
 }
 
+/// The options of the user stay, but never lead to another server.
+#[test]
+fn options_of_the_user_dont_get_in_the_way() {
+    everywhere("client_options", |server, folder| {
+        let connection = server.open(|_| ());
+        let client = prepare(&connection, folder, false);
+        let home = tempfile::tempdir().unwrap();
+        let options = "[client]\nhost = 192.0.2.1\nport = 1\nsocket = /nowhere.sock\n\
+                       user = nobody\npassword = wrong\nprotocol = tcp\n\
+                       [mysql]\ndatabase = nowhere\nskip-column-names\n";
+        std::fs::write(home.path().join(".my.cnf"), options).unwrap();
+        let mut command = command(&client, home.path());
+        let output = command
+            .args(["-Be", "select database() x"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        // Without the name of the column, as the file wants it.
+        assert_eq!(text, cell(&server.session, "select database()"), "{error}");
+    });
+}
+
 #[test]
 fn a_connection_without_a_database_works() {
     everywhere("client_none", |server, folder| {

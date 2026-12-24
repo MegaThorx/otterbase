@@ -342,6 +342,8 @@ pub(super) fn way(program: &Program, door: &Door) -> Vec<OsString> {
     socket.push(door.socket());
     let others = [
         "--protocol=socket",
+        // One in a file of the user's would win over the socket.
+        "--host=localhost",
         "--user=otterbase",
         "--default-character-set=utf8mb4",
         "--max-allowed-packet=1G",
