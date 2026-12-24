@@ -256,15 +256,17 @@ fn steps_through_a_function(cx: &mut TestAppContext) {
     setup.stops_at(&tab, 6);
     assert_eq!(setup.value(&tab, "total").as_deref(), Some("6"));
     // A changed value counts.
-    setup.app.update(|_, cx| {
-        tab.update(cx, |tab, cx| {
-            let stop = tab.stop.clone().unwrap();
-            let mut all = stop.variables.iter();
-            let total = all.find(|variable| variable.name == "total").unwrap();
-            assert!(total.has_changed && !total.is_argument);
-            tab.set_value(total, Some("41".into()), cx);
-        });
+    setup.app.update(|window, cx| {
+        let stop = tab.read(cx).stop.clone().unwrap();
+        let mut all = stop.variables.into_iter();
+        let total = all.find(|variable| variable.name == "total").unwrap();
+        assert!(total.has_changed && !total.is_argument);
+        super::variables::show_value(tab.downgrade(), total, window, cx);
     });
+    setup.app.wait(|window, cx| window.has_active_dialog(cx));
+    setup.app.input("41");
+    setup.app.press("ctrl-enter");
+    setup.app.wait(|window, cx| !window.has_active_dialog(cx));
     setup.app.wait(|_, cx| {
         let stop = tab.read(cx).stop.as_ref();
         stop.is_some_and(|stop| {

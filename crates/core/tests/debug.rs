@@ -346,6 +346,9 @@ fn steps_through_a_call() {
         assert_eq!(at(&stop), (1, 6));
         assert!(variable(&stop, "total").has_changed);
         assert!(!variable(&stop, "a").has_changed);
+        // Looking again is no step.
+        let stop = call.after(Command::SelectFrame(0));
+        assert!(variable(&stop, "total").has_changed);
         assert_eq!(at(&call.after(Command::StepOver)), (1, 7));
 
         let stop = call.after(Command::StepInto);

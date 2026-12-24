@@ -1,11 +1,13 @@
 //! The variables and callers beside the code.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui_kit::{
     assets::IconName,
     base::actions::{SelectDown, SelectUp},
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex,
-        input::{Editor, EditorState},
+        input::{Editor, EditorState, InputEvent},
         list::ListItem,
         resizable::{resizable_panel, v_resizable},
         scroll::ScrollableElement as _,
@@ -17,7 +19,7 @@ use gpui_kit::{
 use otterbase_core::debug::{Command, Variable};
 
 use super::DebuggerTab;
-use crate::ui;
+use crate::{registry::RunCommand, ui};
 
 const ROW: Pixels = px(24.);
 
@@ -331,7 +333,12 @@ impl DebuggerTab {
     }
 }
 
-fn show_value(tab: WeakEntity<DebuggerTab>, variable: Variable, window: &mut Window, cx: &mut App) {
+pub(super) fn show_value(
+    tab: WeakEntity<DebuggerTab>,
+    variable: Variable,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let text = variable.value.clone().unwrap_or_default();
     let editor = cx.new(|cx| {
         EditorState::new(window, cx)
@@ -339,14 +346,21 @@ fn show_value(tab: WeakEntity<DebuggerTab>, variable: Variable, window: &mut Win
             .soft_wrap(true)
             .default_value(text)
     });
-    let is_null = std::rc::Rc::new(std::cell::Cell::new(variable.value.is_none()));
+    let is_null = Rc::new(Cell::new(variable.value.is_none()));
     let can_set = variable.can_set && !variable.is_cut;
     let title = SharedString::from(format!("{} {}", variable.name, variable.type_name));
     let shown = editor.clone();
     let typed = is_null.clone();
+    let set: Rc<dyn Fn(&mut App)> = {
+        let (variable, editor, is_null) = (variable.clone(), editor.clone(), is_null.clone());
+        Rc::new(move |cx| {
+            let value = (!is_null.get()).then(|| editor.read(cx).value().to_string());
+            let _ = tab.update(cx, |tab, cx| tab.set_value(&variable, value, cx));
+        })
+    };
     window
         .subscribe(&editor, cx, move |_, event, window, _| {
-            if matches!(event, gpui_kit::component::input::InputEvent::Change) && typed.get() {
+            if matches!(event, InputEvent::Change) && typed.get() {
                 typed.set(false);
                 window.refresh();
             }
@@ -360,6 +374,7 @@ fn show_value(tab: WeakEntity<DebuggerTab>, variable: Variable, window: &mut Win
             _ => None,
         };
         let changed = is_null.clone();
+        let entered = set.clone();
         let content = v_flex()
             .gap_3()
             .child(
@@ -369,6 +384,14 @@ fn show_value(tab: WeakEntity<DebuggerTab>, variable: Variable, window: &mut Win
                     .border_color(theme.border)
                     .rounded(theme.radius)
                     .overflow_hidden()
+                    // Enter adds a line, so the keys that run a query set it.
+                    .on_action(move |action: &RunCommand, window, cx| {
+                        if action.id != "query.run" || !can_set {
+                            return cx.propagate();
+                        }
+                        entered(cx);
+                        window.close_dialog(cx);
+                    })
                     .child(
                         Editor::new(&editor)
                             .readonly(!can_set)
@@ -397,13 +420,11 @@ fn show_value(tab: WeakEntity<DebuggerTab>, variable: Variable, window: &mut Win
         if !can_set {
             return dialog;
         }
-        let (tab, variable) = (tab.clone(), variable.clone());
-        let (editor, is_null) = (editor.clone(), is_null.clone());
+        let set = set.clone();
         dialog
             .footer(ui::dialog_footer("Set"))
             .on_ok(move |_, _, cx| {
-                let value = (!is_null.get()).then(|| editor.read(cx).value().to_string());
-                let _ = tab.update(cx, |tab, cx| tab.set_value(&variable, value, cx));
+                set(cx);
                 true
             })
     });

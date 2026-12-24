@@ -85,7 +85,8 @@ pub async fn run(connection: Connection, plan: Plan, controls: Controls) {
         held: BTreeSet::new(),
         starts: HashMap::new(),
         codes: HashMap::new(),
-        values: BTreeMap::new(),
+        values: Values::new(),
+        seen: Values::new(),
         has_stopped: false,
         over: None,
         has_place: false,
@@ -151,9 +152,10 @@ struct Actor {
     /// How often routines started during this step that nobody waits for.
     starts: HashMap<u32, usize>,
     codes: HashMap<u32, Code>,
-    /// The hashes of values by frame, counted from the outermost, for telling
-    /// what has changed.
-    values: BTreeMap<usize, HashMap<(String, usize), Option<String>>>,
+    /// The hashes of values before this stop, for telling what has changed.
+    values: Values,
+    /// Those that were read at this stop.
+    seen: Values,
     has_stopped: bool,
     /// The call ended while it was stopped.
     over: Option<Option<QueryError>>,
@@ -162,6 +164,9 @@ struct Actor {
     /// A step that was asked for while the last one wasn't over.
     next: Option<Command>,
 }
+
+/// The hashes of values by frame, counted from the outermost, and routine.
+type Values = BTreeMap<(usize, u32), HashMap<(String, usize), Option<String>>>;
 
 impl Actor {
     fn tell(&self, event: Event) {
@@ -333,6 +338,7 @@ impl Actor {
         self.first.clear();
         self.held.clear();
         self.values.clear();
+        self.seen.clear();
         for old in [self.proxy.take(), self.holder.take()]
             .into_iter()
             .flatten()
@@ -456,6 +462,7 @@ impl Actor {
             };
             self.has_stopped = true;
             self.is_settled = false;
+            self.values.append(&mut self.seen);
             self.show(0, place).await?;
             (step, goal) = self.next_move().await?;
             self.tell(Event::Running);
@@ -688,10 +695,10 @@ impl Actor {
         }
         let depth = place.frames.len();
         let level = depth.saturating_sub(frame);
-        self.values.retain(|other, _| *other <= depth);
+        self.values.retain(|(other, _), _| *other <= depth);
         let routine = place.frames.get(frame).map_or(0, |frame| frame.routine);
         let code = self.codes.get(&routine).cloned().unwrap_or_default();
-        let before = self.values.get(&level);
+        let before = self.values.get(&(level, routine));
         let mut now = HashMap::new();
         let mut variables = Vec::new();
         for raw in place.variables {
@@ -705,7 +712,7 @@ impl Actor {
             now.insert(key, raw.hash.clone());
             variables.push(RawVariable::describe(raw, &code.arguments, has_changed));
         }
-        self.values.insert(level, now);
+        self.seen.insert((level, routine), now);
         variables.sort_by_key(|variable| !variable.is_argument);
         let mut unreadable: Vec<String> = code
             .declared

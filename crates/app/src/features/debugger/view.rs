@@ -11,7 +11,9 @@ use gpui_kit::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Editor, EditorState, InputHitArea, Position},
+        input::{
+            Editor, EditorState, InputHitArea, Position, TextDecoration, TextDecorationCollection,
+        },
         resizable::{h_resizable, resizable_panel, v_resizable},
         spinner::Spinner,
         v_flex,
@@ -32,7 +34,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    marks::Marks,
+    marks::{self, Marks},
     output::{Kind, Output},
     variables::Row,
 };
@@ -126,6 +128,8 @@ pub struct DebuggerTab {
     pub(super) error: Option<(SharedString, Option<Breakpoint>)>,
     note: SharedString,
     pub(super) rows: Vec<Row>,
+    /// Marks the text of the line where it stands.
+    standing: TextDecorationCollection,
     pub(super) selected: Option<usize>,
     pub(super) scroll: UniformListScrollHandle,
     pub(super) list_focus: FocusHandle,
@@ -146,6 +150,9 @@ impl Document for DebuggerTab {
                 .line_number(true);
             editor.create_line_decorations_collection(std::rc::Rc::new(marks.clone()), cx);
             editor
+        });
+        let standing = editor.update(cx, |editor, cx| {
+            editor.create_decorations_collection(Vec::new(), cx)
         });
         let connections = State::global(cx).connections.clone();
         cx.subscribe_in(
@@ -186,6 +193,7 @@ impl Document for DebuggerTab {
             error: None,
             note: SharedString::default(),
             rows: Vec::new(),
+            standing,
             selected: None,
             scroll: UniformListScrollHandle::new(),
             list_focus: cx.focus_handle(),
@@ -427,6 +435,7 @@ impl DebuggerTab {
         self.shown = routine;
         self.editor.update(cx, |editor, cx| {
             if is_other {
+                self.selected = None;
                 editor.set_value(text.unwrap_or_default(), window, cx);
             }
             if let Some(line) = line {
@@ -456,7 +465,18 @@ impl DebuggerTab {
                 _ => marked.caller = line,
             }
         }
+        let standing = marked.standing(cx);
         drop(marked);
+        let text = self.sources.get(&shown).map(|source| source.text.as_str());
+        let decoration = standing.and_then(|(line, color)| {
+            let range = marks::words(text?, line)?;
+            let style = HighlightStyle {
+                background_color: Some(color),
+                ..HighlightStyle::default()
+            };
+            Some(TextDecoration::new(range, style))
+        });
+        self.standing.set(decoration.into_iter().collect(), cx);
         self.editor.update(cx, |_, cx| cx.notify());
         cx.notify();
     }

@@ -3,7 +3,7 @@
 use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 
 use gpui_kit::{
-    App,
+    App, Hsla,
     assets::IconName,
     component::{
         ActiveTheme as _,
@@ -20,6 +20,19 @@ pub struct Marked {
     /// The call in a routine further out, whose variables are on show.
     pub caller: Option<usize>,
     pub error: Option<usize>,
+}
+
+impl Marked {
+    /// The line that matters now, and its color. The editor paints the line of
+    /// the cursor over the bands below, so its text is marked as well.
+    pub fn standing(&self, cx: &App) -> Option<(usize, Hsla)> {
+        let theme = cx.theme();
+        let error = self.error.map(|line| (line, theme.danger));
+        let current = self.current.map(|line| (line, theme.warning));
+        let caller = self.caller.map(|line| (line, theme.success));
+        let (line, color) = error.or(current).or(caller)?;
+        Some((line, color.opacity(0.22)))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -43,11 +56,7 @@ impl LineDecorationProvider for Marks {
             } else {
                 return None;
             };
-            // A breakpoint on the current line still has to show.
-            let icon = match has_breakpoint && marked.error != line {
-                true => IconName::CircleDot,
-                false => icon,
-            };
+            // A breakpoint shows by its color where another mark stands.
             let dot = if has_breakpoint { theme.danger } else { color };
             let strength = if marked.current == line { 0.22 } else { 0.12 };
             let line = LineDecoration::new(row).with_background(color.opacity(strength));
@@ -58,5 +67,29 @@ impl LineDecorationProvider for Marks {
 
     fn has_gutter_icons(&self) -> bool {
         true
+    }
+}
+
+/// Where the text of a line is, without the space around it.
+pub fn words(text: &str, line: usize) -> Option<Range<usize>> {
+    let whole = text.split_inclusive('\n').nth(line.checked_sub(1)?)?;
+    let before = whole.as_ptr() as usize - text.as_ptr() as usize;
+    let words = whole.trim();
+    let start = before + whole.len() - whole.trim_start().len();
+    (!words.is_empty()).then(|| start..start + words.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::words;
+
+    #[test]
+    fn finds_the_words_of_a_line() {
+        let text = "\nbegin\n  täglich();  \r\n\nend";
+        let of = |line| words(text, line).map(|range| &text[range]);
+        assert_eq!(of(2), Some("begin"));
+        assert_eq!(of(3), Some("täglich();"));
+        assert_eq!(of(5), Some("end"));
+        assert_eq!([of(0), of(1), of(4), of(6)], [None; 4]);
     }
 }
