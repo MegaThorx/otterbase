@@ -183,8 +183,14 @@ impl MapDocument {
         self.grid.as_ref().is_some_and(|own| own == grid)
     }
 
-    /// Shows the rows of this grid from now on.
-    pub fn follow(&mut self, grid: Entity<GridView>, _: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the rows of this grid from now on. When its editor runs
+    /// something again, the new rows take their place.
+    pub fn follow(
+        &mut self,
+        grid: Entity<GridView>,
+        editor: Option<Entity<QueryEditor>>,
+        cx: &mut Context<Self>,
+    ) {
         let table = grid.read(cx).table.clone();
         self.grid = Some(grid.downgrade());
         self._watching = vec![
@@ -192,7 +198,31 @@ impl MapDocument {
             cx.observe(&grid, |this, _, cx| this.grid_changed(cx)),
             cx.on_release(|this, cx| this.layer.clear(cx)),
         ];
+        if let Some(editor) = editor {
+            let weak = editor.downgrade();
+            self._watching.extend([
+                cx.observe(&editor, |this, editor, cx| this.follow_next(editor, cx)),
+                cx.observe_release(&grid, move |_, _, cx| {
+                    let this = cx.weak_entity();
+                    // It is gone only after this.
+                    cx.defer(move |cx| {
+                        if let Some((this, editor)) = this.upgrade().zip(weak.upgrade()) {
+                            this.update(cx, |this, cx| this.follow_next(editor, cx));
+                        }
+                    });
+                }),
+            ]);
+        }
         self.read(Duration::ZERO, cx);
+    }
+
+    /// Goes on with what the editor shows now. A result that was pinned is
+    /// still there, and so stays on the map.
+    fn follow_next(&mut self, editor: Entity<QueryEditor>, cx: &mut Context<Self>) {
+        let next = editor.read(cx).results.read(cx).grid.clone();
+        if self.grid().is_none() && !self.is_of(&next) {
+            self.follow(next, Some(editor), cx);
+        }
     }
 
     fn grid(&self) -> Option<Entity<GridView>> {
@@ -524,6 +554,10 @@ impl MapDocument {
             && self.sketching.is_none()
             && self.camera.is_some()
             && self.sketch.scale > 0.
+    }
+
+    pub fn has_shapes(&self) -> bool {
+        self.shapes.is_some()
     }
 
     pub fn shapes(&self) -> &Shapes {

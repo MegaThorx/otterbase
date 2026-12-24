@@ -11,6 +11,7 @@ use gpui_kit::{App, Window};
 
 use self::document::MapDocument;
 use crate::{
+    features::query::QueryEditor,
     registry::{Command, FixedKeys, Menu, Registry, Saved},
     shell,
     ui::grid,
@@ -49,6 +50,8 @@ fn open(window: &mut Window, cx: &mut App) {
         connection,
         ..Saved::default()
     };
+    let editor = shell::active::<QueryEditor>(cx);
+    let editor = editor.filter(|editor| editor.read(cx).results.read(cx).grid == grid);
     let map = shell::open_beside::<MapDocument>(saved, window, cx);
-    map.update(cx, |map, cx| map.follow(grid, window, cx));
+    map.update(cx, |map, cx| map.follow(grid, editor, cx));
 }

@@ -120,6 +120,45 @@ fn shapes_and_rows_are_selected_together(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_map_shows_the_rows_of_the_next_run(cx: &mut TestAppContext) {
+    let Some((mut app, id)) = start("OTTERBASE_TEST_POSTGIS", &[], cx) else {
+        return;
+    };
+    let points = |count| {
+        format!("select st_setsrid(st_makepoint(n, 2), 4326) s from generate_series(1, {count}) n")
+    };
+    let editor = app.update(|window, cx| {
+        let editor = query::open(&points(3), Some(id), window, cx);
+        editor.update(cx, QueryEditor::run);
+        editor
+    });
+    app.wait(|_, cx| {
+        let grid = editor.read(cx).results.read(cx).grid.read(cx);
+        grid.snapshot(cx).rows() == 3 && grid.is_resolved()
+    });
+    let map = map(&mut app);
+    let count = |map: &MapDocument| map.has_shapes().then(|| map.shapes().shapes.len());
+    for (sql, expected) in [
+        (points(5), Some(5)),
+        ("select 1 as a".into(), None),
+        (points(7), Some(7)),
+    ] {
+        app.update(|window, cx| {
+            shell::show(&editor, window, cx);
+            editor.update(cx, |editor, cx| {
+                let text = editor.editor.clone();
+                text.update(cx, |text, cx| text.set_value(sql.clone(), window, cx));
+                editor.run(cx);
+            });
+        });
+        app.wait(|_, cx| {
+            let map = map.read(cx);
+            count(map) == expected && (expected.is_none() || map.is_ready())
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn long_shapes_of_a_table_are_whole(cx: &mut TestAppContext) {
     let sql = [
         "drop schema if exists jobs_map cascade",
