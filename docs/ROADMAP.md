@@ -71,9 +71,10 @@ In a schema with 5,000 tables, the table designer opens in 50 ms, or in 550 ms f
 others refer to (2026-12-24). Comparing two such schemas takes 0.2 to 0.6 s on another thread; the
 example `alter` of the core measures it.
 
-SQLite, a table of 5 million rows and 6 columns in a file of 507 MB (2026-12-24, with other builds
-running): the first 10,000 rows are on screen after 22 ms. All of them take 4.3 s and 940 MB of memory.
-Jumping around in them takes 3.5 ms busy per frame. A join that would never end stops 15 ms after Cancel.
+SQLite, a table of 5 million rows and 6 columns in a file of 507 MB (two runs on 2026-12-24, with other
+builds running): the first 10,000 rows are on screen after 22 and 35 ms. All of them take 4.3 and
+4.8 s, and 940 MB of memory. Jumping around in them keeps a frame busy for 3.5 and 4.4 ms. A query
+that would never end stops 15 and 6 ms after Cancel.
 
 Loading 1 million rows of 8 columns takes about 0.8 s and brings memory to about 260 MB.
 Building the object tree's rows for 10,000 tables takes 1 to 3 ms, without reading or drawing them.
