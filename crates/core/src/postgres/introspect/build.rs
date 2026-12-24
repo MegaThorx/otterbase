@@ -523,12 +523,12 @@ fn data_type(row: Row<'_>) -> DataType {
 
 fn server(rows: &Server) -> ServerObjects {
     let databases = rows.databases.iter().map(database);
-    let extensions = rows.extensions.iter().map(|row| Extension {
+    let extension = |row: Row<'_>| Extension {
         name: row.text(0).to_owned(),
         version: row.text(1).to_owned(),
         schema: row.text(2).to_owned(),
         comment: row.string(3),
-    });
+    };
     let foreign_servers = rows.foreign_servers.iter().map(|row| ForeignServer {
         name: row.text(0).to_owned(),
         owner: row.text(1).to_owned(),
@@ -542,7 +542,8 @@ fn server(rows: &Server) -> ServerObjects {
     let current = rows.databases.iter().find(|row| row.bool(12));
     let mut server = ServerObjects {
         databases: databases.collect(),
-        extensions: extensions.collect(),
+        extensions: rows.extensions.iter().map(extension).collect(),
+        available_extensions: rows.available_extensions.iter().map(extension).collect(),
         roles: rows.roles.iter().map(role).collect(),
         foreign_servers: foreign_servers.collect(),
         publications: rows.publications.iter().map(publication).collect(),
@@ -550,6 +551,8 @@ fn server(rows: &Server) -> ServerObjects {
     };
     server.databases.sort_by(|a, b| a.name.cmp(&b.name));
     server.extensions.sort_by(|a, b| a.name.cmp(&b.name));
+    let available = &mut server.available_extensions;
+    available.sort_by(|a, b| a.name.cmp(&b.name));
     server.roles.sort_by(|a, b| a.name.cmp(&b.name));
     server.foreign_servers.sort_by(|a, b| a.name.cmp(&b.name));
     server.publications.sort_by(|a, b| a.name.cmp(&b.name));

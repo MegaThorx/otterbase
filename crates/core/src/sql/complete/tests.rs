@@ -366,3 +366,28 @@ fn every_cut_of_a_text_is_handled() {
         inserts(&format!("|{}", &sql[at..]));
     }
 }
+
+#[test]
+fn the_body_of_a_routine_is_sql_too() {
+    let head = "create function f() returns int language plpgsql as $$\nbegin\n";
+    let has = |sql: &str, label: &str| {
+        let found = at_cursor(sql);
+        found.items.iter().any(|item| item.label == label)
+    };
+    let plain = "select * from order_totals where |";
+    assert!(has(plain, "total"));
+    for body in [
+        plain.to_owned(),
+        format!("x := 1;\n{plain}"),
+        format!("if a then {plain}; end if;"),
+        format!("return query {plain}"),
+        "for r in select * from order_totals where | loop".into(),
+    ] {
+        assert!(has(&format!("{head}{body}\nend $$;"), "total"), "{body}");
+    }
+    assert!(has(&format!("{head}|\nend $$;"), "select"));
+    // Neither an ordinary string nor what comes after a body.
+    assert!(!has("select '$ from order_totals where |'", "total"));
+    let cased = "create function f() as $f$ select case when 1=1 then | end from order_totals $f$";
+    assert!(has(cased, "total"));
+}

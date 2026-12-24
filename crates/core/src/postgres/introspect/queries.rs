@@ -46,6 +46,11 @@ select e.extname, e.extversion, n.nspname, obj_description(e.oid, 'pg_extension'
 from pg_catalog.pg_extension e
 join pg_catalog.pg_namespace n on n.oid = e.extnamespace";
 
+pub(super) const AVAILABLE_EXTENSIONS: &str = "\
+select name, default_version, '', comment
+from pg_catalog.pg_available_extensions
+where installed_version is null";
+
 pub(super) fn roles(major: u32) -> String {
     // Whether a member inherits was a matter of the member alone before 16.
     let details = match major {

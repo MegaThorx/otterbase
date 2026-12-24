@@ -48,6 +48,7 @@ struct Contents {
 struct Server {
     databases: Rows,
     extensions: Rows,
+    available_extensions: Rows,
     roles: Rows,
     foreign_servers: Rows,
     publications: Rows,
@@ -82,6 +83,7 @@ pub(super) async fn introspect(
         true => Some(Server {
             databases: read(session, &queries::databases(major)).await?,
             extensions: read(session, queries::EXTENSIONS).await?,
+            available_extensions: read(session, queries::AVAILABLE_EXTENSIONS).await?,
             roles: read(session, &queries::roles(major)).await?,
             foreign_servers: read(session, &queries::foreign_servers()).await?,
             publications: read(session, &queries::publications(major)).await?,
