@@ -27,6 +27,7 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | JSON and XML files | serde_json, quick-xml | MIT or Apache-2.0, MIT | Read as a stream, numbers unchanged |
 | Encodings | encoding_rs, chardetng | Apache-2.0, MIT, and BSD-3-Clause | What browsers use to read and to guess them |
 | Compressed files | flate2, zstd | MIT or Apache-2.0, BSD-3-Clause | zstd is the reference library in C |
+| Diagrams as PNG | resvg, png | MIT or Apache-2.0 | Draws the SVG that we write, so both files look the same |
 | Test data from patterns | regex-syntax | MIT or Apache-2.0 | Understands regular expressions, so text can be made from them |
 | Backups | The system's pg_dump and pg_restore | not shipped | Only they know every version of the server |
 | Terminal | alacritty_terminal | Apache-2.0 | The emulator of Alacritty and Zed; we only draw it |
@@ -133,11 +134,11 @@ Each phase ends with something usable.
 - [x] 3.9 Live error checks and quick fixes
 - [x] 3.10 Go to definition and rename refactoring
 - [x] 3.14 Built-in psql terminal
-- [ ] 4.12 Virtual foreign keys for databases without them
+- [x] 4.12 Virtual foreign keys for databases without them
 - [x] 5.1 Visual table designer: columns, keys, indexes, checks
 - [x] 5.2 Editors for views, functions, triggers, and sequences
 - [x] 5.3 Postgres extras: enums, partitions, extensions, RLS
-- [ ] 5.4 ER diagram generated from a database
+- [x] 5.4 ER diagram generated from a database
 - [x] 9.5 Split editors and movable panels
 
 ### Phase 4: performance and administration
@@ -169,7 +170,7 @@ Each phase ends with something usable.
 ### Phase 6: specialist tools
 
 - [ ] 4.11 Map view for PostGIS data
-- [ ] 5.5 Visual data modeling, with SQL generated from the model
+- [x] 5.5 Visual data modeling, with SQL generated from the model
 - [ ] 7.6 PL/pgSQL debugger
 - [ ] 8.1 Scheduled jobs for queries, backups, and exports
 - [ ] 8.2 Email notifications for jobs
