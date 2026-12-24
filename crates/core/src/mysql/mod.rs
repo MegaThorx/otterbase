@@ -6,12 +6,17 @@
 //! that are easy to get wrong: the handshake and the login methods.
 
 mod admin;
+#[cfg(unix)]
+mod client;
 mod columns;
 mod connect;
 mod ddl;
 mod dialect;
 #[cfg(unix)]
 mod door;
+mod examine;
+mod functions;
+mod grammar;
 mod introspect;
 mod keywords;
 mod packets;
@@ -147,6 +152,11 @@ impl Driver for MySql {
         columns: &mut [ColumnInfo],
     ) -> Result<(), QueryError> {
         columns::resolve(session, columns).await
+    }
+
+    #[cfg(unix)]
+    fn client(&self) -> Option<&'static dyn crate::client::ClientProgram> {
+        Some(&client::MySqlClient)
     }
 
     #[cfg(unix)]

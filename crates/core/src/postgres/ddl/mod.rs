@@ -31,6 +31,7 @@ pub struct PostgresDdl;
 const FEATURES: Features = Features {
     databases: true,
     owners: true,
+    exact_names: true,
     cascade: true,
     materialized_views: true,
     trigger_functions: true,

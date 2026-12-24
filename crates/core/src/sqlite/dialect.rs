@@ -10,8 +10,8 @@ use crate::{
     QueryError, Storage, TypeCategory,
     ddl::DdlWriter,
     dialect::{
-        Destruction, Dialect, Isolation, Keyword, LexRules, Mistake, OnConflict, Risk, Shortened,
-        Statement, StatementClass, TokenKind, ValueKind, Vocabulary, tokens,
+        Destruction, Dialect, Isolation, Keyword, LexRules, OnConflict, Risk, Shortened, Statement,
+        StatementClass, TokenKind, ValueKind, Vocabulary, tokens,
     },
     sql::check::Grammar,
 };
@@ -322,21 +322,23 @@ impl Dialect for SqliteDialect {
         true
     }
 
-    fn mistake(&self, error: &QueryError) -> Option<Mistake> {
+    fn certain_mistake(&self, error: &QueryError) -> Option<String> {
         if error.code.as_deref() != Some("SQLITE_ERROR") {
             return None;
         }
-        let message = error.message.as_str();
-        let is_syntax = message.starts_with("near \"")
-            || message.starts_with("unrecognized token")
-            || message == "incomplete input";
-        Some(match is_syntax {
-            true => Mistake::Syntax,
-            false => Mistake::Names,
-        })
+        let mut chars = error.message.chars();
+        let first = chars.next()?.to_uppercase();
+        Some(first.chain(chars).collect())
     }
 
-    fn grammar(&self) -> Option<&'static Grammar> {
+    fn is_syntax_mistake(&self, error: &QueryError) -> bool {
+        let message = error.message.as_str();
+        message.starts_with("near \"")
+            || message.starts_with("unrecognized token")
+            || message == "incomplete input"
+    }
+
+    fn grammar(&self, _server: Option<&crate::ServerInfo>) -> Option<&'static Grammar> {
         Some(&GRAMMAR)
     }
 

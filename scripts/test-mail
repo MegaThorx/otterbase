@@ -60,7 +60,9 @@ up)
             sleep 0.2
         done
     done
-    cd "$dir" && pwd
+    # Another worktree may have started them, with certificates of its own.
+    docker inspect otterbase-jobs-mail-tls \
+        --format '{{range .Mounts}}{{if eq .Destination "/mail"}}{{.Source}}{{end}}{{end}}'
     ;;
 down)
     for name in $names; do docker stop "$name" >/dev/null 2>&1 || true; done

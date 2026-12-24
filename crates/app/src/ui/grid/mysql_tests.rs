@@ -42,6 +42,7 @@ on_both! {
     filters_on_mysql, filters_on_mariadb: the_server_filters_and_sorts("grid_mysql_filter", NAMES);
     results_on_mysql, results_on_mariadb:
         results_are_changed_where_they_can_be("grid_mysql_query", KEYLESS);
+    bytes_on_mysql, bytes_on_mariadb: files_go_into_cells("grid_mysql_bytes", THINGS);
     lost_on_mysql, lost_on_mariadb: changed_rows_survive_a_reconnect("grid_mysql_lost", NUMBERS);
 }
 
@@ -102,6 +103,29 @@ fn tables_are_changed_and_saved(mut t: Tester) {
     assert!(
         copied.contains("(1, 'mine', 7.00, 'one', x'00FF')"),
         "{copied}"
+    );
+}
+
+fn files_go_into_cells(mut t: Tester) {
+    t.open_table("t");
+    t.select(0, 5);
+    t.app.press("f3");
+    let panel = t.act(|view, _, _| view.panel.clone());
+    t.app
+        .wait(|_, cx| panel.read(cx).bytes() == Some(&[0, 0xff]));
+    let name = format!("otterbase-{}-{}.bin", std::process::id(), t.cells().len());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, [b'\\', b'x', 0, 0xfe]).unwrap();
+    t.app
+        .update(|_, cx| panel.update(cx, |panel, cx| panel.load(path.clone(), cx)));
+    t.app
+        .wait(|_, cx| panel.read(cx).bytes() == Some(b"\\x\0\xfe"));
+    std::fs::remove_file(path).unwrap();
+    t.save();
+    assert_eq!(t.problem(), "");
+    assert_eq!(
+        t.sql("select hex(data) from t where id = 1"),
+        [Some("5C7800FE".into())]
     );
 }
 

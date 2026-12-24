@@ -17,7 +17,14 @@ pub struct Mention {
 /// places that name another schema don't count.
 pub fn mentions(sql: &str, rules: &LexRules, name: &str, schema: Option<&str>) -> Vec<Mention> {
     let mut found = Vec::new();
-    if !name.is_empty() {
+    if !name.is_empty() && rules.mysql {
+        // There, the server decides which cases are the same. Lower case takes
+        // as many bytes, so the places stay right.
+        let lower = |text: &str| text.to_ascii_lowercase();
+        let schema = schema.map(lower);
+        let (sql, name) = (lower(sql), lower(name));
+        search(&sql, 0, rules, &name, schema.as_deref(), &mut found);
+    } else if !name.is_empty() {
         search(sql, 0, rules, name, schema, &mut found);
     }
     let mut line = 1;

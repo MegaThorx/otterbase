@@ -95,6 +95,7 @@ fn finds_mistakes_and_nothing_else() {
         catalog: Some(&catalog),
         search_path: Some(&path),
         touched: &touched,
+        server: Some(file.connection.server()),
     };
     let warnings = |sql: &str| -> Vec<ProblemKind> {
         let problems = check(sql, dialect, &known, &HashSet::new());
@@ -134,9 +135,11 @@ fn finds_mistakes_and_nothing_else() {
         ("drop view nowhere", "nowhere", "Names"),
     ] {
         let error = examine(sql).unwrap_err();
+        assert!(dialect.certain_mistake(&error).is_some(), "{sql} {error}");
+        let is_syntax = kind == "Syntax";
         assert_eq!(
-            format!("{:?}", dialect.mistake(&error).unwrap()),
-            kind,
+            dialect.is_syntax_mistake(&error),
+            is_syntax,
             "{sql} {error}"
         );
         if at.is_empty() {

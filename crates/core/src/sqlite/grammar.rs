@@ -8,4 +8,5 @@ pub(super) const GRAMMAR: Grammar = Grammar {
     bare_functions: &["current_date", "current_time", "current_timestamp"],
     special_functions: &[],
     only_warnings: true,
+    mysql: None,
 };

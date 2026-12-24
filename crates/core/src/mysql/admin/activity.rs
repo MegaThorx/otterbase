@@ -262,8 +262,9 @@ async fn read_once(session: &Session) -> Result<Activity, QueryError> {
     }
     Ok(Activity {
         sessions,
+        // Every reason above also says who waits for whom isn't known.
+        hides_locks: hidden.is_some(),
         hidden,
-        hides_locks: is_hidden,
     })
 }
 

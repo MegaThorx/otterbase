@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use super::{
     ddl::{MARIADB, MYSQL, account},
+    functions, grammar,
     keywords::KEYWORDS,
     split,
     vocabulary::VOCABULARY,
@@ -14,6 +15,7 @@ use crate::{
         Destruction, Dialect, Isolation, Keyword, LexRules, OnConflict, Risk, Shortened, Statement,
         StatementClass, Token, TokenKind, ValueKind, Vocabulary, tokens,
     },
+    sql::check::Grammar,
 };
 
 pub struct MySqlDialect;
@@ -167,6 +169,10 @@ impl Dialect for MySqlDialect {
             },
             _ => self.quote_literal(text),
         }
+    }
+
+    fn bytes_prefix(&self) -> &'static str {
+        "0x"
     }
 
     fn printed(&self, expression: &str, type_name: &str) -> String {
@@ -413,6 +419,62 @@ impl Dialect for MySqlDialect {
 
     fn search_path_query(&self) -> Option<&'static str> {
         Some("select database() from dual where database() is not null")
+    }
+
+    fn default_search_path_query(&self) -> Option<&'static str> {
+        self.search_path_query()
+    }
+
+    fn grammar(&self, server: Option<&ServerInfo>) -> Option<&'static Grammar> {
+        Some(grammar::of(server))
+    }
+
+    /// A list of names could be cut, so its length is set for this query.
+    /// MariaDB takes that for a comment, and has room for more.
+    fn names_query(&self, names: &[&str]) -> Option<String> {
+        let names: Vec<_> = names.iter().map(|name| self.quote_literal(name)).collect();
+        let names = names.join(", ");
+        Some(format!(
+            "\
+select /*+ set_var(group_concat_max_len = 1000000) */ 'schema', schema_name, '', ''
+from information_schema.schemata where schema_name in ({names})
+union all
+select 'relation', c.table_schema, c.table_name,
+    group_concat(c.column_name order by c.ordinal_position separator ',')
+from information_schema.columns c
+where c.table_name in ({names})
+group by c.table_schema, c.table_name
+union all
+select 'routine', routine_schema, routine_name, ''
+from information_schema.routines where routine_name in ({names})"
+        ))
+    }
+
+    fn look_in(&self, path: &[String]) -> Option<String> {
+        let [database] = path else { return None };
+        Some(format!("use {}", self.quote_identifier(database)))
+    }
+
+    /// By default a session waits a year for a table that is being changed.
+    fn examining_settings(&self) -> Option<&'static str> {
+        Some("set session lock_wait_timeout = 1")
+    }
+
+    fn certain_mistake(&self, error: &QueryError) -> Option<String> {
+        let (_, message) = error.message.split_once("): ")?;
+        match error.code.as_deref()? {
+            // It goes on about the manual before it quotes what follows.
+            "1064" | "1149" => Some(match message.split_once("near '") {
+                Some((_, rest)) if !rest.starts_with('\'') => "Syntax error.".into(),
+                Some(_) => "Syntax error: the statement isn't complete.".into(),
+                None => message.to_owned(),
+            }),
+            // Functions: unknown, with the wrong number or kind of values, or
+            // where they can't be.
+            "1111" | "1210" | "1305" | "1582" | "1583" | "1584" | "1630" | "3593" | "4015"
+            | "4078" | "4079" => Some(message.to_owned()),
+            _ => None,
+        }
     }
 
     /// What doesn't fit are only warnings then, which
@@ -669,7 +731,7 @@ impl Dialect for MySqlDialect {
             match tokens[ix - 1].kind {
                 TokenKind::Word => {
                     let name = before(1).to_ascii_lowercase();
-                    let is_function = FUNCTIONS.contains(&name.as_str());
+                    let is_function = functions::is_harmless(&name);
                     // `count (a)` with a space can call a stored function.
                     let is_joined = tokens[ix - 1].range.end == tokens[ix].range.start;
                     before(2) != "."
@@ -740,41 +802,12 @@ impl Dialect for MySqlDialect {
 /// Keywords and types that a parenthesis can follow. Not `lateral`, which can
 /// be the name of a function on MariaDB.
 #[rustfmt::skip]
-const WORDS_BEFORE_PARENTHESIS: &[&str] = &[
+pub(super) const WORDS_BEFORE_PARENTHESIS: &[&str] = &[
     "all", "and", "any", "as", "between", "binary", "by", "case", "char", "decimal", "distinct",
     "div", "else", "except", "exists", "from", "having", "in", "index", "intersect", "is", "join",
     "key", "like", "limit", "mod", "not", "offset", "on", "or", "over", "partition",
     "regexp", "rlike", "select", "some", "straight_join", "then", "union", "using", "values", "when",
     "where", "xor",
-];
-
-/// Built-in functions of both MySQL and MariaDB that change nothing. What is
-/// missing here only makes the rest of a long result slower to skip.
-#[rustfmt::skip]
-const FUNCTIONS: &[&str] = &[
-    // Aggregates and window functions
-    "avg", "bit_and", "bit_or", "bit_xor", "count", "cume_dist", "dense_rank", "first_value",
-    "group_concat", "json_arrayagg", "json_objectagg", "lag", "last_value", "lead", "max", "min",
-    "nth_value", "ntile", "percent_rank", "rank", "row_number", "std", "stddev", "stddev_pop",
-    "stddev_samp", "sum", "var_pop", "var_samp", "variance",
-    // Values
-    "abs", "adddate", "ascii", "bin", "cast", "ceil", "ceiling", "char_length", "coalesce", "concat",
-    "concat_ws", "conv", "convert", "convert_tz", "crc32", "curdate", "current_date",
-    "current_timestamp", "curtime", "database", "date", "date_add", "date_format", "date_sub",
-    "datediff", "day", "dayname", "dayofmonth", "dayofweek", "dayofyear", "elt", "exp", "extract",
-    "field", "find_in_set", "floor", "format", "from_days", "from_unixtime", "greatest", "hex",
-    "hour", "if", "ifnull", "inet6_aton", "inet6_ntoa", "inet_aton", "inet_ntoa", "instr", "interval",
-    "isnull", "json_array", "json_contains", "json_extract", "json_keys", "json_length",
-    "json_object", "json_quote", "json_search", "json_type", "json_unquote", "json_valid",
-    "json_value", "last_day", "lcase", "least", "left", "length", "ln", "locate", "log", "log10",
-    "log2", "lower", "lpad", "ltrim", "md5", "microsecond", "minute", "month", "monthname", "now",
-    "nullif", "octet_length", "ord", "position", "pow", "power", "quarter", "rand",
-    "regexp_replace", "regexp_substr", "repeat", "replace", "reverse", "right", "round", "rpad",
-    "rtrim", "second", "sec_to_time", "sha1", "sha2", "sign", "space", "sqrt", "str_to_date",
-    "strcmp", "subdate", "substr", "substring", "substring_index", "sysdate", "time",
-    "time_format", "time_to_sec", "timediff", "timestamp", "timestampadd", "timestampdiff",
-    "to_base64", "to_days", "trim", "truncate", "ucase", "unhex", "unix_timestamp", "upper",
-    "utc_timestamp", "week", "weekday", "year", "yearweek",
 ];
 
 /// Every name in a statement, whatever it stands for.
@@ -803,23 +836,23 @@ pub(super) fn unquoted(text: &str) -> String {
 
 /// The words of a statement, lower case, with everything else as `""`.
 /// Quoted names are included without their quotes.
-struct Words {
+pub(super) struct Words {
     words: Vec<String>,
     /// How many parentheses are open around each word.
     depths: Vec<usize>,
     /// The word in no parentheses that changes rows.
     change: Option<usize>,
     /// Holds a `/*! … */`.
-    runs_comments: bool,
+    pub runs_comments: bool,
     /// Sets a variable on the way, with `:=`.
-    assigns: bool,
+    pub assigns: bool,
 }
 
 /// Words that mean something else when they are quoted.
 const NEVER_NAMES: [&str; 5] = ["where", "limit", "drop", "update", "delete"];
 
 impl Words {
-    fn of(statement: &str) -> Self {
+    pub fn of(statement: &str) -> Self {
         let mut words: Vec<String> = Vec::new();
         let mut depths = Vec::new();
         let mut change = None;
@@ -874,7 +907,11 @@ impl Words {
         }
     }
 
-    fn at(&self, ix: usize) -> &str {
+    pub fn len(&self) -> usize {
+        self.words.len()
+    }
+
+    pub fn at(&self, ix: usize) -> &str {
         self.words.get(ix).map_or("", String::as_str)
     }
 
@@ -886,7 +923,7 @@ impl Words {
         words.iter().any(|word| self.has(word))
     }
 
-    fn has_sequence(&self, sequence: &[&str]) -> bool {
+    pub fn has_sequence(&self, sequence: &[&str]) -> bool {
         self.words
             .windows(sequence.len())
             .any(|window| window == sequence)

@@ -30,6 +30,8 @@ pub(super) async fn connect(params: &ConnectionParams) -> Result<SqliteConnectio
             capabilities: CAPABILITIES,
             encryption: None,
             is_protected: worker.is_protected,
+            exact_table_names: false,
+            full_grouping: false,
         },
         worker,
         status,

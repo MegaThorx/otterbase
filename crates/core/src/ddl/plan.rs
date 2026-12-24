@@ -92,8 +92,8 @@ pub struct PlanStep {
     /// Doesn't work together with the others in one transaction, so what came
     /// before is final by then.
     pub alone: bool,
-    /// Only sets the session up for the others, or keeps others away for a
-    /// moment. Nothing is different after it.
+    /// Only sets the session up for the others, keeps others away for a moment,
+    /// or tries something and takes it back. Nothing is different after it.
     pub session: bool,
     /// What to do if it fails.
     pub rescue: Option<Rescue>,

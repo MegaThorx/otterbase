@@ -1,0 +1,26 @@
+-- What only MariaDB accepts.
+values (1, 'a'), (2, 'b');
+with t (a, b) as (values (1, 2)) select a, b from t;
+insert into customers (name) values ('a') returning id, name as n;
+insert into customers (name) values ('a') returning *;
+replace into customers (id, name) values (1, 'a') returning id;
+delete from orders where id = 1 returning id, total;
+select json_value(tags, '$.a'), json_query(tags, '$.b'), json_exists(tags, '$.c') from orders;
+select nvl(note, 'x'), nvl2(note, 1, 2), chr(65), to_char(placed, 'YYYY'), natural_sort_key('a') from orders;
+select median(total) over (partition by customer_id), percentile_cont(0.5) within group (order by total) over (partition by customer_id) from orders;
+select group_concat(name order by name limit 2) from customers;
+select group_concat(name separator ',' limit 1, 2) from customers;
+select * from orders limit rows examined 100;
+select * from orders limit 5 rows examined 100;
+select * from orders order by id offset 1 row fetch next 2 rows only;
+select * from orders order by id fetch first 2 rows with ties;
+select * from orders for update wait 1;
+select * from orders lock in share mode nowait;
+select * from seq_1_to_10;
+select seq, s.seq from seq_1_to_10_step_2 s;
+select cast('a' as varchar(3)), cast('::1' as inet6), cast(1 as int);
+select customer_id, note, count(*) from orders group by customer_id asc;
+select rank from (select 1 as rank) t;
+select next value for made_up;
+select column_get(column_create('a', 1), 'a' as int);
+update orders set total = 1 where id = 1 order by id limit 1;

@@ -161,9 +161,8 @@ Each phase ends with something usable.
 
 ### Phase 5: MySQL, comparing, and moving data
 
-- [ ] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
-  (phases 1, 2, and 4 work on MySQL 8.4 and MariaDB 11. Of phase 3, renaming, the
-  terminal, and checks by the server are for PostgreSQL only so far)
+- [x] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
+  (MySQL 8.4 and MariaDB 11; see [what is different there](#on-mysql-and-mariadb))
 - [x] 6.3 Import Excel, JSON, and XML
 - [ ] 6.5 Compare two schemas and generate a migration
 - [ ] 6.6 Compare and sync data between databases
@@ -195,6 +194,40 @@ Each phase ends with something usable.
   user is signed in, unless `loginctl enable-linger` was used. Without systemd, jobs can be
   kept and run by hand.
 - 6.5 builds on the schema model and DDL generation from phase 3.
+
+## On MySQL and MariaDB
+
+These have no equivalent on the servers, so Otterbase doesn't offer them there:
+
+- Materialized views, rules, row-level security, extensions, and types as objects of their own.
+  An enum is a part of its column. There are no arrays either, so nothing to view as one.
+- Partitions as tables of their own. The designer changes the partitions of a table as text.
+- Sequences on MySQL. MariaDB has them.
+- Owners, constraints that wait for the end of a transaction, partial indexes, and dropping
+  something with all that needs it. Views and routines that used it stay, and fail.
+- Renaming a database.
+- Vacuum and reindex. There is optimize, analyze, and check instead.
+- Backups in a format of their own. They are SQL scripts, so a restore takes all of one.
+- Building an index beside a table that is written to is up to the server. The designer says which
+  changes copy a table or block others.
+
+These work differently:
+
+- Nothing that changes a schema can be rolled back. Such changes run step by step, and the dialogs
+  say so. What has replaced something is put back if the next step fails.
+- Neither server follows names into routines, triggers, and events. Renaming writes them again,
+  which needs the right to set a definer if they belong to somebody else. Whether the user has it
+  is tried out before anything changes. Names in SQL that is put together while it runs are only
+  shown, never changed by themselves.
+- MySQL only tells who holds a lock with `performance_schema` on, which it is unless somebody turned
+  it off. Otherwise the page of the locks says so. The slowest queries need it on both.
+- The terminal uses the option files of the user, but not for where to connect. Only `dns-srv-name`
+  in one of them gets in the way of `mysql`, which then says so and ends.
+- Functions that were loaded from a library are in no catalog. So a function without a match is
+  only marked if its name is close to a known one, or if the server is asked, too.
+- Text in version comments, such as `/*!80000 … */`, isn't checked while typing.
+- The server is only asked about statements that can do nothing but calculate, as preparing the
+  others can already run functions.
 
 ## Not selected
 

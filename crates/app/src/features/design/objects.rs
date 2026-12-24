@@ -34,6 +34,7 @@ struct Place {
     /// What the app knows of the connection, for suggestions.
     known: Arc<Catalog>,
     major: u32,
+    exact_tables: bool,
 }
 
 impl Place {
@@ -47,6 +48,7 @@ impl Place {
             has: ddl.features(),
             known: state.catalogs.read(cx).catalog(connection)?,
             major: open.server().major,
+            exact_tables: open.server().exact_table_names,
         })
     }
 
@@ -319,6 +321,10 @@ fn describe_plan(from: &Catalog, about: &About) -> Result<Plan, String> {
         false => object.name == name,
     };
     if !is_same {
+        let place = &about.place;
+        if Changed::is_taken(place.ddl, from, object, &name, place.exact_tables) {
+            return Err(format!("“{}” is there already.", about.name));
+        }
         let named = Changed::rename(about.place.ddl, &changed.to, object, &name);
         let named = named.ok_or_else(gone)?;
         (changed.to, changed.renames) = (named.to, named.renames);

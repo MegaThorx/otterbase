@@ -79,6 +79,11 @@ pub trait Dialect: Send + Sync + 'static {
         format!("cast({expression} as char)")
     }
 
+    /// What comes before the digits when bytes are written as hex.
+    fn bytes_prefix(&self) -> &'static str {
+        "\\x"
+    }
+
     /// Whether what is [`printed`](Self::printed) is exactly this text, down to
     /// upper and lower case.
     fn prints(&self, expression: &str, type_name: &str, text: &str) -> String {
@@ -421,6 +426,12 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Makes a session look for names in these schemas. `None` if that takes
+    /// more than a statement.
+    fn look_in(&self, _path: &[String]) -> Option<String> {
+        None
+    }
+
     /// Asks which schemas, tables, and functions with these names there are
     /// now. Each row has `schema`, `relation`, or `routine`, then the schema,
     /// the name, and for relations the columns with a comma between them.
@@ -449,12 +460,16 @@ pub trait Dialect: Send + Sync + 'static {
         false
     }
 
-    /// Whether an answer of [`examine`](crate::Session::examine) is a mistake
-    /// in the statement that is worth a mark. `None` if something else can be
-    /// the reason.
-    fn mistake(&self, error: &QueryError) -> Option<Mistake> {
-        // What Postgres and others call it.
-        (error.code.as_deref() == Some("42601")).then_some(Mistake::Syntax)
+    /// Whether a certain mistake is one of the syntax, and not only something
+    /// that doesn't fit the tables.
+    fn is_syntax_mistake(&self, _error: &QueryError) -> bool {
+        true
+    }
+
+    /// What to say about an error from examining a statement, if it is right in
+    /// any session. Others depend on tables that only one of them knows.
+    fn certain_mistake(&self, _error: &QueryError) -> Option<String> {
+        None
     }
 
     /// `schema.name`, always quoted.
@@ -473,23 +488,16 @@ pub trait Dialect: Send + Sync + 'static {
         ix.ok().map(|ix| keywords[ix])
     }
 
-    /// What [`check`](crate::sql::check::check) has to know. `None` if it can't
-    /// judge the SQL of this database.
-    fn grammar(&self) -> Option<&'static crate::sql::check::Grammar> {
+    /// What [`check`](crate::sql::check::check) has to know, also about the
+    /// server if there is one. `None` if it can't judge the SQL of this
+    /// database.
+    fn grammar(&self, _server: Option<&ServerInfo>) -> Option<&'static crate::sql::check::Grammar> {
         None
     }
 
     fn split(&self, sql: &str) -> Vec<Statement> {
         split(sql, self.lex_rules())
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mistake {
-    /// It could never run, whatever tables there are.
-    Syntax,
-    /// Something in it doesn't fit the tables, or doesn't exist.
-    Names,
 }
 
 /// Rows for a table that go through another one first. Names are quoted

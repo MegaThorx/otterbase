@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use super::{
     ddl::{qualified_calls, references},
     dialect::MySqlDialect,
+    usages,
 };
 use crate::{
     Dialect as _, QueryError, Row, Rows, ServerInfo, Session,
@@ -173,7 +174,13 @@ pub(super) async fn introspect(
 ) -> Result<Catalog, QueryError> {
     let version = Version::of(session.server());
     let objects = match &what.only {
-        Some(object) if what.dependents => dependents(session, object).await?,
+        Some(object) if what.dependents => {
+            let mut found = dependents(session, object).await?;
+            if what.mentions {
+                Box::pin(mentions(session, object, &mut found)).await?;
+            }
+            found
+        }
         _ => Vec::new(),
     };
     let scopes = match objects.is_empty() {
@@ -276,6 +283,32 @@ async fn dependents(session: &Session, object: &ObjectRef) -> Result<Vec<ObjectR
         open = next;
     }
     Ok(found)
+}
+
+/// Everything else that names the object. A part stands for its table.
+async fn mentions(
+    session: &Session,
+    object: &ObjectRef,
+    found: &mut Vec<ObjectRef>,
+) -> Result<(), QueryError> {
+    for usage in usages::usages(session, object).await? {
+        let user = match usage.object.kind.is_part() {
+            true => {
+                let kind = ObjectKind::Relation(RelationKind::Table);
+                ObjectRef::new(kind, usage.object.name)
+            }
+            false => usage.object,
+        };
+        let is_table = |kind: ObjectKind| matches!(kind, ObjectKind::Relation(_)) || kind.is_part();
+        let is_known = found.iter().any(|other| {
+            let same_kind = other.kind == user.kind || is_table(other.kind) && is_table(user.kind);
+            same_kind && other.name == user.name
+        });
+        if !is_known {
+            found.push(user);
+        }
+    }
+    Ok(())
 }
 
 /// Reads one table with everything that matters for its rows.

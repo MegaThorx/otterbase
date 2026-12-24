@@ -83,6 +83,7 @@ fn problems(sql: &str) -> Vec<Problem> {
         catalog: Some(&catalog()),
         search_path: Some(&path()),
         touched: &Touched::default(),
+        server: None,
     };
     check(sql, dialect(), &known, &HashSet::new())
 }
@@ -398,6 +399,7 @@ fn stays_silent_if_in_doubt() {
             catalog: None,
             search_path: Some(&path()),
             touched: &nothing,
+            server: None,
         };
         silent(&known, sql);
         let empty = Catalog::default();
@@ -429,6 +431,7 @@ fn stays_silent_if_in_doubt() {
             catalog: Some(&catalog),
             search_path: Some(&path()),
             touched: &touched(script),
+            server: None,
         };
         silent(&known, sql);
     }
@@ -436,6 +439,7 @@ fn stays_silent_if_in_doubt() {
         catalog: Some(&catalog),
         search_path: None,
         touched: &nothing,
+        server: None,
     };
     silent(&known, wrong[0]);
     silent(&known, wrong[3]);

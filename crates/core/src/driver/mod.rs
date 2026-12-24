@@ -307,6 +307,10 @@ pub struct ServerInfo {
     /// Nothing can be written, though nobody asked for that: the file or its
     /// disk is protected.
     pub is_protected: bool,
+    /// The names of tables are only the same if their case is.
+    pub exact_table_names: bool,
+    /// New sessions refuse queries that leave columns out of `group by`.
+    pub full_grouping: bool,
 }
 
 /// How a connection to a server is encrypted.

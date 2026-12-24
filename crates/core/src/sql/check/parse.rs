@@ -2,6 +2,8 @@
 //! [`analyze`](crate::sql::analysis::analyze), it never guesses: whoever gets a
 //! tree can rely on nothing having been left out.
 
+mod mysql;
+
 use std::ops::Range;
 
 use super::{Grammar, tree::*};
@@ -56,7 +58,10 @@ pub fn parse(sql: &str, dialect: &dyn Dialect, grammar: &Grammar) -> Parsed<Stat
     if parser.tokens.iter().any(|token| !token.finished) {
         return parser.stop();
     }
-    let statement = parser.top()?;
+    let statement = match grammar.mysql {
+        Some(_) => parser.my_top()?,
+        None => parser.top()?,
+    };
     parser.eat_kind(TokenKind::Semicolon);
     match parser.done() {
         true => Ok(statement),
@@ -827,6 +832,7 @@ impl Parser<'_> {
             columns,
             rows,
             conflict,
+            duplicate: None,
             returning: self.returning()?,
         })
     }

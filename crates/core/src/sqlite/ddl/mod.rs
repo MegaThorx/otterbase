@@ -46,6 +46,7 @@ const TYPES: [&str; 18] = [
 ];
 
 const FEATURES: Features = Features {
+    exact_names: false,
     databases: false,
     owners: false,
     cascade: false,

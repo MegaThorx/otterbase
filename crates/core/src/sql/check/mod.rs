@@ -8,6 +8,8 @@
 mod bind;
 mod fixes;
 mod fresh;
+#[cfg(test)]
+mod mysql_tests;
 mod parse;
 mod syntax;
 #[cfg(test)]
@@ -17,7 +19,7 @@ mod tree;
 
 use std::{collections::HashSet, ops::Range};
 
-use crate::{catalog::Catalog, dialect::Dialect};
+use crate::{ServerInfo, catalog::Catalog, dialect::Dialect};
 
 pub use fixes::closest;
 pub use fresh::{names, outdated};
@@ -37,6 +39,22 @@ pub struct Grammar {
     /// The database itself finds the mistakes, so only warnings are of use,
     /// and only about statements that are understood.
     pub only_warnings: bool,
+    /// The language is that of MySQL or MariaDB, with these rules.
+    pub mysql: Option<MySqlRules>,
+}
+
+/// What depends on how a server is set up, and which functions there are.
+#[derive(Debug, Clone, Copy)]
+pub struct MySqlRules {
+    /// Tables, schemas, and aliases with another case are others.
+    pub exact_tables: bool,
+    /// Queries that leave columns out of `group by` are refused.
+    pub full_grouping: bool,
+    /// Whether a function in lower case comes with any server.
+    pub is_built_in: fn(&str) -> bool,
+    /// All of these functions.
+    pub built_in: fn() -> Vec<&'static str>,
+    pub aggregates: &'static [&'static str],
 }
 
 /// What names can be looked up in.
@@ -48,6 +66,8 @@ pub struct Known<'a> {
     /// session yet: then only names with a schema can be judged.
     pub search_path: Option<&'a [String]>,
     pub touched: &'a Touched,
+    /// `None` if there is no connection.
+    pub server: Option<&'a ServerInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,9 +191,12 @@ pub fn check(
     known: &Known,
     off: &HashSet<Check>,
 ) -> Vec<Problem> {
-    let Some(grammar) = dialect.grammar() else {
+    let Some(grammar) = dialect.grammar(known.server) else {
         return Vec::new();
     };
+    if known.touched.reading() {
+        return Vec::new();
+    }
     let mut problems = match parse::parse(statement, dialect, grammar) {
         Ok(tree) => bind::check(statement, &tree, dialect, grammar, known),
         Err(_) if grammar.only_warnings => Vec::new(),
@@ -189,6 +212,6 @@ pub fn check(
 
 /// Whether [`check`] understands every part of a statement.
 pub fn understands(statement: &str, dialect: &dyn Dialect) -> bool {
-    let grammar = dialect.grammar();
+    let grammar = dialect.grammar(None);
     grammar.is_some_and(|grammar| parse::parse(statement, dialect, grammar).is_ok())
 }

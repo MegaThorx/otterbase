@@ -40,6 +40,7 @@ fn both(server: &Server) -> Catalog {
             schemas: Schemas::Named(vec![FIRST.into(), SECOND.into()]),
             server_objects: true,
             dependents: false,
+            mentions: false,
             definitions: true,
             only: None,
         },
