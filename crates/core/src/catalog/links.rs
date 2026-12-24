@@ -333,11 +333,27 @@ impl<'a> Targets<'a> {
                 .map(|target| (target, false));
         }
         // `customer`, for numbers and the like. A text would rather be a name.
-        let target = pick(self.by_table.get(&name))?;
-        let is_text = target.category == TypeCategory::Text;
-        (!is_text && target.table != *from).then_some((target, false))
+        if let Some(target) = pick(self.by_table.get(&name)) {
+            let is_text = target.category == TypeCategory::Text;
+            return (!is_text && target.table != *from).then_some((target, false));
+        }
+        // `sku`, if this is the key of one other table only.
+        if COMMON.contains(&name.as_str()) {
+            return None;
+        }
+        let mut same = self.all.iter().filter(|target| {
+            target.table != *from && target.column.eq_ignore_ascii_case(column) && fits(target)
+        });
+        let target = same.next()?;
+        same.next().is_none().then_some((target, false))
     }
 }
+
+/// Names of keys that say nothing about their table.
+const COMMON: [&str; 14] = [
+    "id", "key", "code", "name", "number", "no", "nr", "uuid", "guid", "type", "title", "position",
+    "version", "date",
+];
 
 /// The only column of the primary key.
 fn key_column(table: &Relation) -> Option<&super::Column> {
@@ -546,6 +562,27 @@ mod tests {
                 "profile.customer_id > customer.customer_id",
             ]
         );
+    }
+
+    #[test]
+    fn a_name_that_only_one_key_has() {
+        let texts = [("sku", "text"), ("code", "text")];
+        let mut all = vec![
+            relation("items", "id", &texts),
+            relation("products", "sku", &[]),
+            relation("colors", "code", &[]),
+        ];
+        all[1].columns[0].category = TypeCategory::Text;
+        all[2].columns[0].category = TypeCategory::Text;
+        assert_eq!(
+            proposed(&catalog(all.clone()), &[]),
+            ["items.sku > products.sku?"]
+        );
+        // Now it could be either.
+        let mut other = all[1].clone();
+        other.name = "stock".into();
+        all.push(other);
+        assert!(!proposed(&catalog(all), &[]).contains(&"items.sku > products.sku?".into()));
     }
 
     #[test]
