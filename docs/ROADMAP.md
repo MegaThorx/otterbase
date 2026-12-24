@@ -250,7 +250,8 @@ These work differently:
 - Changing only the kind of a value, from `5` to `'5'`, takes SQL. The grid shows both the same.
 - `regexp` works in Otterbase, but other programs may not have it. `like` ignores the case of A to Z only.
 - A backup is a copy of the database or SQL. A copy replaces all of `main` when it is restored, and
-  attached databases are backed up one at a time. SQL leaves out rows of FTS tables that don't keep
+  attached databases are backed up one at a time. If something is there already, the window asks
+  again, and the command line mode wants `--clean`. SQL leaves out rows of FTS tables that don't keep
   their text.
 - JSON files don't tell blobs from text in columns without a type. Numbers with more digits than SQLite
   keeps are refused in an import.
