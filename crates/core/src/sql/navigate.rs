@@ -123,8 +123,16 @@ impl Script<'_> {
         }
     }
 
+    /// Enough to look for a name that stands alone.
+    fn no_query(&self) -> Analysis {
+        Analysis {
+            ignores_case: self.dialect.ignores_case(),
+            ..Analysis::default()
+        }
+    }
+
     fn relation(&self, path: &[Name]) -> Option<ObjectRef> {
-        let analysis = Analysis::default();
+        let analysis = self.no_query();
         let (schema, relation) = self.resolver(&analysis).relation(path)?;
         let name = ObjectName::new(schema.name.clone(), relation.name.clone());
         Some(ObjectRef::new(ObjectKind::Relation(relation.kind), name))
@@ -132,7 +140,7 @@ impl Script<'_> {
 
     /// Without its arguments, as calls don't tell which of several it is.
     fn routine(&self, path: &[Name]) -> Option<ObjectRef> {
-        let analysis = Analysis::default();
+        let analysis = self.no_query();
         let routines = self.resolver(&analysis).routines(path);
         let (schema, routine) = routines.first()?;
         let name = ObjectName::new(schema.name.clone(), routine.name.clone());

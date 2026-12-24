@@ -478,10 +478,12 @@ impl Alter<'_> {
         }
         let mut seen = HashSet::new();
         let mut trials = Vec::new();
-        for (stage, step, _) in &self.steps {
+        let mut steps: Vec<_> = self.steps.iter().collect();
+        // What has a trial already doesn't need another one.
+        steps.sort_by_key(|(stage, ..)| *stage != Stage::Trials);
+        for (stage, step, _) in steps {
             let object = &step.step.object;
-            let Some(definer) = definer_in(&step.step.sql).filter(|_| *stage != Stage::Trials)
-            else {
+            let Some(definer) = definer_in(&step.step.sql) else {
                 continue;
             };
             let place = match object.kind {
@@ -494,7 +496,8 @@ impl Alter<'_> {
             if object.kind == ObjectKind::Trigger && schema.relation(&place.name).is_none() {
                 continue;
             }
-            if !seen.insert((definer, object.kind, place.clone())) {
+            let is_new = seen.insert((definer, object.kind, place.clone()));
+            if !is_new || *stage == Stage::Trials {
                 continue;
             }
             let has = |name: &str, other: &str| name.to_lowercase() == other.to_lowercase();
