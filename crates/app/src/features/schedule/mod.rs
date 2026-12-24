@@ -9,7 +9,10 @@ mod scheduler;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Window};
-use otterbase_core::{schedule::Step, transfer::Job};
+use otterbase_core::{
+    schedule::Step,
+    transfer::{ImportMode, Job},
+};
 use uuid::Uuid;
 
 use self::page::SchedulePage;
@@ -75,6 +78,12 @@ pub fn add(connection: Uuid, mut job: Job, cx: &mut App) {
     {
         // Only the first run finds no table.
         new.if_missing = true;
+        // The dialog has no choice for new tables. All later runs would fail
+        // at rows that the first one added.
+        if import.mode == ImportMode::Insert && !new.primary_key.is_empty() {
+            let key = new.primary_key.clone();
+            import.mode = ImportMode::Update { key };
+        }
     }
     let mut step = Step {
         id: Uuid::new_v4(),
