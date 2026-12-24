@@ -340,8 +340,7 @@ impl TableDesign {
         }
         for index in self.table.indexes.iter().filter(|index| !index.constraint) {
             let empty = |key: &IndexKey| key.expression.trim().is_empty();
-            if index.definition.is_empty() && index.keys.is_empty() || index.keys.iter().any(empty)
-            {
+            if index.keys.is_empty() || index.keys.iter().any(empty) {
                 problems.push(Problem::Part(
                     "An index needs a column or an expression.".into(),
                 ));
@@ -550,9 +549,12 @@ impl TableDesign {
         let Some(before) = self.before().cloned() else {
             return false;
         };
-        let Some(theirs) = Self::open(now, &self.original) else {
+        let theirs = Self::open(now.clone(), &self.original);
+        // After a part of the changes has run, it may have its new name.
+        let Some(theirs) = theirs.or_else(|| Self::open(now, &self.name)) else {
             return false;
         };
+        self.original.clone_from(&theirs.original);
         let old_names: Vec<String> = before.columns.iter().map(|c| c.name.clone()).collect();
         let mut names: Vec<(String, String)> = Vec::new();
         for (column, name) in self.table.columns.iter().zip(&self.names) {

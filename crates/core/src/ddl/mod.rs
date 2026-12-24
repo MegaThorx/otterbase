@@ -106,6 +106,13 @@ pub trait DdlWriter: Send + Sync + 'static {
         name.trim().to_owned()
     }
 
+    /// A name with its schema, as it is written in SQL.
+    fn name(&self, name: &ObjectName) -> String;
+
+    /// The other way round. The schema is empty if it isn't there. `None` if
+    /// it isn't a name.
+    fn read_name(&self, sql: &str) -> Option<ObjectName>;
+
     /// The name that an expression consists of, if it is nothing else.
     fn plain_name(&self, _expression: &str) -> Option<String> {
         None

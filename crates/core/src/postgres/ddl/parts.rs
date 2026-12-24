@@ -114,6 +114,20 @@ pub(super) fn plain_name(sql: &str) -> Option<String> {
     (is_name && words.next().is_none()).then(|| name_of_token(&sql[word.range]))
 }
 
+pub(super) fn read_name(sql: &str) -> Option<ObjectName> {
+    let tokens: Vec<Token> = tokens(sql, PostgresDialect.lex_rules()).collect();
+    let name = |token: &Token| {
+        let is_name = matches!(token.kind, TokenKind::Word | TokenKind::QuotedIdentifier);
+        is_name.then(|| name_of_token(&sql[token.range.clone()]))
+    };
+    let is_dot = |token: &Token| &sql[token.range.clone()] == ".";
+    match tokens.as_slice() {
+        [own] => Some(ObjectName::new("", name(own)?)),
+        [schema, dot, own] if is_dot(dot) => Some(ObjectName::new(name(schema)?, name(own)?)),
+        _ => None,
+    }
+}
+
 /// Reads `lower(note), created DESC NULLS LAST`. Whatever isn't understood
 /// stays a part of the expression, for the server to judge.
 pub(super) fn index_keys(sql: &str) -> Vec<IndexKey> {
@@ -542,6 +556,9 @@ mod tests {
         assert_eq!(plain_name(" \"A b\" ").as_deref(), Some("A b"));
         assert_eq!(plain_name("Ab").as_deref(), Some("ab"));
         assert_eq!(plain_name("a.b"), None);
+        assert_eq!(read_name("A.\"B c\""), Some(ObjectName::new("a", "B c")));
+        assert_eq!(read_name("b"), Some(ObjectName::new("", "b")));
+        assert_eq!(read_name("a."), None);
     }
 
     #[test]

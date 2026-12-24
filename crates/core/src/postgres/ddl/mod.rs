@@ -135,6 +135,14 @@ impl DdlWriter for PostgresDdl {
         &["btree", "hash", "gin", "gist", "brin", "spgist"]
     }
 
+    fn name(&self, name: &ObjectName) -> String {
+        qualified(name)
+    }
+
+    fn read_name(&self, sql: &str) -> Option<ObjectName> {
+        parts::read_name(sql)
+    }
+
     fn plain_name(&self, expression: &str) -> Option<String> {
         parts::plain_name(expression)
     }

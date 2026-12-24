@@ -69,7 +69,9 @@ pub(super) fn identity(
 ) -> String {
     let options = sequence.map(|(table, sequence)| {
         let mut options = Vec::new();
-        if sequence.name != names::automatic(&table.name, column, "seq") {
+        let usual = names::automatic(&table.name, column, "seq");
+        // A new one gets its name from the server.
+        if !sequence.name.is_empty() && sequence.name != usual {
             let name = ObjectName::new(table.schema.clone(), sequence.name.clone());
             options.push(format!("SEQUENCE NAME {}", qualified(&name)));
         }
