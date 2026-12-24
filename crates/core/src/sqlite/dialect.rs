@@ -164,6 +164,10 @@ impl Dialect for SqliteDialect {
         }
     }
 
+    fn bytes_prefix(&self) -> &'static str {
+        "0x"
+    }
+
     fn has_dynamic_types(&self) -> bool {
         true
     }

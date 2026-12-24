@@ -989,7 +989,11 @@ impl RestoreForm {
             return Err("This isn't a backup that can be read.".into());
         }
         if self.is_copy {
-            return Ok(Restore::new(file));
+            // The second click has agreed to that, see `warning`.
+            return Ok(Restore {
+                clean: true,
+                ..Restore::new(file)
+            });
         }
         let list = self.items.read(cx);
         let picked: Vec<_> = list.picked().copied().collect();

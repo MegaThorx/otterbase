@@ -488,7 +488,8 @@ pub struct RestoreArgs {
     #[arg(short, long, value_name = "TABLE", conflicts_with = "items")]
     pub table: Vec<String>,
 
-    /// Removes what is there first
+    /// Removes what is there first. A copy of an SQLite database needs this
+    /// to take the place of one that isn't empty
     #[arg(long)]
     pub clean: bool,
 

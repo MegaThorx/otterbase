@@ -112,6 +112,16 @@ impl BackupTools for SqliteTools {
             ));
         }
         let session = open(connection, control)?;
+        if !job.clean {
+            let used =
+                control.wait(session.fetch("select 1 from main.sqlite_schema limit 1"))??;
+            if used.iter().next().is_some() {
+                return Err(JobError::invalid(
+                    "The database isn't empty, and a copy takes the place of everything in it. \
+                     Nothing was changed. With --clean, it is replaced.",
+                ));
+            }
+        }
         let sql = restoring(text(&job.file)?).write();
         control.wait(session.fetch(&sql))??;
         Ok(Vec::new())

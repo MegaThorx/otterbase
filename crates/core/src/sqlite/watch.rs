@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -64,6 +64,7 @@ pub(super) struct FileWatcher {
 struct File {
     schema: String,
     path: PathBuf,
+    /// Known after the first look.
     is: Option<Identity>,
     looked: Option<Look>,
     versions: Option<(i64, i64)>,
@@ -94,25 +95,26 @@ impl File {
         let path = PathBuf::from(path);
         Self {
             schema: schema.to_owned(),
-            is: std::fs::metadata(&path).ok().map(|found| identity(&found)),
             path,
+            is: None,
             looked: None,
             versions: None,
         }
     }
+}
 
-    /// `None` if it isn't there, or is another one.
-    fn look(&self) -> Option<Look> {
-        let of = |found: std::fs::Metadata| Some((found.len(), found.modified().ok()?));
-        let found = std::fs::metadata(&self.path).ok()?;
-        if self.is.is_some_and(|is| is != identity(&found)) {
-            return None;
-        }
-        let mut log = self.path.clone().into_os_string();
-        log.push("-wal");
-        Some(Look([of(found), std::fs::metadata(log).ok().and_then(of)]))
-    }
+/// `None` if there is no such file. This can take long on a network drive.
+fn look(path: &Path) -> Option<(Identity, Look)> {
+    let of = |found: std::fs::Metadata| Some((found.len(), found.modified().ok()?));
+    let found = std::fs::metadata(path).ok()?;
+    let is = identity(&found);
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    let log = std::fs::metadata(log).ok().and_then(of);
+    Some((is, Look([of(found), log])))
+}
 
+impl File {
     /// What rises with each change of the rows, and of the tables.
     async fn versions(&self, session: &Session) -> Result<(i64, i64), QueryError> {
         let name = SqliteDialect.quote_identifier(&self.schema);
@@ -147,7 +149,18 @@ impl FileWatcher {
 #[async_trait]
 impl Watcher for FileWatcher {
     async fn look(&mut self, session: &Session) -> Option<Outside> {
-        let looks: Vec<_> = self.files.iter().map(File::look).collect();
+        let paths: Vec<_> = self.files.iter().map(|file| file.path.clone()).collect();
+        let looks = tokio::task::spawn_blocking(move || {
+            let looks = paths.iter().map(|path| look(path));
+            looks.collect::<Vec<_>>()
+        });
+        let looks = looks.await.ok()?;
+        let looks = self.files.iter_mut().zip(looks).map(|(file, look)| {
+            let (is, look) = look?;
+            // Another one of the same name is as good as none.
+            (*file.is.get_or_insert(is) == is).then_some(look)
+        });
+        let looks: Vec<_> = looks.collect();
         if let Some(gone) = looks.iter().position(Option::is_none) {
             // Some programs replace a file in two steps, and network drives
             // are away for a moment.

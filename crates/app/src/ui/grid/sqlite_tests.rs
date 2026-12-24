@@ -2,7 +2,7 @@
 
 use gpui_kit::TestAppContext;
 
-use super::{CopyAs, GridView, tests::start_in_file};
+use super::{CopyAs, GridView, edits::RowId, tests::start_in_file};
 
 const MIXED: &str = "create table t (a, b, c);
     insert into t values (1, 'one', x'0102'), ('1', 1.5, null), (1.0, 9e999, ''), (x'31', '', 0);";
@@ -111,4 +111,50 @@ fn a_row_without_an_identity_stays(cx: &mut TestAppContext) {
         assert_ne!(t.status(), "", "{name}");
     }
     assert_eq!(t.sql("select rowid from hidden"), [Some("1".into())]);
+}
+
+#[gpui_kit::test]
+fn files_go_into_cells_as_what_they_are(cx: &mut TestAppContext) {
+    let sql = "create table t (id integer primary key, data blob, anything);
+        insert into t values (1, x'00ff', x'0102'), (2, 'text', 5), (3, null, null);";
+    let mut t = start_in_file(sql, cx);
+    t.open_table("t");
+    t.select(0, 2);
+    t.app.press("f3");
+    let panel = t.act(|view, _, _| view.panel.clone());
+    // A blob is shown as one, whatever the column says.
+    t.app.wait(|_, cx| panel.read(cx).bytes() == Some(&[1, 2]));
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("file");
+    // Looks like hex, isn't text, looks like a number, is text.
+    let files: [&[u8]; 4] = [b"0x31", b"\0\xfe\xff", b"12", "für".as_bytes()];
+    for (row, column, file) in [
+        (0, 1, 0),
+        (0, 2, 1),
+        (1, 1, 1),
+        (1, 2, 0),
+        (2, 1, 2),
+        (2, 2, 3),
+    ] {
+        t.select(row, column);
+        std::fs::write(&path, files[file]).unwrap();
+        let before = t.act(|view, _, cx| view.model(cx).value(RowId::Read(row as u32), column));
+        t.app
+            .update(|_, cx| panel.update(cx, |panel, cx| panel.load(path.clone(), cx)));
+        let view = t.act(|_, _, cx| cx.entity());
+        t.app.wait(move |_, cx| {
+            view.read(cx)
+                .model(cx)
+                .value(RowId::Read(row as u32), column)
+                != before
+        });
+    }
+    t.save();
+    assert_eq!(t.problem(), "");
+    assert_eq!(
+        t.sql("select group_concat(quote(data) || ',' || quote(anything), ' ') from t"),
+        [Some(
+            "X'30783331',X'00FEFF' X'00FEFF','0x31' X'3132','für'".into()
+        )]
+    );
 }

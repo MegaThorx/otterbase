@@ -49,9 +49,12 @@ fn export(file: &File, sources: Vec<Source>, format: ExportFormat, name: &str) -
 }
 
 fn restore(file: &File, path: &Path) -> Result<Vec<String>, JobError> {
-    Restore::new(path.to_owned())
-        .start(file.connection.clone())
-        .result_blocking()
+    let is_copy = std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"SQLite format 3"));
+    let job = Restore {
+        clean: is_copy,
+        ..Restore::new(path.to_owned())
+    };
+    job.start(file.connection.clone()).result_blocking()
 }
 
 fn import(table: &str, path: PathBuf, format: InputFormat, columns: &[&str]) -> Import {

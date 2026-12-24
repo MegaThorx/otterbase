@@ -380,7 +380,14 @@ fn works_with_database_files() {
             true => run("drop table a; drop table b"),
             false => run("delete from a; create table more (x)"),
         };
-        setup.ok(&[&["restore"][..], &on, &[name]].concat());
+        let restore = [&["restore"][..], &on, &[name]].concat();
+        if !has_statements {
+            let now = all("a");
+            setup.fails(&restore, 2, "isn't empty");
+            assert_eq!(all("a"), now);
+        }
+        let clean = (!has_statements).then_some("--clean");
+        setup.ok(&[&restore[..], clean.as_slice()].concat());
         assert_eq!(all("a"), before, "{name}");
         let more = run("select count(*) from sqlite_schema where name = 'more'");
         assert!(more.ends_with("\n0\n"), "{more}");
@@ -388,6 +395,19 @@ fn works_with_database_files() {
     let part = [&["restore"][..], &on, &["copy.db", "-t", "a"]].concat();
     setup.fails(&part, 2, "as a whole");
     assert!(setup.ok(&["restore", "--list", "copy.db"]).contains(" a\n"));
+
+    // Taking the place of a database that matters is asked for twice.
+    let (store, opened) = Store::open(Some(setup.path("data")));
+    opened.recv_blocking().unwrap();
+    let url = setup.path("a.db").display().to_string();
+    let mut profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+    (profile.name, profile.environment) = ("Live".into(), Environment::Production);
+    store.connections().save(&profile).recv_blocking().unwrap();
+    let replace = ["restore", "-c", "Live", "copy.db", "--clean"];
+    setup.fails(&replace, 4, "--allow-destructive");
+    let allowed = [&replace[..], &["--allow-production"]].concat();
+    setup.fails(&allowed, 4, "--allow-destructive");
+    setup.ok(&[&allowed[..], &["--allow-destructive"]].concat());
 
     setup.ok(&[&["generate"][..], &on, &["b", "-r", "300"]].concat());
     assert!(run("select count(*) from b").ends_with("\n303\n"));
