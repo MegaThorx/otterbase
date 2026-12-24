@@ -336,3 +336,59 @@ fn full_and_forbidden_places() {
     let output = to("missing/a.csv");
     assert_eq!(output.status.code(), Some(5));
 }
+
+/// Needs no server.
+#[test]
+fn works_with_database_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let setup = Setup {
+        folder,
+        url: "a.db".into(),
+    };
+    let on = ["--url", "a.db"];
+    // Nothing is created because of a typing error.
+    let run = ["run", "--url", "a.db", "-e", "select 1"];
+    setup.fails(&run, 3, "There is no file");
+    assert!(!setup.path("a.db").exists());
+    fs::write(setup.path("a.db"), "").unwrap();
+    let run = |sql: &str| setup.ok(&[&["run", "-q"][..], &on, &["-e", sql]].concat());
+    run(
+        "create table a (id integer primary key, name text, data blob); \
+         insert into a values (1, 'x', x'00ff'), (2, null, null), (3, 'a,\"b', x''); \
+         create table b (id integer primary key, name text, data blob)",
+    );
+    let all = |table: &str| {
+        run(&format!(
+            "select group_concat(quote(id) || quote(name) || quote(data)) from {table}"
+        ))
+    };
+    for name in ["a.csv", "a.tsv.gz", "a.json", "a.jsonl.zst", "a.xlsx"] {
+        setup.ok(&[&["export"][..], &on, &["a", "-o", name]].concat());
+        setup.ok(&[&["import"][..], &on, &[name, "main.b", "--truncate"]].concat());
+        assert_eq!(all("a"), all("b"), "{name}");
+    }
+
+    // Two kinds of backups.
+    let before = all("a");
+    for (name, has_statements) in [("copy.db", false), ("copy.sql", true)] {
+        let backup = [&["backup"][..], &on, &["-o", name]].concat();
+        setup.ok(&backup);
+        setup.fails(&backup, 5, "exists already");
+        let start = fs::read(setup.path(name)).unwrap();
+        assert_eq!(!start.starts_with(b"SQLite format 3\0"), has_statements);
+        match has_statements {
+            true => run("drop table a; drop table b"),
+            false => run("delete from a; create table more (x)"),
+        };
+        setup.ok(&[&["restore"][..], &on, &[name]].concat());
+        assert_eq!(all("a"), before, "{name}");
+        let more = run("select count(*) from sqlite_schema where name = 'more'");
+        assert!(more.ends_with("\n0\n"), "{more}");
+    }
+    let part = [&["restore"][..], &on, &["copy.db", "-t", "a"]].concat();
+    setup.fails(&part, 2, "as a whole");
+    assert!(setup.ok(&["restore", "--list", "copy.db"]).contains(" a\n"));
+
+    setup.ok(&[&["generate"][..], &on, &["b", "-r", "300"]].concat());
+    assert!(run("select count(*) from b").ends_with("\n303\n"));
+}

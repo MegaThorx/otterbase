@@ -491,6 +491,10 @@ pub fn restore(
     let tools = connection.driver().backup_tools();
     let takes_back = tools.is_none_or(|tools| tools.terms().takes_back);
     let mut items = (!args.items.is_empty()).then(|| args.items.clone());
+    if !args.table.is_empty() && connection.driver().is_file() {
+        let why = "A copy of a database can only be restored as a whole.";
+        return Err(Failure::usage(why));
+    }
     if !args.table.is_empty() {
         let archive = super::contents(connection.driver(), args, control)?;
         let mut found = Vec::new();

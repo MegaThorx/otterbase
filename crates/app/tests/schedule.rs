@@ -595,3 +595,42 @@ fn mail_is_sent_as_wanted_and_never_otherwise() {
     assert_eq!(found.len(), 3);
     assert!(found[0]["Subject"].as_str().unwrap().ends_with("failed"));
 }
+
+/// Needs no server.
+#[test]
+fn a_database_file_is_backed_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, opened) = Store::open(Some(folder.path().join("data")));
+    opened.recv_blocking().unwrap();
+    let file = folder.path().join("a.db");
+    std::fs::write(&file, "").unwrap();
+    let mut profile = ConnectionProfile::new(parse_url(file.to_str().unwrap()).unwrap().0);
+    profile.name = "File".into();
+    store.connections().save(&profile).recv_blocking().unwrap();
+    let setup = Setup {
+        folder,
+        store,
+        test: profile.clone(),
+        live: profile.clone(),
+    };
+    let copy = setup.path("copy.db");
+    let backup = Step {
+        job: Job::Backup(otterbase_core::transfer::Backup::new(copy.clone())),
+        ..sql(&profile, "")
+    };
+    let job = setup.save(vec![
+        sql(&profile, "create table t (a); insert into t values (1)"),
+        backup,
+    ]);
+    let run = setup.run(&job, 0);
+    assert_eq!(run.state, RunState::Done, "{run:?}");
+    let start = std::fs::read(&copy).unwrap();
+    assert!(start.starts_with(b"SQLite format 3\0"));
+
+    // The file went away. No empty one takes its place.
+    std::fs::remove_file(&file).unwrap();
+    let run = setup.run(&job, 3);
+    assert_eq!(run.state, RunState::Failed);
+    assert!(run.summary.contains("no file"), "{run:?}");
+    assert!(!file.exists());
+}

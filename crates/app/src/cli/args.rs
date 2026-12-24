@@ -86,7 +86,7 @@ pub enum Command {
     Export(ExportArgs),
     /// Reads rows from a CSV, Excel, JSON, or XML file into a table
     Import(ImportArgs),
-    /// Backs up a database with pg_dump or mysqldump
+    /// Backs up a database with pg_dump or mysqldump, and SQLite by itself
     Backup(BackupArgs),
     /// Restores a backup
     Restore(RestoreArgs),
@@ -248,8 +248,8 @@ pub struct ExportArgs {
     #[command(flatten)]
     pub connection: ConnectionArgs,
 
-    /// Tables, as schema.table. Without a schema, “public” is meant, and for
-    /// MySQL the database of the connection
+    /// Tables, as schema.table. Without a schema, “public” is meant, for MySQL
+    /// the database of the connection, and for SQLite “main”
     #[arg(required_unless_present = "query", conflicts_with = "query")]
     pub tables: Vec<String>,
 
@@ -387,7 +387,8 @@ pub struct BackupArgs {
     #[arg(short, long, value_name = "FILE")]
     pub output: PathBuf,
 
-    /// By default SQL for names with .sql and for MySQL, otherwise custom
+    /// By default SQL for names with .sql and for MySQL, otherwise custom,
+    /// which for SQLite is a copy of the database
     #[arg(short, long, value_enum)]
     pub format: Option<BackupKind>,
 
