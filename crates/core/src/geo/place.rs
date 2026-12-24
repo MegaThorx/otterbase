@@ -86,6 +86,10 @@ impl Bounds {
             && self.max.y >= other.min.y
     }
 
+    pub fn holds(&self, other: &Self) -> bool {
+        self.has(other.min) && self.has(other.max)
+    }
+
     /// Larger on every side.
     pub fn grown(self, by: f64) -> Self {
         Self {

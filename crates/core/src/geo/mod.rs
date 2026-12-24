@@ -1,6 +1,7 @@
 //! Shapes on a map: reading them, where they are, and what is under the mouse.
 //! Drawing them is the business of the interface.
 
+mod clip;
 mod color;
 mod place;
 mod sketch;
@@ -9,6 +10,7 @@ mod transform;
 mod wkb;
 mod world;
 
+pub use clip::{clip_line, clip_ring};
 pub use color::{Colors, MAX_STEPS, MAX_VALUES, colors};
 pub use place::{Bounds, Camera, Place};
 pub use sketch::{Drawing, Sketch, sketch};

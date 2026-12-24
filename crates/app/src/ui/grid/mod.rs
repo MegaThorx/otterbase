@@ -17,6 +17,7 @@ mod model;
 #[cfg(test)]
 mod mysql_tests;
 mod panel;
+mod places;
 mod saving;
 mod selection;
 mod source;
@@ -30,7 +31,9 @@ mod view;
 
 pub use copying::{COPY_NAMES, CopyAs};
 pub use delegate::ResultGrid;
+pub use edits::RowId;
 pub use keys::{CONTEXT as GRID, KEYS, ROWS, bind};
 pub use loaded::LoadedRows;
+pub use model::Model;
 pub use source::{Source, TabSession, Worker};
 pub use view::{GridEvent, GridView, SavedLayout, current, hand_over};

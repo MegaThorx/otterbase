@@ -11,6 +11,7 @@ pub mod finder;
 pub mod grid;
 pub mod history;
 pub mod jobs;
+pub mod map;
 pub mod object;
 pub mod object_tree;
 pub mod query;
@@ -38,6 +39,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     grid::register,
     history::register,
     jobs::register,
+    map::register,
     object::register,
     object_tree::register,
     query::register,
