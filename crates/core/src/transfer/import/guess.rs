@@ -112,6 +112,10 @@ struct Seen {
 struct Numbers {
     has_fraction: bool,
     has_exponent: bool,
+    /// Written out from a computed one, like 0.3333333333333333.
+    has_computed: bool,
+    /// Has more digits than a computed one could.
+    has_long: bool,
     /// The largest whole number, by its size.
     largest: u64,
 }
@@ -187,8 +191,15 @@ impl Seen {
             };
             if value.contains(['e', 'E']) {
                 numbers.has_exponent = true;
-            } else if value.contains('.') {
+            } else if let Some((_, places)) = value.split_once('.') {
                 numbers.has_fraction = true;
+                if places.trim_end_matches('0').len() > 10 {
+                    let is_same = |v: f64| v.to_string() == value.trim_end_matches('0');
+                    match value.parse().is_ok_and(is_same) {
+                        true => numbers.has_computed = true,
+                        false => numbers.has_long = true,
+                    }
+                }
             } else {
                 let size = value.strip_prefix('-').unwrap_or(&value).parse();
                 numbers.largest = numbers.largest.max(size.unwrap_or(u64::MAX));
@@ -231,6 +242,11 @@ impl Seen {
             return match numbers {
                 Numbers {
                     has_exponent: true, ..
+                }
+                | Numbers {
+                    has_computed: true,
+                    has_long: false,
+                    ..
                 } => ValueKind::Float,
                 Numbers {
                     has_fraction: true, ..
@@ -366,6 +382,10 @@ mod tests {
         assert_eq!(kinds(&[&times]), [Date, DateTime, DateTimeZone, Time]);
         assert_eq!(kinds(&[&[id, "{}", "NaN"]]), [Uuid, Json, Text]);
         assert_eq!(kinds(&[&["99999999999999999999"]]), [Decimal]);
+        // MySQL would round it, but not amounts with that many digits.
+        let computed = ["0.3333333333333333", "1.5"];
+        assert_eq!(kinds(&[&computed[..1], &computed[1..]]), [Float]);
+        assert_eq!(kinds(&[&["1.234567890123456789"]]), [Decimal]);
         assert_eq!(kinds(&[&["0"], &["1"]]), [Integer]);
         assert_eq!(kinds(&[&["+49 123"], &["1"]]), [Text]);
     }
