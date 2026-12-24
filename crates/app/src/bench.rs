@@ -24,6 +24,10 @@ use crate::{
 
 const SQL: &str = "select i, md5(i::text), i * 1.5, now(), i % 3 = 0, null, 'row ' || i, i / 7 \
                    from generate_series(1, 1000000) i";
+const MYSQL: &str = "select i, md5(i), i * 1.5, now(), i % 3 = 0, null, concat('row ', i), i / 7 \
+                     from (select row_number() over () as i from information_schema.collations a, \
+                     information_schema.collations b, information_schema.collations c \
+                     limit 1000000) t";
 const FRAMES: usize = 400;
 const TABLES: usize = 10_000;
 const COLUMNS: usize = 10;
@@ -139,8 +143,12 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
     cx.update(|window, cx| {
         PAGE_ROWS.set(u32::MAX, cx);
         view.update(cx, |view, cx| {
+            let sql = match view.dialect(cx).lex_rules().mysql {
+                true => MYSQL,
+                false => SQL,
+            };
             view.editor
-                .update(cx, |editor, cx| editor.set_value(SQL, window, cx));
+                .update(cx, |editor, cx| editor.set_value(sql, window, cx));
             view.run(cx);
         })
     })?;
