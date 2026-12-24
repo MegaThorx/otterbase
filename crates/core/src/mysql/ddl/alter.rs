@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    Settings, Stage as Written, Writer, literal,
+    Settings, Stage as Written, Writer, definer_in, literal,
     objects::{self, Replace},
     project::{Names, Reach, renamed},
     qualified, quoted,
@@ -20,11 +20,16 @@ use crate::{
     ddl::{Change, Plan, PlanStep, Renames, Warning, order},
 };
 
+/// What isn't looked after when a table or view is renamed.
+pub const RENAMED: &str = "Routines and events that name it keep the old name.";
+
 /// When a step runs. Within a stage, steps stay in the order in which they
 /// were made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Stage {
     Schemas,
+    /// Whether the server takes new definitions, before anything is different.
+    Trials,
     /// Triggers that go, before the columns they name.
     Triggers,
     Keys,
@@ -91,6 +96,7 @@ pub fn alter(change: Change<'_>, is_maria: bool) -> Plan {
     alter.sequences(&from);
     alter.routines(&from);
     alter.events(&from);
+    alter.try_definers(&from);
     let mut steps = alter.steps;
     steps.sort_by_key(|(stage, ..)| *stage);
     let steps = steps
@@ -441,6 +447,12 @@ impl Alter<'_> {
         }
 
         self.rename(&raws, from, &news, &mut changes);
+        let kept: Vec<_> = raws
+            .iter()
+            .filter(|(name, _)| news.contains_key(&self.names.relation(name)))
+            .cloned()
+            .collect();
+        self.rights(&kept);
         for (name, changes) in changes {
             self.table(&name, changes, &olds, &news);
         }
@@ -454,6 +466,85 @@ impl Alter<'_> {
             let old_triggers = old.map_or(&[][..], |old| &old.triggers);
             self.triggers(name, old_triggers, &news[name].triggers, moved);
         }
+    }
+
+    /// Names each definer for something empty first. Only some users may do that
+    /// for others, and once a table has its new name it would be too late to
+    /// find out: what uses the old one would stay broken.
+    fn try_definers(&mut self, from: &Catalog) {
+        let renames = self.change.renames;
+        if renames.objects.is_empty() && renames.columns.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let mut trials = Vec::new();
+        let mut steps: Vec<_> = self.steps.iter().collect();
+        // What has a trial already doesn't need another one.
+        steps.sort_by_key(|(stage, ..)| *stage != Stage::Trials);
+        for (stage, step, _) in steps {
+            let object = &step.step.object;
+            let Some(definer) = definer_in(&step.step.sql) else {
+                continue;
+            };
+            let place = match object.kind {
+                ObjectKind::Trigger => self.was(&object.name),
+                _ => named(&object.name.schema, ""),
+            };
+            let Some(schema) = from.schema(&place.schema) else {
+                continue;
+            };
+            if object.kind == ObjectKind::Trigger && schema.relation(&place.name).is_none() {
+                continue;
+            }
+            let is_new = seen.insert((definer, object.kind, place.clone()));
+            if !is_new || *stage == Stage::Trials {
+                continue;
+            }
+            let has = |name: &str, other: &str| name.to_lowercase() == other.to_lowercase();
+            let trial =
+                objects::free_name(&named(&place.schema, "trial"), |name| {
+                    let name = &name.name;
+                    schema.relations.iter().any(|r| {
+                        has(&r.name, name) || r.triggers.iter().any(|t| has(&t.name, name))
+                    }) || schema.sequences.iter().any(|s| has(&s.name, name))
+                        || schema.routines.iter().any(|r| has(&r.name, name))
+                        || schema.events.iter().any(|e| has(&e.name, name))
+                });
+            let own = qualified(&trial);
+            let rest = match object.kind {
+                ObjectKind::Relation(_) => format!("VIEW {own} AS\nSELECT 1 AS `x`"),
+                ObjectKind::Trigger => format!(
+                    "TRIGGER {own} BEFORE INSERT ON {}\nFOR EACH ROW BEGIN END",
+                    qualified(&place)
+                ),
+                ObjectKind::Event => {
+                    format!("EVENT {own} ON SCHEDULE EVERY 1 YEAR DISABLE\nDO BEGIN END")
+                }
+                ObjectKind::Routine(RoutineKind::Procedure) => {
+                    format!("PROCEDURE {own}()\nBEGIN END")
+                }
+                ObjectKind::Routine(_) => {
+                    format!("FUNCTION {own}() RETURNS int DETERMINISTIC\nRETURN 1")
+                }
+                _ => continue,
+            };
+            let object = match object.kind {
+                ObjectKind::Trigger => {
+                    ObjectRef::new(object.kind, place.clone()).with_detail(&trial.name)
+                }
+                ObjectKind::Routine(_) => ObjectRef::new(object.kind, trial).with_detail(""),
+                kind => ObjectRef::new(kind, trial),
+            };
+            let create = format!("CREATE DEFINER={definer} {rest}");
+            let note = "Only to see whether this user may do that for the definer.";
+            let create = PlanStep::new(object.clone(), create)
+                .warn(Warning::Note(note.into()))
+                .session();
+            let drop = PlanStep::new(object.clone(), super::drop(&object)).session();
+            trials.push((Stage::Trials, create, Settings::new()));
+            trials.push((Stage::Trials, drop, Settings::new()));
+        }
+        self.steps.extend(trials);
     }
 
     fn new_sequence(&self, name: &ObjectName) -> bool {
@@ -539,9 +630,37 @@ impl Alter<'_> {
         }
         let sql = format!("RENAME TABLE {}", parts.join(",\n  "));
         let step = self.push(Stage::Renames, object, sql);
-        step.warnings.push(Warning::Note(
-            "Routines, events, and rights that name it keep the old name.".into(),
-        ));
+        step.warnings.push(Warning::Note(RENAMED.into()));
+    }
+
+    /// Rights on a table, view, or column stay with the old name.
+    fn rights(&mut self, raws: &[(ObjectName, &Relation)]) {
+        for (was, relation) in raws {
+            let name = self.names.relation(was);
+            // One that moves is made anew, with its rights.
+            if is_view(relation) && name.schema != was.schema {
+                continue;
+            }
+            let mut own = Relation {
+                name: name.name.clone(),
+                kind: relation.kind,
+                ..Relation::default()
+            };
+            if name != *was {
+                own.privileges.clone_from(&relation.privileges);
+            }
+            for column in &relation.columns {
+                let new = self.names.column(was, &column.name);
+                if name != *was || new != column.name {
+                    own.columns.push(Column {
+                        name: new,
+                        privileges: column.privileges.clone(),
+                        ..Column::default()
+                    });
+                }
+            }
+            self.write(Stage::Privileges, |writer| writer.reactions(&name, &own));
+        }
     }
 
     fn table(
@@ -622,9 +741,7 @@ impl Alter<'_> {
                     step.warnings.push(Warning::BlocksWrites);
                 }
                 if stage == Stage::Alter && renamed_from.is_some() {
-                    step.warnings.push(Warning::Note(
-                        "Routines, events, and rights that name it keep the old name.".into(),
-                    ));
+                    step.warnings.push(Warning::Note(RENAMED.into()));
                 }
                 self.steps.push((stage, step, settings.clone()));
             };
@@ -924,7 +1041,10 @@ impl Alter<'_> {
                         })
                     },
                 });
-                for (step, settings) in steps {
+                for (step, settings) in steps.trial {
+                    self.steps.push((Stage::Trials, step, settings));
+                }
+                for (step, settings) in steps.steps {
                     self.steps.push((Stage::Routines, step, settings));
                 }
             }

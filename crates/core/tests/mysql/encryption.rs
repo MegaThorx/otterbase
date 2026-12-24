@@ -307,3 +307,47 @@ fn backups_go_the_same_way() {
         fetch(root.metadata(), "drop database otter_way").unwrap();
     }
 }
+
+/// So does the program in the terminal.
+#[test]
+#[cfg(unix)]
+fn terminals_go_the_same_way() {
+    let Some(servers) = servers() else { return };
+    let programs = crate::backup::programs();
+    for (port, login) in [
+        (MYSQL, "encrypted_only:otter"),
+        (MARIADB, "encrypted_only:otter"),
+        (SSH, "password_user:otter"),
+    ] {
+        for programs in &programs {
+            let connection = match port {
+                SSH => servers.tunnel("localhost", login).unwrap(),
+                _ => {
+                    let host = format!("localhost:{port}");
+                    servers.open(login, &host, "ssl-mode=required").unwrap()
+                }
+            };
+            let client = crate::client::prepare(&connection, programs, false);
+            let user = login.split(':').next().unwrap();
+            let who = crate::client::ask(&client, "select substring_index(user(), '@', 1)");
+            assert_eq!(who, user);
+            let version = "show session status like 'Ssl_version'";
+            let version = crate::client::ask(&client, version);
+            assert_eq!(version.contains("TLS"), port != SSH, "{version}");
+            // Neither the arguments nor the environment give the password away.
+            let shown = format!("{:?}{:?}", client.arguments, client.environment);
+            assert!(
+                !shown.contains(":otter") && !shown.contains("=otter\""),
+                "{shown}"
+            );
+            let socket = client.arguments.iter().find_map(|argument| {
+                Some(PathBuf::from(argument.to_str()?.strip_prefix("--socket=")?))
+            });
+            let socket = socket.unwrap();
+            assert!(socket.exists());
+            // The way closes with it.
+            drop(client);
+            assert!(!socket.exists());
+        }
+    }
+}

@@ -17,11 +17,16 @@ pub fn names(statement: &str, dialect: &dyn Dialect) -> Option<BTreeSet<String>>
     let mut names = BTreeSet::new();
     for token in tokens(statement, dialect.lex_rules()) {
         let text = &statement[token.range];
-        match token.kind {
-            TokenKind::Word => names.insert(dialect.fold(text)),
-            TokenKind::QuotedIdentifier => names.insert(unquote(text)),
-            _ => false,
+        let name = match token.kind {
+            TokenKind::Word => dialect.fold(text),
+            TokenKind::QuotedIdentifier => unquote(text),
+            _ => continue,
         };
+        // Depending on the server, it can be the same.
+        if dialect.ignores_case() {
+            names.insert(name.to_lowercase());
+        }
+        names.insert(name);
     }
     (names.len() <= MAX_NAMES).then_some(names)
 }
@@ -36,6 +41,8 @@ pub fn outdated(catalog: &Catalog, names: &BTreeSet<String>, rows: &Rows) -> BTr
         let [kind, schema, name, detail] = [0, 1, 2, 3].map(|ix| row.text(ix).to_owned());
         match kind.as_str() {
             "schema" => drop(schemas.insert(schema)),
+            // Some servers also find those with another case.
+            _ if !names.contains(&name) => {}
             _ => drop(server.insert((schema, kind, name), detail)),
         }
     }

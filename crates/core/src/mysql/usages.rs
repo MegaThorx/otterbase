@@ -82,7 +82,7 @@ pub(super) async fn usages(
         holds("routine_definition")
     );
     for row in session.fetch(&routines).await?.iter() {
-        let found = in_body(object, column, row.text(0), None, row.text(3));
+        let found = in_body(session, object, column, row.text(0), None, row.text(3));
         if found.is_empty() {
             continue;
         }
@@ -106,7 +106,14 @@ pub(super) async fn usages(
     );
     for row in session.fetch(&triggers).await?.iter() {
         let table = ObjectName::new(row.text(0), row.text(1));
-        let found = in_body(object, column, row.text(0), Some(&table), row.text(3));
+        let found = in_body(
+            session,
+            object,
+            column,
+            row.text(0),
+            Some(&table),
+            row.text(3),
+        );
         let trigger = ObjectRef::new(ObjectKind::Trigger, table).with_detail(row.text(2));
         push(&mut usages, &trigger, found);
     }
@@ -117,7 +124,7 @@ pub(super) async fn usages(
         holds("event_definition")
     );
     for row in session.fetch(&events).await?.iter() {
-        let found = in_body(object, column, row.text(0), None, row.text(2));
+        let found = in_body(session, object, column, row.text(0), None, row.text(2));
         let event = ObjectName::new(row.text(0), row.text(1));
         push(
             &mut usages,
@@ -264,6 +271,7 @@ async fn signature(
 /// Where a body in this schema names the object. `table` is the one that a
 /// trigger is on.
 fn in_body(
+    session: &Session,
     object: &ObjectRef,
     column: Option<&str>,
     schema: &str,
@@ -271,6 +279,11 @@ fn in_body(
     body: &str,
 ) -> Vec<Mention> {
     let mut found = mentions(body, &RULES, &object.name.name, Some(&object.name.schema));
+    if session.server().exact_table_names && !matches!(object.kind, ObjectKind::Routine(_)) {
+        found.retain(|mention| {
+            body[mention.range.clone()].trim_matches(['`', '"']) == object.name.name.as_str()
+        });
+    }
     if !schema.eq_ignore_ascii_case(&object.name.schema) {
         // A name alone means something in the schema of the body.
         found.retain(|mention| {

@@ -70,9 +70,9 @@ In a schema with 5,000 tables, the table designer opens in 50 ms, or in 550 ms f
 others refer to (2026-12-24). Comparing two such schemas takes 0.2 to 0.6 s on another thread; the
 example `alter` of the core measures it.
 
-For tables of 1 million rows (2026-12-24, other builds running, servers in containers): comparing
-takes 2 to 8 s, changing 300,000 rows 6 to 16 s, and copying with a second comparison at the end 8
-to 43 s, all below 140 MB of memory. `compare_million.rs` in the tests of the core measures it.
+For tables of 1 million rows (2026-12-24, servers in containers): comparing takes 2 to 3 s, changing
+300,000 rows 5 to 10 s, and copying with a second comparison at the end 7 to 20 s. All of it stays
+below 130 MB of memory. `compare_million.rs` in the tests of the core measures it.
 
 Loading 1 million rows of 8 columns takes about 0.8 s and brings memory to about 260 MB.
 Building the object tree's rows for 10,000 tables takes 1 to 3 ms, without reading or drawing them.
@@ -165,9 +165,8 @@ Each phase ends with something usable.
 
 ### Phase 5: MySQL, comparing, and moving data
 
-- [ ] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
-  (phases 1, 2, and 4 work on MySQL 8.4 and MariaDB 11. Of phase 3, renaming, the
-  terminal, and checks by the server are for PostgreSQL only so far)
+- [x] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
+  (MySQL 8.4 and MariaDB 11; see [what is different there](#on-mysql-and-mariadb))
 - [x] 6.3 Import Excel, JSON, and XML
 - [x] 6.5 Compare two schemas and generate a migration
 - [x] 6.6 Compare and sync data between databases
@@ -201,6 +200,40 @@ Each phase ends with something usable.
 - 6.5 builds on the schema model and DDL generation from phase 3. MySQL and MariaDB write
   definitions differently, so between those two it only compares.
 - 6.7 leaves out views and routines, as nothing translates them.
+
+## On MySQL and MariaDB
+
+These have no equivalent on the servers, so Otterbase doesn't offer them there:
+
+- Materialized views, rules, row-level security, extensions, and types as objects of their own.
+  An enum is a part of its column. There are no arrays either, so nothing to view as one.
+- Partitions as tables of their own. The designer changes the partitions of a table as text.
+- Sequences on MySQL. MariaDB has them.
+- Owners, constraints that wait for the end of a transaction, partial indexes, and dropping
+  something with all that needs it. Views and routines that used it stay, and fail.
+- Renaming a database.
+- Vacuum and reindex. There is optimize, analyze, and check instead.
+- Backups in a format of their own. They are SQL scripts, so a restore takes all of one.
+- Building an index beside a table that is written to is up to the server. The designer says which
+  changes copy a table or block others.
+
+These work differently:
+
+- Nothing that changes a schema can be rolled back. Such changes run step by step, and the dialogs
+  say so. What has replaced something is put back if the next step fails.
+- Neither server follows names into routines, triggers, and events. Renaming writes them again,
+  which needs the right to set a definer if they belong to somebody else. Whether the user has it
+  is tried out before anything changes. Names in SQL that is put together while it runs are only
+  shown, never changed by themselves.
+- MySQL only tells who holds a lock with `performance_schema` on, which it is unless somebody turned
+  it off. Otherwise the page of the locks says so. The slowest queries need it on both.
+- The terminal uses the option files of the user, but not for where to connect. Only `dns-srv-name`
+  in one of them gets in the way of `mysql`, which then says so and ends.
+- Functions that were loaded from a library are in no catalog. So a function without a match is
+  only marked if its name is close to a known one, or if the server is asked, too.
+- Text in version comments, such as `/*!80000 … */`, isn't checked while typing.
+- The server is only asked about statements that can do nothing but calculate, as preparing the
+  others can already run functions.
 
 ## Not selected
 

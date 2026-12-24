@@ -20,11 +20,14 @@ END
                 ldd /usr/bin/\$program | grep -o '/[^ ]*' | xargs -I{} cp -L {} /out/lib/
             done
             tar -C /out -c ." | tar -x -C "$folder"
-        # With the libraries they were made for.
-        loader=$(find "$folder/lib" -name 'ld-linux*' | head -n 1)
+        # With the libraries they were made for, wherever the folder is.
+        loader=$(basename "$(find "$folder/lib" -name 'ld-linux*' | head -n 1)")
         for program in $dump $client; do
-            printf '#!/bin/sh\nexec "%s" --library-path "%s" "%s" "$@"\n' \
-                "$loader" "$folder/lib" "$folder/real/$program" >"$folder/bin/$program"
+            cat >"$folder/bin/$program" <<END
+#!/bin/sh
+here=\$(cd "\$(dirname "\$0")/.." && pwd)
+exec "\$here/lib/$loader" --library-path "\$here/lib" "\$here/real/$program" "\$@"
+END
             chmod +x "$folder/bin/$program"
         done
     fi

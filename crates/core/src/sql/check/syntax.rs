@@ -35,6 +35,11 @@ pub(super) fn check(sql: &str, dialect: &dyn Dialect, grammar: &Grammar) -> Vec<
     let tokens: Vec<Token> = tokens.collect();
     let text = |token: &Token| &sql[token.range.clone()];
     let mut problems = Vec::new();
+    let is_run = |token: &Token| token.kind == TokenKind::Symbol && text(token).starts_with("/*");
+    // Depending on the version of the server, there is more or less in it.
+    if tokens.iter().any(is_run) {
+        return problems;
+    }
     let mut add = |range, message: &str, fixes| {
         problems.push(Problem {
             kind: ProblemKind::Syntax,
@@ -112,7 +117,10 @@ pub(super) fn check(sql: &str, dialect: &dyn Dialect, grammar: &Grammar) -> Vec<
     }
 
     // The rest only holds for queries: elsewhere the same words mean more.
-    if !["select", "with", "insert", "update", "delete", "values"].contains(&word.as_str()) {
+    let queries = [
+        "select", "with", "insert", "replace", "update", "delete", "values",
+    ];
+    if !queries.contains(&word.as_str()) {
         return problems;
     }
     let is_word = |token: Option<&Token>, words: &[&str]| {
@@ -124,6 +132,13 @@ pub(super) fn check(sql: &str, dialect: &dyn Dialect, grammar: &Grammar) -> Vec<
         })
     };
     let is = |token: Option<&Token>, symbol: &str| token.is_some_and(|token| text(token) == symbol);
+    // MySQL and MariaDB don't agree about the others.
+    let clauses = match grammar.mysql {
+        Some(_) => &[
+            "from", "where", "group", "having", "order", "limit", "union",
+        ],
+        None => CLAUSES,
+    };
     // The part of a query we are in, for each open parenthesis.
     let mut parts = vec![""];
     for (ix, token) in tokens.iter().enumerate() {
@@ -148,7 +163,7 @@ pub(super) fn check(sql: &str, dialect: &dyn Dialect, grammar: &Grammar) -> Vec<
             || is(next, ")")
             || is(next, ",")
             || is(next, ";")
-            || is_word(next, CLAUSES);
+            || is_word(next, clauses);
         if !ends {
             continue;
         }

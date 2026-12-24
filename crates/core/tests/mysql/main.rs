@@ -7,12 +7,17 @@ mod common;
 mod alter;
 mod backup;
 mod catalog;
+mod checking;
 mod chosen;
+#[cfg(unix)]
+mod client;
 mod data;
 mod ddl;
 mod encryption;
+mod examining;
 mod random;
 mod read_only;
+mod renaming;
 mod runs;
 mod saving;
 mod server;

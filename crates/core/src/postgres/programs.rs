@@ -6,7 +6,7 @@ use std::{
     process::Command,
 };
 
-use crate::transfer::Program;
+use crate::{process, transfer::Program};
 
 /// Every version of a program that is installed, the user's favorite first.
 /// This starts each of them, so it doesn't belong on the interface thread.
@@ -88,25 +88,18 @@ pub fn install_command() -> Option<String> {
     if cfg!(target_os = "macos") {
         return Some("brew install libpq".into());
     }
-    install_command_for(&fs::read_to_string("/etc/os-release").ok()?)
+    process::for_this_system(package)
 }
 
-fn install_command_for(release: &str) -> Option<String> {
-    let value = |name: &str| {
-        let line = release.lines().find_map(|line| line.strip_prefix(name))?;
-        Some(line.trim_matches('"').to_owned())
-    };
-    let ids = [value("ID="), value("ID_LIKE=")];
-    let ids = ids.iter().flatten().flat_map(|ids| ids.split_whitespace());
-    let command = ids.filter_map(|id| match id {
+fn package(system: &str) -> Option<&'static str> {
+    match system {
         "arch" => Some("sudo pacman -S postgresql-libs"),
         "debian" | "ubuntu" => Some("sudo apt install postgresql-client"),
         "fedora" | "rhel" | "centos" => Some("sudo dnf install postgresql"),
         "suse" | "opensuse" => Some("sudo zypper install postgresql"),
         "alpine" => Some("sudo apk add postgresql-client"),
         _ => None,
-    });
-    command.map(str::to_owned).next()
+    }
 }
 
 #[cfg(test)]
@@ -124,7 +117,7 @@ mod tests {
 
     #[test]
     fn knows_how_to_install_it() {
-        let command = |release: &str| install_command_for(release);
+        let command = |release: &str| process::for_system(release, package);
         let cachy = command("NAME=\"CachyOS Linux\"\nID=cachyos\nID_LIKE=arch\n");
         assert_eq!(cachy.unwrap(), "sudo pacman -S postgresql-libs");
         let mint = command("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n").unwrap();

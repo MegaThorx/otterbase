@@ -31,7 +31,7 @@ pub struct MySqlTools;
 
 /// The names at MySQL and at MariaDB, which also has the old ones.
 const DUMP: [&str; 2] = ["mysqldump", "mariadb-dump"];
-const CLIENT: [&str; 2] = ["mysql", "mariadb"];
+pub(super) const CLIENT: [&str; 2] = ["mysql", "mariadb"];
 
 impl BackupTools for MySqlTools {
     fn terms(&self) -> BackupTerms {
@@ -180,7 +180,7 @@ impl BackupTools for MySqlTools {
     }
 }
 
-fn is_maria(version: &str) -> bool {
+pub(super) fn is_maria(version: &str) -> bool {
     version.contains("MariaDB")
 }
 
@@ -199,7 +199,11 @@ fn foreign(file: &Path) -> JobError {
 
 /// The newest one of the server's own kind. The other kind also works, but
 /// doesn't know everything that is special about the server.
-fn choose(names: &[&str], is_for_maria: bool, folder: Option<&Path>) -> Result<Program, JobError> {
+pub(super) fn choose(
+    names: &[&str],
+    is_for_maria: bool,
+    folder: Option<&Path>,
+) -> Result<Program, JobError> {
     let found = installed(names, folder);
     let version = |program: &Program| {
         let parts = program.version.split(|c: char| !c.is_ascii_digit());
@@ -304,35 +308,42 @@ fn usual_folders() -> Vec<PathBuf> {
     folders
 }
 
-fn door(program: &Program, connection: &Connection, control: &Control) -> Result<Door, JobError> {
-    // Each kind has dropped a way that the other one still insists on.
-    let method = match is_maria(&program.version) {
+/// The way to log in that a program knows. Each kind has dropped one that the
+/// other still insists on.
+pub(super) fn method(program: &Program) -> &'static str {
+    match is_maria(&program.version) {
         true => "mysql_native_password",
         false => "caching_sha2_password",
-    };
+    }
+}
+
+fn door(program: &Program, connection: &Connection, control: &Control) -> Result<Door, JobError> {
+    let method = method(program);
     let (_, _, handle) = connection.way();
     let connection = connection.clone();
     let door = Pending::spawn(handle, async move { Door::open(&connection, method).await });
     Ok(control.wait(door.recv())?.map_err(|_| closed())??)
 }
 
-/// Without settings of the user's, which would lead somewhere else.
-fn command(program: &Program, door: &Door) -> Command {
-    let mut command = Command::new(&program.path);
-    for (name, _) in std::env::vars_os() {
-        let text = name.to_string_lossy();
-        if text.starts_with("MYSQL") || text.starts_with("MARIADB") {
-            command.env_remove(name);
-        }
-    }
-    // This one is read whatever the arguments say.
-    command.env("MYSQL_TEST_LOGIN_FILE", door.nothing());
+/// Whether these programs read a variable.
+pub(super) fn is_ours(name: &str) -> bool {
+    name.starts_with("MYSQL") || name.starts_with("MARIADB")
+}
+
+/// Keeps a program from reading logins that the user has saved for it, which
+/// it does whatever the arguments say.
+pub(super) fn no_logins(door: &Door) -> (String, OsString) {
+    ("MYSQL_TEST_LOGIN_FILE".into(), door.nothing().into())
+}
+
+/// The arguments that lead a program through the door.
+pub(super) fn way(program: &Program, door: &Door) -> Vec<OsString> {
     let mut socket = OsString::from("--socket=");
     socket.push(door.socket());
-    // The first one has to be the first.
-    command.arg("--no-defaults").arg(socket);
-    command.args([
+    let others = [
         "--protocol=socket",
+        // One in a file of the user's would win over the socket.
+        "--host=localhost",
         "--user=otterbase",
         "--default-character-set=utf8mb4",
         "--max-allowed-packet=1G",
@@ -340,7 +351,22 @@ fn command(program: &Program, door: &Door) -> Command {
             true => "--skip-ssl",
             false => "--ssl-mode=DISABLED",
         },
-    ]);
+    ];
+    let others = others.into_iter().map(OsString::from);
+    std::iter::once(socket).chain(others).collect()
+}
+
+/// Without settings of the user's, which would lead somewhere else.
+fn command(program: &Program, door: &Door) -> Command {
+    let mut command = Command::new(&program.path);
+    for (name, _) in std::env::vars_os() {
+        if is_ours(&name.to_string_lossy()) {
+            command.env_remove(name);
+        }
+    }
+    command.envs([no_logins(door)]);
+    // This one has to be the first.
+    command.arg("--no-defaults").args(way(program, door));
     command
 }
 

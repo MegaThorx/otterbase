@@ -213,6 +213,10 @@ pub struct ServerInfo {
     pub capabilities: Capabilities,
     /// `None` if anyone on the way can read along.
     pub encryption: Option<Encryption>,
+    /// The names of tables are only the same if their case is.
+    pub exact_table_names: bool,
+    /// New sessions refuse queries that leave columns out of `group by`.
+    pub full_grouping: bool,
 }
 
 /// How a connection to a server is encrypted.

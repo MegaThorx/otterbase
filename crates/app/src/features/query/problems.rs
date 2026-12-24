@@ -24,7 +24,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    Dialect, Session,
+    Dialect, ServerInfo, Session,
     catalog::{Catalog, Introspect, Schemas},
     dialect::Statement,
     sql::{
@@ -49,8 +49,6 @@ const MAX_SHOWN: usize = 300;
 const TRUSTED: Duration = Duration::from_secs(30);
 /// Statements that the server reads at once.
 const MAX_EXAMINED: usize = 10;
-/// What Postgres and others call a mistake in the syntax.
-const SYNTAX_ERROR: &str = "42601";
 
 /// Each check with its switch, its title, and what it means.
 pub(super) static CHECKS: [(Check, Setting<bool>, &str, &str); 8] = [
@@ -202,6 +200,8 @@ pub(super) struct Facts {
     pub path: Option<Arc<[String]>>,
     pub touched: Touched,
     pub off: HashSet<Check>,
+    /// `None` without a connection.
+    pub server: Option<ServerInfo>,
 }
 
 impl Facts {
@@ -219,7 +219,7 @@ impl Facts {
             off: self.off.clone(),
             grammar: self
                 .dialect
-                .grammar()
+                .grammar(self.server.as_ref())
                 .map_or(0, |of| std::ptr::from_ref(of).addr()),
         };
         let mut old = {
@@ -234,6 +234,7 @@ impl Facts {
             catalog: self.catalog.as_deref(),
             search_path: self.path.as_deref(),
             touched: &touched,
+            server: self.server.as_ref(),
         };
         let mut new: HashMap<String, Arc<Vec<Found>>> = HashMap::new();
         let mut found = Vec::new();
@@ -405,6 +406,10 @@ impl QueryEditor {
             path: self.path_known.then(|| self.search_path.clone()),
             touched,
             off: switched_off(cx),
+            server: connection.and_then(|id| {
+                let open = state.connections.read(cx).connection(id)?;
+                Some(open.server().clone())
+            }),
         }
     }
 
@@ -633,9 +638,10 @@ impl QueryEditor {
                     let answer = match session.examine(&sql).recv().await {
                         Ok(Some(Ok(()))) => Ok(()),
                         // The others may depend on what only the tab knows.
-                        Ok(Some(Err(error))) if error.code.as_deref() == Some(SYNTAX_ERROR) => {
-                            Err((error.offset.unwrap_or(0), plain(&error.message)))
-                        }
+                        Ok(Some(Err(error))) => match dialect.certain_mistake(&error) {
+                            Some(message) => Err((error.offset.unwrap_or(0), message)),
+                            None => continue,
+                        },
                         _ => continue,
                     };
                     let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
@@ -815,20 +821,12 @@ fn can_examine(sql: &str, dialect: &dyn Dialect) -> bool {
     let first = sql.split(|c: char| !c.is_ascii_alphabetic()).next();
     let first = first.unwrap_or_default().to_ascii_lowercase();
     let words = [
-        "select", "insert", "update", "delete", "merge", "values", "with",
+        "select", "insert", "replace", "update", "delete", "merge", "values", "table", "with",
     ];
     words.contains(&first.as_str())
         && parameters(sql, dialect)
             .iter()
             .all(|parameter| parameter.name.starts_with('$'))
-}
-
-/// `ERROR: something (42601)` without what is of no use here.
-fn plain(message: &str) -> String {
-    let message = message.lines().next().unwrap_or_default();
-    let message = message.split_once(": ").map_or(message, |(_, rest)| rest);
-    let message = message.trim_end_matches(')').rsplit_once(" (");
-    message.map_or_else(String::new, |(text, _)| text.to_owned())
 }
 
 fn word_at(sql: &str, offset: usize) -> Range<usize> {
@@ -886,6 +884,9 @@ async fn examiner(
     };
     let session = connection.open_session().recv().await.ok()?.ok()?;
     session.fetch(settings).await.ok()?;
+    if let Some(sql) = dialect.look_in(path) {
+        session.fetch(&sql).await.ok()?;
+    }
     // Only a session that looks for names in the same places can judge them.
     let rows = session.fetch(dialect.search_path_query()?).await.ok()?;
     let own: Vec<_> = rows.iter().map(|row| row.text(0).to_owned()).collect();
@@ -915,6 +916,7 @@ pub(super) fn fixes_at(facts: &Facts, sql: &str, range: Range<usize>) -> Vec<Fix
         catalog: facts.catalog.as_deref(),
         search_path: facts.path.as_deref(),
         touched: &touched,
+        server: facts.server.as_ref(),
     };
     let mut fixes = Vec::new();
     for statement in &statements {
@@ -1008,6 +1010,7 @@ mod tests {
                     server: None,
                 })),
                 path: None,
+                server: Default::default(),
                 touched: Touched::default(),
                 off: Default::default(),
             };

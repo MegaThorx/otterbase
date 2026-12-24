@@ -7,7 +7,7 @@ use super::{
     vocabulary::VOCABULARY,
 };
 use crate::{
-    QueryError, TypeCategory,
+    QueryError, ServerInfo, TypeCategory,
     catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
     compare::RowDialect,
     ddl::DdlWriter,
@@ -351,7 +351,7 @@ impl Dialect for PostgresDialect {
         }
     }
 
-    fn grammar(&self) -> Option<&'static Grammar> {
+    fn grammar(&self, _server: Option<&ServerInfo>) -> Option<&'static Grammar> {
         Some(&GRAMMAR)
     }
 
@@ -415,6 +415,17 @@ impl Dialect for PostgresDialect {
 
     fn examining_settings(&self) -> Option<&'static str> {
         Some("set lock_timeout = '100ms'; set statement_timeout = '2s'")
+    }
+
+    fn certain_mistake(&self, error: &QueryError) -> Option<String> {
+        if error.code.as_deref() != Some("42601") {
+            return None;
+        }
+        // `ERROR: something (42601)`
+        let message = error.message.lines().next()?;
+        let message = message.split_once(": ").map_or(message, |(_, rest)| rest);
+        let (text, _) = message.trim_end_matches(')').rsplit_once(" (")?;
+        Some(text.to_owned())
     }
 
     fn names_query(&self, names: &[&str]) -> Option<String> {

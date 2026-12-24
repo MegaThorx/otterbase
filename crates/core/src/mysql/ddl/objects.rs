@@ -13,7 +13,9 @@ use super::{
 };
 use crate::{
     catalog::*,
-    ddl::{Changed, Options, Plan, PlanStep, Renames, Rescue, TextChange, TextHeader, Warning},
+    ddl::{
+        Changed, Code, Options, Plan, PlanStep, Renames, Rescue, TextChange, TextHeader, Warning,
+    },
     dialect::{Token, TokenKind, tokens},
     mysql::dialect::{MySqlDialect, RULES},
     sql::analysis::{ReferenceKind, analyze},
@@ -127,7 +129,24 @@ fn grants(name: &ObjectName, routine: &Routine) -> Vec<PlanStep> {
         .collect()
 }
 
-pub fn replace_routine(replace: &Replace<'_>) -> Steps {
+/// The steps that exchange a routine.
+#[derive(Default)]
+pub struct Exchange {
+    /// These leave everything as it was.
+    pub trial: Steps,
+    pub steps: Steps,
+}
+
+impl From<Steps> for Exchange {
+    fn from(steps: Steps) -> Self {
+        Self {
+            steps,
+            ..Self::default()
+        }
+    }
+}
+
+pub fn replace_routine(replace: &Replace<'_>) -> Exchange {
     let Replace {
         was,
         old,
@@ -154,7 +173,7 @@ pub fn replace_routine(replace: &Replace<'_>) -> Steps {
     let (before, after) = (text(named), text(new));
     // Nothing is known about one whose text can't be read.
     if after.is_empty() {
-        return Steps::new();
+        return Exchange::default();
     }
     let is_same = (before == after || uncommented(named) == uncommented(new))
         && named.settings == new.settings;
@@ -162,7 +181,7 @@ pub fn replace_routine(replace: &Replace<'_>) -> Steps {
     let needs = settings(&new.settings);
     if is_same && was == name {
         if old.comment == new.comment || !options.comments {
-            return Steps::new();
+            return Exchange::default();
         }
         let word = match new.kind {
             RoutineKind::Procedure => "PROCEDURE",
@@ -170,11 +189,11 @@ pub fn replace_routine(replace: &Replace<'_>) -> Steps {
         };
         let comment = literal(new.comment.as_deref().unwrap_or_default());
         let sql = format!("ALTER {word} {} COMMENT {comment}", qualified(name));
-        return vec![(PlanStep::new(object, sql), Settings::new())];
+        return vec![(PlanStep::new(object, sql), Settings::new())].into();
     }
     if is_maria && was == name {
         let step = PlanStep::new(object, or_replace(&after));
-        return vec![(step, needs)];
+        return vec![(step, needs)].into();
     }
 
     let unread = old
@@ -194,21 +213,25 @@ pub fn replace_routine(replace: &Replace<'_>) -> Steps {
                 .map(|step| (step, Settings::new())),
         );
         steps.push((drop_old, Settings::new()));
-        return steps;
+        return steps.into();
     }
     let trial = free_name(name, is_taken);
     let trial_object = routine_ref(&trial, new);
     let create_trial = PlanStep::new(trial_object.clone(), renamed(&after, &trial));
-    steps.push((
-        create_trial.warn(Warning::Note(
-            "Only to see whether the server takes the new definition.".into(),
-        )),
-        needs.clone(),
-    ));
-    steps.push((
-        PlanStep::new(trial_object.clone(), super::drop(&trial_object)),
-        Settings::new(),
-    ));
+    let trial_steps = vec![
+        (
+            create_trial
+                .warn(Warning::Note(
+                    "Only to see whether the server takes the new definition.".into(),
+                ))
+                .session(),
+            needs.clone(),
+        ),
+        (
+            PlanStep::new(trial_object.clone(), super::drop(&trial_object)).session(),
+            Settings::new(),
+        ),
+    ];
     steps.push((
         drop_old.warn(Warning::Note(
             "It is missing until the next step has run.".into(),
@@ -229,7 +252,10 @@ pub fn replace_routine(replace: &Replace<'_>) -> Steps {
             .into_iter()
             .map(|step| (step, Settings::new())),
     );
-    steps
+    Exchange {
+        trial: trial_steps,
+        steps,
+    }
 }
 
 /// The definition with the definer of `old`, or with none.
@@ -633,6 +659,77 @@ pub fn text_header(sql: &str) -> Option<TextHeader> {
     })
 }
 
+/// Where the code of a routine, trigger, or event is, and what only means
+/// something within it.
+pub fn code(sql: &str) -> Option<Code> {
+    let header = parts::header(sql)?;
+    let all: Vec<Token> = tokens(sql, &RULES)
+        .filter(|token| token.kind != TokenKind::Comment)
+        .collect();
+    let text = |ix: usize| all.get(ix).map_or("", |token| &sql[token.range.clone()]);
+    let is = |ix: usize, word: &str| text(ix).eq_ignore_ascii_case(word);
+    let mut code = Code::default();
+    // One after another, with commas between them.
+    let declare = |code: &mut Code, mut ix: usize| {
+        loop {
+            let Some(token) = all.get(ix) else { return };
+            code.variables.push(super::bare(text(ix)).to_lowercase());
+            code.own.push(token.range.clone());
+            if text(ix + 1) != "," {
+                return;
+            }
+            ix += 2;
+        }
+    };
+    let start = match header.kind {
+        ObjectKind::Trigger => {
+            let rows = super::project::row_columns(sql).into_iter();
+            code.own.extend(rows.map(|(range, _)| range));
+            header.order.map_or(header.rest_at, |order| order.end)
+        }
+        ObjectKind::Event => sql.trim_end().len() - clauses(sql.trim_end())?.body.len(),
+        ObjectKind::Routine(_) => {
+            let first = all
+                .iter()
+                .position(|token| token.range.start >= header.name_range.end)?;
+            let mut depth = 0usize;
+            for ix in first..all.len() {
+                let starts = match text(ix) {
+                    "(" => {
+                        depth += 1;
+                        depth == 1
+                    }
+                    ")" => {
+                        depth = depth.saturating_sub(1);
+                        false
+                    }
+                    "," => depth == 1,
+                    _ => false,
+                };
+                if starts && text(ix + 1) != ")" {
+                    let has_mode = ["in", "out", "inout"].iter().any(|word| is(ix + 1, word));
+                    let at = ix + 1 + usize::from(has_mode);
+                    code.variables.push(super::bare(text(at)).to_lowercase());
+                    code.own
+                        .extend(all.get(at).map(|token| token.range.clone()));
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            header.name_range.end
+        }
+        _ => return None,
+    };
+    for (ix, token) in all.iter().enumerate() {
+        if token.range.start >= start && is(ix, "declare") {
+            declare(&mut code, ix + 1);
+        }
+    }
+    code.body = start..sql.len();
+    Some(code)
+}
+
 /// The text with its schema and the definer it had, if it says neither.
 fn completed(sql: &str, schema: &str, owner: Option<&str>) -> String {
     let Some(header) = parts::header(sql) else {
@@ -767,7 +864,9 @@ pub fn save_text(change: &TextChange<'_>, is_maria: bool) -> Result<Plan, String
                     })
                 },
             });
-            Ok(alter::finish(steps))
+            let mut all = steps.trial;
+            all.extend(steps.steps);
+            Ok(alter::finish(all))
         }
         ObjectKind::Trigger => {
             let table = place.relation(&old.name.name).ok_or_else(gone)?;
@@ -854,6 +953,22 @@ mod tests {
             "create trigger t before insert on x for each row PRECEDES `o` set new.a = 1"
         );
         assert_eq!(preceding(&placed, Some("other")), placed);
+    }
+
+    #[test]
+    fn finds_the_code() {
+        let sql = "CREATE DEFINER=`a`@`%` PROCEDURE `s`.`p`(IN total int, OUT `b c` decimal(5, 2))\n\
+                   COMMENT 'x' begin declare i, J int default 0; select total from t; end";
+        let found = code(sql).unwrap();
+        assert_eq!(found.variables, ["total", "b c", "i", "j"]);
+        assert!(sql[found.body].starts_with("(IN total"));
+        let sql = "create event e on schedule every 1 day comment 'do' do delete from t";
+        assert_eq!(&sql[code(sql).unwrap().body], "do delete from t");
+        let sql = "create trigger t before insert on x for each row precedes `o` set new.a = 1";
+        let found = code(sql).unwrap();
+        assert_eq!(&sql[found.body], " set new.a = 1");
+        assert_eq!(&sql[found.own[0].clone()], "a");
+        assert_eq!(code("create view v as select 1"), None);
     }
 
     #[test]
