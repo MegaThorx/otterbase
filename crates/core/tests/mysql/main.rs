@@ -13,5 +13,6 @@ mod runs;
 mod server;
 mod usages;
 mod values;
+mod watching;
 
 use server::{Server, cell, done, each, series, until_paused};
