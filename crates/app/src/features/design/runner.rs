@@ -197,7 +197,7 @@ impl Runner {
             None => ApplyError::Failed {
                 applied: 0,
                 step: None,
-                error: QueryError::new("The connection was closed."),
+                error: QueryError::new("The connection was closed.").into(),
                 uncertain: true,
                 restored: None,
             },
@@ -215,7 +215,7 @@ impl Runner {
             let sql = step.and_then(|step| Some(plan.steps.get(step)?.step.sql.clone()));
             let failure = Failure {
                 sql,
-                error,
+                error: *error,
                 partly: plan.count(applied) > 0 || uncertain,
             };
             cx.emit(RunnerEvent::Failed(Rc::new(failure)));
@@ -258,9 +258,10 @@ fn explain(plan: &Plan, error: &ApplyError) -> String {
         (Some(Ok(())), _) => text += "\nWhat had to go for it was put back.",
         (Some(Err(error)), Some(rescue)) => {
             text += &format!(
-                "\nWhat had to go for it couldn't be put back: {}\nIt is gone until you run \
+                "\nWhat had to go for it couldn't be put back: {}\nIt {} until you run \
                  this:\n{}",
                 error.message,
+                if *uncertain { "may be gone" } else { "is gone" },
                 rescue.sql.join(";\n")
             );
         }
@@ -416,7 +417,7 @@ mod tests {
             delimiter: None,
         };
         let failed = |applied, step, uncertain| {
-            let error = QueryError::new("No.");
+            let error = QueryError::new("No.").into();
             explain(
                 &plan,
                 &ApplyError::Failed {
@@ -449,7 +450,7 @@ mod tests {
             let error = ApplyError::Failed {
                 applied,
                 step: Some(2),
-                error: QueryError::new("No."),
+                error: QueryError::new("No.").into(),
                 uncertain: false,
                 restored: Some(restored),
             };

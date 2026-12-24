@@ -19,7 +19,10 @@ mod tests;
 pub mod text;
 
 use gpui_kit::{App, SharedString};
-use otterbase_core::{ddl::DdlWriter, driver};
+use otterbase_core::{
+    ddl::{DdlWriter, Features},
+    driver,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -33,6 +36,11 @@ use crate::{
 /// changed here yet: nothing of this is offered for them.
 fn writer(connection: Uuid, cx: &App) -> Option<&'static dyn DdlWriter> {
     ui::ddl(connection, cx).filter(|ddl| ddl.can_alter())
+}
+
+/// Asks before something is offered that not every database has.
+fn has(connection: Uuid, cx: &App, what: fn(&Features) -> bool) -> bool {
+    writer(connection, cx).is_some_and(|ddl| what(&ddl.features()))
 }
 
 /// Says it for tabs that were opened all the same.

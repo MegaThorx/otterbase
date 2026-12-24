@@ -277,16 +277,6 @@ impl DefinitionEditor {
         cx.notify();
     }
 
-    /// Reads the object, or looks whether it is still the same.
-    /// Why there is nothing to work with.
-    #[cfg(test)]
-    pub fn problem(&self) -> Option<SharedString> {
-        match &self.reading {
-            Reading::Failed(error) => Some(error.clone()),
-            _ => None,
-        }
-    }
-
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.connection.and_then(|id| super::unavailable(id, cx)) {
             self.reading = Reading::Failed(text);

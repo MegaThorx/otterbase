@@ -8,6 +8,7 @@ mod shell;
 
 use std::{sync::Arc, time::Duration};
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{component::Root, test::TestWindowExt as _, *};
 use otterbase_core::{ConnectionProfile, Core, parse_url};
 use otterbase_store::{MemorySecrets, Secrets, Store, Vault};
@@ -106,7 +107,17 @@ impl TestApp {
 
     /// Waits for work on other threads.
     #[track_caller]
-    pub fn wait(&mut self, mut done: impl FnMut(&mut Window, &mut App) -> bool) {
+    pub fn wait(&mut self, done: impl FnMut(&mut Window, &mut App) -> bool) {
+        self.wait_or(done, |_, _| String::new());
+    }
+
+    /// The same, but says what is there instead if it takes too long.
+    #[track_caller]
+    pub fn wait_or(
+        &mut self,
+        mut done: impl FnMut(&mut Window, &mut App) -> bool,
+        instead: impl FnOnce(&mut Window, &mut App) -> String,
+    ) {
         for _ in 0..1000 {
             if self.update(&mut done) {
                 return;
@@ -114,7 +125,9 @@ impl TestApp {
             std::thread::sleep(Duration::from_millis(5));
             self.cx.executor().advance_clock(Duration::from_millis(50));
         }
-        panic!("this took too long");
+        let (instead, notices) =
+            self.update(|window, cx| (instead(window, cx), window.notifications(cx).len()));
+        panic!("this took too long. {instead} ({notices} notices)");
     }
 
     /// Closes the window, which quits the app.

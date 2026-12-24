@@ -18,7 +18,7 @@ use otterbase_core::catalog::Generated;
 
 use super::{
     Reading, TableDesigner,
-    fields::{IN_ROW, Model, Page, id_of},
+    fields::{COUNTS, IN_ROW, Model, Page, id_of},
 };
 use crate::{
     features::{design::form::Form, query::one_line},
@@ -59,14 +59,16 @@ impl TableDesigner {
     fn toolbar(&self, form: &Entity<Form<Model>>, cx: &mut Context<Self>) -> impl IntoElement {
         let model = &form.read(cx).model;
         let (page, exists) = (model.page, model.exists());
-        let tabs = Page::ALL.map(|page| {
-            let count = model.rows(page).len();
+        let pages = Page::all(&model.has());
+        let tabs = pages.iter().map(|page| {
+            let count = model.rows(*page).len();
             Tab::new().label(match count {
                 0 => page.title().to_owned(),
                 _ => format!("{} {count}", page.title()),
             })
         });
-        let at = Page::ALL.iter().position(|other| *other == page);
+        let tabs: Vec<_> = tabs.collect();
+        let at = pages.iter().position(|other| *other == page);
         let busy = self.is_busy(cx);
         let tool = |id: &'static str, icon: IconName, title: &'static str| {
             Button::new(id)
@@ -92,7 +94,7 @@ impl TableDesigner {
                         .selected_index(at.unwrap_or_default())
                         .children(tabs)
                         .on_click(cx.listener(move |_, ix: &usize, window, cx| {
-                            let page = Page::ALL[(*ix).min(Page::ALL.len() - 1)];
+                            let page = pages[(*ix).min(pages.len() - 1)];
                             turned.update(cx, |form, cx| {
                                 form.model.page = page;
                                 form.model.selected = 0;
@@ -143,10 +145,10 @@ impl TableDesigner {
         let model = &form.read(cx).model;
         let page = model.page;
         let (selected, count) = (model.selected, model.rows(page).len());
-        let is_new = |ix: usize| model.design.column(ix).is_some_and(|column| !column.exists);
         let is_columns = page == Page::Columns;
-        let up = is_columns && selected > 0 && is_new(selected) && is_new(selected - 1);
-        let down = is_columns && is_new(selected) && is_new(selected + 1);
+        let can_move = |to: usize| is_columns && model.design.can_move(model.ddl, selected, to);
+        let up = selected > 0 && can_move(selected - 1);
+        let down = can_move(selected + 1);
         let button = |id: &'static str, icon, label: String| {
             Button::new(id).icon(icon).label(label).xsmall().ghost()
         };
@@ -207,8 +209,13 @@ impl TableDesigner {
         };
         let key = column.column.name.clone();
         let selected = model.selected == ix;
+        let counts = matches!(
+            column.column.generated,
+            Generated::IdentityAlways | Generated::IdentityByDefault
+        );
         let default = match &column.column.generated {
             Generated::No => column.column.default.clone().unwrap_or_default(),
+            _ if counts && !model.has().identity => COUNTS.into(),
             Generated::IdentityAlways => "Identity, always".into(),
             Generated::IdentityByDefault => "Identity, by default".into(),
             Generated::Stored(sql) | Generated::Virtual(sql) => format!("= {sql}"),
@@ -387,6 +394,9 @@ impl TableDesigner {
                 Page::Columns => "This table has no columns.",
                 Page::Keys => "This table has no primary key.",
                 Page::ForeignKeys => "This table refers to no other.",
+                Page::Indexes if !model.has().unique_constraints => {
+                    "There are no indexes besides the primary key."
+                }
                 Page::Indexes => "There are no indexes besides those of the keys.",
                 Page::Checks => "There are no conditions that rows have to meet.",
                 _ => "There are no policies.",
@@ -512,7 +522,8 @@ impl TableDesigner {
 
     fn sql(&self, form: &Entity<Form<Model>>, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let exists = form.read(cx).model.exists();
+        let model = &form.read(cx).model;
+        let concurrently = model.exists() && model.has().concurrent_indexes;
         let runner = self.runner.read(cx);
         let has_news = runner.is_running() || runner.error().is_some();
         v_flex()
@@ -529,7 +540,7 @@ impl TableDesigner {
                 )
             })
             .child(div().flex_1().min_h_0().child(self.pane.clone()))
-            .when(exists, |view| {
+            .when(concurrently, |view| {
                 view.child(
                     h_flex()
                         .flex_shrink_0()
