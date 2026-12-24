@@ -615,12 +615,15 @@ impl Render for BackupForm {
                     cx,
                 ))
             })
-            .when(terms.formats == [BackupFormat::Sql] || terms.copies_file && is_sql, |left| {
-                left.child(parts::hint(
-                    "With .gz or .zst at the end, it is compressed.",
-                    cx,
-                ))
-            })
+            .when(
+                terms.formats == [BackupFormat::Sql] || terms.copies_file && is_sql,
+                |left| {
+                    left.child(parts::hint(
+                        "With .gz or .zst at the end, it is compressed.",
+                        cx,
+                    ))
+                },
+            )
             .when(!is_copy, |left| {
                 left.child(parts::row("Content", self.content.field("Content").small()))
             })
@@ -1056,12 +1059,15 @@ impl Render for RestoreForm {
             .gap_2()
             .overflow_y_scroll()
             .child(parts::row("Backup", self.file.clone()))
-            .when(!self.is_copy && !(terms.copies_file && !self.is_there), |left| {
-                left.child(parts::row(
-                    "After an error",
-                    self.on_error.field("After an error").small(),
-                ))
-            })
+            .when(
+                !self.is_copy && !(terms.copies_file && !self.is_there),
+                |left| {
+                    left.child(parts::row(
+                        "After an error",
+                        self.on_error.field("After an error").small(),
+                    ))
+                },
+            )
             .when(!self.is_sql && !terms.copies_file, |left| {
                 left.child(parts::row("Content", self.content.field("Content").small()))
                     .child(parts::input("Jobs", &self.jobs))
@@ -1094,12 +1100,15 @@ impl Render for RestoreForm {
                         cx,
                     ))
             })
-            .when((!self.is_sql || terms.runs_scripts) && !terms.copies_file, |left| {
-                left.child(parts::row(
-                    format!("{} in", terms.restore),
-                    self.programs.clone(),
-                ))
-            })
+            .when(
+                (!self.is_sql || terms.runs_scripts) && !terms.copies_file,
+                |left| {
+                    left.child(parts::row(
+                        format!("{} in", terms.restore),
+                        self.programs.clone(),
+                    ))
+                },
+            )
             .when(terms.runs_scripts, |left| {
                 left.child(program_note(self.program.as_ref(), terms.restore, cx))
             })

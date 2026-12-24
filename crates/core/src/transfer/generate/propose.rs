@@ -80,9 +80,11 @@ fn first_choice(details: &TableDetails, column: &Column, today: Date) -> Generat
         // Those of MySQL and SQLite.
         TypeCategory::Number
             if base == "tinyint" && first == Some(1) || matches!(base, "boolean" | "bool") =>
-        Generator::Boolean {
-            yes: if words.contains(&"deleted") { 5 } else { 60 },
-        },
+        {
+            Generator::Boolean {
+                yes: if words.contains(&"deleted") { 5 } else { 60 },
+            }
+        }
         TypeCategory::Number => match number(&words, base, &sizes, is_key) {
             Generator::Number {
                 min,

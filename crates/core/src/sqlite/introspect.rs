@@ -116,9 +116,7 @@ async fn read(session: &Session, schema: &str) -> Result<Answers, QueryError> {
     // All of it as it is at one moment.
     let has_transaction = own.fetch("begin").await.is_ok();
     let mut work = async || {
-        let objects = own
-            .fetch(&objects_query(schema))
-            .await?;
+        let objects = own.fetch(&objects_query(schema)).await?;
         let columns = match own.fetch(&columns_query(schema)).await {
             Ok(rows) => vec![rows],
             // One view that refers to something that is gone spoils it all.
@@ -306,14 +304,17 @@ fn own_list() -> Relation {
         ("rootpage", "int"),
         ("sql", "text"),
     ];
-    let columns = columns.iter().zip(1..).map(|((name, kind), number)| Column {
-        name: (*name).to_owned(),
-        number,
-        type_name: (*kind).to_owned(),
-        category: SqliteDialect.type_category(kind),
-        nullable: true,
-        ..Column::default()
-    });
+    let columns = columns
+        .iter()
+        .zip(1..)
+        .map(|((name, kind), number)| Column {
+            name: (*name).to_owned(),
+            number,
+            type_name: (*kind).to_owned(),
+            category: SqliteDialect.type_category(kind),
+            nullable: true,
+            ..Column::default()
+        });
     Relation {
         name: "sqlite_schema".into(),
         columns: columns.collect(),

@@ -42,9 +42,8 @@ fn in_relation(
     let name = ObjectName::new(object.name.schema.clone(), relation.name.clone());
     let is_own = name.name.eq_ignore_ascii_case(&object.name.name);
     let is_it = |other: &String| column.is_some_and(|column| column.eq_ignore_ascii_case(other));
-    let names_it = |sql: &str| {
-        column.is_some_and(|column| !mentions(sql, &RULES, column, None).is_empty())
-    };
+    let names_it =
+        |sql: &str| column.is_some_and(|column| !mentions(sql, &RULES, column, None).is_empty());
     let mut add = |kind, detail: &str, evidence: Evidence| {
         let object = ObjectRef::new(kind, name.clone());
         let object = match detail.is_empty() {

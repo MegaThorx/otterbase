@@ -6,6 +6,7 @@
 //! wait, and a result that nobody reads on lets go of the file, so that
 //! others can write.
 
+mod admin;
 mod backup;
 mod copy;
 mod ddl;
@@ -33,6 +34,7 @@ use async_trait::async_trait;
 use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver,
     DriverConnection, QueryError, Session,
+    admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     data::TableDetails,
     transport::{Target, Transport},
@@ -111,6 +113,10 @@ impl Driver for Sqlite {
         _: Arc<dyn Transport>,
     ) -> Result<Box<dyn DriverConnection>, ConnectError> {
         Ok(Box::new(run::connect(params).await?))
+    }
+
+    fn administration(&self) -> Option<&'static dyn Administration> {
+        Some(&admin::SqliteAdministration)
     }
 
     async fn introspect(

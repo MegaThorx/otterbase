@@ -20,7 +20,8 @@ use uuid::Uuid;
 
 use super::{
     INTERVALS, REFRESH, Section, activity::ActivityView, dashboard::Dashboard,
-    maintenance::Maintenance, roles::RolesView, server::Server, statements::StatementsView,
+    maintenance::Maintenance, roles::RolesView, server::Server, settings::SettingsView,
+    statements::StatementsView,
 };
 use crate::{
     registry::{Document, DocumentEvent, Saved, commands},
@@ -36,6 +37,7 @@ pub struct Administration {
     pub(super) activity: Entity<ActivityView>,
     statements: Entity<StatementsView>,
     pub(super) maintenance: Entity<Maintenance>,
+    pub(super) settings: Entity<SettingsView>,
     pub(super) roles: Entity<RolesView>,
     focus: FocusHandle,
 }
@@ -68,6 +70,7 @@ impl Document for Administration {
             activity: cx.new(|cx| ActivityView::new(server.clone(), window, cx)),
             statements: cx.new(|cx| StatementsView::new(server.clone(), window, cx)),
             maintenance: cx.new(|cx| Maintenance::new(server.clone(), window, cx)),
+            settings: cx.new(|_| SettingsView::new(server.clone())),
             roles: cx.new(|cx| RolesView::new(server.clone(), window, cx)),
             server,
             focus: cx.focus_handle(),
@@ -144,6 +147,7 @@ impl Administration {
             Section::Sessions | Section::Locks => self.activity.update(cx, ActivityView::refresh),
             Section::Statements => self.statements.update(cx, StatementsView::refresh),
             Section::Maintenance => self.maintenance.update(cx, Maintenance::refresh),
+            Section::Settings => self.settings.update(cx, SettingsView::refresh),
             Section::Roles => self.roles.update(cx, RolesView::refresh),
         }
     }
@@ -268,6 +272,7 @@ impl Render for Administration {
             Section::Sessions | Section::Locks => self.activity.clone().into_any_element(),
             Section::Statements => self.statements.clone().into_any_element(),
             Section::Maintenance => self.maintenance.clone().into_any_element(),
+            Section::Settings => self.settings.clone().into_any_element(),
             Section::Roles => self.roles.clone().into_any_element(),
         };
         v_flex()

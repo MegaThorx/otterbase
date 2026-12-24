@@ -153,7 +153,7 @@ impl PlanView {
         if let Some(time) = plan.compile_time {
             facts.push(("Compilation", milliseconds(time)));
         }
-        if let Some(root) = plan.root().filter(|_| !plan.analyzed) {
+        if let Some(root) = plan.root().filter(|_| !plan.analyzed && plan.has_numbers()) {
             facts.push(("Cost", rows(root.total_cost)));
             facts.push(("Rows expected", rows(root.estimated_rows)));
         }
@@ -187,12 +187,12 @@ impl PlanView {
                     .child(div().font_weight(FontWeight::MEDIUM).child(value))
             }))
             .when(!plan.analyzed, |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("Only estimated: it didn't run"),
-                )
+                this.child(div().text_sm().text_color(theme.muted_foreground).child(
+                    match plan.has_numbers() {
+                        true => "Only estimated: it didn't run",
+                        false => "The steps that the database would take. It didn't run.",
+                    },
+                ))
             })
             .child(div().flex_1())
             .when(self.shape == Shape::Diagram, |this| {
@@ -287,14 +287,16 @@ impl PlanView {
                                 .child(target)
                         })),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .when_some(weight_color(plan.weight(ix), cx), |this, color| {
-                            this.text_color(color)
-                        })
-                        .child(format!("{share:.0}% of the whole {of}")),
-                )
+                .when(plan.has_numbers(), |this| {
+                    this.child(
+                        div()
+                            .text_sm()
+                            .when_some(weight_color(plan.weight(ix), cx), |this, color| {
+                                this.text_color(color)
+                            })
+                            .child(format!("{share:.0}% of the whole {of}")),
+                    )
+                })
                 .children(
                     misjudged(node)
                         .map(|text| div().text_sm().text_color(theme.warning).child(text)),
@@ -384,7 +386,10 @@ fn facts(node: &PlanNode, blocks: &str) -> Vec<(String, String)> {
             add("Rows of all loops", rows(actual.total_rows()));
         }
     }
-    if node.actual.is_none() || !node.has_no_estimate {
+    if let Some(index) = &node.index {
+        add("Index", index.clone());
+    }
+    if !node.has_no_estimate {
         add("Rows expected", rows(node.estimated_rows));
     }
     if node.total_cost > 0. {

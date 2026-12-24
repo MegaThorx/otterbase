@@ -152,7 +152,11 @@ fn dynamic<'a>(
                     Cow::Borrowed(if is_true { "1" } else { "0" })
                 }
                 _ if matches!(&*word, "inf" | "infinity") => {
-                    Cow::Borrowed(if trimmed.starts_with('-') { "-Inf" } else { "Inf" })
+                    Cow::Borrowed(if trimmed.starts_with('-') {
+                        "-Inf"
+                    } else {
+                        "Inf"
+                    })
                 }
                 _ if word == "nan" => return Err("isn't a number".into()),
                 _ if is_sure => Cow::Borrowed(trimmed),

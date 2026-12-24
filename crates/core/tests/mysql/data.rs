@@ -254,7 +254,10 @@ fn every_type_survives_insert_update_and_delete() {
         let plain = table.rows(&query);
         query.cut_after = Some(1000);
         for (plain, mut shown) in plain.iter().zip(table.rows(&query)) {
-            assert_eq!(shown.pop().unwrap().unwrap(), "0".repeat(types.len() + 1).into());
+            assert_eq!(
+                shown.pop().unwrap().unwrap(),
+                "0".repeat(types.len() + 1).into()
+            );
             assert_eq!(*plain, shown);
         }
 
@@ -272,7 +275,9 @@ fn every_type_survives_insert_update_and_delete() {
                     query.filter.conditions = vec![is(operator)];
                     let found = table.rows(&query);
                     assert!(
-                        found.iter().any(|cells| cells[0] .as_deref() == Some(row.to_string().as_str())),
+                        found
+                            .iter()
+                            .any(|cells| cells[0].as_deref() == Some(row.to_string().as_str())),
                         "{type_name} {operator:?} {value:?}"
                     );
                 }
@@ -735,7 +740,8 @@ fn filters_sorts_and_groups() {
                 descending: true,
             }];
             let rows = table.rows(&query).into_iter();
-            rows.map(|row| row[0].clone().unwrap().text).collect::<String>()
+            rows.map(|row| row[0].clone().unwrap().text)
+                .collect::<String>()
         };
         use Operator::*;
         for (column, operator, value, expected) in [

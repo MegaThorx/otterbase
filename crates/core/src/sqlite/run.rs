@@ -42,6 +42,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     transactions: true,
     transactional_ddl: true,
     explain: true,
+    measured_plans: false,
     materialized_views: false,
     partitions: false,
     functions: false,
@@ -58,6 +59,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     monitoring: false,
     statement_statistics: false,
     maintenance: true,
+    settings: true,
     value_search: true,
 };
 

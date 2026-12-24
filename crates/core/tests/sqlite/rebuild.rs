@@ -104,8 +104,6 @@ fn space(dice: &mut Dice) -> &'static str {
 struct Made {
     /// The table, then the rest.
     sql: Vec<String>,
-    /// Everything but computed columns.
-    columns: Vec<String>,
 }
 
 /// One table with whatever can belong to it.
@@ -289,7 +287,7 @@ fn table(dice: &mut Dice, name: &str, others: &[&str]) -> Made {
             quote(name)
         ));
     }
-    Made { sql, columns }
+    Made { sql }
 }
 
 const TABLES: [&str; 3] = ["one", "Two 2", "three"];
@@ -297,7 +295,6 @@ const TABLES: [&str; 3] = ["one", "Two 2", "three"];
 fn schema(dice: &mut Dice) -> Vec<Made> {
     let mut all = vec![Made {
         sql: vec!["create table log (id integer primary key, what)".into()],
-        columns: vec!["id".into(), "what".into()],
     }];
     for name in TABLES {
         if !dice.one_in(8) {

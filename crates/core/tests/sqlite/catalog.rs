@@ -43,12 +43,15 @@ fn finds_usages() {
     };
     assert_eq!(
         find(&table("customers")),
-        ["names", "orders foreign key customer", "orders touch line 2"]
+        [
+            "names",
+            "orders foreign key customer",
+            "orders touch line 2"
+        ]
     );
     assert_eq!(find(&table("names")), ["more"]);
-    let column = |name: &str| {
-        ObjectRef::new(ObjectKind::Column, table("customers").name).with_detail(name)
-    };
+    let column =
+        |name: &str| ObjectRef::new(ObjectKind::Column, table("customers").name).with_detail(name);
     assert_eq!(
         find(&column("name")),
         [
@@ -74,20 +77,34 @@ fn knows_how_large_tables_are() {
     );
     setup(&session, "insert into pairs select name, id from customers");
     setup(&session, "insert into words select story from customers");
-    let sizes = |only| file.connection.sizes("main", only).recv_blocking().unwrap().unwrap();
+    let sizes = |only| {
+        file.connection
+            .sizes("main", only)
+            .recv_blocking()
+            .unwrap()
+            .unwrap()
+    };
     let all = sizes(None);
     let names: Vec<_> = all.iter().map(|size| size.name.as_str()).collect();
     assert_eq!(names, ["customers", "orders", "pairs", "words"]);
     assert_eq!(all[0].estimated_rows, Some(5000));
     assert_eq!(all[0].index_sizes.len(), 2);
     assert_eq!(all[2].estimated_rows, Some(5000));
-    assert!(all[3].table > 100_000 && all[3].estimated_rows.is_none(), "{all:?}");
+    assert!(
+        all[3].table > 100_000 && all[3].estimated_rows.is_none(),
+        "{all:?}"
+    );
     let sum: u64 = all.iter().map(RelationSize::total).sum();
-    let file_size: u64 =
-        one(&session, "select page_count * page_size from pragma_page_count, pragma_page_size")
-            .parse()
-            .unwrap();
+    let file_size: u64 = one(
+        &session,
+        "select page_count * page_size from pragma_page_count, pragma_page_size",
+    )
+    .parse()
+    .unwrap();
     // The rest is the list of all tables, and what nobody uses.
-    assert!(sum < file_size && file_size - sum < 3 * 4096, "{sum} of {file_size}");
+    assert!(
+        sum < file_size && file_size - sum < 3 * 4096,
+        "{sum} of {file_size}"
+    );
     assert_eq!(sizes(Some("customers")), all[..1]);
 }

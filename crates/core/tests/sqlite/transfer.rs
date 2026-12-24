@@ -92,14 +92,20 @@ fn values_survive_json() {
     let format = ExportFormat::Json(JsonOptions::default());
     let path = export(&from, vec![table("v")], format, "v.json");
     let session = from.session();
-    setup(&session, "create table old as select * from v; delete from v");
+    setup(
+        &session,
+        "create table old as select * from v; delete from v",
+    );
     let columns = ["id", "i", "r", "n", "t", "b", "x", "d", "j", "f"];
     let mut job = import("v", path, InputFormat::Json(Default::default()), &columns);
     job.on_error = OnError::Skip {
         limit: None,
         rejects: None,
     };
-    let done = job.start(from.connection.clone()).result_blocking().unwrap();
+    let done = job
+        .start(from.connection.clone())
+        .result_blocking()
+        .unwrap();
     // Text in columns for numbers is something the file can't have meant.
     let bad: Vec<_> = done.examples.iter().map(|bad| bad.reason.clone()).collect();
     assert_eq!(
@@ -123,26 +129,41 @@ fn values_survive_json() {
 
 #[test]
 fn numbers_that_would_change_are_refused() {
-    let file = File::new("create table t (id integer primary key, d decimal(30,10), i integer, f bool)");
+    let file =
+        File::new("create table t (id integer primary key, d decimal(30,10), i integer, f bool)");
     let path = file.folder.path().join("t.csv");
     let text = "id,d,i,f\n1,12345678901234567890.123,5,yes\n2,12.50,9223372036854775807,no\n\
                 3,1,9223372036854775808,true\n4,\"0.1\",12.00,0\n";
     fs::write(&path, text).unwrap();
-    let mut job = import("t", path, InputFormat::Csv(CsvInput::default()), &["id", "d", "i", "f"]);
+    let mut job = import(
+        "t",
+        path,
+        InputFormat::Csv(CsvInput::default()),
+        &["id", "d", "i", "f"],
+    );
     job.on_error = OnError::Skip {
         limit: None,
         rejects: None,
     };
-    let done = job.start(file.connection.clone()).result_blocking().unwrap();
+    let done = job
+        .start(file.connection.clone())
+        .result_blocking()
+        .unwrap();
     assert_eq!((done.read, done.written, done.bad), (4, 2, 2), "{done:?}");
     assert_eq!(
         done.examples[0].reason,
         "d: “12345678901234567890.123” has more digits than SQLite keeps in a column for numbers."
     );
-    let rows = all(&file.session(), "select id, quote(d), quote(i), quote(f) from t");
+    let rows = all(
+        &file.session(),
+        "select id, quote(d), quote(i), quote(f) from t",
+    );
     assert_eq!(
         rows,
-        [["2", "12.5", "9223372036854775807", "0"], ["4", "0.1", "12", "0"]]
+        [
+            ["2", "12.5", "9223372036854775807", "0"],
+            ["4", "0.1", "12", "0"]
+        ]
     );
 }
 
@@ -162,7 +183,11 @@ fn rows_that_are_there_already() {
         job.start(file.connection.clone()).result_blocking()
     };
     let session = file.session();
-    let rows = || all(&session, "select * from t order by id").concat().join(" ");
+    let rows = || {
+        all(&session, "select * from t order by id")
+            .concat()
+            .join(" ")
+    };
     let error = run(ImportMode::Insert, Commit::AtEnd).unwrap_err();
     assert_eq!(error.message, "Line 2: UNIQUE constraint failed: t.id");
     assert_eq!(rows(), "1 a 1 2 b 2");
@@ -295,9 +320,13 @@ fn copies_between_different_kinds_of_files() {
             "pragma page_size = {size}; vacuum; pragma journal_mode = {from_mode}; {SHOP}"
         ));
         let writer = from.other();
-        writer.execute_batch("insert into notes values ('late')").unwrap();
+        writer
+            .execute_batch("insert into notes values ('late')")
+            .unwrap();
         let path = back_up(&from, BackupFormat::Custom, "copy.db");
-        let to = File::new(&format!("pragma journal_mode = {to_mode}; create table gone (a)"));
+        let to = File::new(&format!(
+            "pragma journal_mode = {to_mode}; create table gone (a)"
+        ));
         let open = to.session();
         assert_eq!(one(&open, "select count(*) from gone"), "0");
         restore(&to, &path).unwrap_or_else(|error| panic!("{from_mode} {to_mode} {size}: {error}"));
@@ -315,7 +344,10 @@ fn a_failed_restore_changes_nothing() {
     let writer = other(to.path.as_ref());
     writer.execute_batch("begin immediate").unwrap();
     let mut profile = to.connection.profile().clone();
-    profile.params.options.insert("busy_timeout".into(), "100".into());
+    profile
+        .params
+        .options
+        .insert("busy_timeout".into(), "100".into());
     let error = restore(&to, &path).unwrap_err();
     assert!(error.message.contains("locked"), "{error}");
     writer.execute_batch("rollback").unwrap();

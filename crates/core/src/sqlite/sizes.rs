@@ -26,7 +26,10 @@ pub(super) async fn sizes(
          and m.type in ('table', 'index') and l.name not like 'sqlite\\_%' escape '\\'{only} \
          order by l.name, m.name",
         schema = literal(schema),
-        only = table.map_or_else(String::new, |table| format!(" and l.name = {}", literal(table)))
+        only = table.map_or_else(String::new, |table| format!(
+            " and l.name = {}",
+            literal(table)
+        ))
     );
     let parts = session.fetch(&sql).await?;
     // Only the pages of one table are read if one is asked for.

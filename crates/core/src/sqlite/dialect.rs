@@ -2,7 +2,7 @@ use super::{
     copy::{Copy, Direction},
     keywords::KEYWORDS,
     split,
-    value::{keeps_number, Affinity, hex_digits, is_plain_integer, is_plain_number, is_plain_real},
+    value::{Affinity, hex_digits, is_plain_integer, is_plain_number, is_plain_real, keeps_number},
     vocabulary::VOCABULARY,
 };
 use crate::{

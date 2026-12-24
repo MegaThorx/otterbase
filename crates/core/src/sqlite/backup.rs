@@ -16,8 +16,8 @@ use crate::{
     data::{Format, OutputColumn, RowWriter, SqlTarget},
     ddl::{DdlWriter as _, Options},
     transfer::{
-        Archive, ArchiveItem, Backup, BackupFormat, BackupTerms, BackupTools, Compression,
-        Content, Control, JobError, Output, Program, Restore, Target,
+        Archive, ArchiveItem, Backup, BackupFormat, BackupTerms, BackupTools, Compression, Content,
+        Control, JobError, Output, Program, Restore, Target,
     },
 };
 
@@ -83,13 +83,16 @@ impl BackupTools for SqliteTools {
             items.collect::<Result<Vec<_>, rusqlite::Error>>()
         };
         let items = read().map_err(super::error::query_error)?;
-        let items = items.into_iter().zip(1..).map(|((kind, name), id)| ArchiveItem {
-            id,
-            kind: kind.to_uppercase(),
-            schema: String::new(),
-            name,
-            owner: String::new(),
-        });
+        let items = items
+            .into_iter()
+            .zip(1..)
+            .map(|((kind, name), id)| ArchiveItem {
+                id,
+                kind: kind.to_uppercase(),
+                schema: String::new(),
+                name,
+                owner: String::new(),
+            });
         Ok(Archive {
             about: Vec::new(),
             items: items.collect(),
@@ -285,7 +288,10 @@ fn script(job: &Backup, connection: &Connection, control: &Control) -> Result<u6
     }
     let is_table = |kind| kind == ObjectKind::Relation(RelationKind::Table);
     let write = |wanted: fn(bool) -> bool, out: &mut String| {
-        for step in steps.iter().filter(|step| wanted(is_table(step.object.kind))) {
+        for step in steps
+            .iter()
+            .filter(|step| wanted(is_table(step.object.kind)))
+        {
             out.push_str(step.sql.trim_end().trim_end_matches(';'));
             out.push_str(";\n");
         }

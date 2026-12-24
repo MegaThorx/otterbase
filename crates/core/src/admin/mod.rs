@@ -14,6 +14,7 @@ mod metrics;
 mod plan;
 mod roles;
 mod search;
+mod settings;
 mod statements;
 mod terms;
 
@@ -27,6 +28,7 @@ pub use metrics::*;
 pub use plan::*;
 pub use roles::*;
 pub use search::*;
+pub use settings::*;
 pub use statements::*;
 pub use terms::*;
 
@@ -179,10 +181,20 @@ pub trait Administration: Send + Sync {
         None
     }
 
+    /// What others can't do meanwhile. `None` if they hardly notice.
+    fn maintenance_blocks(&self, task: &MaintenanceTask) -> Option<&'static str> {
+        task.blocks()
+    }
+
     /// What a maintenance statement returned, for servers that don't fail or
     /// give notices but list what happened.
     fn maintenance_report(&self, _rows: &Rows) -> MaintenanceReport {
         MaintenanceReport::default()
+    }
+
+    /// How a database is set up, with what can be changed about it.
+    async fn settings(&self, _session: &Session) -> Result<Vec<DatabaseSetting>, QueryError> {
+        unsupported()
     }
 
     /// The number of this session, by which others find its progress.

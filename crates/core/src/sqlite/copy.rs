@@ -88,11 +88,7 @@ impl Copy {
         }
     }
 
-    fn back_up(
-        &self,
-        connection: &mut Connection,
-        shared: &Shared,
-    ) -> Result<(), QueryError> {
+    fn back_up(&self, connection: &mut Connection, shared: &Shared) -> Result<(), QueryError> {
         if std::fs::metadata(&self.file).is_ok_and(|found| found.len() > 0) {
             return Err(QueryError::new(format!("{} exists already.", self.file)));
         }
@@ -116,11 +112,7 @@ impl Copy {
         target.close().map_err(|(_, error)| failed(error))
     }
 
-    fn restore(
-        &self,
-        connection: &mut Connection,
-        shared: &Shared,
-    ) -> Result<(), QueryError> {
+    fn restore(&self, connection: &mut Connection, shared: &Shared) -> Result<(), QueryError> {
         let source = open_backup(&self.file)?;
         check(&source, &self.file)?;
         let size = |connection: &Connection, schema: &str| {
@@ -197,8 +189,7 @@ fn pages(
     to_schema: &str,
     shared: &Shared,
 ) -> Result<(), QueryError> {
-    let backup =
-        Backup::new_with_names(from, from_schema, to, to_schema).map_err(query_error)?;
+    let backup = Backup::new_with_names(from, from_schema, to, to_schema).map_err(query_error)?;
     let mut waiting: Option<Instant> = None;
     loop {
         if shared.stop.load(Ordering::Acquire) {
