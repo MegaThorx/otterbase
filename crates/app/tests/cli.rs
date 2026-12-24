@@ -477,3 +477,36 @@ fn compares_syncs_and_copies() {
     setup.fails(&["copy", "-c", "Test", &table], 2, "--from");
     run(&format!("drop schema {a} cascade; drop schema {b} cascade"));
 }
+
+#[test]
+fn a_mysql_connection_is_about_its_database() {
+    let Some(setup) = setup() else { return };
+    let Ok(url) = std::env::var("OTTERBASE_TEST_MYSQL_URL") else {
+        eprintln!("SKIPPED: OTTERBASE_TEST_MYSQL_URL is not set");
+        return;
+    };
+    let id = std::process::id();
+    let (a, b) = (format!("cli_now_{id}"), format!("cli_wanted_{id}"));
+    let server = &url[..url.rfind('/').unwrap() + 1];
+    let (here, there) = (format!("{server}{a}"), format!("{server}{b}"));
+    let run = |sql: &str| setup.ok(&["run", "--url", &url, "-e", sql]);
+    run(&format!(
+        "create database {a}; create database {b}; create table {b}.t (id int primary key)"
+    ));
+    let says = |args: &[&str]| {
+        let output = setup.run(args);
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{args:?}: {text}");
+        text
+    };
+    // Other databases of the server are none of its business.
+    let text = says(&["compare", "--url", &here, "--from-url", &there]);
+    assert!(text.contains("1 difference."), "{text}");
+    says(&["snapshot", "--url", &there, "-o", "there.json"]);
+    let compare = ["compare", "--url", &here, "--snapshot", "there.json"];
+    let text = says(&compare);
+    assert!(text.contains("1 difference."), "{text}");
+    says(&[&compare[..], &["--apply", "--drop"]].concat());
+    assert!(says(&compare).contains("No differences."));
+    run(&format!("drop database {a}; drop database {b}"));
+}

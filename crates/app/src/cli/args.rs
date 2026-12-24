@@ -206,7 +206,8 @@ pub struct CompareArgs {
     pub script: Option<PathBuf>,
 
     /// Only this schema. If it is called something else on the other side,
-    /// HERE=THERE
+    /// HERE=THERE. Without it all are meant, and for MySQL the databases of the
+    /// two connections
     #[arg(long, value_name = "SCHEMA")]
     pub schema: Vec<String>,
 
@@ -370,7 +371,8 @@ pub struct SnapshotArgs {
     #[arg(long)]
     pub overwrite: bool,
 
-    /// Only this schema
+    /// Only this schema. Without it all are meant, and for MySQL the database
+    /// of the connection
     #[arg(long)]
     pub schema: Vec<String>,
 }

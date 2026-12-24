@@ -239,7 +239,7 @@ fn prepare(
     control: &Control,
 ) -> Result<Option<Job>, Failure> {
     Ok(Some(match command {
-        Command::Compare(args) => jobs::compare(args, from.map(|(other, _)| other))?,
+        Command::Compare(args) => jobs::compare(args, connection, from)?,
         Command::Sync(args) => jobs::sync(args, connection, from)?,
         Command::Copy(args) => {
             let job = jobs::copy(args, connection, from)?;

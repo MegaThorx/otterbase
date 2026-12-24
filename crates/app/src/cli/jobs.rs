@@ -7,7 +7,7 @@ use otterbase_core::{
     catalog::ObjectName,
     compare::{
         CompareSchemas, Copy, CopyTable, CopyTables, IfThere, OnMisfit, Other, RowChoice,
-        SchemaPair, SyncOptions, SyncRows, TablePair, TakeSnapshot, Then, Wanted,
+        SchemaPair, Snapshot, SyncOptions, SyncRows, TablePair, TakeSnapshot, Then, Wanted,
     },
     driver,
     transfer::{
@@ -59,6 +59,14 @@ fn usual_schema(params: &ConnectionParams) -> Option<String> {
     driver::by_id(&params.driver)?.default_schema(params)
 }
 
+/// Where a schema is a database, a connection is about one of them. Without
+/// this, a comparison would be about all others of the server as well.
+fn own_database(params: &ConnectionParams) -> Option<String> {
+    let driver = driver::by_id(&params.driver)?;
+    let is_one = driver.shows_all_databases();
+    is_one.then(|| driver.default_schema(params)).flatten()
+}
+
 fn place(table: &mut ObjectName, usual: Option<&str>) -> Result<(), Failure> {
     if table.schema.is_empty() {
         usual
@@ -82,7 +90,7 @@ fn placed(text: &str, connection: &Connection) -> Result<ObjectName, Failure> {
 }
 
 /// Fills in what depends on the server and wasn't said: the schema of tables
-/// and the format of a backup. Without a connection, Postgres is meant.
+/// and snapshots, and the format of a backup. Without a connection, Postgres is meant.
 pub fn settle(
     job: &mut Job,
     has_format: bool,
@@ -113,6 +121,10 @@ pub fn settle(
                 &mut backup.exclude_rows,
             ];
             lists.into_iter().flatten().collect()
+        }
+        Job::Snapshot(snapshot) if snapshot.schemas.is_empty() => {
+            snapshot.schemas.extend(params.and_then(own_database));
+            Vec::new()
         }
         _ => Vec::new(),
     };
@@ -573,7 +585,16 @@ fn if_exists(overwrite: bool) -> IfExists {
 
 const NO_SIDE: &str = "Name the connection to read from with --from.";
 
-pub fn compare(args: &CompareArgs, from: Option<Other>) -> Result<Job, Failure> {
+pub fn compare(
+    args: &CompareArgs,
+    connection: &Connection,
+    from: Option<(Other, Connection)>,
+) -> Result<Job, Failure> {
+    let database = |connection: &Connection| own_database(&connection.profile().params);
+    let (from, theirs) = match from {
+        Some((other, from)) => (Some(other), database(&from)),
+        None => (None, None),
+    };
     let wanted = match (from, &args.snapshot, &args.script) {
         (_, Some(path), _) => Wanted::Snapshot(absolute(path)?),
         (_, _, Some(path)) => Wanted::Script(absolute(path)?),
@@ -589,6 +610,17 @@ pub fn compare(args: &CompareArgs, from: Option<Other>) -> Result<Job, Failure> 
     job.schemas = pairs
         .map(|(now, wanted)| SchemaPair::new(now, wanted))
         .collect();
+    if let (true, Some(own)) = (job.schemas.is_empty(), database(connection)) {
+        let theirs = match &job.wanted {
+            Wanted::Snapshot(path) => match &Snapshot::read(path)?.catalog.schemas[..] {
+                [only] => Some(only.name.clone()),
+                _ => None,
+            },
+            _ => theirs,
+        };
+        let theirs = theirs.unwrap_or_else(|| own.clone());
+        job.schemas = vec![SchemaPair::new(own, theirs)];
+    }
     job.then = then(args.output.as_deref(), args.overwrite, args.apply)?;
     job.drops = args.drop;
     job.loses_data = args.lose_data;

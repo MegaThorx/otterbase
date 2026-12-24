@@ -91,13 +91,14 @@ fn search(
     let set = std::env::var(url_variable)
         .ok()
         .filter(|url| !url.is_empty());
+    let password = std::env::var(password_variable).ok();
     let (profile, mut credentials) = if let Some(name) = name {
         let profile = find(name)?;
         let known = match profile.remember {
             Remember::Keychain => {
                 let vault = Vault::new(otterbase_store::keychain());
                 let known = vault.credentials(profile.id, profile.remember, &profile.params);
-                if let Some(problem) = &known.problem {
+                if let (Some(problem), None) = (&known.problem, &password) {
                     eprintln!("{problem}");
                 }
                 known.credentials
@@ -121,7 +122,7 @@ fn search(
     } else {
         return Ok(None);
     };
-    if let Ok(password) = std::env::var(password_variable) {
+    if let Some(password) = password {
         credentials.password = Some(Password::new(password));
     }
     Ok(Some((profile, credentials)))
