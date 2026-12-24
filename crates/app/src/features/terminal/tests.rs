@@ -184,7 +184,8 @@ fn psql_connects_and_a_missing_one_is_explained(cx: &mut TestAppContext) {
         eprintln!("SKIPPED: {why}");
         return;
     }
-    wait_for(&mut app, "=# ");
+    // Spaces at the end of a line aren't part of the text.
+    wait_for(&mut app, "=#");
     app.input("\\pset pager off\r");
     app.input("select 40 + 2 as answer;\r");
     wait_for(&mut app, "42");
