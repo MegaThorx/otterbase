@@ -8,6 +8,7 @@ mod maintenance;
 mod poll;
 mod roles;
 mod server;
+mod settings;
 mod statements;
 #[cfg(test)]
 mod tests;
@@ -49,16 +50,18 @@ pub enum Section {
     Locks,
     Statements,
     Maintenance,
+    Settings,
     Roles,
 }
 
 impl Section {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Dashboard,
         Self::Sessions,
         Self::Locks,
         Self::Statements,
         Self::Maintenance,
+        Self::Settings,
         Self::Roles,
     ];
 
@@ -69,6 +72,7 @@ impl Section {
             Self::Locks => "Locks",
             Self::Statements => "Slowest queries",
             Self::Maintenance => "Maintenance",
+            Self::Settings => "Database settings",
             Self::Roles => "Roles",
         }
     }
@@ -80,6 +84,7 @@ impl Section {
             Self::Locks => IconName::Lock,
             Self::Statements => IconName::Timer,
             Self::Maintenance => IconName::Wrench,
+            Self::Settings => IconName::SlidersHorizontal,
             Self::Roles => IconName::UserCog,
         }
     }
@@ -95,6 +100,7 @@ impl Section {
             Self::Sessions | Self::Locks => can.sessions,
             Self::Statements => can.statement_statistics,
             Self::Maintenance => can.maintenance,
+            Self::Settings => can.settings,
             Self::Roles => can.roles,
         }
     }
@@ -122,6 +128,7 @@ pub fn register(registry: &mut Registry) {
         "admin.locks", "Locks", Locks;
         "admin.statements", "Slowest queries", Statements;
         "admin.maintenance", "Maintenance", Maintenance;
+        "admin.settings", "Database settings", Settings;
         "admin.roles", "Roles and privileges", Roles;
     }
     registry.command(

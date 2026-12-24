@@ -33,6 +33,7 @@ const AGGREGATES: &[&str] = &[
 
 const fn grammar(exact_tables: bool, full_grouping: bool) -> Grammar {
     Grammar {
+        only_warnings: false,
         // Also those of the `mysql` program, which scripts are written for.
         #[rustfmt::skip]
         statements: &[

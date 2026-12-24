@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 const EXAMPLES: &str = "\
 Examples:
+  otterbase shop.db
   otterbase connections
   otterbase run -c Shop -e 'select * from orders limit 10'
   otterbase run -c Shop report.sql --format json -o report.json
@@ -43,7 +44,8 @@ Exit codes:
 
 /// Works with databases without opening a window.
 ///
-/// Without any arguments, the window opens.
+/// Without any arguments, the window opens. With the paths or URLs of databases
+/// it opens those.
 #[derive(Debug, Parser)]
 #[command(name = "otterbase", version, after_help = EXAMPLES, max_term_width = 100)]
 pub struct Cli {
@@ -88,7 +90,7 @@ pub enum Command {
     Export(ExportArgs),
     /// Reads rows from a CSV, Excel, JSON, or XML file into a table
     Import(ImportArgs),
-    /// Backs up a database with pg_dump or mysqldump
+    /// Backs up a database with pg_dump or mysqldump, and SQLite by itself
     Backup(BackupArgs),
     /// Restores a backup
     Restore(RestoreArgs),
@@ -285,7 +287,7 @@ pub struct SyncArgs {
     #[arg(long, requires = "delete")]
     pub cascade: bool,
 
-    /// Keeps triggers from running
+    /// Keeps triggers from running, which only PostgreSQL can
     #[arg(long)]
     pub without_triggers: bool,
 }
@@ -319,7 +321,7 @@ pub struct CopyArgs {
     #[arg(required = true)]
     pub tables: Vec<String>,
 
-    /// The schema or database that the tables go to
+    /// The schema or database that the tables go to. An SQLite file is “main”
     #[arg(long, value_name = "SCHEMA")]
     pub to_schema: Option<String>,
 
@@ -466,8 +468,8 @@ pub struct ExportArgs {
     #[command(flatten)]
     pub connection: ConnectionArgs,
 
-    /// Tables, as schema.table. Without a schema, “public” is meant, and for
-    /// MySQL the database of the connection
+    /// Tables, as schema.table. Without a schema, “public” is meant, for MySQL
+    /// the database of the connection, and for SQLite “main”
     #[arg(required_unless_present = "query", conflicts_with = "query")]
     pub tables: Vec<String>,
 
@@ -605,7 +607,8 @@ pub struct BackupArgs {
     #[arg(short, long, value_name = "FILE")]
     pub output: PathBuf,
 
-    /// By default SQL for names with .sql and for MySQL, otherwise custom
+    /// By default SQL for names with .sql and for MySQL, otherwise custom,
+    /// which for SQLite is a copy of the database
     #[arg(short, long, value_enum)]
     pub format: Option<BackupKind>,
 
@@ -705,7 +708,8 @@ pub struct RestoreArgs {
     #[arg(short, long, value_name = "TABLE", conflicts_with = "items")]
     pub table: Vec<String>,
 
-    /// Removes what is there first
+    /// Removes what is there first. A copy of an SQLite database needs this
+    /// to take the place of one that isn't empty
     #[arg(long)]
     pub clean: bool,
 

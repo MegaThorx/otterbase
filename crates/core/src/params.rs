@@ -15,6 +15,11 @@ use crate::driver;
 pub struct ConnectionParams {
     /// [`Driver::id`](crate::Driver::id) of the driver.
     pub driver: String,
+    /// Where the database is, if it is a file: its whole path, or
+    /// [`ConnectionParams::IN_MEMORY`]. Then the fields about a server mean
+    /// nothing.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file: String,
     /// A host name, an address, or the folder of a Unix socket.
     pub host: String,
     pub port: u16,
@@ -38,6 +43,21 @@ pub struct ConnectionParams {
     pub options: BTreeMap<String, String>,
 }
 
+/// Names in [`ConnectionParams::options`] for databases that are files.
+pub mod file_options {
+    /// How many seconds to wait for a lock.
+    pub const BUSY_TIMEOUT: &str = "busy_timeout";
+    pub const DEFAULT_BUSY_TIMEOUT: u32 = 5;
+    /// `off` if foreign keys aren't checked.
+    pub const FOREIGN_KEYS: &str = "foreign_keys";
+    /// `true` if nobody changes the file, so that no locks are needed. For
+    /// files on a disk that can't be written.
+    pub const IMMUTABLE: &str = "immutable";
+    /// What stands before the name of an attached database. The value is its
+    /// path.
+    pub const ATTACH: &str = "attach:";
+}
+
 fn seconds(seconds: u32) -> Option<Duration> {
     (seconds > 0).then(|| Duration::from_secs(seconds.into()))
 }
@@ -54,6 +74,9 @@ pub struct HostPort {
 }
 
 impl ConnectionParams {
+    /// In place of the path of a file, for a database that is gone when its
+    /// connection closes.
+    pub const IN_MEMORY: &str = ":memory:";
     pub const DEFAULT_CONNECT_TIMEOUT: u32 = 10;
     pub const DEFAULT_KEEPALIVE: u32 = 60;
 
@@ -68,10 +91,23 @@ impl ConnectionParams {
         seconds(self.keepalive.unwrap_or(Self::DEFAULT_KEEPALIVE))
     }
 
-    /// `user@host/database`, with the port if it isn't the usual one: servers
-    /// in containers often differ in nothing else.
+    /// Whether [`ConnectionParams::file`] says where the database is.
+    pub fn is_file(&self) -> bool {
+        !self.file.is_empty()
+    }
+
+    /// `user@host/database`, or the name of the file. With the port if it isn't
+    /// the usual one: servers in containers often differ in nothing else.
     pub fn label(&self) -> String {
-        let usual = driver::by_id(&self.driver).map(|driver| driver.default_port());
+        if self.file == Self::IN_MEMORY {
+            return "In memory".into();
+        }
+        if self.is_file() {
+            let path = std::path::Path::new(&self.file);
+            let name = path.file_name().map(|name| name.to_string_lossy());
+            return name.map_or_else(|| self.file.clone(), |name| name.into_owned());
+        }
+        let usual = driver::by_id(&self.driver).and_then(|driver| driver.default_port());
         let host = match self.port {
             0 => self.host.clone(),
             port if usual == Some(port) || self.host.starts_with('/') => self.host.clone(),

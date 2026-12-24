@@ -79,9 +79,10 @@ impl QueryEditor {
                         .icon(IconName::Workflow)
                         .ghost()
                         .small()
-                        .tooltip("Show how the server runs this statement")
+                        .tooltip("Show how the database runs this statement")
                         .dropdown_menu({
                             let this = cx.weak_entity();
+                            let measures = self.can_measure(cx);
                             move |menu, _, _| {
                                 let item = |label: &'static str, analyze: bool| {
                                     let this = this.clone();
@@ -91,7 +92,7 @@ impl QueryEditor {
                                     })
                                 };
                                 menu.item(item("Explain", false))
-                                    .item(item("Run and measure", true))
+                                    .when(measures, |menu| menu.item(item("Run and measure", true)))
                             }
                         }),
                 )
@@ -232,6 +233,7 @@ impl QueryEditor {
 
     fn commit_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (manual, isolation) = (self.manual_commit, self.isolation);
+        let has_isolation = self.dialect(cx).has_isolation();
         let this = cx.weak_entity();
         Button::new("commit-mode")
             .label(if manual {
@@ -254,9 +256,11 @@ impl QueryEditor {
                 };
                 menu = menu
                     .item(item("Commit each statement", !manual, false, isolation))
-                    .item(item("Commit by hand", manual, true, isolation))
-                    .separator()
-                    .label("Isolation of manual transactions");
+                    .item(item("Commit by hand", manual, true, isolation));
+                if !has_isolation {
+                    return menu;
+                }
+                menu = menu.separator().label("Isolation of manual transactions");
                 for level in Isolation::ALL {
                     let label = match level {
                         Isolation::Default => "Server default",

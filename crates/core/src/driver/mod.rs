@@ -5,7 +5,7 @@
 
 mod capabilities;
 
-use std::sync::Arc;
+use std::{any::Any, fs::File, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 
@@ -14,12 +14,14 @@ use crate::{
     admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     client::ClientProgram,
+    compare::Workbench,
     data::TableDetails,
     debug::Debugger,
     dialect::Dialect,
     mysql::MySql,
     postgres::Postgres,
     session::{CopyError, CopySink, CopySource, Output, Session, Status},
+    sqlite::Sqlite,
     transfer::BackupTools,
     transport::{Target, Transport},
 };
@@ -28,7 +30,7 @@ pub use capabilities::Capabilities;
 
 /// Every driver in this build.
 pub const ALL: &[&dyn Driver] = &[
-    &Postgres, &MySql,
+    &Postgres, &MySql, &Sqlite,
     //
 ];
 
@@ -40,6 +42,44 @@ pub fn by_id(id: &str) -> Option<&'static dyn Driver> {
 /// The driver for a database URL, or whatever else describes a connection.
 pub fn by_url(url: &str) -> Option<&'static dyn Driver> {
     ALL.iter().copied().find(|driver| driver.recognizes(url))
+}
+
+/// Whether writing over a file would destroy a database. Somebody may even have
+/// it open.
+pub fn is_database(path: &Path) -> bool {
+    let is_empty = path.metadata().is_ok_and(|found| found.len() == 0);
+    !is_empty && by_file(path).is_some()
+}
+
+/// The driver for a file on the disk, by its first bytes or by its name if it
+/// is empty. Reads the disk.
+pub fn by_file(path: &Path) -> Option<&'static dyn Driver> {
+    // Opening anything else, such as a pipe, could wait forever.
+    if !path.metadata().ok()?.is_file() {
+        return None;
+    }
+    let start = read_start(path).unwrap_or_default();
+    let ending = path.extension().and_then(|ending| ending.to_str());
+    let ending = ending.unwrap_or_default().to_ascii_lowercase();
+    ALL.iter().copied().find(|driver| {
+        let has_ending = driver.file_endings().contains(&ending.as_str());
+        // A name that promises a database gets a better message when it is
+        // opened than anybody could give here.
+        driver.is_file() && (driver.starts_file(&start) || has_ending)
+    })
+}
+
+/// The first bytes of a file, by which its kind can be told. Open files with
+/// this and with [`open_input`](crate::transfer::open_input) only: see
+/// [`sqlite::is_database`](crate::sqlite::is_database).
+pub fn read_start(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    if crate::sqlite::is_database(path) {
+        return Ok(crate::sqlite::START.to_vec());
+    }
+    let mut start = Vec::new();
+    File::open(path)?.take(512).read_to_end(&mut start)?;
+    Ok(start)
 }
 
 #[async_trait]
@@ -57,7 +97,57 @@ pub trait Driver: Send + Sync + 'static {
         scheme.is_some_and(|scheme| self.url_schemes().contains(&scheme))
     }
 
-    fn default_port(&self) -> u16;
+    /// `None` if there is no server: the database is a file, which
+    /// [`ConnectionParams::file`] names.
+    fn default_port(&self) -> Option<u16>;
+
+    /// Whether the database is a file.
+    fn is_file(&self) -> bool {
+        self.default_port().is_none()
+    }
+
+    /// How the names of its files usually end.
+    fn file_endings(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Whether these can be the first bytes of its files.
+    fn starts_file(&self, _start: &[u8]) -> bool {
+        false
+    }
+
+    /// Makes a file with an empty database. Never replaces one.
+    fn create_file(&self, _path: &str) -> Result<(), ConnectError> {
+        Err(ConnectError::unsupported(
+            "There are no files for this database.",
+        ))
+    }
+
+    /// What has to stay open for as long as a connection does, even if it has
+    /// no session, and the settings that its sessions open with then.
+    fn hold(
+        &self,
+        _params: &ConnectionParams,
+    ) -> Option<(ConnectionParams, Box<dyn Any + Send + Sync>)> {
+        None
+    }
+
+    /// What `params` calls a schema of `other`, if both are the same file,
+    /// where nobody else can read while one of them writes.
+    fn same_file(
+        &self,
+        _params: &ConnectionParams,
+        _other: &ConnectionParams,
+        _schema: &str,
+    ) -> Option<String> {
+        None
+    }
+
+    /// Notices what others do to a database that is a file. Servers would have
+    /// to be asked again and again, so there it is up to the user.
+    fn watcher(&self, _params: &ConnectionParams) -> Option<Box<dyn Watcher>> {
+        None
+    }
 
     /// Whether a connection sees all databases of its server, as schemas.
     fn shows_all_databases(&self) -> bool {
@@ -70,6 +160,11 @@ pub trait Driver: Send + Sync + 'static {
     /// lets a password go to a server that can't prove who it is without
     /// encryption. `None` if a login never needs that.
     fn trust_option(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Finds out what a script defines, if that takes no server.
+    fn workbench(&self) -> Option<&'static dyn Workbench> {
         None
     }
 
@@ -157,6 +252,26 @@ pub trait Driver: Send + Sync + 'static {
     }
 }
 
+/// What happened to a database without the session that asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outside {
+    Changed {
+        /// Not only rows.
+        tables: bool,
+        /// Certainly not by a session of this program.
+        by_others: bool,
+    },
+    /// This file was deleted, or replaced by another one. What sessions write
+    /// from now on is lost.
+    Gone(String),
+}
+
+#[async_trait]
+pub trait Watcher: Send {
+    /// Has to be cheap, as it is called every second.
+    async fn look(&mut self, session: &Session) -> Option<Outside>;
+}
+
 /// An open connection. Only [`Session`] uses it, and only for one statement at
 /// a time.
 #[async_trait]
@@ -219,6 +334,9 @@ pub struct ServerInfo {
     pub capabilities: Capabilities,
     /// `None` if anyone on the way can read along.
     pub encryption: Option<Encryption>,
+    /// Nothing can be written, though nobody asked for that: the file or its
+    /// disk is protected.
+    pub is_protected: bool,
     /// The names of tables are only the same if their case is.
     pub exact_table_names: bool,
     /// New sessions refuse queries that leave columns out of `group by`.

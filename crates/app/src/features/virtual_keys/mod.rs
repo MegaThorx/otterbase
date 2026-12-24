@@ -117,7 +117,7 @@ async fn count_orphans(connection: Connection, key: VirtualKey) -> Result<u64, S
     let session = session.map_err(|error| error.message)?;
     let rows = session.fetch(&sql).await.map_err(|error| error.message)?;
     let count = rows.iter().next().and_then(|row| row.text(0).parse().ok());
-    count.ok_or_else(|| "The server gave no number.".to_owned())
+    count.ok_or_else(|| "The database gave no number.".to_owned())
 }
 
 /// What a check found, in words.

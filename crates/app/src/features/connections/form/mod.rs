@@ -16,8 +16,9 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    ConnectionColor, ConnectionParams, ConnectionProfile, Credentials, Environment, HostPort,
-    Password, Remember, SshSettings, TlsMode, TlsSettings, driver, parse_url,
+    ConnectionColor, ConnectionParams, ConnectionProfile, Credentials, Driver, Environment,
+    HostPort, Password, Remember, SshSettings, TlsMode, TlsSettings, driver, file_options,
+    parse_url,
 };
 use uuid::Uuid;
 
@@ -42,6 +43,7 @@ enum Page {
     General,
     Encryption,
     Ssh,
+    Attached,
     Options,
 }
 
@@ -51,6 +53,20 @@ const PAGES: [(Page, &str); 4] = [
     (Page::Ssh, "SSH tunnel"),
     (Page::Options, "Options"),
 ];
+
+/// Where the database is a file.
+const FILE_PAGES: [(Page, &str); 3] = [
+    (Page::General, "General"),
+    (Page::Attached, "Attached databases"),
+    (Page::Options, "Options"),
+];
+
+/// Another file that every session opens as well.
+struct Attached {
+    id: usize,
+    name: Entity<InputState>,
+    file: Entity<InputState>,
+}
 
 /// How a test went.
 enum Test {
@@ -67,6 +83,13 @@ struct ConnectionForm {
     driver: Choice<&'static str>,
     url: Entity<InputState>,
     name: Entity<InputState>,
+    file: Entity<InputState>,
+    in_memory: bool,
+    attached: Vec<Attached>,
+    busy_timeout: Entity<InputState>,
+    checks_keys: bool,
+    /// Nobody changes the file, so it can be read without locks.
+    never_changes: bool,
     host: Entity<InputState>,
     port: Entity<InputState>,
     database: Entity<InputState>,
@@ -109,7 +132,7 @@ pub fn add_to(folder: Option<Uuid>, window: &mut Window, cx: &mut App) {
     let params = ConnectionParams {
         driver: first.id().into(),
         host: "localhost".into(),
-        port: first.default_port(),
+        port: first.default_port().unwrap_or_default(),
         ..ConnectionParams::default()
     };
     let mut profile = ConnectionProfile::new(params);
@@ -265,7 +288,7 @@ impl ConnectionForm {
         let folders = view::folder_choices(connections.read(cx));
         let url = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("postgres://user@localhost/database or mysql://…")
+                .placeholder("postgres://user@localhost/database, mysql://…, or a path")
         });
         let mut empty = |placeholder: &'static str, secret: bool| {
             cx.new(|cx| {
@@ -280,7 +303,13 @@ impl ConnectionForm {
         };
         let mut this = Self {
             page: Page::General,
-            name: empty("Same as the server", false),
+            name: empty("Same as the server or file", false),
+            file: empty("The whole path", false),
+            in_memory: false,
+            attached: Vec::new(),
+            busy_timeout: empty("5", false),
+            checks_keys: true,
+            never_changes: false,
             host: empty("localhost", false),
             port: empty("", false),
             database: empty("", false),
@@ -331,6 +360,7 @@ impl ConnectionForm {
             profile,
         };
         let hears = [
+            &this.file,
             &this.host,
             &this.port,
             &this.database,
@@ -373,12 +403,15 @@ impl ConnectionForm {
         let params = &mut self.profile.params;
         params.driver = new.id().into();
         params.options.clear();
+        params.file.clear();
         self.trusts_server = false;
+        self.page = Page::General;
         self.options
             .update(cx, |options, cx| options.set_value("", window, cx));
         let port = self.port.read(cx).value();
-        if port.trim() == old.default_port().to_string() {
-            let port = new.default_port().to_string();
+        let usual = |driver: &dyn Driver| driver.default_port().map(|port| port.to_string());
+        if Some(port.trim()) == usual(old).as_deref() || port.trim().is_empty() {
+            let port = usual(new).unwrap_or_default();
             self.port
                 .update(cx, |input, cx| input.set_value(port, window, cx));
         }
@@ -389,7 +422,9 @@ impl ConnectionForm {
     fn show_defaults(&self, window: &mut Window, cx: &mut Context<Self>) {
         let id = &self.profile.params.driver;
         let defaults = Defaults::of(id);
-        let port = driver::by_id(id).map_or(String::new(), |d| d.default_port().to_string());
+        let port = driver::by_id(id)
+            .and_then(|driver| driver.default_port())
+            .map_or_else(String::new, |port| port.to_string());
         for (input, text) in [
             (&self.port, SharedString::from(port)),
             (&self.database, defaults.database.into()),
@@ -406,6 +441,157 @@ impl ConnectionForm {
     /// The driver's option for an unsafe login, if it has one.
     fn trust_option(&self) -> Option<&'static str> {
         driver::by_id(&self.profile.params.driver)?.trust_option()
+    }
+
+    fn is_file(&self) -> bool {
+        driver::by_id(&self.profile.params.driver).is_some_and(|driver| driver.is_file())
+    }
+
+    fn pages(&self) -> &'static [(Page, &'static str)] {
+        match self.is_file() {
+            true => &FILE_PAGES,
+            false => &PAGES,
+        }
+    }
+
+    fn attach(&mut self, name: &str, file: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut input = |placeholder: &'static str, value: &str| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(value.to_owned())
+            })
+        };
+        let attached = Attached {
+            id: self.attached.last().map_or(0, |last| last.id + 1),
+            name: input("Name", name),
+            file: input("The whole path", file),
+        };
+        self.attached.push(attached);
+        cx.notify();
+    }
+
+    /// Asks where a new database should be, and creates it there.
+    fn create_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(driver) = driver::by_id(&self.profile.params.driver) else {
+            return;
+        };
+        let folder = std::env::home_dir().unwrap_or_default();
+        let path = cx.prompt_for_new_path(&folder, Some("database.db"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = path.await else {
+                return;
+            };
+            let path = path.to_string_lossy().into_owned();
+            let created = path.clone();
+            let work = cx.background_spawn(async move { driver.create_file(&created) });
+            let result = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(()) => {
+                        this.in_memory = false;
+                        this.file
+                            .update(cx, |input, cx| input.set_value(path, window, cx));
+                        this.error = None;
+                    }
+                    Err(error) => this.error = Some(error.message.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn fill_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let params = self.profile.params.clone();
+        let option = |name: &str| params.options.get(name).cloned();
+        self.in_memory = params.file == ConnectionParams::IN_MEMORY;
+        let mut set = |input: &Entity<InputState>, value: String| {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        };
+        let file = match self.in_memory {
+            true => String::new(),
+            false => params.file.clone(),
+        };
+        set(&self.file, file);
+        set(
+            &self.busy_timeout,
+            option(file_options::BUSY_TIMEOUT).unwrap_or_default(),
+        );
+        self.checks_keys = option(file_options::FOREIGN_KEYS).as_deref() != Some("off");
+        self.never_changes = option(file_options::IMMUTABLE).as_deref() == Some("true");
+        self.attached.clear();
+        for (key, file) in &params.options {
+            if let Some(name) = key.strip_prefix(file_options::ATTACH) {
+                self.attach(name, file, window, cx);
+            }
+        }
+    }
+
+    fn read_file(&self, cx: &App) -> Result<ConnectionParams, Problem> {
+        let path = |page, input: &Entity<InputState>, missing| {
+            let path = text(input, cx).ok_or(Problem(page, missing))?;
+            let is_whole = path.starts_with("~/") || std::path::Path::new(&path).is_absolute();
+            let whole = "Enter the whole path of the file.";
+            let home = || std::env::home_dir().map(|home| home.to_string_lossy().into_owned());
+            match path.strip_prefix('~').filter(|_| is_whole) {
+                Some(rest) => Ok(home().ok_or(Problem(page, whole))? + rest),
+                None if is_whole => Ok(path),
+                None => Err(Problem(page, whole)),
+            }
+        };
+        let mut options = Options::new();
+        if let Some(seconds) = text(&self.busy_timeout, cx) {
+            let seconds: u32 = seconds
+                .parse()
+                .map_err(|_| Problem(Page::Options, "Times must be whole seconds."))?;
+            options.insert(file_options::BUSY_TIMEOUT.into(), seconds.to_string());
+        }
+        if !self.checks_keys {
+            options.insert(file_options::FOREIGN_KEYS.into(), "off".into());
+        }
+        if self.never_changes && !self.in_memory {
+            options.insert(file_options::IMMUTABLE.into(), "true".into());
+        }
+        for attached in &self.attached {
+            let file = path(
+                Page::Attached,
+                &attached.file,
+                "Choose the file of the attached database, or remove it.",
+            )?;
+            let name = text(&attached.name, cx).ok_or(Problem(
+                Page::Attached,
+                "Enter a name for the attached database.",
+            ))?;
+            let is_taken = ["main", "temp"]
+                .iter()
+                .any(|own| name.eq_ignore_ascii_case(own))
+                || options.keys().any(|key| {
+                    let other = key.strip_prefix(file_options::ATTACH);
+                    other.is_some_and(|other| other.eq_ignore_ascii_case(&name))
+                });
+            if is_taken {
+                return Err(Problem(
+                    Page::Attached,
+                    "Each attached database needs a name of its own, and not main or temp.",
+                ));
+            }
+            options.insert(format!("{}{name}", file_options::ATTACH), file);
+        }
+        Ok(ConnectionParams {
+            driver: self.profile.params.driver.clone(),
+            file: match self.in_memory {
+                true => ConnectionParams::IN_MEMORY.into(),
+                false => path(
+                    Page::General,
+                    &self.file,
+                    "Choose a file, or create a new one.",
+                )?,
+            },
+            read_only: self.read_only,
+            options,
+            ..ConnectionParams::default()
+        })
     }
 
     /// Whether the driver has more options than there are fields for.
@@ -450,6 +636,7 @@ impl ConnectionForm {
                 .get(name)
                 .is_some_and(|value| value == "true")
         });
+        self.fill_file(window, cx);
         self.show_defaults(window, cx);
         self.remember.select(profile.remember, window, cx);
         self.environment.select(profile.environment, window, cx);
@@ -480,7 +667,11 @@ impl ConnectionForm {
         // What a URL can't say stays.
         let mut profile = self.read_look(cx);
         let ssh = self.read_ssh(cx).ok().flatten();
-        profile.params = ConnectionParams { ssh, ..params };
+        self.page = Page::General;
+        profile.params = match params.is_file() {
+            true => params,
+            false => ConnectionParams { ssh, ..params },
+        };
         self.profile = profile;
         self.fill(window, cx);
         let secrets = [
@@ -547,10 +738,17 @@ impl ConnectionForm {
                 "This version of Otterbase has no driver for this connection.",
             ));
         };
+        if driver.is_file() {
+            profile.params = self.read_file(cx)?;
+            if profile.name.is_empty() {
+                profile.name = profile.params.label();
+            }
+            return Ok((profile, Credentials::default()));
+        }
         let hosts = read_hosts(
             &self.host.read(cx).value(),
             &self.port.read(cx).value(),
-            driver.default_port(),
+            driver.default_port().unwrap_or_default(),
         )
         .map_err(|message| Problem(Page::General, message))?;
         let mut options = match self.has_options() {
@@ -574,6 +772,7 @@ impl ConnectionForm {
             fallback_hosts: hosts.collect(),
             user: text(&self.user, cx).unwrap_or_default(),
             database: text(&self.database, cx).unwrap_or_default(),
+            file: String::new(),
             tls: TlsSettings {
                 mode: self.tls_mode.value(cx).unwrap_or_default(),
                 ca_file: text(&self.ca_file, cx),
@@ -673,6 +872,8 @@ impl ConnectionForm {
                                 server.version,
                                 encryption_text(&connection)
                             )
+                            .trim()
+                            .to_owned()
                             .into(),
                         )
                     }
@@ -692,7 +893,8 @@ struct Problem(Page, &'static str);
 
 impl std::fmt::Debug for Page {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let page = PAGES.iter().find(|(page, _)| page == self);
+        let mut pages = PAGES.iter().chain(&FILE_PAGES);
+        let page = pages.find(|(page, _)| page == self);
         f.write_str(page.map_or("", |(_, name)| name))
     }
 }
@@ -852,6 +1054,37 @@ mod tests {
         assert!(profile.params.options.is_empty());
         let (profile, _) = paste(&mut app, "postgres://b@h/d");
         assert_eq!(profile.params.driver, "postgres");
+    }
+
+    #[gpui_kit::test]
+    fn a_file_has_fields_of_its_own(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let form = form(&mut app, "postgres://me@h/d");
+        let paste = |app: &mut TestApp, text: &str| {
+            let text = text.to_owned();
+            app.update(|window, cx| {
+                let url = form.read(cx).url.clone();
+                url.update(cx, |url, cx| url.set_value(text, window, cx));
+                form.update(cx, |form, cx| form.read_url(window, cx));
+            });
+        };
+        let read = |app: &mut TestApp| app.update(|_, cx| form.read(cx).read(cx));
+        let url = "sqlite:///a/b%20c.db?mode=ro&foreign_keys=off&busy_timeout=9000\
+                   &attach=old%3D/x/y.db";
+        paste(&mut app, url);
+        let (profile, _) = read(&mut app).unwrap();
+        assert_eq!(profile.params, parse_url(url).unwrap().0);
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| form.attach("OLD", "/z.db", window, cx));
+        });
+        assert!(read(&mut app).unwrap_err().1.contains("a name of its own"));
+        paste(&mut app, ":memory:");
+        assert_eq!(read(&mut app).unwrap().0.params.file, ":memory:");
+        app.update(|_, cx| form.update(cx, |form, _| form.in_memory = false));
+        assert!(read(&mut app).unwrap_err().1.starts_with("Choose a file"));
+        paste(&mut app, "mysql://a@b/c");
+        let (profile, _) = read(&mut app).unwrap();
+        assert!(!profile.params.is_file());
     }
 
     #[test]

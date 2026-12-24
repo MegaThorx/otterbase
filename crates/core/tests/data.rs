@@ -3,7 +3,9 @@
 mod common;
 
 use common::{block_on, fetch, open, run};
-use otterbase_core::{Connection, Core, Session, TransactionState, catalog::ObjectName, data::*};
+use otterbase_core::{
+    Connection, Core, Session, Stored, TransactionState, catalog::ObjectName, data::*,
+};
 
 struct Table {
     _core: Core,
@@ -32,7 +34,7 @@ fn table(schema: &str, sql: &str) -> Option<Table> {
     })
 }
 
-type Cells = Vec<Option<String>>;
+type Cells = Vec<Option<Stored>>;
 
 impl Table {
     fn details(&self) -> TableDetails {
@@ -71,7 +73,7 @@ impl Table {
         let rows = rows.unwrap();
         let columns = rows.columns().len();
         rows.iter()
-            .map(|row| (0..columns).map(|ix| row.string(ix)).collect())
+            .map(|row| (0..columns).map(|ix| row.stored(ix)).collect())
             .collect()
     }
 
@@ -102,14 +104,14 @@ impl Table {
     }
 }
 
-fn some(text: &str) -> Option<String> {
-    Some(text.to_owned())
+fn some(text: &str) -> Option<Stored> {
+    Some(text.into())
 }
 
 fn known(values: &[(&str, Option<&str>)]) -> Known {
     let values = values.iter();
     values
-        .map(|(name, value)| ((*name).into(), value.map(str::to_owned)))
+        .map(|(name, value)| ((*name).into(), value.map(Stored::from)))
         .collect()
 }
 
@@ -247,8 +249,8 @@ fn every_type_survives_insert_update_and_delete() {
             .collect(),
     });
     let expected = |row: usize| -> Cells {
-        std::iter::once(Some(row.to_string()))
-            .chain((0..TYPES.len()).map(|ix| value(ix, row).map(str::to_owned)))
+        std::iter::once(some(&row.to_string()))
+            .chain((0..TYPES.len()).map(|ix| value(ix, row).map(Stored::from)))
             .collect()
     };
     let compare = |saved: Vec<SavedRow>, row_of: &dyn Fn(usize) -> Cells| {
@@ -282,9 +284,12 @@ fn every_type_survives_insert_update_and_delete() {
     }];
     let plain = table.rows(&query);
     query.cut_after = Some(1000);
-    query.with_address = true;
+    query.address = table.details().row_address(table.connection.dialect());
     for (plain, mut shown) in plain.iter().zip(table.rows(&query)) {
-        assert_eq!(shown.pop().unwrap().unwrap(), "0".repeat(TYPES.len() + 1));
+        assert_eq!(
+            shown.pop().unwrap().unwrap(),
+            "0".repeat(TYPES.len() + 1).into()
+        );
         shown.truncate(plain.len());
         assert_eq!(*plain, shown);
     }
@@ -575,7 +580,7 @@ fn rows_without_a_key() {
             .contains("no primary key")
     );
     let query = TableQuery {
-        with_address: true,
+        address: table.details().row_address(table.connection.dialect()),
         ..table.query()
     };
     let rows = table.rows(&query);
@@ -607,7 +612,7 @@ fn rows_without_a_key() {
         ..table
     };
     let rows = table.rows(&TableQuery {
-        with_address: true,
+        address: table.details().row_address(table.connection.dialect()),
         ..table.query()
     });
     assert_eq!(rows[0][3], rows[1][3]);
@@ -826,7 +831,7 @@ fn filters_sorts_and_groups_on_the_server() {
         };
         let rows = table.rows(&query);
         rows.into_iter()
-            .map(|row| row[0].clone().unwrap())
+            .map(|row| row[0].clone().unwrap().text)
             .collect::<Vec<_>>()
             .join("")
     };

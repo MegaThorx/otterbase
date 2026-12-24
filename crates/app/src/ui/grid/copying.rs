@@ -2,7 +2,7 @@
 
 use gpui_kit::{component::menu::PopupMenu, *};
 use otterbase_core::{
-    Dialect,
+    Dialect, Stored,
     catalog::{Generated, ObjectName},
     data::{Format, OutputColumn, RowWriter, SqlTarget},
     driver,
@@ -71,7 +71,7 @@ impl Block {
         for row in &self.rows {
             cells.clear();
             let values = self.columns.iter();
-            cells.extend(values.map(|column| self.model.cell(*row, *column).text()));
+            cells.extend(values.map(|column| self.model.exact(*row, *column)));
             writer.row(&mut out, &cells);
         }
         writer.finish(&mut out);
@@ -84,9 +84,12 @@ impl Block {
         (self.rows.len() * self.columns.len() <= EXACT_CELLS).then(|| {
             let cells = |row: &RowId| {
                 let columns = self.columns.iter();
-                let cell = |column: &usize| self.model.cell(*row, *column).text();
+                let cell = |column: &usize| self.model.exact(*row, *column);
                 columns
-                    .map(|column| cell(column).map(str::to_owned))
+                    .map(|column| {
+                        let value = cell(column);
+                        Some(Stored::new(value.text?, value.storage))
+                    })
                     .collect()
             };
             self.rows.iter().map(cells).collect()
@@ -135,7 +138,7 @@ fn format(
                 });
             }
             if columns.is_empty() {
-                return Err("The server computes these columns by itself.".into());
+                return Err("The database computes these columns by itself.".into());
             }
             Format::Insert {
                 table: target,

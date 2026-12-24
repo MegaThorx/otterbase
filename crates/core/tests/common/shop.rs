@@ -70,7 +70,7 @@ impl<'a> Shop<'a> {
     }
 
     pub fn plan(&self, design: &TableDesign) -> Plan {
-        assert_eq!(design.problems(), []);
+        assert_eq!(design.problems(self.ddl), []);
         let options = ChangeOptions {
             major: self.server.major,
             ..ChangeOptions::default()

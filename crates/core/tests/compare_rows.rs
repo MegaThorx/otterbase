@@ -646,9 +646,21 @@ fn triggers_and_numbers_are_looked_after() {
         let table = |name: &str| ObjectName::new("compare_after", name);
         let pair = || TablePair::new(table("a"), table("b"));
         let diff = compare(&place, &place, pair()).unwrap();
-        let options = SyncOptions {
+        let mut options = SyncOptions {
             without_triggers: true,
             ..SyncOptions::default()
+        };
+        // Only PostgreSQL can do that, and others don't pretend to.
+        let diff = match is_postgres {
+            true => diff,
+            false => {
+                let error = sync(&place, vec![diff], &EVERYTHING, options.clone()).unwrap_err();
+                assert!(error.message.contains("triggers"), "{error}");
+                let rows = fetch(&place.session, "select id from compare_after.a").unwrap();
+                assert_eq!(rows.iter().count(), 0);
+                options.without_triggers = false;
+                compare(&place, &place, pair()).unwrap()
+            }
         };
         let done = sync(&place, vec![diff], &EVERYTHING, options).unwrap();
         match is_postgres {

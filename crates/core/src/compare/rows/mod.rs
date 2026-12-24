@@ -19,6 +19,7 @@ pub use sync::{RowChoice, Sync, SyncOptions, Synced, TableSync};
 use crate::{
     Connection, Session,
     catalog::ObjectName,
+    compare::value::Value,
     data::TableDetails,
     dialect::Isolation,
     transfer::{Control, JobError, closed},
@@ -160,8 +161,9 @@ pub(super) fn compare(
         progress.rows = 0;
         progress.thousandths = None;
     });
-    let mut old = Reader::start(&pair, Side::Now, now, control)?;
-    let mut new = Reader::start(&pair, Side::Wanted, wanted, control)?;
+    // A session can only read one of them at a time.
+    let mut new = Reader::start(&pair, Side::Wanted, wanted, now.is(wanted), control)?;
+    let mut old = Reader::start(&pair, Side::Now, now, false, control)?;
     let mut writer = spool::Writer::new()?;
     let mut alike = vec![0; pair.columns.len()];
     let (mut same, mut done) = (0, 0_u64);
@@ -196,13 +198,17 @@ pub(super) fn compare(
                 let mut changed = Vec::new();
                 for (ix, column) in pair.columns.iter().enumerate() {
                     let is_changed = match (old.cell(ix), new.cell(ix)) {
-                        (Some(a), Some(b)) if a == b => false,
-                        (Some(a), Some(b)) => {
-                            let is_same = column.meaning.same(a, b);
-                            alike[ix] += u64::from(is_same);
-                            !is_same
-                        }
-                        (a, b) => a.is_some() != b.is_some(),
+                        (a, b) if a == b => false,
+                        (a, b) => match (Value::of(a), Value::of(b)) {
+                            (Some(a), Some(b)) => {
+                                let is_written_alike = a.text == b.text
+                                    && (a.storage.is_none() || b.storage.is_none());
+                                let is_same = column.meaning.same(a, b);
+                                alike[ix] += u64::from(is_same && !is_written_alike);
+                                !is_same
+                            }
+                            (a, b) => a.is_some() != b.is_some(),
+                        },
                     };
                     if is_changed && changed.is_empty() {
                         changed = vec![false; pair.columns.len()];

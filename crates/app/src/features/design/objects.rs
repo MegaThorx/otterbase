@@ -170,7 +170,7 @@ fn about_fields(about: &About) -> Vec<Field<About>> {
     if !about.place.ddl.can_rename(kind) {
         fields.clear();
     }
-    if kind.is_in_schema() && !kind.is_part() {
+    if kind.is_in_schema() && !kind.is_part() && about.place.has.schemas {
         fields.push(Field::choice(
             "schema",
             "Schema",
@@ -464,6 +464,13 @@ pub fn drop_object(connection: Uuid, object: ObjectRef, window: &mut Window, cx:
     let Some(place) = Place::new(connection, cx) else {
         return;
     };
+    let whole = Action::Drop {
+        object: &object,
+        cascade: false,
+    };
+    if object.kind.is_part() && place.ddl.act(&whole).is_empty() {
+        return drop_part(connection, object, window, cx);
+    }
     let connections = State::global(cx).connections.read(cx);
     let usages = object.kind.has_usages().then(|| {
         let open = connections.connection(connection);
@@ -521,8 +528,34 @@ pub fn drop_object(connection: Uuid, object: ObjectRef, window: &mut Window, cx:
         .detach();
 }
 
+/// Where it takes more than a statement to drop a part of a table.
+fn drop_part(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut App) {
+    let of = object.clone();
+    read(
+        connection,
+        object,
+        window,
+        cx,
+        move |place, baseline, window, cx| {
+            let title = format!("Drop the {} {}?", of.kind.label(), full_name(&of));
+            let (here, from) = (place.clone(), baseline.catalog.clone());
+            let make = move |(): &()| {
+                let changed = Changed::without(here.ddl, &from, &of);
+                here.plan(&changed.ok_or("It isn't there any longer.")??)
+            };
+            let dialog = Ask {
+                danger: true,
+                baseline: Some(baseline),
+                ..place.ask(title, "Drop", (), |()| Vec::new(), make)
+            };
+            ask(dialog, window, cx);
+        },
+    );
+}
+
 struct Truncate {
     table: ObjectName,
+    counts: bool,
     has: Features,
     restart: bool,
     cascade: bool,
@@ -534,13 +567,30 @@ pub fn truncate(connection: Uuid, table: ObjectName, window: &mut Window, cx: &m
     };
     let here = place.clone();
     let title = format!("Delete all rows of {table}?");
+    let counts = place.known.relation(&table).is_some_and(|table| {
+        let mut columns = table.columns.iter();
+        columns.any(|column| column.generated == Generated::IdentityByDefault)
+    });
     let model = Truncate {
         table,
+        counts,
         has: place.has,
         restart: false,
         cascade: false,
     };
     let fields = |model: &Truncate| {
+        if model.has.empties_by_delete {
+            let mut fields = vec![Field::note("note", "Triggers for deleted rows run.")];
+            if model.counts {
+                fields.push(Field::flag(
+                    "restart",
+                    "Start counting from 1 again",
+                    |model: &Truncate| model.restart,
+                    |model, on| model.restart = on,
+                ));
+            }
+            return fields;
+        }
         if !model.has.cascade {
             let text = "Numbers that count up start again. Triggers don't run.";
             return vec![Field::note("note", text)];

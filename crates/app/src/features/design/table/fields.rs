@@ -156,7 +156,8 @@ impl Model {
                     ConstraintKind::PrimaryKey => "Primary key",
                     _ => "Unique",
                 };
-                (key.name.clone(), format!("{word} ({})", list(&key.columns)))
+                let name = own_name(&key.name, key.unnamed);
+                (name, format!("{word} ({})", list(&key.columns)))
             }
             Page::ForeignKeys => {
                 let key = &table.foreign_keys[ix];
@@ -164,18 +165,24 @@ impl Model {
                     true => "…".into(),
                     false => key.references.to_string(),
                 };
-                (key.name.clone(), format!("{} → {to}", list(&key.columns)))
+                let name = own_name(&key.name, key.unnamed);
+                (name, format!("{} → {to}", list(&key.columns)))
             }
             Page::Indexes => {
                 let index = &table.indexes[ix];
                 let unique = if index.unique { "unique, " } else { "" };
-                let text = format!("{} ({unique}{})", index_text(self, index), method(index));
+                let keys = index_text(self, index);
+                let text = match self.ddl.index_methods().is_empty() {
+                    true if index.unique => format!("{keys} (unique)"),
+                    true => keys,
+                    false => format!("{keys} ({unique}{})", method(index)),
+                };
                 (index.name.clone(), text)
             }
             Page::Checks => {
                 let check = &table.constraints[ix];
                 let text = condition(&check.definition).unwrap_or(&check.definition);
-                (check.name.clone(), self.shown(text))
+                (own_name(&check.name, check.unnamed), self.shown(text))
             }
             Page::Policies => {
                 let policy = &table.policies[ix];
@@ -329,15 +336,19 @@ impl Model {
 
     /// For completion in a condition on the rows of this table.
     fn scope(&self, _: &App) -> Scope {
-        let now = self.design.changed(self.ddl).to;
         let mut catalog = (*self.known).clone();
         let name = &self.design.name;
-        if let Some(table) = now.relation(name) {
+        let mut table = self.design.table.clone();
+        table.name.clone_from(&name.name);
+        for (column, name) in table.columns.iter_mut().zip(&self.design.names) {
+            column.name.clone_from(name);
+        }
+        {
             let known = catalog.schema(&name.schema);
             let schema = Schema {
                 name: name.schema.clone(),
                 loaded: true,
-                relations: vec![table.clone()],
+                relations: vec![table],
                 routines: known.map(|s| s.routines.clone()).unwrap_or_default(),
                 types: known.map(|s| s.types.clone()).unwrap_or_default(),
                 ..Schema::default()
@@ -359,6 +370,22 @@ impl Model {
 
 pub fn is_key(kind: ConstraintKind) -> bool {
     matches!(kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique)
+}
+
+/// Nothing for one that the database only finds by what it is.
+fn own_name(name: &str, unnamed: bool) -> String {
+    match unnamed {
+        true => String::new(),
+        false => name.to_owned(),
+    }
+}
+
+/// What stands in the field of a name that is empty.
+fn no_name(model: &Model) -> &'static str {
+    match model.has().unnamed_constraints {
+        true => "None",
+        false => "Chosen by the server",
+    }
 }
 
 fn method(index: &Index) -> &str {
@@ -419,10 +446,11 @@ fn some(text: String) -> Option<String> {
 
 pub fn fields(model: &Model) -> Vec<Field<Model>> {
     match (model.page, model.at()) {
+        (Page::Table, _) if !model.has().table_options.is_empty() => option_fields(model),
         (Page::Table, _) if model.has().engines.is_empty() => table_fields(model),
         (Page::Table, _) => engine_fields(model),
         (Page::Columns, Some(ix)) => column_fields(model, ix),
-        (Page::Keys, Some(ix)) => key_fields(ix),
+        (Page::Keys, Some(ix)) => key_fields(model, ix),
         (Page::ForeignKeys, Some(ix)) => foreign_key_fields(model, ix),
         (Page::Indexes, Some(ix)) => index_fields(model, ix),
         (Page::Checks, Some(ix)) => check_fields(model, ix),
@@ -500,7 +528,9 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             "Not null",
             move |m: &Model| {
                 let column = of(m);
-                !column.nullable || is_identity(&column) || m.is_primary(&column.name)
+                let is_new = m.design.column(ix).is_some_and(|column| !column.exists);
+                let is_key = m.is_primary(&column.name) && (is_new || !m.has().nullable_keys);
+                !column.nullable || is_identity(&column) || is_key
             },
             move |m, on| {
                 if let Some(column) = m.design.table.columns.get_mut(ix) {
@@ -514,13 +544,15 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             move |m: &Model| m.is_primary(&primary),
             move |m, on| m.set_primary(&primary_set, on),
         ),
-        Field::text(
+    ];
+    if model.ddl.has_comment(ObjectKind::Column) {
+        fields.push(Field::text(
             id("comment"),
             "Comment",
             move |m| of(m).comment.unwrap_or_default(),
             change(ix, |column, text| column.comment = some(text)),
-        ),
-    ];
+        ));
+    }
     if matches!(column.column.generated, Generated::No) {
         fields.push(
             Field::text(
@@ -588,7 +620,7 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                 column.default = None;
             }
             if is_identity(column) && column.type_name.is_empty() {
-                column.type_name = "bigint".into();
+                column.type_name = m.ddl.features().key_type.into();
             }
             let (key, counts) = (column.name.clone(), is_identity(column));
             let counts = counts && m.has().identity;
@@ -656,7 +688,7 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         }
         _ => {}
     }
-    if model.has().column_order {
+    if model.has().hidden_columns {
         fields.push(Field::flag(
             id("invisible"),
             "Hidden from SELECT *",
@@ -672,6 +704,7 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         ));
     }
     let usual = match model.has().engines.is_empty() {
+        true if model.has().untyped_columns => "BINARY",
         true => "As in the database",
         false => "As in the table",
     };
@@ -711,20 +744,22 @@ fn on_constraint(ix: usize, act: impl Fn(&mut Constraint)) -> impl Fn(&mut Model
     }
 }
 
-fn key_fields(ix: usize) -> Vec<Field<Model>> {
+fn key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
     let of = move |m: &Model| {
         let key = m.design.table.constraints.get(ix);
         key.cloned().unwrap_or_default()
     };
-    vec![
+    let mut fields = vec![
         Field::text(
             format!("key name {ix}"),
             "Name",
-            move |m| of(m).name,
+            move |m| own_name(&of(m).name, of(m).unnamed),
             move |m, text| {
+                let can_be = m.has().unnamed_constraints;
                 let Some(key) = m.design.table.constraints.get_mut(ix) else {
                     return;
                 };
+                key.unnamed = can_be && text.trim().is_empty();
                 let old = std::mem::replace(&mut key.name, text.clone());
                 for index in &mut m.design.table.indexes {
                     if index.constraint && index.name == old && !old.is_empty() {
@@ -733,7 +768,7 @@ fn key_fields(ix: usize) -> Vec<Field<Model>> {
                 }
             },
         )
-        .placeholder("Chosen by the server"),
+        .placeholder(no_name(model)),
         Field::choice(
             format!("key kind {ix}"),
             "Kind",
@@ -766,6 +801,11 @@ fn key_fields(ix: usize) -> Vec<Field<Model>> {
                 on_constraint(ix, |key| key.columns.clone_from(&keys))(m);
             },
         ),
+    ];
+    if !model.has().deferrable {
+        return fields;
+    }
+    fields.extend([
         Field::flag(
             format!("key deferrable {ix}"),
             "Deferrable",
@@ -793,7 +833,8 @@ fn key_fields(ix: usize) -> Vec<Field<Model>> {
             move |m| Some(&mut m.design.table.constraints.get_mut(ix)?.comment),
             move |m| of(m).comment,
         ),
-    ]
+    ]);
+    fields
 }
 
 fn comment(
@@ -839,14 +880,16 @@ fn foreign_key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         Field::text(
             format!("fk name {ix}"),
             "Name",
-            move |m| of(m).name,
+            move |m| own_name(&of(m).name, of(m).unnamed),
             move |m, text| {
+                let can_be = m.has().unnamed_constraints;
                 if let Some(key) = m.design.table.foreign_keys.get_mut(ix) {
+                    key.unnamed = can_be && text.trim().is_empty();
                     key.name = text;
                 }
             },
         )
-        .placeholder("Chosen by the server"),
+        .placeholder(no_name(model)),
         Field::text(
             format!("fk table {ix}"),
             "Refers to",
@@ -972,7 +1015,7 @@ fn foreign_key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                 let all = ACTIONS
                     .iter()
                     .filter(|(action, _)| {
-                        *action != ForeignKeyAction::SetDefault || m.has().deferrable
+                        *action != ForeignKeyAction::SetDefault || m.has().deferrable_foreign_keys
                     })
                     .map(|(_, title)| ((*title).into(), (*title).into()));
                 all.collect()
@@ -990,7 +1033,7 @@ fn foreign_key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             },
         ));
     }
-    if !model.has().deferrable {
+    if !model.has().deferrable_foreign_keys {
         return fields;
     }
     fields.extend([
@@ -1016,6 +1059,11 @@ fn foreign_key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                 })(m);
             },
         ),
+    ]);
+    if !model.has().deferrable {
+        return fields;
+    }
+    fields.extend([
         Field::flag(
             format!("fk validated {ix}"),
             "Checked for existing rows",
@@ -1052,7 +1100,10 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             move |m| of(m).name,
             move |m, text| on_index(ix, |index| index.name.clone_from(&text))(m),
         )
-        .placeholder("Chosen by the server"),
+        .placeholder(match model.has().unnamed_constraints {
+            true => "Made from the columns",
+            false => "Chosen by the server",
+        }),
         Field::code(
             format!("index keys {ix}"),
             "Columns",
@@ -1071,7 +1122,15 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
                 false => "Columns, such as: name, note(10), created DESC",
             },
         ),
-        Field::choice(
+        Field::flag(
+            format!("index unique {ix}"),
+            "Unique",
+            move |m| of(m).unique,
+            move |m, on| on_index(ix, |index| index.unique = on)(m),
+        ),
+    ];
+    if !model.ddl.index_methods().is_empty() {
+        let method = Field::choice(
             format!("index method {ix}"),
             "Method",
             |m: &Model| {
@@ -1080,19 +1139,17 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             },
             move |m| method(&of(m)).into(),
             move |m, name| on_index(ix, |index| index.method.clone_from(&name))(m),
-        ),
-        Field::flag(
-            format!("index unique {ix}"),
-            "Unique",
-            move |m| of(m).unique,
-            move |m, on| on_index(ix, |index| index.unique = on)(m),
-        ),
-        comment(
+        );
+        fields.insert(fields.len() - 1, method);
+    }
+    let has_comment = model.ddl.has_comment(ObjectKind::Index);
+    if has_comment {
+        fields.push(comment(
             format!("index comment {ix}"),
             move |m| Some(&mut m.design.table.indexes.get_mut(ix)?.comment),
             move |m| of(m).comment,
-        ),
-    ];
+        ));
+    }
     if model.has().idle_indexes {
         fields.push(Field::flag(
             format!("index used {ix}"),
@@ -1102,7 +1159,7 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         ));
         return fields;
     }
-    let more = [
+    let mut more = vec![
         Field::list(
             format!("index include {ix}"),
             "Include",
@@ -1126,9 +1183,12 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         ),
     ];
     // The comment stays last.
-    let at = fields.len() - 1;
+    let at = fields.len() - usize::from(has_comment);
+    if !model.has().included_columns {
+        more.remove(0);
+    }
     fields.splice(at..at, more);
-    if model.major >= 15 && of(model).unique {
+    if model.major >= 15 && of(model).unique && model.has().included_columns {
         fields.push(Field::flag(
             format!("index nulls {ix}"),
             "NULLs aren't distinct",
@@ -1158,14 +1218,16 @@ fn check_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         Field::text(
             format!("check name {ix}"),
             "Name",
-            move |m| of(m).name,
+            move |m| own_name(&of(m).name, of(m).unnamed),
             move |m, text| {
+                let can_be = m.has().unnamed_constraints;
                 if let Some(check) = m.design.table.constraints.get_mut(ix) {
+                    check.unnamed = can_be && text.trim().is_empty();
                     check.name = text;
                 }
             },
         )
-        .placeholder("Chosen by the server"),
+        .placeholder(no_name(model)),
     ];
     if model.has().exclusions {
         fields.push(Field::choice(
@@ -1450,6 +1512,34 @@ fn engine_fields(model: &Model) -> Vec<Field<Model>> {
             "Such as: PARTITION BY HASH (id) PARTITIONS 4",
         ),
     ]);
+    fields
+}
+
+/// For databases where a table only has a few of [`Features::table_options`].
+fn option_fields(model: &Model) -> Vec<Field<Model>> {
+    let mut fields = table_fields(model);
+    let own: &[&str] = match model.exists() {
+        true => &["table name"],
+        // Nothing moves from one file to another.
+        false => &["table name", "table schema"],
+    };
+    fields.retain(|field| own.contains(&&*field.id));
+    for (option, meaning) in model.has().table_options {
+        let (option, meaning) = (*option, *meaning);
+        let title = option[..1].to_uppercase() + &option[1..];
+        fields.push(Field::flag(
+            format!("table option {option}"),
+            title,
+            move |m: &Model| m.design.table.options.iter().any(|own| own == option),
+            move |m, on| {
+                m.design.table.options.retain(|own| own != option);
+                if on {
+                    m.design.table.options.push(option.to_owned());
+                }
+            },
+        ));
+        fields.push(Field::note(format!("table hint {option}"), meaning));
+    }
     fields
 }
 

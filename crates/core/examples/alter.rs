@@ -79,7 +79,7 @@ fn main() {
         let changed = time(|| assert!(design.is_changed())).1;
         println!("  asked if it is changed in {same:.0?}, and changed {changed:.0?}");
         let copied = time(|| drop(design.clone())).1;
-        let problems = time(|| assert!(design.problems().is_empty())).1;
+        let problems = time(|| assert!(design.problems(ddl).is_empty())).1;
         println!("  copied in {copied:.0?}, checked in {problems:.0?}");
         let (plan, took) = time(|| design.plan(ddl, &options).unwrap());
         println!("  planned {} steps in {took:.0?}", plan.steps.len());

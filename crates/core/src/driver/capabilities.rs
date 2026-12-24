@@ -15,6 +15,8 @@ pub struct Capabilities {
     /// `create`, `alter`, and `drop` can be rolled back.
     pub transactional_ddl: bool,
     pub explain: bool,
+    /// A plan can tell how long each step took.
+    pub measured_plans: bool,
     pub materialized_views: bool,
     pub partitions: bool,
     pub functions: bool,
@@ -36,6 +38,8 @@ pub struct Capabilities {
     pub statement_statistics: bool,
     /// Cleaning up tables and their indexes.
     pub maintenance: bool,
+    /// How a database is set up can be looked at.
+    pub settings: bool,
     /// Looking for a value in all tables.
     pub value_search: bool,
 }

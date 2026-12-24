@@ -1,21 +1,32 @@
 //! Reads one side of a comparison, in the order of its key.
 
-use std::{borrow::Cow, cmp::Ordering};
+use std::{
+    borrow::Cow,
+    cmp::Ordering,
+    fs::File,
+    io::{self, BufReader, BufWriter, Seek as _},
+};
 
 use super::pair::Paired;
 use crate::{
-    Dialect, Origin, Query, QueryEvent, Request, RowBatch, Session,
+    Cell, Dialect, Origin, Query, QueryEvent, Request, RowBatch, Session, Stored,
     catalog::ObjectName,
     compare::{
         dialect::RowDialect,
-        value::{Meaning, Shape},
+        value::{Meaning, Shape, Value},
     },
-    transfer::{Control, JobError, closed},
+    transfer::{Control, ErrorKind, JobError, closed},
 };
+
+enum Source {
+    Query(Query),
+    /// So many batches that are left in a file without a name.
+    File(BufReader<File>, usize),
+}
 
 /// A query that is read row by row.
 pub(in crate::compare) struct Stream {
-    query: Query,
+    source: Source,
     batch: RowBatch,
     row: usize,
     is_done: bool,
@@ -30,11 +41,57 @@ impl Stream {
             begin: None,
         });
         Self {
-            query,
+            source: Source::Query(query),
             batch: RowBatch::default(),
             row: 0,
             is_done: false,
         }
+    }
+
+    /// Reads everything at once and keeps it in a file, so that the session is
+    /// free for something else. Before the first [`next`](Self::next).
+    pub fn keep(mut self, control: &Control) -> Result<Self, JobError> {
+        let failed = |error: io::Error| {
+            JobError::new(
+                ErrorKind::File,
+                format!("The temporary file for the rows doesn't work: {error}."),
+            )
+        };
+        let mut file = BufWriter::new(tempfile::tempfile().map_err(failed)?);
+        let mut count = 0;
+        while let Some(batch) = self.batch(control)? {
+            batch.put_into(&mut file).map_err(failed)?;
+            count += 1;
+        }
+        let mut file = file
+            .into_inner()
+            .map_err(|error| failed(error.into_error()))?;
+        file.rewind().map_err(failed)?;
+        self.source = Source::File(BufReader::new(file), count);
+        self.is_done = false;
+        Ok(self)
+    }
+
+    fn batch(&mut self, control: &Control) -> Result<Option<RowBatch>, JobError> {
+        while !self.is_done {
+            let query = match &mut self.source {
+                Source::Query(query) => query,
+                Source::File(_, 0) => break,
+                Source::File(file, left) => {
+                    *left -= 1;
+                    let broken = |_| JobError::data("The temporary file for the rows is damaged.");
+                    return RowBatch::take_from(file).map(Some).map_err(broken);
+                }
+            };
+            match control.wait(query.events().recv())? {
+                Ok(QueryEvent::Rows(batch)) if batch.rows() > 0 => return Ok(Some(batch)),
+                Ok(QueryEvent::Failed(error)) => return Err(error.into()),
+                Ok(QueryEvent::Finished { .. }) => self.is_done = true,
+                Ok(_) => {}
+                Err(_) => return Err(closed()),
+            }
+        }
+        Ok(None)
     }
 
     /// Goes to the next row. `false` if there is none.
@@ -43,28 +100,29 @@ impl Stream {
             self.row += 1;
             return Ok(true);
         }
-        while !self.is_done {
-            match control.wait(self.query.events().recv())? {
-                Ok(QueryEvent::Rows(batch)) if batch.rows() > 0 => {
-                    (self.batch, self.row) = (batch, 0);
-                    return Ok(true);
-                }
-                Ok(QueryEvent::Failed(error)) => return Err(error.into()),
-                Ok(QueryEvent::Finished { .. }) => self.is_done = true,
-                Ok(_) => {}
-                Err(_) => return Err(closed()),
-            }
-        }
-        (self.batch, self.row) = (RowBatch::default(), 0);
-        Ok(false)
+        let batch = self.batch(control)?;
+        let has_row = batch.is_some();
+        (self.batch, self.row) = (batch.unwrap_or_default(), 0);
+        Ok(has_row)
     }
 
     /// `None` for NULL, and if there is no row.
     pub fn cell(&self, column: usize) -> Option<&str> {
+        self.value(column).text
+    }
+
+    /// The same with its kind, if the column doesn't say that.
+    pub fn value(&self, column: usize) -> Cell<'_> {
         if self.row >= self.batch.rows() {
-            return None;
+            return Cell::default();
         }
-        self.batch.cell(self.row, column)
+        match self.batch.cell(self.row, column) {
+            None => Cell::default(),
+            text => Cell {
+                text,
+                storage: self.batch.storage(self.row, column),
+            },
+        }
     }
 }
 
@@ -125,13 +183,13 @@ pub(super) struct Reader<'a> {
     side: Side,
     stream: Stream,
     /// The key of the row that is up, if there is one.
-    key: Option<Vec<Option<String>>>,
-    before: Vec<Option<String>>,
+    key: Option<Vec<Option<Stored>>>,
+    before: Vec<Option<Stored>>,
     pub rows: u64,
 }
 
 /// `None` if they can't be put in order.
-pub(super) fn order(pair: &Paired, a: &[Option<String>], b: &[Option<String>]) -> Option<Ordering> {
+pub(super) fn order(pair: &Paired, a: &[Option<Stored>], b: &[Option<Stored>]) -> Option<Ordering> {
     for ((a, b), column) in a.iter().zip(b).zip(pair.key()) {
         let order = match (a, b) {
             (Some(a), Some(b)) => column.meaning.order(a, b)?,
@@ -149,14 +207,19 @@ impl<'a> Reader<'a> {
         pair: &'a Paired,
         side: Side,
         session: &Session,
+        is_kept: bool,
         control: &Control,
     ) -> Result<Self, JobError> {
         let dialect = session.driver().dialect();
         let rows = super::pair::rows(dialect)?;
+        let mut stream = Stream::start(session, pair.select(side, dialect, rows));
+        if is_kept {
+            stream = stream.keep(control)?;
+        }
         let mut reader = Self {
             pair,
             side,
-            stream: Stream::start(session, pair.select(side, dialect, rows)),
+            stream,
             key: None,
             before: Vec::new(),
             rows: 0,
@@ -165,18 +228,21 @@ impl<'a> Reader<'a> {
         Ok(reader)
     }
 
-    pub fn key(&self) -> Option<&[Option<String>]> {
+    pub fn key(&self) -> Option<&[Option<Stored>]> {
         self.key.as_deref()
     }
 
-    pub fn cell(&self, column: usize) -> Option<&str> {
-        self.stream.cell(column)
+    pub fn cell(&self, column: usize) -> Cell<'_> {
+        self.stream.value(column)
     }
 
-    pub fn cells(&self) -> Vec<Option<String>> {
+    pub fn cells(&self) -> Vec<Option<Stored>> {
         let cells = 0..self.pair.columns.len();
         cells
-            .map(|column| self.cell(column).map(str::to_owned))
+            .map(|column| {
+                let cell = self.cell(column);
+                Some(Stored::new(cell.text?, cell.storage))
+            })
             .collect()
     }
 
@@ -190,8 +256,8 @@ impl<'a> Reader<'a> {
         }
         self.rows += 1;
         let key = self.pair.key().iter().enumerate().map(|(ix, column)| {
-            let text = self.stream.cell(ix)?;
-            Some(column.meaning.canonical(text).into_owned())
+            let value = Value::of(self.stream.value(ix))?;
+            Some(column.meaning.canonical(value).into_stored())
         });
         let key: Vec<_> = key.collect();
         if !is_first {
@@ -220,7 +286,7 @@ impl<'a> Reader<'a> {
 }
 
 /// `id = 3, name = a` for a message.
-pub(super) fn describe(pair: &Paired, side: Side, key: &[Option<String>]) -> String {
+pub(super) fn describe(pair: &Paired, side: Side, key: &[Option<Stored>]) -> String {
     let parts = pair.key().iter().zip(key).map(|(column, value)| {
         let name = match side {
             Side::Now => &column.now,
@@ -231,7 +297,7 @@ pub(super) fn describe(pair: &Paired, side: Side, key: &[Option<String>]) -> Str
             Some(text) if text.chars().count() > 60 => {
                 format!("{}…", text.chars().take(60).collect::<String>()).into()
             }
-            Some(text) => text.as_str().into(),
+            Some(text) => text.text.as_str().into(),
         };
         format!("{name} = {value}")
     });

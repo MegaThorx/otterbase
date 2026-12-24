@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
-use super::{ArrayValue, delimited::write_field, parse_array};
-use crate::{ColumnInfo, Dialect, TypeCategory, catalog::ObjectName};
+use super::{ArrayValue, delimited::write_field, json, parse_array};
+use crate::{Cell, ColumnInfo, Dialect, Storage, TypeCategory, catalog::ObjectName};
 
 /// How rows are written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,7 +205,10 @@ impl<'a> RowWriter<'a> {
     }
 
     /// Adds a row with one cell for each column.
-    pub fn row(&mut self, out: &mut String, cells: &[Option<&str>]) {
+    pub fn row<'c, C>(&mut self, out: &mut String, cells: &[C])
+    where
+        C: Into<Cell<'c>> + Copy,
+    {
         let first = self.rows == 0;
         self.rows += 1;
         match &self.format {
@@ -216,7 +219,7 @@ impl<'a> RowWriter<'a> {
                     if ix > 0 {
                         out.push(*delimiter);
                     }
-                    match cell {
+                    match (*cell).into().text {
                         Some(text) => write_field(out, text, *delimiter, text == null),
                         None => out.push_str(null),
                     }
@@ -241,7 +244,8 @@ impl<'a> RowWriter<'a> {
             Format::Markdown { .. } => {
                 out.push('|');
                 for cell in cells {
-                    let text = cell.map_or_else(|| "NULL".into(), markdown);
+                    let text = (*cell).into().text;
+                    let text = text.map_or_else(|| "NULL".into(), markdown);
                     out.push_str(&format!(" {text} |"));
                 }
                 out.push('\n');
@@ -261,7 +265,7 @@ impl<'a> RowWriter<'a> {
                 out.push('(');
                 for (ix, cell) in cells.iter().enumerate() {
                     out.push_str(if ix > 0 { ", " } else { "" });
-                    out.push_str(&self.value(ix, *cell));
+                    out.push_str(&self.value(ix, (*cell).into()));
                 }
                 out.push(')');
             }
@@ -271,9 +275,9 @@ impl<'a> RowWriter<'a> {
                 let (keys, set): (Vec<_>, Vec<_>) = (0..cells.len()).partition(|ix| is_key(*ix));
                 let set = set
                     .into_iter()
-                    .map(|ix| format!("{} = {}", name(ix), self.value(ix, cells[ix])));
-                let keys = keys.into_iter().map(|ix| match cells[ix] {
-                    Some(_) => format!("{} = {}", name(ix), self.value(ix, cells[ix])),
+                    .map(|ix| format!("{} = {}", name(ix), self.value(ix, cells[ix].into())));
+                let keys = keys.into_iter().map(|ix| match cells[ix].into().text {
+                    Some(_) => format!("{} = {}", name(ix), self.value(ix, cells[ix].into())),
                     None => format!("{} is null", name(ix)),
                 });
                 out.push_str(&self.head);
@@ -284,10 +288,10 @@ impl<'a> RowWriter<'a> {
             }
             Format::InList => {
                 for (ix, cell) in cells.iter().enumerate() {
-                    if cell.is_none() {
+                    if (*cell).into().text.is_none() {
                         continue;
                     }
-                    let value = self.value(ix, *cell);
+                    let value = self.value(ix, (*cell).into());
                     if !self.listed.contains(&value) {
                         out.push_str(if self.listed.is_empty() { "" } else { ", " });
                         out.push_str(&value);
@@ -321,14 +325,16 @@ impl<'a> RowWriter<'a> {
         out
     }
 
-    fn value(&self, column: usize, cell: Option<&str>) -> String {
-        match cell {
-            Some(text) => self.dialect.literal(&self.columns[column].type_name, text),
-            None => "null".into(),
+    fn value(&self, column: usize, cell: Cell) -> String {
+        let type_name = &self.columns[column].type_name;
+        match (cell.text, cell.storage) {
+            (Some(text), Some(storage)) => self.dialect.stored_literal(type_name, text, storage),
+            (Some(text), None) => self.dialect.literal(type_name, text),
+            (None, _) => "null".into(),
         }
     }
 
-    fn json_row(&self, out: &mut String, cells: &[Option<&str>]) {
+    fn json_row<'c, C: Into<Cell<'c>> + Copy>(&self, out: &mut String, cells: &[C]) {
         let with_names = !self.names.is_empty();
         out.push(if with_names { '{' } else { '[' });
         for (ix, cell) in cells.iter().enumerate() {
@@ -337,8 +343,9 @@ impl<'a> RowWriter<'a> {
                 json_string(out, &self.names[ix]);
                 out.push_str(": ");
             }
-            match cell {
-                Some(text) => json_value(out, &self.columns[ix], text),
+            let Cell { text, storage } = (*cell).into();
+            match text {
+                Some(text) => json_value(out, &self.columns[ix], text, storage),
                 None => out.push_str("null"),
             }
         }
@@ -403,7 +410,18 @@ fn is_json_number(text: &str) -> bool {
         && (whole.len() == 1 || !whole.starts_with('0'))
 }
 
-fn json_value(out: &mut String, column: &OutputColumn, text: &str) {
+fn json_value(out: &mut String, column: &OutputColumn, text: &str, storage: Option<Storage>) {
+    match (storage, column.category) {
+        (Some(Storage::Integer | Storage::Real), _) if is_json_number(text) => {
+            return out.push_str(text);
+        }
+        // Anything can be in such a column.
+        (Some(Storage::Text), TypeCategory::Json) if json::check(text).is_ok() => {
+            return out.push_str(text);
+        }
+        (Some(_), _) => return json_string(out, text),
+        (None, _) => {}
+    }
     match column.category {
         TypeCategory::Number if is_json_number(text) => out.push_str(text),
         TypeCategory::Boolean if matches!(text, "t" | "true") => out.push_str("true"),

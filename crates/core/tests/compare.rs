@@ -317,6 +317,29 @@ fn a_job_changes_a_schema_and_says_what_it_did() {
             }
         }
 
+        // Who refers to a table stays if the key does, whatever else goes.
+        place.schema(name);
+        let tables = "create table NAME.p (id int primary key COLUMNS);";
+        let live = tables
+            .replace("COLUMNS", ", gone int")
+            .replace("NAME", name);
+        run(
+            &place.session,
+            &format!(
+                "{live} create table {name}.own (x int, constraint own_p foreign key (x) \
+                 references {name}.p (id)); insert into {name}.p values (1, 2); \
+                 insert into {name}.own values (1)"
+            ),
+        );
+        let wanted = named(&tables.replace("COLUMNS", ", fresh int"), name);
+        job(&wanted, name, |job| job.loses_data = true).unwrap();
+        assert_eq!(names(name), ["own x", "p id fresh"], "{on}");
+        let rows = fetch(&place.session, &format!("select x from {name}.own")).unwrap();
+        assert_eq!(rows.iter().count(), 1, "{on}");
+        let own = place.read(&[name]).catalog;
+        let own = own.schema(name).unwrap().relation("own").unwrap().clone();
+        assert_eq!(own.foreign_keys.len(), 1, "{on}");
+
         // A key keeps its name until the table goes, which nobody allowed.
         if !place.is_postgres() {
             place.schema(name);

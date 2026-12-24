@@ -18,7 +18,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    TypeCategory,
+    Storage, Stored, TypeCategory,
     data::{ArrayText, ArrayValue, NewValue, json, parse_array, write_array},
 };
 
@@ -186,11 +186,7 @@ impl Panel {
         self.model = model;
         self.source = source;
         self.fixed = fixed;
-        let value = at.map(|(row, column)| match self.model.cell(row, column) {
-            Cell::Text(text) => NewValue::Text(text.to_owned()),
-            Cell::Null => NewValue::Null,
-            Cell::Default => NewValue::Default,
-        });
+        let value = at.map(|(row, column)| self.model.value(row, column));
         let is_cut = at.is_some_and(|(row, column)| self.model.is_cut(row, column));
         let is_other = self.at != at || self.value != value || self.is_cut != is_cut;
         if is_other {
@@ -207,8 +203,16 @@ impl Panel {
     }
 
     fn category(&self) -> TypeCategory {
-        let column = self.at.map(|(_, column)| column);
-        column.map_or(TypeCategory::Other, |column| self.model.category(column))
+        let Some((row, column)) = self.at else {
+            return TypeCategory::Other;
+        };
+        let category = self.model.category(column);
+        // Where each value has a type of its own, the column only has a wish.
+        match self.model.exact(row, column).storage {
+            Some(Storage::Blob) => TypeCategory::Binary,
+            Some(_) if category == TypeCategory::Binary => TypeCategory::Text,
+            _ => category,
+        }
     }
 
     fn is_nullable(&self, column: usize) -> bool {
@@ -249,8 +253,8 @@ impl Panel {
         self.reading = Task::ready(());
         let category = self.category();
         let text = match &self.value {
-            Some(NewValue::Text(text)) => text.clone(),
-            _ => String::new(),
+            Some(value) => value.text().unwrap_or_default().to_owned(),
+            None => String::new(),
         };
         if category == TypeCategory::Binary && (text.is_empty() || values::is_hex(&text)) {
             self.modes = vec![Mode::Hex];
@@ -638,14 +642,16 @@ impl Panel {
         let at = self.at;
         let source = self.source.as_ref();
         let prefix = source.map_or("\\x", |source| source.dialect.bytes_prefix());
-        let prefix = (self.category() == TypeCategory::Binary).then_some(prefix);
+        let column = at.map(|(_, column)| self.model.category(column));
+        let is_binary = [Some(self.category()), column].contains(&Some(TypeCategory::Binary));
+        let is_dynamic = source.is_some_and(|source| source.dialect.has_dynamic_types());
         cx.spawn(async move |this, cx| {
             let read = cx
-                .background_spawn(async move { read_file(path, prefix) })
+                .background_spawn(async move { read_file(path, prefix, is_binary, is_dynamic) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match read {
-                    Ok(text) if this.at == at => this.set(NewValue::Text(text), cx),
+                    Ok(value) if this.at == at => this.set(value, cx),
                     // Another cell must not get it.
                     Ok(_) => {}
                     Err(problem) => this.problem = Some(problem.into()),
@@ -1181,15 +1187,17 @@ impl Panel {
         let locked = self.locked();
         let is_locked = locked.is_some() || self.is_cut;
         let is_binary = self.category() == TypeCategory::Binary;
-        let is_null = !matches!(self.value, Some(NewValue::Text(_)));
+        let is_null = self.value.as_ref().and_then(NewValue::text).is_none();
         let size = match (&self.shown, &self.value) {
             // Only the size of the start is known.
             _ if self.is_cut => String::new(),
             (Shown::Bytes { bytes, .. }, _) => values::size(bytes.len()),
-            (_, Some(NewValue::Text(_))) if is_binary && self.mode == Mode::Hex => {
+            (_, Some(NewValue::Text(_) | NewValue::Stored(_)))
+                if is_binary && self.mode == Mode::Hex =>
+            {
                 "Reading…".into()
             }
-            (_, Some(NewValue::Text(text))) => {
+            (_, Some(NewValue::Text(text) | NewValue::Stored(Stored { text, .. }))) => {
                 ui::count(text.chars().count(), "character", "characters")
             }
             (_, Some(NewValue::Default)) => "DEFAULT".into(),
@@ -1426,7 +1434,14 @@ fn is_long(text: &str) -> bool {
 }
 
 /// A file as the text of a value. Bytes are written as hex, after `prefix`.
-fn read_file(path: PathBuf, prefix: Option<&str>) -> Result<String, String> {
+/// Reads what a cell gets. With `is_dynamic`, a cell takes anything, and its
+/// value says what it is.
+fn read_file(
+    path: PathBuf,
+    prefix: &str,
+    is_binary: bool,
+    is_dynamic: bool,
+) -> Result<NewValue, String> {
     let fail = |error: std::io::Error| format!("The file can't be read: {error}.");
     let size = std::fs::metadata(&path).map_err(fail)?.len();
     if size > MAX_FILE {
@@ -1436,10 +1451,18 @@ fn read_file(path: PathBuf, prefix: Option<&str>) -> Result<String, String> {
         ));
     }
     let bytes = std::fs::read(&path).map_err(fail)?;
-    match prefix {
-        Some(prefix) => Ok(values::encode(&bytes, prefix)),
-        None => String::from_utf8(bytes).map_err(|_| "The file isn't text in UTF-8.".to_owned()),
-    }
+    let (text, storage) = match is_binary {
+        true => (values::encode(&bytes, prefix), Storage::Blob),
+        false => match String::from_utf8(bytes) {
+            Ok(text) => (text, Storage::Text),
+            Err(error) if is_dynamic => (values::encode(error.as_bytes(), prefix), Storage::Blob),
+            Err(_) => return Err("The file isn't text in UTF-8.".to_owned()),
+        },
+    };
+    Ok(match is_dynamic {
+        true => NewValue::Stored(Stored::new(&text, Some(storage))),
+        false => NewValue::Text(text),
+    })
 }
 
 impl GridView {
@@ -1519,9 +1542,16 @@ mod tests {
     fn reads_files_as_values() {
         let path = std::env::temp_dir().join(format!("otterbase-{}", std::process::id()));
         std::fs::write(&path, [0, 255]).unwrap();
-        assert_eq!(read_file(path.clone(), Some("\\x")).unwrap(), "\\x00ff");
-        assert!(read_file(path.clone(), None).unwrap_err().contains("UTF-8"));
+        assert_eq!(
+            read_file(path.clone(), "\\x", true, false).unwrap(),
+            otterbase_core::data::NewValue::Text("\\x00ff".into())
+        );
+        assert!(
+            read_file(path.clone(), "\\x", false, false)
+                .unwrap_err()
+                .contains("UTF-8")
+        );
         std::fs::remove_file(&path).unwrap();
-        assert!(read_file(path, Some("\\x")).is_err());
+        assert!(read_file(path, "\\x", true, false).is_err());
     }
 }

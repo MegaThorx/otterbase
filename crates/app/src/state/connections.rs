@@ -6,7 +6,8 @@ use async_channel::{Receiver, Sender, bounded};
 use gpui_kit::{AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use otterbase_core::{
     Capabilities, ConnectError, ConnectErrorKind, Connection, ConnectionParams, ConnectionProfile,
-    Core, Credentials, Dialect, Pending, Prompt, Prompts, Remember, driver,
+    Core, Credentials, Dialect, Pending, Prompt, Prompts, Remember,
+    driver::{self, Outside},
 };
 use otterbase_store::{Folder, Known, SecretError, Store, Vault};
 use uuid::Uuid;
@@ -57,6 +58,8 @@ enum Status {
     Open {
         connection: Connection,
         _watch: Task<()>,
+        /// Looks after the files, if it has some.
+        _files: Option<Task<()>>,
     },
     /// It was open, and nobody asked for it to end.
     Reconnecting {
@@ -88,6 +91,14 @@ pub enum ConnectionsEvent {
     Closed {
         id: Uuid,
         lost: bool,
+    },
+    /// The database changed, and not through the app's own statements alone.
+    Outside {
+        id: Uuid,
+        /// Not only rows.
+        tables: bool,
+        /// Certainly not by the app.
+        by_others: bool,
     },
 }
 
@@ -642,6 +653,7 @@ impl Connections {
                 Status::Open {
                     connection: connection.clone(),
                     _watch: Self::watch(id, connection, cx),
+                    _files: Self::watch_files(id, connection, cx),
                 }
             }
             Err(error) => Status::Failed(error.clone()),
@@ -719,6 +731,34 @@ impl Connections {
             metadata.closed().await;
             let _ = this.update(cx, |this, cx| this.lost(id, &connection, cx));
         })
+    }
+
+    /// Notices what others do to a database that is a file.
+    fn watch_files(id: Uuid, connection: &Connection, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let told = connection.watch()?;
+        Some(cx.spawn(async move |this, cx| {
+            while let Ok(outside) = told.recv().await {
+                let _ = this.update(cx, |this, cx| match outside {
+                    Outside::Changed { tables, by_others } => {
+                        cx.emit(ConnectionsEvent::Outside {
+                            id,
+                            tables,
+                            by_others,
+                        });
+                    }
+                    Outside::Gone(path) => {
+                        let text = format!(
+                            "{path} was deleted, moved, or replaced by another file. What you \
+                             change would be lost, so the connection was closed. Connect again \
+                             to see what is there now."
+                        );
+                        this.close(id, cx);
+                        // Not while this is being changed.
+                        cx.defer(|cx| notices::error("The database file is gone", text, cx));
+                    }
+                });
+            }
+        }))
     }
 
     fn lost(&mut self, id: Uuid, connection: &Connection, cx: &mut Context<Self>) {

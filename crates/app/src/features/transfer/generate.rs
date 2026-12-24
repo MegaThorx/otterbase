@@ -68,7 +68,7 @@ enum Kind {
 }
 
 const KINDS: [(Kind, &str); 35] = [
-    (Kind::Default, "Left to the server"),
+    (Kind::Default, "Left to the database"),
     (Kind::Null, "NULL"),
     (Kind::Constant, "Always the same"),
     (Kind::OneOf, "One of a list"),

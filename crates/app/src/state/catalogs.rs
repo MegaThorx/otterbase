@@ -60,6 +60,11 @@ impl Catalogs {
                 }
                 cx.emit(CatalogEvent::Changed(*id));
             }
+            ConnectionsEvent::Outside { id, tables, .. } => {
+                if *tables {
+                    this.read_again(*id, cx);
+                }
+            }
             ConnectionsEvent::Changed | ConnectionsEvent::Failed(..) => {}
         });
         Self {
@@ -125,6 +130,22 @@ impl Catalogs {
         if !missing.is_empty() {
             let what = Introspect {
                 schemas: Schemas::Named(missing),
+                ..Introspect::default()
+            };
+            self.read(connection, what, cx);
+        }
+    }
+
+    /// Reads everything again that was read before.
+    fn read_again(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        let Some(known) = self.known.get(&connection) else {
+            return;
+        };
+        let loaded = known.catalog.schemas.iter().filter(|schema| schema.loaded);
+        let loaded: Vec<_> = loaded.map(|schema| schema.name.clone()).collect();
+        if !loaded.is_empty() {
+            let what = Introspect {
+                schemas: Schemas::Named(loaded),
                 ..Introspect::default()
             };
             self.read(connection, what, cx);

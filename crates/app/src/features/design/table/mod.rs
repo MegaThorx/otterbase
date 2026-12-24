@@ -564,13 +564,13 @@ impl TableDesigner {
                 if !is_changed {
                     return Ok(Plan::default());
                 }
-                let problems = design.problems();
+                let problems = design.problems(ddl);
                 if !problems.is_empty() {
                     let lines = problems.iter().map(ToString::to_string);
                     return Err(lines.collect::<Vec<_>>().join("\n"));
                 }
                 let plan = design.plan(ddl, &options);
-                plan.ok_or_else(|| "Tables of this database can't be changed here yet.".into())
+                plan.ok_or_else(|| "This table can't be changed like that.".into())
             });
             let plan = plan.await.map(Rc::new).map_err(SharedString::from);
             let _ = this.update(cx, |this, cx| {

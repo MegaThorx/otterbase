@@ -12,7 +12,7 @@ mod vocabulary;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    QueryError, ServerInfo, TypeCategory,
+    QueryError, ServerInfo, Storage, TypeCategory,
     catalog::{ObjectName, ObjectRef},
     compare::RowDialect,
     ddl::DdlWriter,
@@ -49,6 +49,29 @@ pub trait Dialect: Send + Sync + 'static {
     /// long and rounds numbers without a word.
     fn literal(&self, _type_name: &str, text: &str) -> String {
         self.quote_literal(text)
+    }
+
+    /// The same for a value that was read, where a row can hold another kind of
+    /// value than its column says. See [`RowBatch::storage`](crate::RowBatch::storage).
+    fn stored_literal(&self, type_name: &str, text: &str, _storage: Storage) -> String {
+        self.literal(type_name, text)
+    }
+
+    /// Whether an expression is a value like this, of the same kind and down to
+    /// upper and lower case.
+    fn holds(&self, expression: &str, type_name: &str, text: &str, _storage: Storage) -> String {
+        self.prints(expression, type_name, text)
+    }
+
+    /// Whether `default` works in place of a value.
+    fn has_default_keyword(&self) -> bool {
+        true
+    }
+
+    /// Whether a column can hold different kinds of values, so that text alone
+    /// doesn't say what a value is.
+    fn has_dynamic_types(&self) -> bool {
+        false
     }
 
     /// Text that is exactly what a result shows for this expression, unless it
@@ -294,14 +317,44 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Starts a statement that adds rows and never changes others that are in
+    /// their way.
+    fn insert_into(&self) -> &'static str {
+        "insert into"
+    }
+
     /// The statement that makes a session refuse values that don't fit, and
     /// keep the others exactly as they are.
     fn prepare_loading(&self) -> Option<&'static str> {
         None
     }
 
+    /// What a column of this type would lose of a value without a word, for
+    /// databases that rather change values than refuse them. It goes on after
+    /// the text of the value.
+    fn loses(&self, _type_name: &str, _text: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether [`insert_ending`](Dialect::insert_ending) only finds rows by the
+    /// key it is given.
+    fn finds_by_given_key(&self) -> bool {
+        false
+    }
+
+    /// The statement for the start of a transaction that lets rows refer to
+    /// others that only come later in it.
+    fn defer_keys(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The statement that empties a table and can be taken back.
     fn clear_table(&self, table: &str) -> String {
+        format!("truncate table {table}")
+    }
+
+    /// The fastest statement that empties a table.
+    fn truncate_table(&self, table: &str) -> String {
         format!("truncate table {table}")
     }
 
@@ -355,6 +408,22 @@ pub trait Dialect: Send + Sync + 'static {
         }
     }
 
+    /// Whether transactions can see more or less of each other.
+    fn has_isolation(&self) -> bool {
+        true
+    }
+
+    /// Starts a transaction that is going to change something.
+    fn begin_writing(&self) -> &'static str {
+        "begin"
+    }
+
+    /// Whether a query that is stopped leaves the transaction around it as it
+    /// was.
+    fn stopping_keeps_transaction(&self) -> bool {
+        false
+    }
+
     /// Whether a query certainly changes nothing, so that stopping it halfway
     /// loses nothing but rows. Any function it calls may write, so the answer
     /// is no unless all of them are known.
@@ -398,6 +467,21 @@ pub trait Dialect: Send + Sync + 'static {
     /// so that it never waits long. `None` if the database can't do that.
     fn examining_settings(&self) -> Option<&'static str> {
         None
+    }
+
+    /// Whether [`examine`](crate::Session::examine) costs nothing and leaves
+    /// no trace, so that nobody has to be asked before every statement goes
+    /// there. It then finds all mistakes, and [`check`] only gives advice.
+    ///
+    /// [`check`]: crate::sql::check::check
+    fn examines_freely(&self) -> bool {
+        false
+    }
+
+    /// Whether a certain mistake is one of the syntax, and not only something
+    /// that doesn't fit the tables.
+    fn is_syntax_mistake(&self, _error: &QueryError) -> bool {
+        true
     }
 
     /// What to say about an error from examining a statement, if it is right in

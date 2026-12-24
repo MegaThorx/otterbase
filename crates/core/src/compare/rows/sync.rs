@@ -7,7 +7,6 @@
 //! transaction.
 
 use std::{
-    borrow::Cow,
     collections::{BTreeSet, HashMap, hash_map::Entry},
     sync::Arc,
 };
@@ -22,14 +21,16 @@ use super::{
     spool::{RowDiff, RowState, Writer},
 };
 use crate::{
-    Connection, Dialect, Session,
+    Cell, Connection, Dialect, Session, Stored,
     catalog::{
         ForeignKey, ForeignKeyAction, Generated, Introspect, ObjectKind, ObjectName, ObjectRef,
         RelationKind,
     },
-    compare::{dialect::RowDialect, value::fit},
+    compare::{
+        dialect::RowDialect,
+        value::{Value, fit},
+    },
     data::TableDetails,
-    dialect::Isolation,
     transfer::{
         Control, JobError, closed,
         load::{Conflict, Loader, Place, Refused, Rows},
@@ -78,6 +79,18 @@ pub struct SyncOptions {
     pub may_cascade: bool,
     /// Keeps triggers from running, where the database can do that.
     pub without_triggers: bool,
+}
+
+impl SyncOptions {
+    /// What was asked for is never left out without a word.
+    fn check(&self, rows: &dyn RowDialect) -> Result<(), JobError> {
+        match self.without_triggers && !rows.pauses_triggers() {
+            true => Err(JobError::invalid(
+                "This database can't keep triggers from running.",
+            )),
+            false => Ok(()),
+        }
+    }
 }
 
 /// A table with the differences to make.
@@ -165,7 +178,7 @@ fn value<'a>(
     column: &PairedColumn,
     row: &'a RowDiff,
     ix: usize,
-) -> Result<Option<Cow<'a, str>>, String> {
+) -> Result<Option<Value<'a>>, String> {
     let is_new = match row.state {
         RowState::Missing => true,
         RowState::Different => row.changed[ix] && !column.is_key,
@@ -179,6 +192,10 @@ fn value<'a>(
         None => Ok(None),
         Some(text) => fit(text, shape, &column.now_shape).map(Some),
     }
+}
+
+fn cell(value: &Option<Stored>) -> Cell<'_> {
+    value.as_ref().map_or_else(Cell::default, Cell::from)
 }
 
 /// `t.a`, with quotes.
@@ -240,7 +257,8 @@ impl Step<'_> {
                 let values: Vec<_> = self.columns.iter().map(|ix| format!("s.c{ix}")).collect();
                 let has_identity = self.columns.iter().any(|ix| columns[*ix].is_identity);
                 format!(
-                    "insert into {table} ({}){} select {} from {stage} as s order by s.n",
+                    "{} {table} ({}){} select {} from {stage} as s order by s.n",
+                    dialect.insert_into(),
                     names.collect::<Vec<_>>().join(", "),
                     if has_identity { rows.overriding() } else { "" },
                     values.join(", ")
@@ -322,7 +340,7 @@ impl Work<'_> {
     fn count(&self, sql: &str) -> Result<u64, JobError> {
         let rows = self.control.wait(self.session.fetch(sql))??;
         let count = rows.iter().next().and_then(|row| row.get(0)?.parse().ok());
-        count.ok_or_else(|| JobError::data("The server didn't count."))
+        count.ok_or_else(|| JobError::data("The database didn't count the rows."))
     }
 
     /// Fills the temporary table, and makes sure that it holds what it should.
@@ -372,7 +390,8 @@ impl Work<'_> {
             let mut problem = None;
             for ix in &step.columns {
                 match value(&columns[*ix], &row, *ix) {
-                    Ok(value) => batch.cell(value.as_deref()),
+                    Ok(None) => batch.cell(None),
+                    Ok(Some(value)) => batch.stored_cell(value.cell()),
                     Err(why) => {
                         problem = Some(format!("{} {why}", columns[*ix].now));
                         break;
@@ -399,6 +418,10 @@ impl Work<'_> {
             Ok(())
         })?;
         send(&mut batch, &mut names, &mut bad, &mut examples)?;
+        let key: Vec<_> = (0..step.pair().keys).map(|ix| format!("c{ix}")).collect();
+        if let Some(sql) = self.rows.stage_key(&step.stage, &key.join(", ")) {
+            self.run(&sql)?;
+        }
         if bad > 0 {
             let rows = if bad == 1 { "row" } else { "rows" };
             let more = match bad as usize > examples.len() {
@@ -414,7 +437,7 @@ impl Work<'_> {
         let sql = step.read(&step.columns, true, self.dialect, self.rows);
         self.check(step, sql, &step.columns, |row| {
             Err(JobError::data(format!(
-                "The server changed values of {} for {} on the way, so nothing was changed.",
+                "The database changed values of {} for {} on the way, so nothing was changed.",
                 step.name(),
                 step.row(row)
             )))
@@ -445,11 +468,10 @@ impl Work<'_> {
             let is_same = columns.iter().enumerate().all(|(place, ix)| {
                 let column = &step.pair().columns[*ix];
                 let meaning = column.now_shape.meaning(&column.now_shape);
-                match (value(column, &row, *ix), stream.cell(place + 1)) {
+                match (value(column, &row, *ix), Value::of(stream.value(place + 1))) {
                     (Ok(None), None) => true,
                     (Ok(Some(wanted)), Some(found)) => {
-                        wanted == found
-                            || meaning.is_some_and(|meaning| meaning.same(&wanted, found))
+                        wanted == found || meaning.is_some_and(|m| m.same(wanted, found))
                     }
                     _ => false,
                 }
@@ -503,7 +525,7 @@ impl Work<'_> {
             let is_same = found == Some(number)
                 && all
                     .iter()
-                    .all(|ix| stream.cell(ix + 1) == row.now[*ix].as_deref());
+                    .all(|ix| stream.value(ix + 1) == cell(&row.now[*ix]));
             if !is_same {
                 return Err(changed(&row));
             }
@@ -620,6 +642,7 @@ impl Sync {
         details: &'a [TableDetails],
         rows: &dyn RowDialect,
     ) -> Result<Vec<Step<'a>>, JobError> {
+        self.options.check(rows)?;
         let sorted = self.sorted(details);
         let mut steps = Vec::new();
         // Deleting goes first, as a new row can have a value that must be
@@ -680,6 +703,7 @@ impl Sync {
         dialect: &dyn Dialect,
     ) -> Result<Vec<String>, JobError> {
         let rows = rows(dialect)?;
+        options.check(rows)?;
         let details = TableDetails::default();
         let mut statements = Vec::new();
         for pair in pairs {
@@ -776,7 +800,7 @@ impl Sync {
         for step in &steps {
             work.run(&step.create(dialect))?;
         }
-        work.run(&dialect.begin(Isolation::Default))?;
+        work.run(dialect.begin_writing())?;
         let is_final = details.iter().any(|details| details.is_final);
         if is_final {
             done.notes.push(

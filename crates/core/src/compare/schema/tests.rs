@@ -165,6 +165,52 @@ fn choosing_draws_in_what_is_needed() {
     );
 }
 
+/// A table that is only here goes when it is drawn in, and its rows with it.
+#[test]
+fn foreign_keys_only_need_their_own_columns() {
+    let key = |columns: &[&str]| Constraint {
+        name: "t_pkey".into(),
+        kind: ConstraintKind::PrimaryKey,
+        columns: columns.iter().map(|&name| name.into()).collect(),
+        validated: true,
+        ..Constraint::default()
+    };
+    let t = |columns: &[(&str, &str)], primary: &[&str]| Relation {
+        constraints: vec![key(primary)],
+        ..table("t", columns)
+    };
+    let user = Relation {
+        foreign_keys: vec![ForeignKey {
+            name: "user_t".into(),
+            columns: vec!["t_id".into()],
+            references: ObjectName::new("s", "t"),
+            referenced_columns: vec!["id".into()],
+            validated: true,
+            ..ForeignKey::default()
+        }],
+        ..table("user", &[("t_id", "integer")])
+    };
+    let old = t(&[("id", "integer"), ("city", "text")], &["id"]);
+    let drawn = |new: Option<Relation>| {
+        let now = catalog("s", vec![old.clone(), user.clone()]);
+        let diff = diff(now, catalog("s", new.into_iter().collect()));
+        diff.choose(&[object(RelationKind::Table, "t")])
+            .drawn_in
+            .len()
+    };
+    assert_eq!(drawn(Some(t(&[("id", "integer")], &["id"]))), 0);
+    assert_eq!(
+        drawn(Some(t(&[("id", "bigint"), ("city", "text")], &["id"]))),
+        1
+    );
+    assert_eq!(
+        drawn(Some(t(&[("id", "integer"), ("city", "text")], &["city"]))),
+        1
+    );
+    assert_eq!(drawn(Some(t(&[("city", "text")], &["city"]))), 1);
+    assert_eq!(drawn(None), 1);
+}
+
 /// A job does the same again and again, so it comes back after it has worked.
 #[test]
 fn renames_happen_only_once() {

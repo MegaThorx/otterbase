@@ -97,6 +97,9 @@ pub struct PlanStep {
     pub session: bool,
     /// What to do if it fails.
     pub rescue: Option<Rescue>,
+    /// It only checks something: each row that it returns is a mistake, and
+    /// this says which.
+    pub must_be_empty: Option<String>,
 }
 
 /// Puts back what the steps before one have taken away, for databases that
@@ -120,6 +123,7 @@ impl PlanStep {
             alone: false,
             session: false,
             rescue: None,
+            must_be_empty: None,
         }
     }
 
@@ -130,6 +134,12 @@ impl PlanStep {
 
     pub fn alone(mut self) -> Self {
         self.alone = true;
+        self
+    }
+
+    /// See the field of this name.
+    pub fn must_be_empty(mut self, message: impl Into<String>) -> Self {
+        (self.must_be_empty, self.session) = (Some(message.into()), true);
         self
     }
 

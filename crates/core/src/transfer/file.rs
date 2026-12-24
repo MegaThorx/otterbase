@@ -110,6 +110,12 @@ impl Output {
         if old.is_some() && if_exists == IfExists::Fail {
             return Err(exists(path));
         }
+        if crate::driver::is_database(&target) {
+            return Err(JobError::new(
+                super::ErrorKind::File,
+                format!("{} is a database, which stays as it is.", path.display()),
+            ));
+        }
         let folder = match target.parent() {
             Some(folder) if !folder.as_os_str().is_empty() => folder,
             _ => Path::new("."),
@@ -175,6 +181,16 @@ impl Output {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The file as it is called until it is complete, for whatever writes it
+    /// by itself. `None` if it isn't a file that gets its name later.
+    pub fn temporary(&self) -> Option<&Path> {
+        let raw = match &self.writer {
+            Encoder::Plain(writer) => writer.get_ref(),
+            Encoder::Gzip(_) | Encoder::Zstd(_) => return None,
+        };
+        raw.replace.as_ref().map(|replace| &*replace.temp)
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), JobError> {
@@ -324,6 +340,12 @@ pub struct Input {
 /// Opens a file and unpacks gzip and zstd, which it recognizes by content.
 pub fn open_input(path: &Path) -> Result<Input, JobError> {
     let error = |error: io::Error| JobError::file(path, "read", &error);
+    if crate::sqlite::is_database(path) {
+        return Err(JobError::invalid(format!(
+            "{} is an SQLite database. Open it as a connection to get at its tables.",
+            path.display()
+        )));
+    }
     let file = File::open(path).map_err(error)?;
     let metadata = file.metadata().map_err(error)?;
     if metadata.is_dir() {

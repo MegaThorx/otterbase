@@ -860,7 +860,7 @@ impl Outcome {
                 .into_any_element(),
             Shown::Nothing => hint(self.hint.clone()),
             Shown::Messages if self.messages.is_empty() => hint(
-                "Messages from the server and the outcome of each statement show up here.".into(),
+                "Messages from the database and the outcome of each statement show up here.".into(),
             ),
             Shown::Messages => {
                 let dropped = (self.dropped > 0).then(|| {

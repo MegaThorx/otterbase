@@ -1,11 +1,11 @@
 //! Showing, changing, and writing out rows of real tables.
 
-use otterbase_core::{Connection, Session, TransactionState, catalog::ObjectName, data::*};
+use otterbase_core::{Connection, Session, Stored, TransactionState, catalog::ObjectName, data::*};
 
 use super::{Server, each, series};
 use crate::common::{block_on, fetch, run};
 
-type Cells = Vec<Option<String>>;
+type Cells = Vec<Option<Stored>>;
 
 /// The table `t` of the test's database, unless the test says otherwise.
 struct Table {
@@ -62,12 +62,12 @@ impl Table {
         let rows = fetch(&self.session, sql).unwrap();
         let columns = rows.columns().len();
         rows.iter()
-            .map(|row| (0..columns).map(|ix| row.string(ix)).collect())
+            .map(|row| (0..columns).map(|ix| row.stored(ix)).collect())
             .collect()
     }
 
     fn text(&self, sql: &str) -> String {
-        self.all(sql)[0][0].clone().unwrap()
+        self.all(sql)[0][0].clone().unwrap().text
     }
 
     fn save(&self, changes: Vec<Change>) -> Result<Vec<SavedRow>, SaveError> {
@@ -102,14 +102,14 @@ impl Table {
     }
 }
 
-fn some(text: &str) -> Option<String> {
-    Some(text.to_owned())
+fn some(text: &str) -> Option<Stored> {
+    Some(text.into())
 }
 
 fn known(values: &[(&str, Option<&str>)]) -> Known {
     let values = values.iter();
     values
-        .map(|(name, value)| ((*name).into(), value.map(str::to_owned)))
+        .map(|(name, value)| ((*name).into(), value.map(Stored::from)))
         .collect()
 }
 
@@ -232,7 +232,7 @@ fn every_type_survives_insert_update_and_delete() {
                 let SavedRow::Now(cells) = saved else {
                     panic!("{saved:?}");
                 };
-                assert_eq!(cells[0], Some(row.to_string()));
+                assert_eq!(cells[0], some(&row.to_string()));
                 for (ix, cell) in cells[1..].iter().enumerate() {
                     assert_eq!(
                         cell.as_deref(),
@@ -254,7 +254,10 @@ fn every_type_survives_insert_update_and_delete() {
         let plain = table.rows(&query);
         query.cut_after = Some(1000);
         for (plain, mut shown) in plain.iter().zip(table.rows(&query)) {
-            assert_eq!(shown.pop().unwrap().unwrap(), "0".repeat(types.len() + 1));
+            assert_eq!(
+                shown.pop().unwrap().unwrap(),
+                "0".repeat(types.len() + 1).into()
+            );
             assert_eq!(*plain, shown);
         }
 
@@ -272,7 +275,9 @@ fn every_type_survives_insert_update_and_delete() {
                     query.filter.conditions = vec![is(operator)];
                     let found = table.rows(&query);
                     assert!(
-                        found.iter().any(|cells| cells[0] == Some(row.to_string())),
+                        found
+                            .iter()
+                            .any(|cells| cells[0].as_deref() == Some(row.to_string().as_str())),
                         "{type_name} {operator:?} {value:?}"
                     );
                 }
@@ -735,7 +740,8 @@ fn filters_sorts_and_groups() {
                 descending: true,
             }];
             let rows = table.rows(&query).into_iter();
-            rows.map(|row| row[0].clone().unwrap()).collect::<String>()
+            rows.map(|row| row[0].clone().unwrap().text)
+                .collect::<String>()
         };
         use Operator::*;
         for (column, operator, value, expected) in [
@@ -798,8 +804,8 @@ fn long_values_are_cut_and_marked() {
         query.cut_after = Some(4096);
         let rows = table.rows(&query);
         assert_eq!(rows[0][5], some("01110"));
-        assert_eq!(rows[0][1], Some("é".repeat(1000)));
-        assert_eq!(rows[0][2], Some(format!("0x{}", "62".repeat(1000))));
+        assert_eq!(rows[0][1], Some("é".repeat(1000).into()));
+        assert_eq!(rows[0][2], Some(format!("0x{}", "62".repeat(1000)).into()));
         assert_eq!(rows[0][3].as_ref().unwrap().len(), 1000);
         assert_eq!(
             rows[1][1..],

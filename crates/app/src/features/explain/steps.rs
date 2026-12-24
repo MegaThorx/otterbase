@@ -39,7 +39,13 @@ const ESTIMATED: Column = Column {
         true => String::new(),
         false => rows(node.estimated_rows),
     },
-    is_known: |_| true,
+    is_known: |node| node.actual.is_some() || node.estimated_rows > 0.,
+};
+const INDEX: Column = Column {
+    title: "Index",
+    width: 220.,
+    text: |node| node.index.clone().unwrap_or_default(),
+    is_known: |node| node.has_no_estimate && node.actual.is_none() && node.index.is_some(),
 };
 const BUFFERS: Column = Column {
     title: "Blocks",
@@ -60,6 +66,7 @@ const PLANNED: &[Column] = &[
         is_known: |node| node.width > 0.,
     },
     COST,
+    INDEX,
 ];
 
 const MEASURED: &[Column] = &[
@@ -124,7 +131,9 @@ pub fn steps(plan: &Plan, cx: &mut Context<PlanView>) -> impl IntoElement + use<
         .border_b_1()
         .border_color(theme.border)
         .child(div().flex_1().min_w(px(220.)).child("Step"))
-        .child(div().w(px(OWN)).flex_shrink_0().text_right().child(own))
+        .when(plan.has_numbers(), |this| {
+            this.child(div().w(px(OWN)).flex_shrink_0().text_right().child(own))
+        })
         .children(columns(plan).into_iter().map(|column| {
             div()
                 .w(px(column.width))
@@ -194,22 +203,24 @@ fn row(this: &PlanView, ix: usize, cx: &mut Context<PlanView>) -> Option<AnyElem
                             .child(node.target.clone().unwrap_or_default()),
                     ),
             )
-            .child(
-                h_flex()
-                    .w(px(OWN))
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(
-                        div().flex_1().h(px(6.)).child(
-                            div()
-                                .h_full()
-                                .w(relative(share as f32))
-                                .rounded_r(px(3.))
-                                .bg(color.unwrap_or(ui::series_color(0, cx))),
-                        ),
-                    )
-                    .child(div().w(px(72.)).flex_shrink_0().text_right().child(own)),
-            )
+            .when(plan.has_numbers(), |this| {
+                this.child(
+                    h_flex()
+                        .w(px(OWN))
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(
+                            div().flex_1().h(px(6.)).child(
+                                div()
+                                    .h_full()
+                                    .w(relative(share as f32))
+                                    .rounded_r(px(3.))
+                                    .bg(color.unwrap_or(ui::series_color(0, cx))),
+                            ),
+                        )
+                        .child(div().w(px(72.)).flex_shrink_0().text_right().child(own)),
+                )
+            })
             .children(columns(plan).into_iter().map(|column| {
                 let is_wrong = wrong.is_some() && column.title == ESTIMATED.title;
                 div()

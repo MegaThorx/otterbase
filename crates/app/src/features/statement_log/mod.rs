@@ -277,7 +277,7 @@ impl Render for StatementLog {
                             .text_center()
                             .text_color(cx.theme().muted_foreground)
                             .child(match self.entries.is_empty() {
-                                true => "Every statement sent to a server appears here.",
+                                true => "Every statement sent to a database appears here.",
                                 false => "Nothing found.",
                             })
                     })

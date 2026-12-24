@@ -17,7 +17,10 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::compare::{Paired, RowDiff, RowState, Spool, State};
+use otterbase_core::{
+    Stored,
+    compare::{Paired, RowDiff, RowState, Spool, State},
+};
 
 use crate::ui::diff::{state_color, state_sign};
 
@@ -145,7 +148,7 @@ impl DiffRows {
 }
 
 /// The start of a value on one line.
-fn short(value: Option<&String>) -> SharedString {
+fn short(value: Option<&Stored>) -> SharedString {
     let Some(value) = value else {
         return "NULL".into();
     };
@@ -157,6 +160,14 @@ fn short(value: Option<&String>) -> SharedString {
         text = text.replace(['\n', '\t', '\r'], " ");
     }
     text.into()
+}
+
+/// The same with what it is, where that is all the difference.
+fn with_kind(value: Option<&Stored>, kind: Option<&str>) -> SharedString {
+    match kind {
+        Some(kind) => format!("{} ({kind})", short(value)).into(),
+        None => short(value),
+    }
 }
 
 impl TableDelegate for DiffRows {
@@ -238,20 +249,20 @@ impl TableDelegate for DiffRows {
         };
         let (now, wanted) = (row.now.get(column), row.wanted.get(column));
         let muted = theme.muted_foreground;
-        let part = |value: Option<&Option<String>>, color: Hsla| {
+        let kinds = row.kinds(column).unwrap_or_default();
+        let part = |value: Option<&Option<Stored>>, kind: Option<&str>, color: Hsla| {
             let value = value.and_then(Option::as_ref);
+            let text = with_kind(value, kind);
             div()
                 .min_w_0()
                 // Only what is long has to give way.
-                .when(short(value).chars().count() <= 6, |part| {
-                    part.flex_shrink_0()
-                })
+                .when(text.chars().count() <= 6, |part| part.flex_shrink_0())
                 .truncate()
                 .px_1()
                 .rounded(px(3.))
                 .bg(color.opacity(0.18))
                 .when(value.is_none(), |part| part.italic().text_color(muted))
-                .child(short(value))
+                .child(text)
         };
         let cell = h_flex()
             .size_full()
@@ -259,9 +270,9 @@ impl TableDelegate for DiffRows {
             .when(is_off, |c| c.opacity(0.5));
         if row.changed.get(column) == Some(&true) {
             return cell
-                .child(part(now, theme.danger))
+                .child(part(now, kinds[0], theme.danger))
                 .child(div().flex_shrink_0().text_color(muted).child("→"))
-                .child(part(wanted, theme.success))
+                .child(part(wanted, kinds[1], theme.success))
                 .into_any_element();
         }
         let value = now.or(wanted).and_then(Option::as_ref);
@@ -280,11 +291,13 @@ impl TableDelegate for DiffRows {
         let (Some((_, row)), Some(column)) = (self.row(row), column.checked_sub(1)) else {
             return String::new();
         };
-        let text = |value: Option<&Option<String>>| short(value.and_then(Option::as_ref));
+        let kinds = row.kinds(column).unwrap_or_default();
+        let text =
+            |value: Option<&Option<Stored>>, kind| with_kind(value.and_then(Option::as_ref), kind);
         let (now, wanted) = (row.now.get(column), row.wanted.get(column));
         match row.changed.get(column) {
-            Some(true) => format!("{} → {}", text(now), text(wanted)),
-            _ => text(now.or(wanted)).to_string(),
+            Some(true) => format!("{} → {}", text(now, kinds[0]), text(wanted, kinds[1])),
+            _ => text(now.or(wanted), None).to_string(),
         }
     }
 

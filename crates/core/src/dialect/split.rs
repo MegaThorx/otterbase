@@ -141,6 +141,7 @@ mod tests {
         bracket_identifiers: false,
         routine_bodies: false,
         mysql: true,
+        sqlite: false,
     };
 
     fn pieces<'a>(sql: &'a str, rules: &LexRules) -> Vec<&'a str> {

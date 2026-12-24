@@ -256,6 +256,7 @@ fn card(
     };
     let about = match is_skipped {
         true => "never ran".to_owned(),
+        false if !plan.has_numbers() => node.index.clone().unwrap_or_default(),
         false => format!(
             "{} · {cost}",
             ui::count(passed(node).round() as usize, "row", "rows")
@@ -317,11 +318,15 @@ fn card(
         )
         .child(
             // Its share of the whole.
-            div().w_full().h(px(5. * zoom)).bg(theme.muted).child(
-                div()
-                    .h_full()
-                    .w(relative(share as f32))
-                    .bg(color.unwrap_or(ui::series_color(0, cx))),
-            ),
+            div()
+                .w_full()
+                .h(px(5. * zoom))
+                .when(plan.has_numbers(), |this| this.bg(theme.muted))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(share as f32))
+                        .bg(color.unwrap_or(ui::series_color(0, cx))),
+                ),
         )
 }

@@ -63,6 +63,25 @@ impl SchemaPair {
         }));
         pairs
     }
+
+    /// Leaves out what only one side has, for databases that can't create or
+    /// drop a schema. Says what that is.
+    pub fn keep_possible(pairs: &mut Vec<Self>, dialect: &dyn Dialect) -> Vec<String> {
+        if dialect.ddl().is_none_or(|ddl| ddl.features().schemas) {
+            return Vec::new();
+        }
+        let mut notes = Vec::new();
+        pairs.retain(|pair| {
+            let (name, place) = match (&pair.now, &pair.wanted) {
+                (Some(name), None) => (name, "the side to change"),
+                (None, Some(name)) => (name, "the other side"),
+                _ => return true,
+            };
+            notes.push(format!("Only {place} has {name}, so it isn't compared."));
+            false
+        });
+        notes
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -470,7 +489,7 @@ impl SchemaDiff {
                 (*old, &owned(&self.renamed, object)),
                 (*new, &owned(&self.wanted, object)),
                 self.include,
-                self.features(),
+                self.writer().map(|ddl| ddl as &dyn DdlWriter),
             );
             self.name_parts(object, &mut parts);
             let state = match parts.is_empty() {

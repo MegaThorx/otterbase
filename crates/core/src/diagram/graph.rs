@@ -205,7 +205,9 @@ impl Graph {
     pub fn read(catalog: &Catalog, contents: &Contents) -> Self {
         let mut wanted = contents.added.clone();
         if let Some(schema) = contents.schema.as_deref().and_then(|s| catalog.schema(s)) {
-            let drawn = schema.relations.iter().filter(|r| is_drawn(r));
+            // Those of an extension only if somebody adds them.
+            let own = schema.relations.iter().filter(|r| r.extension.is_none());
+            let drawn = own.filter(|r| is_drawn(r));
             wanted.extend(drawn.map(|r| ObjectName::new(schema.name.clone(), r.name.clone())));
         }
         if let Some((table, steps)) = &contents.around {

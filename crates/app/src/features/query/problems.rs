@@ -161,7 +161,15 @@ struct Cache {
     key: Option<Key>,
     statements: HashMap<String, Arc<Vec<Found>>>,
     /// What the server said about statements.
-    examined: HashMap<String, Result<(), (usize, String)>>,
+    examined: HashMap<String, Result<(), Mistake>>,
+}
+
+/// Why a statement can't run, as the server says.
+#[derive(Clone)]
+struct Mistake {
+    offset: usize,
+    message: String,
+    is_syntax: bool,
 }
 
 #[derive(Clone)]
@@ -603,7 +611,8 @@ impl QueryEditor {
         cx: &mut AsyncApp,
     ) -> Option<()> {
         let wanted = this.read_with(cx, |this, cx| {
-            let wanted = ASK_SERVER.get(cx) && checked.is_plain;
+            let is_free = this.dialect(cx).examines_freely();
+            let wanted = is_free || (ASK_SERVER.get(cx) && checked.is_plain);
             let connection = wanted.then(|| this.next_connection(cx)).flatten();
             let path = this.path_known.then(|| this.search_path.clone());
             let dialect = this.dialect(cx);
@@ -612,7 +621,12 @@ impl QueryEditor {
         let Some((connection, path, dialect, cursor)) = wanted.ok()? else {
             return Some(());
         };
+        let is_free = dialect.examines_freely();
+        let off = cx.update(|cx| switched_off(cx));
         let chosen = checked.statements.iter().filter(|statement| {
+            if is_free {
+                return true;
+            }
             let has_error =
                 |one: &Found| one.is_error && statement.range.contains(&one.range.start);
             (statement.range.start <= cursor && cursor <= statement.end)
@@ -620,14 +634,15 @@ impl QueryEditor {
         });
         let chosen = chosen.map(|statement| statement.body.clone());
         let chosen: Vec<_> = chosen
-            .filter(|range| can_examine(&checked.sql[range.clone()], dialect))
-            .take(MAX_EXAMINED)
+            .filter(|range| is_free || can_examine(&checked.sql[range.clone()], dialect))
+            .take(if is_free { MAX_SHOWN } else { MAX_EXAMINED })
             .collect();
         for range in chosen {
             let sql = checked.sql[range.clone()].to_owned();
             let known = {
                 let cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-                cache.examined.get(&sql).cloned()
+                // Where asking is cheap, the answer is always the latest.
+                cache.examined.get(&sql).filter(|_| !is_free).cloned()
             };
             let answer = match known {
                 Some(known) => known,
@@ -637,15 +652,21 @@ impl QueryEditor {
                     };
                     let answer = match session.examine(&sql).recv().await {
                         Ok(Some(Ok(()))) => Ok(()),
-                        // The others may depend on what only the tab knows.
-                        Ok(Some(Err(error))) => match dialect.certain_mistake(&error) {
-                            Some(message) => Err((error.offset.unwrap_or(0), message)),
-                            None => continue,
-                        },
+                        Ok(Some(Err(error))) => {
+                            // The others may depend on what only the tab knows.
+                            let Some(message) = dialect.certain_mistake(&error) else {
+                                continue;
+                            };
+                            Err(Mistake {
+                                offset: error.offset.unwrap_or(0),
+                                message,
+                                is_syntax: dialect.is_syntax_mistake(&error),
+                            })
+                        }
                         _ => continue,
                     };
                     let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-                    if cache.examined.len() > 200 {
+                    if cache.examined.len() > 2 * MAX_SHOWN {
                         cache.examined.clear();
                     }
                     cache.examined.insert(sql.clone(), answer.clone());
@@ -655,15 +676,23 @@ impl QueryEditor {
             let is_error_here = |one: &Found| one.is_error && range.contains(&one.range.start);
             match answer {
                 Ok(()) => checked.found.retain(|one| !is_error_here(one)),
-                Err((offset, message)) if !checked.found.iter().any(is_error_here) => {
-                    let word = word_at(&sql, offset);
+                // With tables that only the script or its session knows, only
+                // the syntax is certain.
+                Err(mistake) if !mistake.is_syntax && !checked.is_plain => {}
+                Err(mistake)
+                    if off.contains(match mistake.is_syntax {
+                        true => &Check::Syntax,
+                        false => &Check::Names,
+                    }) => {}
+                Err(mistake) if !checked.found.iter().any(is_error_here) => {
+                    let word = word_at(&sql, mistake.offset);
                     checked.found.push(Found {
                         text: sql[word.clone()].into(),
                         range: range.start + word.start..range.start + word.end,
-                        message: message.into(),
+                        message: mistake.message.into(),
                         is_error: true,
                         fixes: Arc::default(),
-                        is_syntax: true,
+                        is_syntax: mistake.is_syntax,
                         names: None,
                     });
                 }
@@ -831,6 +860,14 @@ fn can_examine(sql: &str, dialect: &dyn Dialect) -> bool {
 
 fn word_at(sql: &str, offset: usize) -> Range<usize> {
     let start = sql.floor_char_boundary(offset.min(sql.len()));
+    if let Some(quote) = sql[start..]
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '"' | '`'))
+        && let Some(length) = sql[start + 1..].find(quote)
+    {
+        return start..start + length + 2;
+    }
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let length: usize = sql[start..]
         .chars()

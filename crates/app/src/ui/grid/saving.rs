@@ -15,7 +15,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    Environment, QueryError,
+    Environment, QueryError, Stored,
     data::{self, Change, ConflictKind, EditTarget, Known, NewValue, SaveError, SavedRow},
 };
 
@@ -42,7 +42,7 @@ fn known(model: &Model, source: &Source, row: u32, columns: &[usize]) -> Known {
         .filter(|column| !model.is_cut_originally(row, **column))
         .filter_map(|column| {
             let name = source.columns.get(*column)?.clone()?;
-            Some((name, model.original(row, *column).map(str::to_owned)))
+            Some((name, model.stored(row, *column)))
         })
         .collect()
 }
@@ -55,12 +55,7 @@ pub(super) fn plan(model: &Model, source: &Source) -> Result<Plan, SharedString>
     let locate = |row: u32| -> Known {
         locator
             .iter()
-            .map(|(name, column)| {
-                (
-                    name.clone(),
-                    model.original(row, *column).map(str::to_owned),
-                )
-            })
+            .map(|(name, column)| (name.clone(), model.stored(row, *column)))
             .collect()
     };
     let named = |values: &BTreeMap<usize, NewValue>| -> Vec<(String, NewValue)> {
@@ -370,7 +365,7 @@ impl GridView {
                     (RowId::Read(row), SavedRow::Now(mut cells)) => {
                         // What the query computed can't be read again.
                         for column in &computed {
-                            cells[*column] = model.original(row, *column).map(str::to_owned);
+                            cells[*column] = model.stored(row, *column);
                         }
                         model.replace(row, cells);
                     }
@@ -595,12 +590,7 @@ impl GridView {
             .map(|(row, columns)| {
                 let values: Known = locator
                     .iter()
-                    .map(|(name, column)| {
-                        (
-                            name.clone(),
-                            model.original(row, *column).map(str::to_owned),
-                        )
-                    })
+                    .map(|(name, column)| (name.clone(), model.stored(row, *column)))
                     .collect();
                 let dialect = source.dialect;
                 let names = columns.iter().map(|column| {
@@ -627,7 +617,7 @@ impl GridView {
                                 let values = first.map(|first| {
                                     let values = columns.iter().enumerate();
                                     values
-                                        .map(|(ix, column)| (row, *column, first.string(ix)))
+                                        .map(|(ix, column)| (row, *column, first.stored(ix)))
                                         .collect::<Vec<_>>()
                                 });
                                 if let Ok(found) = &mut result {
@@ -707,11 +697,20 @@ fn describe(model: &Model, source: Option<&Source>, row: RowId, kind: &ConflictK
             let is_deleted = model.edits.is_deleted(row);
             let lines = (0..model.columns.len()).filter_map(|column| {
                 source?.columns.get(column)?.as_ref()?;
-                let before = model.original(number, column);
-                let after = now.get(column)?.as_deref();
-                if before == after {
+                let before = model.stored(number, column);
+                let after = now.get(column)?;
+                if before == *after {
                     return None;
                 }
+                // `5` and `'5'` look the same where any kind of value fits.
+                let looks_same = before.as_deref() == after.as_deref();
+                let shown_as = |value: Option<&Stored>| {
+                    let text = shown(value.map(|value| value.text.as_str()));
+                    match value.and_then(|value| value.storage).filter(|_| looks_same) {
+                        Some(storage) => format!("{text} ({})", storage.name()).into(),
+                        None => text,
+                    }
+                };
                 let yours = match model.edits.value(row, column) {
                     _ if is_deleted => "Deleted".into(),
                     Some(NewValue::Default) => "DEFAULT".into(),
@@ -719,7 +718,12 @@ fn describe(model: &Model, source: Option<&Source>, row: RowId, kind: &ConflictK
                     None => "".into(),
                 };
                 let name = model.columns[column].info.name.clone().into();
-                Some(vec![name, shown(before), shown(after), yours])
+                Some(vec![
+                    name,
+                    shown_as(before.as_ref()),
+                    shown_as(after.as_ref()),
+                    yours,
+                ])
             });
             (
                 is_deleted.then_some("You wanted to delete this row."),

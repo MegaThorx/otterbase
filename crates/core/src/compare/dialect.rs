@@ -1,7 +1,10 @@
 //! What reading and changing rows side by side needs to know about a database.
 
 use super::value::{Meaning, Shape};
-use crate::{TypeCategory, catalog::ObjectName};
+use crate::{
+    TypeCategory,
+    catalog::{Column, ObjectName, Relation},
+};
 
 /// A default that every database has in some form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +42,11 @@ pub trait RowDialect: Send + Sync {
     /// What a column of this type can hold.
     fn shape(&self, type_name: &str, category: TypeCategory) -> Shape;
 
+    /// The same for a column whose table matters as well.
+    fn column_shape(&self, _table: &Relation, column: &Column) -> Shape {
+        self.shape(&column.type_name, column.category)
+    }
+
     /// Makes a session write every value the same way and lose nothing, and
     /// sort keys of up to so many bytes.
     fn settings(&self, key_bytes: u64) -> Vec<String>;
@@ -63,6 +71,12 @@ pub trait RowDialect: Send + Sync {
 
     /// Where a table that only this session sees goes, for rows of `table`.
     fn stage(&self, table: &ObjectName, number: usize) -> ObjectName;
+
+    /// An index for the columns of such a table that find a row, where the
+    /// database makes none by itself.
+    fn stage_key(&self, _stage: &ObjectName, _columns: &str) -> Option<String> {
+        None
+    }
 
     /// Goes after a `select` from the table `t` and others, to keep others
     /// from changing its rows.
@@ -91,10 +105,45 @@ pub trait RowDialect: Send + Sync {
         None
     }
 
+    fn pauses_triggers(&self) -> bool {
+        self.pause_triggers("").is_some()
+    }
+
     /// For databases that check foreign keys row by row and never wait until
     /// a statement is done: stops that, and starts it again. Whoever uses this
     /// checks the keys.
     fn pause_keys(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
+    /// For databases that only check foreign keys at the end if they are told
+    /// to: does so within this transaction. The other one selects 1 if they
+    /// are checked at all.
+    fn defer_keys(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
+    /// Whether a table can get foreign keys once it is there.
+    fn adds_foreign_keys(&self) -> bool {
+        true
+    }
+
+    /// Whether a column fills itself in although it doesn't look like it.
+    fn is_numbered(&self, _table: &Relation, _column: &Column) -> bool {
+        false
+    }
+
+    /// Whether only the primary key can count up, all by itself.
+    fn only_numbers_key(&self) -> bool {
+        false
+    }
+
+    /// How the definition of an index calls its table.
+    fn index_table(&self, table: &ObjectName) -> String;
+
+    /// The definition of an index for another table, where that needs more
+    /// than another name after `ON`.
+    fn index_for(&self, _definition: &str, _table: &ObjectName) -> Option<String> {
         None
     }
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use otterbase_core::{
-    TypeCategory,
+    Stored, TypeCategory,
     data::{NewValue, delimited},
 };
 
@@ -22,7 +22,7 @@ const MAX_INLINE: usize = 1000;
 
 /// What a copied block of cells looks like for another grid, which can tell
 /// NULL from empty text.
-pub(super) type CopiedCells = Vec<Vec<Option<String>>>;
+pub(super) type CopiedCells = Vec<Vec<Option<Stored>>>;
 
 /// The way the server writes a value the user may write differently.
 pub(super) fn normal(category: TypeCategory, text: String) -> String {
@@ -230,8 +230,13 @@ impl GridView {
             let model = self.model(cx);
             let is_original = match row {
                 RowId::Read(number) if !model.is_cut_originally(number, column) => {
-                    let original = NewValue::from(model.original(number, column));
-                    original == value
+                    // The same text can be another value, if the column takes any kind.
+                    match &value {
+                        NewValue::Stored(value) => {
+                            model.stored(number, column).as_ref() == Some(value)
+                        }
+                        value => NewValue::from(model.original(number, column)) == *value,
+                    }
                 }
                 RowId::Read(_) => false,
                 RowId::New(_) => value == NewValue::Default,
@@ -473,12 +478,12 @@ impl GridView {
             }
             // Text without any tab or line break is one value, quotes and all.
             if !text.contains(['\t', '\n', '\r']) {
-                return vec![vec![Some(text)]];
+                return vec![vec![Some(text.into())]];
             }
             let rows = delimited::parse(&text, '\t').into_iter();
             let cell = |field: delimited::Field| match field.text.is_empty() && !field.quoted {
                 true => None,
-                false => Some(field.text),
+                false => Some(field.text.into()),
             };
             rows.map(|row| row.into_iter().map(cell).collect())
                 .collect()
@@ -492,8 +497,11 @@ impl GridView {
 
     fn put(&mut self, cells: CopiedCells, as_rows: bool, cx: &mut Context<Self>) {
         // Text that was empty is only sure to be NULL for other types.
-        let value = |category, cell: Option<String>| match cell {
-            Some(text) => entered(category, text),
+        let source = self.source.as_ref();
+        let keeps_kind = source.is_some_and(|source| source.dialect.has_dynamic_types());
+        let value = |category, cell: Option<Stored>| match cell {
+            Some(value) if keeps_kind && value.storage.is_some() => NewValue::Stored(value),
+            Some(value) => entered(category, value.text),
             None => NewValue::Null,
         };
         let grid = self.grid(cx);

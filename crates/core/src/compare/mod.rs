@@ -8,6 +8,7 @@
 mod copy;
 mod dialect;
 mod job;
+mod loose;
 mod rows;
 mod schema;
 mod scratch;
@@ -19,6 +20,8 @@ pub use dialect::{KnownDefault, MappedType, Role, RowDialect};
 pub use job::*;
 pub use rows::*;
 pub use schema::*;
-pub use scratch::Scratch;
+pub use scratch::{Scratch, Workbench};
 pub use snapshot::{Loaded, Snapshot};
-pub use value::{Meaning, Shape, fit};
+pub use value::{Meaning, Shape, Value, fit};
+
+pub use crate::sqlite::value::Affinity;

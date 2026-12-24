@@ -68,7 +68,8 @@ fn first_choice(details: &TableDetails, column: &Column, today: Date) -> Generat
     {
         return Generator::Default;
     }
-    let (base, sizes) = split_type(&column.type_name);
+    let type_name = column.type_name.to_lowercase();
+    let (base, sizes) = split_type(&type_name);
     let is_key = relation
         .primary_key()
         .is_some_and(|key| key.columns == [column.name.clone()]);
@@ -76,10 +77,14 @@ fn first_choice(details: &TableDetails, column: &Column, today: Date) -> Generat
     let words: Vec<&str> = name.split('_').collect();
     let first = sizes.first().copied();
     match column.category {
-        // MySQL's booleans.
-        TypeCategory::Number if base == "tinyint" && first == Some(1) => Generator::Boolean {
-            yes: if words.contains(&"deleted") { 5 } else { 60 },
-        },
+        // Those of MySQL and SQLite.
+        TypeCategory::Number
+            if base == "tinyint" && first == Some(1) || matches!(base, "boolean" | "bool") =>
+        {
+            Generator::Boolean {
+                yes: if words.contains(&"deleted") { 5 } else { 60 },
+            }
+        }
         TypeCategory::Number => match number(&words, base, &sizes, is_key) {
             Generator::Number {
                 min,
@@ -122,6 +127,8 @@ fn first_choice(details: &TableDetails, column: &Column, today: Date) -> Generat
         )),
         TypeCategory::Binary => Generator::Pattern(r"\\x([0-9a-f]{2}){8}".into()),
         TypeCategory::Xml => one_of(&["<a/>", "<a>1</a>"]),
+        // SQLite takes anything there.
+        TypeCategory::Other if type_name.is_empty() => text(&words, relation.name.as_str(), None),
         _ if column.nullable => Generator::Null,
         _ => Generator::Default,
     }

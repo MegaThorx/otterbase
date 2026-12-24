@@ -109,4 +109,5 @@ pub(super) const GRAMMAR: Grammar = Grammar {
         "xmlserialize",
         "xmltable",
     ],
+    only_warnings: false,
 };

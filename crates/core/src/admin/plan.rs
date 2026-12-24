@@ -254,6 +254,16 @@ impl Plan {
         }
     }
 
+    /// Whether the server says how expensive the steps are, and not only which
+    /// ones there are.
+    pub fn has_numbers(&self) -> bool {
+        self.analyzed
+            || self
+                .nodes
+                .iter()
+                .any(|node| node.total_cost > 0. || node.estimated_rows > 0.)
+    }
+
     pub fn weight(&self, node: usize) -> Weight {
         match self.share(node) {
             0.4.. if self.nodes.len() > 1 => Weight::Heavy,

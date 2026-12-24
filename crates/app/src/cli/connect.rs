@@ -11,6 +11,7 @@ use otterbase_store::{Store, Vault};
 use super::{
     Failure,
     args::{ConnectionArgs, FromArgs},
+    tell, tell_part,
 };
 
 const PASSWORD: &str = "OTTERBASE_PASSWORD";
@@ -98,7 +99,7 @@ fn search(
                 let vault = Vault::new(otterbase_store::keychain());
                 let known = vault.credentials(profile.id, profile.remember, &profile.params);
                 if let Some(problem) = &known.problem {
-                    eprintln!("{problem}");
+                    tell(problem);
                 }
                 known.credentials
             }
@@ -170,7 +171,7 @@ fn answer(prompt: Prompt) {
     match &prompt.question {
         Question::Password { user, refused } => {
             if let Some(refused) = refused {
-                eprintln!("{refused}");
+                tell(refused);
             }
             if let Some(password) = secret(format!("Password for {user}: ")) {
                 prompt.answer(Password::new(password));
@@ -187,23 +188,25 @@ fn answer(prompt: Prompt) {
             }
         }
         Question::HostKey { host, key } => {
-            eprintln!("The SSH server {host} isn't known yet. Its key is {key}.");
+            tell(format_args!(
+                "The SSH server {host} isn't known yet. Its key is {key}."
+            ));
             if says_yes() {
                 prompt.accept();
             }
         }
         Question::Confirm { text } => {
-            eprintln!("{text}");
+            tell(text);
             if says_yes() {
                 prompt.accept();
             }
         }
-        Question::Notice { text } => eprintln!("{text}"),
+        Question::Notice { text } => tell(text),
     }
 }
 
 fn says_yes() -> bool {
-    eprint!("Go on? Type yes: ");
+    tell_part(format_args!("Go on? Type yes: "));
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
     read.is_ok() && line.trim().eq_ignore_ascii_case("yes")

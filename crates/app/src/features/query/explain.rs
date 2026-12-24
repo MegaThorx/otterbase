@@ -86,6 +86,12 @@ impl QueryEditor {
             .is_none_or(|id| connections.can_administrate(id, |can| can.explain))
     }
 
+    pub(super) fn can_measure(&self, cx: &App) -> bool {
+        let connections = State::global(cx).connections.read(cx);
+        self.connection
+            .is_none_or(|id| connections.can_administrate(id, |can| can.measured_plans))
+    }
+
     /// Shows how the server would run the statement at the cursor, or runs it
     /// and measures. What it changes is undone, unless the user wants it.
     pub fn explain(&mut self, analyze: bool, cx: &mut Context<Self>) {
@@ -246,9 +252,7 @@ async fn read(session: &Session, sql: String, begin: Option<String>) -> Result<S
     while let Ok(event) = events.recv().await {
         match event {
             QueryEvent::Rows(batch) => {
-                lines.extend(
-                    (0..batch.rows()).map(|row| batch.cell(row, 0).unwrap_or_default().to_owned()),
-                );
+                lines.extend((0..batch.rows()).map(|row| explain::line(&batch, row)));
             }
             QueryEvent::Failed(error) => return Err(error),
             _ => {}
