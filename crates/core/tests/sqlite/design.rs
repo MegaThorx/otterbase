@@ -313,9 +313,10 @@ fn parts_get_other_names_or_go() {
         shop.sql("by code"),
         "CREATE INDEX \"by code\" on customers (code) where code is not null"
     );
+    let log = shop.sql("log").replace('"', "");
     assert!(
-        shop.sql("log")
-            .contains("after update of \"called\" on customers begin")
+        log.contains("after update of called on customers begin"),
+        "{log}"
     );
 
     // A check and a foreign key have no names that SQLite knows.
