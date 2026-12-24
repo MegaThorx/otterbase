@@ -1,5 +1,7 @@
 //! The chosen differences as SQL, for running somewhere else.
 
+use std::path::Path;
+
 use super::{
     Paired, Sync, TableSync,
     pair::rows,
@@ -7,11 +9,11 @@ use super::{
     spool::RowState,
 };
 use crate::{
-    Dialect,
+    Connection, Dialect,
     compare::{dialect::RowDialect, value::fit},
     data::TableDetails,
     dialect::Isolation,
-    transfer::{Control, JobError, Output},
+    transfer::{Compression, Control, IfExists, JobError, Output, Target},
 };
 
 struct Writer<'a> {
@@ -55,9 +57,28 @@ impl Writer<'_> {
 }
 
 impl Sync {
-    /// Writes a script that does the same as [`Sync::run`], but takes the rows
-    /// as they were when they were compared.
-    pub fn write_script(
+    /// Writes a script to a file that does the same as [`Sync::run`], but takes
+    /// the rows as they were when they were compared. `connection` is the side
+    /// that it is for.
+    pub fn export(
+        &self,
+        connection: &Connection,
+        path: &Path,
+        if_exists: IfExists,
+        control: &Control,
+    ) -> Result<(), JobError> {
+        let mut details = Vec::new();
+        for table in &self.tables {
+            details.push(super::describe(connection, &table.diff.pair.now, control)?);
+        }
+        let target = Target::File(path.to_owned());
+        let mut output = Output::create(&target, if_exists, Compression::of(path))?;
+        self.write(&details, connection.dialect(), &mut output, control)?;
+        output.commit()?;
+        Ok(())
+    }
+
+    fn write(
         &self,
         details: &[TableDetails],
         dialect: &dyn Dialect,

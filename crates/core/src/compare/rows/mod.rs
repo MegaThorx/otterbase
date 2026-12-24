@@ -1,6 +1,6 @@
 //! Compares the rows of tables, and makes them the same.
 
-mod pair;
+pub(super) mod pair;
 mod read;
 mod script;
 mod spool;
@@ -8,7 +8,9 @@ mod sync;
 
 use std::{cmp::Ordering, sync::Arc};
 
+pub(super) use pair::rows;
 pub use pair::{Paired, PairedColumn, TablePair};
+pub(super) use read::Stream;
 use read::{Reader, Side, order};
 pub use spool::{RowDiff, RowState, Spool};
 pub use sync::{RowChoice, Sync, SyncOptions, Synced, TableSync};
@@ -146,7 +148,7 @@ impl Comparison {
     }
 }
 
-fn compare(
+pub(super) fn compare(
     pair: Paired,
     now: &Session,
     wanted: &Session,

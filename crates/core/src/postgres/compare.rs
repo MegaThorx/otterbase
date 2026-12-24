@@ -2,7 +2,7 @@ use super::PostgresDialect;
 use crate::{
     Dialect, TypeCategory,
     catalog::ObjectName,
-    compare::{Meaning, RowDialect, Shape},
+    compare::{KnownDefault, MappedType, Meaning, Role, RowDialect, Shape},
 };
 
 /// `character varying(20)` as its name without the number, and the numbers.
@@ -243,5 +243,186 @@ impl RowDialect for PostgresRows {
             format!("alter table {table} disable trigger user"),
             format!("alter table {table} enable trigger user"),
         ))
+    }
+
+    fn product(&self, _: &str) -> &'static str {
+        "PostgreSQL"
+    }
+
+    /// Longer ones are cut without an error.
+    fn fits_name(&self, name: &str) -> bool {
+        name.len() <= 63
+    }
+
+    fn type_for(&self, shape: &Shape, labels: &[String], role: Role) -> MappedType {
+        let sized = |name: &str, size: Option<u64>| match size {
+            Some(size) => format!("{name}({size})"),
+            None => name.to_owned(),
+        };
+        let mut note = None;
+        let name = match shape {
+            Shape::Boolean => "boolean".into(),
+            Shape::Whole { min, max } => {
+                let fits = |bits: u32| *min >= -(1 << (bits - 1)) && *max < 1 << (bits - 1);
+                match () {
+                    () if fits(16) => "smallint".into(),
+                    () if fits(32) => "integer".into(),
+                    () if fits(64) => "bigint".into(),
+                    // Only whole numbers of a certain size can count.
+                    () if role.is_numbered => {
+                        note = Some("only holds numbers up to 9223372036854775807".into());
+                        "bigint".into()
+                    }
+                    () => "numeric(20,0)".into(),
+                }
+            }
+            Shape::Decimal { size: None, .. } => "numeric".into(),
+            Shape::Decimal {
+                size: Some((before, places)),
+                ..
+            } => format!("numeric({},{places})", (before + places).max(1)),
+            Shape::Float { single: true, .. } => "real".into(),
+            Shape::Float { single: false, .. } => "double precision".into(),
+            Shape::Text { .. } if !labels.is_empty() => {
+                note = Some("is text, which takes more than the values of the list".into());
+                "text".into()
+            }
+            Shape::Text {
+                chars,
+                padded: true,
+                ..
+            } => sized("character", *chars),
+            Shape::Text {
+                chars: Some(chars), ..
+            } => sized("character varying", Some(*chars)),
+            Shape::Text { chars: None, .. } => "text".into(),
+            Shape::Bytes { max, fixed, .. } => {
+                if *fixed || max.is_some_and(|max| max < 1000) {
+                    note = Some("takes bytes of any length".into());
+                }
+                "bytea".into()
+            }
+            Shape::Bits {
+                length, varying, ..
+            } => match varying {
+                true => sized("bit varying", *length),
+                false => sized("bit", *length),
+            },
+            Shape::Date { .. } => "date".into(),
+            Shape::Time { places, long } => {
+                if *long {
+                    note = Some("only holds times of a day".into());
+                }
+                format!("time({places}) without time zone")
+            }
+            Shape::Moment { zone, places, .. } => match zone {
+                true => format!("timestamp({places}) with time zone"),
+                false => format!("timestamp({places}) without time zone"),
+            },
+            Shape::Json { .. } => "jsonb".into(),
+            Shape::Uuid => "uuid".into(),
+            Shape::Own { name, .. } => {
+                note = Some(format!("is {name}, stored as text"));
+                "text".into()
+            }
+        };
+        MappedType {
+            name,
+            collation: None,
+            note,
+        }
+    }
+
+    fn read_default(&self, default: &str) -> Option<KnownDefault> {
+        let default = default.trim();
+        let value = match default.strip_prefix('\'') {
+            Some(rest) => {
+                let mut end = 0;
+                let bytes = rest.as_bytes();
+                while end < bytes.len() {
+                    match (bytes[end], bytes.get(end + 1)) {
+                        (b'\'', Some(b'\'')) => end += 2,
+                        (b'\'', _) => break,
+                        _ => end += 1,
+                    }
+                }
+                let cast = rest.get(end + 1..)?;
+                let is_cast = cast.strip_prefix("::").is_some_and(|name| {
+                    let is_plain = |c: char| c.is_alphanumeric() || " _,()\".".contains(c);
+                    name.chars().all(is_plain) && !name.contains("reg")
+                });
+                (cast.is_empty() || is_cast).then(|| rest[..end].replace("''", "'"))?
+            }
+            None => {
+                let (bare, _) = default.split_once("::").unwrap_or((default, ""));
+                let bare = bare.trim_start_matches('(').trim_end_matches(')');
+                match bare.to_ascii_lowercase().as_str() {
+                    "null" => return Some(KnownDefault::Null),
+                    "true" | "false" => bare.to_ascii_lowercase(),
+                    "now"
+                    | "current_timestamp"
+                    | "transaction_timestamp"
+                    | "localtimestamp"
+                    | "statement_timestamp"
+                    | "clock_timestamp" => return Some(KnownDefault::Now),
+                    "gen_random_uuid" | "uuid_generate_v4" => return Some(KnownDefault::Uuid),
+                    number if number.parse::<f64>().is_ok_and(f64::is_finite) => bare.to_owned(),
+                    _ => return None,
+                }
+            }
+        };
+        Some(KnownDefault::Value(value))
+    }
+
+    fn write_default(
+        &self,
+        default: &KnownDefault,
+        type_name: &str,
+        shape: &Shape,
+    ) -> Option<String> {
+        Some(match default {
+            KnownDefault::Null => "NULL".into(),
+            KnownDefault::Value(value) => DIALECT.literal(type_name, value),
+            KnownDefault::Now if matches!(shape, Shape::Moment { .. }) => {
+                "CURRENT_TIMESTAMP".into()
+            }
+            KnownDefault::Uuid if *shape == Shape::Uuid => "gen_random_uuid()".into(),
+            KnownDefault::Uuid if matches!(shape, Shape::Text { .. }) => {
+                "gen_random_uuid()::text".into()
+            }
+            _ => return None,
+        })
+    }
+
+    fn collations(&self) -> &'static str {
+        "select collname from pg_catalog.pg_collation"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_understood() {
+        let value = |text: &str| Some(KnownDefault::Value(text.to_owned()));
+        for (text, wanted) in [
+            ("'a''b'::text", value("a'b")),
+            ("'x'::character varying(3)", value("x")),
+            ("'-5'::integer", value("-5")),
+            ("(-5)", value("-5")),
+            ("0.50", value("0.50")),
+            ("true", value("true")),
+            ("NULL::character varying", Some(KnownDefault::Null)),
+            ("now()", Some(KnownDefault::Now)),
+            ("CURRENT_TIMESTAMP", Some(KnownDefault::Now)),
+            ("gen_random_uuid()", Some(KnownDefault::Uuid)),
+            ("nextval('s.a_id_seq'::regclass)", None),
+            ("('a'::text || 'b'::text)", None),
+            ("'a'::text || 'b'::text", None),
+            ("(now() + '1 day'::interval)", None),
+        ] {
+            assert_eq!(PostgresRows.read_default(text), wanted, "{text}");
+        }
     }
 }

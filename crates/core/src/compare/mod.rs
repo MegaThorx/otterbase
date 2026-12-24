@@ -5,6 +5,7 @@
 //! choose some of them, and writes the script that makes them. [`Loaded`]
 //! reads a catalog from a connection, a [`Snapshot`], or a script.
 
+mod copy;
 mod dialect;
 mod rows;
 mod schema;
@@ -12,7 +13,8 @@ mod scratch;
 mod snapshot;
 mod value;
 
-pub use dialect::RowDialect;
+pub use copy::*;
+pub use dialect::{KnownDefault, MappedType, Role, RowDialect};
 pub use rows::*;
 pub use schema::*;
 pub use scratch::Scratch;

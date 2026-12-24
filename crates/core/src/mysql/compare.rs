@@ -1,7 +1,8 @@
+use super::MySqlDialect;
 use crate::{
-    TypeCategory,
+    Dialect as _, TypeCategory,
     catalog::ObjectName,
-    compare::{Meaning, RowDialect, Shape},
+    compare::{KnownDefault, MappedType, Meaning, Role, RowDialect, Shape},
 };
 
 pub(super) struct MySqlRows;
@@ -202,12 +203,255 @@ impl RowDialect for MySqlRows {
             "set session foreign_key_checks = 1",
         ))
     }
+
+    fn product(&self, version: &str) -> &'static str {
+        match version.contains("MariaDB") {
+            true => "MariaDB",
+            false => "MySQL",
+        }
+    }
+
+    fn fits_name(&self, name: &str) -> bool {
+        name.chars().count() <= 64 && !name.ends_with(' ')
+    }
+
+    fn has_own_index_names(&self) -> bool {
+        true
+    }
+
+    fn type_for(&self, shape: &Shape, labels: &[String], role: Role) -> MappedType {
+        /// More of them don't fit into the key of an index.
+        const KEY: u64 = 255;
+        let mut note = None;
+        let mut mapped = MappedType::default();
+        // Whatever sorts or finds text by its own rules would take different
+        // values for the same.
+        let exact = || Some("utf8mb4_bin".to_owned());
+        let is_key = role.is_key || role.is_reference;
+        let text = |chars: Option<u64>, note: &mut Option<String>| match chars {
+            Some(chars) if chars <= if is_key { 768 } else { 4000 } => {
+                format!("varchar({chars})")
+            }
+            _ if is_key => {
+                *note = Some(format!(
+                    "only holds {KEY} characters, as it is part of a key or an index"
+                ));
+                format!("varchar({KEY})")
+            }
+            _ => "longtext".into(),
+        };
+        mapped.name = match shape {
+            Shape::Boolean => "tinyint(1)".into(),
+            Shape::Whole { min, max } => {
+                let unsigned = if *min >= 0 && *max > i128::from(i64::MAX) {
+                    " unsigned"
+                } else {
+                    ""
+                };
+                let fits = |bits: u32| *min >= -(1 << (bits - 1)) && *max < 1 << (bits - 1);
+                match () {
+                    () if fits(16) => "smallint".into(),
+                    () if fits(32) => "int".into(),
+                    () => format!("bigint{unsigned}"),
+                }
+            }
+            Shape::Decimal {
+                size: Some((before, places)),
+                ..
+            } if before + places <= 65 && *places <= 30 => {
+                format!("decimal({},{places})", (before + places).max(1))
+            }
+            Shape::Decimal { .. } => {
+                note = Some("only holds 35 digits before the point and 30 after it".into());
+                "decimal(65,30)".into()
+            }
+            Shape::Float { single: true, .. } => "float".into(),
+            Shape::Float { single: false, .. } => "double".into(),
+            Shape::Text { .. } if !labels.is_empty() => {
+                let mut same: Vec<_> = labels.iter().map(|label| label.to_lowercase()).collect();
+                same.sort();
+                same.dedup();
+                let is_plain = |label: &String| !label.contains(',') && !label.ends_with(' ');
+                match same.len() == labels.len() && labels.iter().all(is_plain) {
+                    true => {
+                        let labels = labels.iter().map(|label| MySqlDialect.quote_literal(label));
+                        format!("enum({})", labels.collect::<Vec<_>>().join(","))
+                    }
+                    false => {
+                        note = Some("is text, which takes more than the values of the list".into());
+                        mapped.collation = exact();
+                        format!("varchar({KEY})")
+                    }
+                }
+            }
+            Shape::Text {
+                chars: Some(chars),
+                padded: true,
+                ..
+            } if *chars <= 255 => {
+                mapped.collation = is_key.then(exact).flatten();
+                format!("char({chars})")
+            }
+            Shape::Text { chars, .. } => {
+                mapped.collation = is_key.then(exact).flatten();
+                text(*chars, &mut note)
+            }
+            Shape::Bytes { max, fixed, .. } => match max {
+                Some(max) if *fixed && *max <= 255 => format!("binary({max})"),
+                Some(max) if *max <= 3000 => format!("varbinary({max})"),
+                _ if is_key => {
+                    note = Some(format!(
+                        "only holds {KEY} bytes, as it is part of a key or an index"
+                    ));
+                    format!("varbinary({KEY})")
+                }
+                _ => "longblob".into(),
+            },
+            Shape::Bits {
+                length: Some(length),
+                varying: false,
+                ..
+            } if *length <= 64 => format!("bit({length})"),
+            Shape::Bits { length, .. } => {
+                note = Some("is stored as text".into());
+                text(*length, &mut note)
+            }
+            Shape::Date { .. } => "date".into(),
+            Shape::Time { places: 0, .. } => "time".into(),
+            Shape::Time { places, .. } => format!("time({places})"),
+            Shape::Moment { zone, places, .. } => {
+                if *zone {
+                    note = Some("holds times in UTC, without saying so".into());
+                }
+                match places {
+                    0 => "datetime".into(),
+                    _ => format!("datetime({places})"),
+                }
+            }
+            Shape::Json { .. } => "json".into(),
+            Shape::Uuid => {
+                mapped.collation = exact();
+                "char(36)".into()
+            }
+            Shape::Own { name, .. } => {
+                let name = name.clone();
+                let mapped = text(None, &mut note);
+                let more = note
+                    .take()
+                    .map_or(String::new(), |note| format!(", and {note}"));
+                note = Some(format!("is {name}, stored as text{more}"));
+                mapped
+            }
+        };
+        mapped.note = note;
+        mapped
+    }
+
+    fn read_default(&self, default: &str) -> Option<KnownDefault> {
+        let default = default.trim();
+        let bare = default
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or(default);
+        let lower = bare.to_ascii_lowercase();
+        if let Some(rest) = bare.strip_prefix('\'') {
+            let mut value = String::new();
+            let mut chars = rest.chars();
+            loop {
+                match chars.next()? {
+                    '\\' => value.push(match chars.next()? {
+                        '0' => '\0',
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        'Z' => '\x1a',
+                        'b' => '\x08',
+                        other => other,
+                    }),
+                    '\'' => match chars.next() {
+                        Some('\'') => value.push('\''),
+                        None => return Some(KnownDefault::Value(value)),
+                        Some(_) => return None,
+                    },
+                    other => value.push(other),
+                }
+            }
+        }
+        if let Some(bits) = lower
+            .strip_prefix("b'")
+            .and_then(|rest| rest.strip_suffix('\''))
+        {
+            return Some(KnownDefault::Value(bits.to_owned()));
+        }
+        if let Some(digits) = lower
+            .strip_prefix("x'")
+            .and_then(|rest| rest.strip_suffix('\''))
+        {
+            return Some(KnownDefault::Value(format!("0x{digits}")));
+        }
+        Some(match lower.split('(').next().unwrap_or_default() {
+            "null" => KnownDefault::Null,
+            _ if lower.contains("on update") => return None,
+            "current_timestamp" | "now" if !lower.contains(' ') => KnownDefault::Now,
+            "uuid" => KnownDefault::Uuid,
+            _ if lower.parse::<f64>().is_ok_and(f64::is_finite) => {
+                KnownDefault::Value(bare.to_owned())
+            }
+            _ => return None,
+        })
+    }
+
+    fn write_default(
+        &self,
+        default: &KnownDefault,
+        type_name: &str,
+        shape: &Shape,
+    ) -> Option<String> {
+        // Long values only take an expression.
+        let is_long = ["text", "blob", "json"]
+            .iter()
+            .any(|end| type_name.ends_with(end));
+        Some(match default {
+            KnownDefault::Null => "NULL".into(),
+            KnownDefault::Value(value) => {
+                let literal = MySqlDialect.literal(type_name, value);
+                match is_long {
+                    true => format!("({literal})"),
+                    false => literal,
+                }
+            }
+            KnownDefault::Now => match shape {
+                Shape::Moment { places: 0, .. } => "CURRENT_TIMESTAMP".into(),
+                Shape::Moment { places, .. } => format!("CURRENT_TIMESTAMP({places})"),
+                _ => return None,
+            },
+            KnownDefault::Uuid if matches!(shape, Shape::Text { .. } | Shape::Uuid) => {
+                "(uuid())".into()
+            }
+            KnownDefault::Uuid => return None,
+        })
+    }
+
+    fn table_options(&self) -> Vec<String> {
+        vec!["engine=InnoDB".into(), "collate=utf8mb4_unicode_ci".into()]
+    }
+
+    fn collations(&self) -> &'static str {
+        "select collation_name from information_schema.collations"
+    }
+
+    fn common_collation(&self, name: &str) -> Option<String> {
+        let ending = match name.ends_with("_bin") || name.ends_with("_cs") {
+            true => "bin",
+            false => "unicode_ci",
+        };
+        Some(format!("utf8mb4_{ending}"))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Dialect as _, mysql::MySqlDialect};
 
     #[test]
     fn types_say_what_they_hold() {
@@ -228,5 +472,25 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn defaults_are_understood() {
+        let value = |text: &str| Some(KnownDefault::Value(text.to_owned()));
+        for (text, wanted) in [
+            ("'a''b\\'c\\\\'", value("a'b'c\\")),
+            ("('x')", value("x")),
+            ("b'101'", value("101")),
+            ("-1.50", value("-1.50")),
+            ("NULL", Some(KnownDefault::Null)),
+            ("current_timestamp(6)", Some(KnownDefault::Now)),
+            ("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP", None),
+            ("(uuid())", Some(KnownDefault::Uuid)),
+            ("(1 + 1)", None),
+            ("'a' 'b'", None),
+            ("(now() + interval 1 day)", None),
+        ] {
+            assert_eq!(MySqlRows.read_default(text), wanted, "{text}");
+        }
     }
 }

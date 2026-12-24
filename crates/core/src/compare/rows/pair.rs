@@ -213,7 +213,7 @@ impl TablePair {
     }
 }
 
-pub(super) fn rows(dialect: &dyn Dialect) -> Result<&'static dyn RowDialect, JobError> {
+pub(in crate::compare) fn rows(dialect: &dyn Dialect) -> Result<&'static dyn RowDialect, JobError> {
     let missing = || JobError::invalid("Rows of this kind of database can't be compared.");
     dialect.rows().ok_or_else(missing)
 }
@@ -228,6 +228,43 @@ fn find<'a, T>(all: &'a [T], name: impl Fn(&T) -> &str, wanted: &str) -> Option<
         .iter()
         .filter(|one| name(one).to_lowercase() == wanted.to_lowercase());
     similar.next().filter(|_| similar.next().is_none())
+}
+
+impl TablePair {
+    /// For the rows of a copy, whose columns are all known.
+    pub(in crate::compare) fn of_copy(&self, table: &crate::compare::PlannedTable) -> Paired {
+        let mut columns: Vec<_> = table
+            .columns
+            .iter()
+            .filter(|column| column.is_copied)
+            .map(|column| PairedColumn {
+                now: column.to.clone(),
+                wanted: column.from.clone(),
+                now_shape: column.to_shape.clone(),
+                wanted_shape: column.from_shape.clone(),
+                now_type: column.to_type.clone(),
+                meaning: column
+                    .to_shape
+                    .meaning(&column.from_shape)
+                    .unwrap_or(Meaning::Raw),
+                is_key: self.key.contains(&column.to),
+                nullable: !self.key.contains(&column.to),
+                is_identity: false,
+            })
+            .collect();
+        let place = |column: &PairedColumn| {
+            let place = self.key.iter().position(|name| *name == column.now);
+            place.unwrap_or(self.key.len())
+        };
+        columns.sort_by_key(place);
+        Paired {
+            now: self.now.clone(),
+            wanted: self.wanted.clone(),
+            columns,
+            keys: self.key.len(),
+            notes: Vec::new(),
+        }
+    }
 }
 
 impl Paired {
