@@ -22,6 +22,12 @@ const PAUSE: Duration = Duration::from_millis(5);
 /// How long to try if somebody has something locked.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+/// In one statement, as each takes the time to the server and back. Exactly
+/// this may also run on read-only connections.
+pub(super) const PREPARE: &str = "select set_config('search_path', '', false), \
+                                  set_config('jit', 'off', false), \
+                                  set_config('lock_timeout', '50ms', false)";
+
 /// Makes a session ready for [`read`].
 ///
 /// - The server leaves out the schema of names on the search path. Without
@@ -32,9 +38,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 ///   cancels one of the two. It must not be the other one, so we let go sooner
 ///   and try again.
 pub(super) async fn prepare(session: &Session) -> Result<(), QueryError> {
-    let sql = "select set_config('search_path', '', false), set_config('jit', 'off', false), \
-               set_config('lock_timeout', '50ms', false)";
-    session.fetch(sql).await.map(drop)
+    session.fetch(PREPARE).await.map(drop)
 }
 
 /// The answers to [`queries`].

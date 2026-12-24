@@ -2,6 +2,7 @@ use super::{
     compare::PostgresRows,
     ddl::PostgresDdl,
     grammar::GRAMMAR,
+    introspect,
     keywords::{KEYWORDS, NOT_FOR_FUNCTIONS},
     vocabulary::VOCABULARY,
 };
@@ -539,7 +540,8 @@ where p.proname in ({names})"
         let switches_mode = words.has_sequence(&["read", "write"])
             || (matches!(first, "set" | "reset")
                 && words.has_any(&["transaction_read_only", "default_transaction_read_only"]));
-        if switches_mode || words.has("set_config") || words.escaped_name {
+        let sets = words.has("set_config") && statement.trim() != introspect::PREPARE;
+        if switches_mode || sets || words.escaped_name {
             return refuse("statements that could switch that off aren't allowed.");
         }
         None

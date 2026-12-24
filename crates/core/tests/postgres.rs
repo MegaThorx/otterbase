@@ -404,6 +404,19 @@ fn a_session_made_writable_behind_our_back_is_refused() {
 }
 
 #[test]
+fn a_read_only_connection_reads_definitions() {
+    let Some((_core, connection)) = open(|profile| profile.params.read_only = true) else {
+        return;
+    };
+    let schema = otterbase_core::catalog::Introspect::schema("pg_catalog");
+    let catalog = connection.introspect(schema).recv_blocking().unwrap();
+    assert!(!catalog.unwrap().schemas.is_empty());
+    let table = otterbase_core::catalog::ObjectName::new("pg_catalog", "pg_class");
+    let details = connection.describe_table(&table).recv_blocking().unwrap();
+    assert!(details.unwrap().is_some());
+}
+
+#[test]
 fn browsing_does_not_wait_for_a_running_query() {
     let Some((_core, connection)) = open(|_| {}) else {
         return;
