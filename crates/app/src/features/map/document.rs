@@ -516,6 +516,49 @@ impl MapDocument {
     }
 }
 
+#[cfg(test)]
+impl MapDocument {
+    pub fn is_ready(&self) -> bool {
+        self.reading.is_none()
+            && self.coloring.is_none()
+            && self.sketching.is_none()
+            && self.camera.is_some()
+            && self.sketch.scale > 0.
+    }
+
+    pub fn shapes(&self) -> &Shapes {
+        self.shapes.as_ref().unwrap()
+    }
+
+    pub fn colors(&self) -> &Colors {
+        &self.colors
+    }
+
+    pub fn color_by(&mut self, column: &str, cx: &mut Context<Self>) {
+        self.color = Some(SharedString::new(column));
+        self.recolor(cx);
+    }
+
+    pub fn selected(&self) -> Vec<usize> {
+        let mut selected: Vec<_> = self.selected.iter().copied().collect();
+        selected.sort_unstable();
+        selected
+    }
+
+    /// Clicks in the middle of a shape.
+    pub fn click_on(&mut self, ix: usize, adds: bool, cx: &mut Context<Self>) {
+        let shape = self.shapes().shapes[ix].as_ref().unwrap();
+        let bounds = shape.bounds().unwrap();
+        let middle = Spot::new(
+            (bounds.min.x + bounds.max.x) / 2.,
+            (bounds.min.y + bounds.max.y) / 2.,
+        );
+        let at = self.camera.unwrap().to_screen(middle);
+        let at = self.bounds.borrow().center() + point(px(at.x as f32), px(at.y as f32));
+        self.click(at, adds, cx);
+    }
+}
+
 /// Read once, for all maps.
 fn world() -> &'static [Option<Geometry>] {
     static WORLD: std::sync::OnceLock<Vec<Option<Geometry>>> = std::sync::OnceLock::new();
