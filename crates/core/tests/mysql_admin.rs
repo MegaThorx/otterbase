@@ -10,9 +10,9 @@ use common::{block_on, fetch, run};
 use otterbase_core::{
     Core, QueryError, Rows, Session,
     admin::{
-        Activity, Administration, MaintenanceTarget, MaintenanceTask, MatchKind, Scope, SearchType,
-        ServerSession, SessionState, StatementOrder, Statements, StatementsQuery, ValueSearch,
-        lock_tree,
+        Activity, Administration, ExplainOptions, MaintenanceTarget, MaintenanceTask, MatchKind,
+        Plan, PlanFacts, Scope, SearchType, ServerSession, SessionState, StatementOrder,
+        Statements, StatementsQuery, Tip, TipKind, ValueSearch, lock_tree,
     },
     catalog::ObjectName,
 };
@@ -583,5 +583,205 @@ fn finds_values() {
             assert_eq!(found, expected, "{text} {kind:?} {is_exact}");
         }
         run(session, "drop database admin_find");
+    });
+}
+
+fn try_explain(session: &Session, sql: &str, analyze: bool) -> Result<Plan, QueryError> {
+    let admin = admin(session);
+    let options = ExplainOptions {
+        analyze,
+        ..ExplainOptions::default()
+    };
+    let explain = admin.explain(session.server(), sql, options)?;
+    let settings = admin.explain_settings(session.server(), &explain);
+    if let Some([before, _]) = settings {
+        run(session, before);
+    }
+    let rows = fetch(session, &explain);
+    if let Some([_, after]) = settings {
+        run(session, after);
+    }
+    let plan = admin.read_plan(rows?.iter().next().unwrap().text(0))?;
+    // A plan that was kept is read again without the server.
+    assert_eq!(admin.read_plan(&plan.raw).unwrap(), plan);
+    Ok(plan)
+}
+
+fn explain(session: &Session, sql: &str, analyze: bool) -> (Plan, PlanFacts, Vec<Tip>) {
+    let admin = admin(session);
+    let plan = try_explain(session, sql, analyze).unwrap_or_else(|error| panic!("{sql}: {error}"));
+    assert_eq!(plan.analyzed, analyze, "{sql}");
+    let facts = block_on(admin.plan_facts(session, sql, &plan)).unwrap();
+    let tips = admin.plan_tips(&plan, &facts);
+    (plan, facts, tips)
+}
+
+#[test]
+fn plans_with_tips() {
+    on_each(|server, session| {
+        database(session, "admin_plans");
+        run(
+            session,
+            "create table big (id int primary key auto_increment, a int, b varchar(50), c text);
+             insert into big (a, b, c) values (1, 'x', 'y'), (2, 'x', 'y');
+             create table small (id int primary key, a int); insert into small values (1, 5)",
+        );
+        for _ in 0..16 {
+            run(
+                session,
+                "insert into big (a, b, c) select id, b, c from big",
+            );
+        }
+        run(
+            session,
+            "update big set a = id % 3000, b = concat('text ', id % 20000)",
+        );
+        run(session, "analyze table big, small");
+        for analyze in [false, true] {
+            // MariaDB has no guess about a column without statistics.
+            if server.is_maria && !analyze {
+                continue;
+            }
+            for sql in [
+                "select * from big where a = 5",
+                "select o.id from admin_plans.big as o where o.a = 5 and c = 'z'",
+            ] {
+                let (plan, facts, tips) = explain(session, sql, analyze);
+                assert_eq!(facts.tables[0].indexes, [["id"]]);
+                assert!(!facts.tables[0].columns.contains(&"c".to_owned()));
+                let index = tips.iter().find(|tip| tip.kind == TipKind::MissingIndex);
+                let index = index.unwrap_or_else(|| panic!("{}", plan.text));
+                assert_eq!(
+                    index.sql.as_deref(),
+                    Some("create index `a` on `admin_plans`.`big` (`a`);")
+                );
+            }
+        }
+        let (plan, _, tips) = explain(session, "select * from big where a = 5", true);
+        assert!(plan.execution_time.unwrap() > 0.);
+        let shares: f64 = (0..plan.nodes.len()).map(|ix| plan.share(ix)).sum();
+        assert!((shares - 1.).abs() < 0.001);
+        assert!(plan.nodes.iter().any(|node| node.misjudged().is_some()));
+        // One that guesses 10% and one that guesses everything.
+        let wrong = tips.iter().find(|tip| tip.kind == TipKind::WrongEstimate);
+        let sql = wrong.unwrap().sql.as_ref().unwrap();
+        run(session, sql);
+        let (_, facts, tips) = explain(session, "select * from big where a = 5", true);
+        assert!(facts.tables[0].is_analyzed);
+        assert!(tips.iter().all(|tip| tip.kind != TipKind::WrongEstimate));
+        run(session, "create index `a` on `admin_plans`.`big` (`a`)");
+        for quiet in [
+            "select * from big where a = 5",
+            "select * from big limit 5",
+            "select count(*) from big",
+        ] {
+            assert_eq!(explain(session, quiet, true).2, [], "{quiet}");
+        }
+        let (_, _, tips) = explain(session, "select * from big where upper(b) = 'X'", true);
+        assert_eq!(tips[0].kind, TipKind::WastedRows);
+        if server.is_maria {
+            run(session, "set sort_buffer_size = 32768");
+            let (_, _, tips) = explain(session, "select * from big order by b, id", true);
+            let spill = tips.iter().find(|tip| tip.kind == TipKind::Spill).unwrap();
+            run(session, spill.sql.as_ref().unwrap());
+            let (_, _, tips) = explain(session, "select * from big order by b, id", true);
+            assert!(tips.iter().all(|tip| tip.kind != TipKind::Spill));
+        }
+
+        // Everything a statement can be made of has to be readable.
+        for sql in [
+            "with x as (select a, count(*) n from big group by a order by n desc limit 5)
+             select s.id, x.n, (select max(id) from big b where b.a = s.a) from x
+             left join small s on s.a = x.a where s.id not in (select a from small where a > 7)
+             union all select 1, 2, 3 union select id, a, 4 from small",
+            "select a, row_number() over (partition by a order by b) from big where id < 50",
+            "select distinct b from big b1 where exists (select 1 from small s where s.id = b1.a)",
+            "select * from small s join big b on b.b = s.a having s.a > 1 order by b.c",
+            "select b, count(*) from big group by b with rollup",
+            "select * from small where id = 1",
+            "select * from small where 1 = 0",
+            "select 1",
+            "values (1), (2)",
+            "select 'it''s -> a (cost=1 rows=2)\n-> x' from small where a <> '\n-> y  (cost=3)'",
+        ] {
+            let sql = match sql.starts_with("values") && !server.is_maria {
+                true => "values row(1), row(2)",
+                false => sql,
+            };
+            for analyze in [false, true] {
+                let (plan, ..) = explain(session, sql, analyze);
+                assert!(!plan.text.is_empty() && !plan.nodes.is_empty());
+                assert!(plan.nodes.iter().all(|node| !node.kind.is_empty()));
+                if analyze {
+                    let is_measured =
+                        |node: &otterbase_core::admin::PlanNode| node.actual.is_some();
+                    assert!(plan.nodes.iter().all(is_measured), "{}", plan.text);
+                }
+            }
+        }
+        run(session, "drop database admin_plans");
+    });
+}
+
+#[test]
+fn measuring_changes() {
+    on_each(|server, session| {
+        let admin = admin(session);
+        database(session, "admin_measure");
+        run(
+            session,
+            "create table a (id int primary key auto_increment, n int); insert into a values (1, 1), (2, 2);
+             create table b (id int primary key, n int); insert into b values (1, 5);
+             create table old (id int primary key, n int) engine = MyISAM; insert into old values (1, 1)",
+        );
+        let content = || {
+            let rows = fetch(session, "select sum(n), count(*) from a").unwrap();
+            let row = rows.iter().next().unwrap();
+            format!("{} {}", row.text(0), row.text(1))
+        };
+        let single = ["update a set n = 9", "delete from a where id = 1"];
+        for sql in [
+            single[0],
+            single[1],
+            "insert into a (n) select n from b",
+            "update a join b on a.id = b.id set a.n = 7",
+            "delete a from a join b on a.id = b.id",
+            "replace into a values (1, 100)",
+            "insert into a (n) values (4)",
+        ] {
+            let (plan, ..) = explain(session, sql, false);
+            assert!(!plan.nodes.is_empty());
+            assert_eq!(content(), "3 2", "{sql}");
+            let measuring = block_on(admin.measuring(session, sql));
+            if !server.is_maria && single.contains(&sql) {
+                assert!(measuring.unwrap_err().message.contains("single table"));
+                assert!(try_explain(session, sql, true).is_err());
+                continue;
+            }
+            let measuring = measuring.unwrap();
+            assert!(measuring.can_roll_back);
+            assert_eq!(measuring.changes_rows, server.is_maria);
+            run(session, "begin");
+            try_explain(session, sql, true).unwrap();
+            assert_eq!(content() != "3 2", measuring.changes_rows, "{sql}");
+            run(session, "rollback");
+            assert_eq!(content(), "3 2");
+        }
+        let into_old = "insert into old select id + 5, n from a";
+        let measuring = block_on(admin.measuring(session, into_old)).unwrap();
+        assert_eq!(measuring.can_roll_back, !server.is_maria);
+        if server.is_maria {
+            let about = measuring.about;
+            assert!(about.contains("admin_measure.old uses MyISAM"), "{about}");
+        }
+        for sql in [
+            "create table x (a int)",
+            "alter table a add b int",
+            "analyze table a",
+        ] {
+            let error = try_explain(session, sql, true).unwrap_err();
+            assert!(error.message.contains("has no plan"), "{error}");
+        }
+        run(session, "drop database admin_measure");
     });
 }

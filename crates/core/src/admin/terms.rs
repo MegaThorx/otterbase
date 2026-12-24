@@ -24,8 +24,6 @@ pub struct Terms {
     pub tables_note: &'static str,
     /// What to say about a table that this user can't look after.
     pub not_maintainable: &'static str,
-    /// What a block of a plan is, such as `Blocks of 8 kB`.
-    pub blocks: &'static str,
 }
 
 /// A chart of the dashboard.
@@ -125,7 +123,6 @@ impl Default for Terms {
             has_dead_rows: false,
             tables_note: "",
             not_maintainable: "",
-            blocks: "Blocks",
         }
     }
 }

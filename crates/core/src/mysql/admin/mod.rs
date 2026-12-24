@@ -3,11 +3,15 @@
 //! little everywhere.
 
 mod activity;
+mod explain;
 mod maintenance;
 mod metrics;
+mod plan_blocks;
+mod plan_tree;
 mod search;
 mod statements;
 mod terms;
+mod tips;
 
 use async_trait::async_trait;
 
@@ -15,9 +19,10 @@ use super::{dialect::MySqlDialect, introspect::Version};
 use crate::{
     Dialect as _, QueryError, Rows, ServerInfo, Session,
     admin::{
-        Activity, Administration, IndexHealth, IndexReport, MaintenanceReport, MaintenanceTarget,
-        MaintenanceTask, Overview, Sample, Scope, SearchTable, ServerSession, Statements,
-        StatementsQuery, TableHealth, TableSearch, Terms, ValueSearch,
+        Activity, Administration, ExplainOptions, IndexHealth, IndexReport, MaintenanceReport,
+        MaintenanceTarget, MaintenanceTask, Measuring, Overview, Plan, PlanFacts, Sample, Scope,
+        SearchTable, ServerSession, Statements, StatementsQuery, TableHealth, TableSearch, Terms,
+        Tip, ValueSearch,
     },
 };
 
@@ -147,6 +152,40 @@ impl Administration for MySqlAdministration {
 
     fn enter_database(&self, name: &str) -> Option<String> {
         Some(format!("use {}", identifier(name)))
+    }
+
+    fn explain(
+        &self,
+        server: &ServerInfo,
+        statement: &str,
+        options: ExplainOptions,
+    ) -> Result<String, QueryError> {
+        explain::statement(server, statement, options)
+    }
+
+    fn explain_settings(&self, server: &ServerInfo, explain: &str) -> Option<[&'static str; 2]> {
+        explain::settings(server, explain)
+    }
+
+    async fn measuring(&self, session: &Session, sql: &str) -> Result<Measuring, QueryError> {
+        explain::measuring(session, sql).await
+    }
+
+    fn read_plan(&self, text: &str) -> Result<Plan, QueryError> {
+        explain::read(text)
+    }
+
+    async fn plan_facts(
+        &self,
+        session: &Session,
+        statement: &str,
+        plan: &Plan,
+    ) -> Result<PlanFacts, QueryError> {
+        explain::facts(session, statement, plan).await
+    }
+
+    fn plan_tips(&self, plan: &Plan, facts: &PlanFacts) -> Vec<Tip> {
+        tips::tips(plan, facts)
     }
 
     async fn table_health(&self, session: &Session) -> Result<Vec<TableHealth>, QueryError> {

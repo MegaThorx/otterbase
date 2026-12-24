@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use otterbase_core::{
     Origin, QueryError, QueryEvent, Request, Session, TransactionState,
-    admin::ExplainOptions,
+    admin::{ExplainOptions, Measuring},
     dialect::{Risk, redact},
 };
 
@@ -33,6 +33,13 @@ struct Always {
 }
 
 impl Always {
+    fn new(session: &Session, sql: &'static str) -> Self {
+        Self {
+            session: session.clone(),
+            sql: Some(sql),
+        }
+    }
+
     /// Sends it even if nobody waits for the answer.
     fn send(&mut self) -> Option<otterbase_core::Query> {
         let query = self.session.run(Request {
@@ -138,7 +145,14 @@ impl QueryEditor {
         if analyze && dialect.risk(&sql) != Risk::Reads {
             let window = this.read_with(cx, |this, _| this.window).ok()?;
             let shown = redact(&statement, dialect.lex_rules()).into_owned();
-            let answer = window.update(cx, |_, window, cx| ask(shown, window, cx));
+            let measuring = match admin.measuring(&session, &statement).await {
+                Ok(measuring) => measuring,
+                Err(error) => {
+                    fail(&error.to_string(), cx);
+                    return None;
+                }
+            };
+            let answer = window.update(cx, |_, window, cx| ask(shown, measuring, window, cx));
             changes = answer.ok()?.recv().await.ok()?;
         }
         let allowed = cx.update(|cx| guard::allows(connection, &sql, cx));
@@ -152,14 +166,28 @@ impl QueryEditor {
         }
         Self::settle(this, cx).await?;
 
-        let explained = match (analyze, changes) {
-            (true, Changes::RollBack) => measure(&session, sql).await,
-            _ => {
-                let begin = this.read_with(cx, |this, cx| this.begin(cx)).ok()?;
-                let begin = begin.filter(|_| analyze);
-                read(&session, sql, begin).await
+        let form = admin.explain_settings(session.server(), &sql);
+        let begin = this.read_with(cx, |this, cx| this.begin(cx)).ok()?;
+        let explained = async {
+            // The user's own statements get their form back afterwards.
+            let form = match form {
+                Some([before, after]) => {
+                    let after = Always::new(&session, after);
+                    Always::new(&session, before).now().await?;
+                    Some(after)
+                }
+                None => None,
+            };
+            let explained = match (analyze, changes) {
+                (true, Changes::RollBack) => measure(&session, sql).await,
+                _ => read(&session, sql, begin.filter(|_| analyze)).await,
+            };
+            if let Some(form) = form {
+                form.now().await?;
             }
+            explained
         };
+        let explained: Result<String, QueryError> = explained.await;
         let text = match explained {
             Ok(text) => text,
             Err(error) => {
@@ -197,16 +225,8 @@ async fn measure(session: &Session, sql: String) -> Result<String, QueryError> {
         }
     };
     // Before it starts: it could be stopped while the answer is on its way.
-    let undo = Always {
-        session: session.clone(),
-        sql: Some(undo),
-    };
-    Always {
-        session: session.clone(),
-        sql: Some(start),
-    }
-    .now()
-    .await?;
+    let undo = Always::new(session, undo);
+    Always::new(session, start).now().await?;
     let result = read(session, sql, None).await;
     let undone = undo.now().await;
     let text = result?;
@@ -238,14 +258,20 @@ async fn read(session: &Session, sql: String, begin: Option<String>) -> Result<S
 }
 
 /// What to do about changes. Closed without an answer if the user cancels.
-fn ask(statement: String, window: &mut Window, cx: &mut App) -> async_channel::Receiver<Changes> {
+fn ask(
+    statement: String,
+    measuring: Measuring,
+    window: &mut Window,
+    cx: &mut App,
+) -> async_channel::Receiver<Changes> {
     let (answer, answered) = bounded(1);
     window.open_dialog(cx, move |dialog, _, cx| {
         let (kept, undone) = (answer.clone(), answer.clone());
-        let text = "To measure this statement, the server has to run it. In a transaction that \
-                    is rolled back, its changes don't stay. Numbers taken from sequences stay \
-                    used, and so does everything that functions or triggers do outside of the \
-                    database. Rows it changes are locked until it is done.";
+        let Measuring {
+            about,
+            can_roll_back,
+            changes_rows,
+        } = measuring.clone();
         dialog
             .title("This statement changes data")
             .w(px(600.))
@@ -255,32 +281,39 @@ fn ask(statement: String, window: &mut Window, cx: &mut App) -> async_channel::R
                     .gap_3()
                     .text_sm()
                     .child(ui::code_block(statement.clone().into(), cx))
-                    .child(text),
+                    .child(about),
             )
             .footer(
                 DialogFooter::new()
                     .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(
-                        Button::new("keep")
-                            .label("Run and keep the changes")
-                            .outline()
-                            .danger()
-                            .on_click(move |_, window, cx| {
-                                let _ = kept.try_send(Changes::Keep);
-                                window.close_dialog(cx);
-                            }),
-                    )
-                    .child(
-                        DialogAction::new().child(
-                            Button::new("roll-back")
-                                .label("Run and roll back")
-                                .primary(),
-                        ),
-                    ),
+                    .when(changes_rows, |this| {
+                        this.child(
+                            Button::new("keep")
+                                .label("Run and keep the changes")
+                                .outline()
+                                .danger()
+                                .on_click(move |_, window, cx| {
+                                    let _ = kept.try_send(Changes::Keep);
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                    })
+                    .when(can_roll_back, |this| {
+                        let label = match changes_rows {
+                            true => "Run and roll back",
+                            false => "Measure",
+                        };
+                        this.child(
+                            DialogAction::new()
+                                .child(Button::new("roll-back").label(label).primary()),
+                        )
+                    }),
             )
             .on_ok(move |_, _, _| {
-                let _ = undone.try_send(Changes::RollBack);
-                true
+                if can_roll_back {
+                    let _ = undone.try_send(Changes::RollBack);
+                }
+                can_roll_back
             })
     });
     ui::hold_focus(window, cx);

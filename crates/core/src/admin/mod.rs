@@ -8,6 +8,7 @@
 //! computed from them, are the same for every database.
 
 mod activity;
+pub(crate) mod advice;
 mod maintenance;
 mod metrics;
 mod plan;
@@ -117,13 +118,34 @@ pub trait Administration: Send + Sync {
         unsupported()
     }
 
+    /// Statements to run before and after the one of [`Self::explain`], for
+    /// servers where a setting decides about the form of the answer.
+    fn explain_settings(&self, _server: &ServerInfo, _explain: &str) -> Option<[&'static str; 2]> {
+        None
+    }
+
+    /// What it means to measure a statement that isn't only a query. Fails if
+    /// that is impossible.
+    async fn measuring(
+        &self,
+        _session: &Session,
+        _statement: &str,
+    ) -> Result<Measuring, QueryError> {
+        Ok(Measuring::default())
+    }
+
     /// Reads what [`Self::explain`] returned.
     fn read_plan(&self, _text: &str) -> Result<Plan, QueryError> {
         unsupported()
     }
 
     /// What the tips need to know about the tables of a plan.
-    async fn plan_facts(&self, _session: &Session, _plan: &Plan) -> Result<PlanFacts, QueryError> {
+    async fn plan_facts(
+        &self,
+        _session: &Session,
+        _statement: &str,
+        _plan: &Plan,
+    ) -> Result<PlanFacts, QueryError> {
         Ok(PlanFacts::default())
     }
 

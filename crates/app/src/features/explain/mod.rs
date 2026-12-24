@@ -56,7 +56,7 @@ impl Explained {
         let read = async move { admin.read_plan(&text) };
         let plan = cx.background_executor().spawn(read).await?;
         // The plan is worth showing without them.
-        let facts = admin.plan_facts(session, &plan).await;
+        let facts = admin.plan_facts(session, &statement, &plan).await;
         let tips = facts.map_or_else(|_| Vec::new(), |facts| admin.plan_tips(&plan, &facts));
         let rules = driver.dialect().lex_rules();
         Ok(Self {
@@ -135,6 +135,10 @@ pub fn open_generic(
                 generic: sql.contains('$') && admin.terms(session.server()).explains_without_values,
             };
             let explain = admin.explain(session.server(), &sql, options)?;
+            // This session isn't used for anything else.
+            if let Some([before, _]) = admin.explain_settings(session.server(), &explain) {
+                session.fetch(before).await?;
+            }
             let rows = session.fetch(&explain).await?;
             let lines: Vec<_> = rows.iter().map(|row| row.text(0).to_owned()).collect();
             Explained::read(connection, &session, sql, lines.join("\n"), cx).await

@@ -318,6 +318,7 @@ left join pg_namespace pn on pn.oid = p.relnamespace"
     let rows = session.fetch(&sql).await?;
     let tables = rows.iter().map(|row| TableFacts {
         name: ObjectName::new(row.text(0), row.text(1)),
+        alias: String::new(),
         rows: row.parse(2),
         columns: json_list(row.get(3)),
         indexes: row

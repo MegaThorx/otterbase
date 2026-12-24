@@ -363,7 +363,7 @@ fn server_info(version: &str) -> ServerInfo {
             read_only_sessions: true,
             transactions: true,
             transactional_ddl: false,
-            explain: false,
+            explain: true,
             materialized_views: false,
             partitions: true,
             functions: true,

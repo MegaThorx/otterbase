@@ -11,6 +11,31 @@ pub struct ExplainOptions {
     pub generic: bool,
 }
 
+/// What happens when a statement that changes something is measured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Measuring {
+    /// For the user, who decides about it.
+    pub about: String,
+    /// Whether the changes can be undone.
+    pub can_roll_back: bool,
+    /// Whether the server really makes the changes, so that they can be kept.
+    pub changes_rows: bool,
+}
+
+impl Default for Measuring {
+    fn default() -> Self {
+        Self {
+            about: "To measure this statement, the server has to run it. In a transaction that is \
+                    rolled back, its changes don't stay. Numbers taken from sequences stay used, \
+                    and so does everything that functions or triggers do outside of the database. \
+                    Rows it changes are locked until it is done."
+                .to_owned(),
+            can_roll_back: true,
+            changes_rows: true,
+        }
+    }
+}
+
 /// How a server runs a statement: a tree of steps, each of which gets its
 /// rows from those below it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -32,6 +57,8 @@ pub struct Plan {
     pub text: String,
     /// As the server sent it.
     pub raw: String,
+    /// What a block is, such as `Blocks of 8 kB`.
+    pub blocks: &'static str,
 }
 
 /// One step. Times are in milliseconds.
@@ -270,6 +297,9 @@ pub struct PlanFacts {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TableFacts {
     pub name: ObjectName,
+    /// How the statement calls it, for servers whose plans don't tell which
+    /// table that is.
+    pub alias: String,
     pub rows: Option<f64>,
     pub columns: Vec<String>,
     /// The columns of each complete index, in their order. An expression is
@@ -285,6 +315,10 @@ pub struct TableFacts {
 impl PlanFacts {
     pub fn table(&self, name: &ObjectName) -> Option<&TableFacts> {
         self.tables.iter().find(|table| table.name == *name)
+    }
+
+    pub fn aliased(&self, alias: &str) -> Option<&TableFacts> {
+        self.tables.iter().find(|table| table.alias == alias)
     }
 }
 

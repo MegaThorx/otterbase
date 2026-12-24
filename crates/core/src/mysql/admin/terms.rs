@@ -24,7 +24,6 @@ pub const MYSQL: Terms = Terms {
     tables_note: "Rows are an estimate. Free space is what the file of a table holds for later. \
                   Tables that share one file all show the same.",
     not_maintainable: "",
-    blocks: "Pages of 16 kB",
 };
 
 /// It keeps no example of a statement, and there is nothing else to say.

@@ -691,7 +691,7 @@ fn plans_with_tips() {
             let plan = admin
                 .read_plan(rows.iter().next().unwrap().text(0))
                 .unwrap();
-            let facts = block_on(admin.plan_facts(session, &plan)).unwrap();
+            let facts = block_on(admin.plan_facts(session, &sql, &plan)).unwrap();
             let tips = admin.plan_tips(&plan, &facts);
             (plan, facts, tips)
         };

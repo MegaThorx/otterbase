@@ -107,7 +107,12 @@ impl Administration for PostgresAdministration {
         explain::read(text)
     }
 
-    async fn plan_facts(&self, session: &Session, plan: &Plan) -> Result<PlanFacts, QueryError> {
+    async fn plan_facts(
+        &self,
+        session: &Session,
+        _: &str,
+        plan: &Plan,
+    ) -> Result<PlanFacts, QueryError> {
         maintenance::plan_facts(session, plan).await
     }
 

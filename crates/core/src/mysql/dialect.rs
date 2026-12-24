@@ -631,7 +631,7 @@ pub(super) fn names(statement: &str) -> BTreeSet<String> {
 }
 
 /// The name behind backticks.
-fn unquoted(text: &str) -> String {
+pub(super) fn unquoted(text: &str) -> String {
     let inner = text.strip_prefix('`').unwrap_or(text);
     let inner = inner.strip_suffix('`').unwrap_or(inner);
     inner.replace("``", "`")

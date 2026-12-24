@@ -23,7 +23,6 @@ pub const TERMS: Terms = Terms {
                   kept apart.",
     not_maintainable: "Some tables belong to others. Only their owner can do something about \
                        them.",
-    blocks: "Blocks of 8 kB",
 };
 
 const PANELS: [Panel; 9] = [

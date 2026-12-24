@@ -22,17 +22,21 @@ struct Column {
     title: &'static str,
     width: f32,
     text: fn(&PlanNode) -> String,
+    /// Not every server knows everything.
+    is_known: fn(&PlanNode) -> bool,
 }
 
 const COST: Column = Column {
     title: "Cost",
     width: 76.,
     text: |node| rows(node.total_cost.round()),
+    is_known: |node| node.total_cost > 0.,
 };
 const ESTIMATED: Column = Column {
     title: "Rows expected",
     width: 104.,
     text: |node| rows(node.estimated_rows),
+    is_known: |_| true,
 };
 const BUFFERS: Column = Column {
     title: "Blocks",
@@ -41,6 +45,7 @@ const BUFFERS: Column = Column {
         let buffers = node.buffers.unwrap_or_default();
         rows(buffers.hit + buffers.read)
     },
+    is_known: |node| node.buffers.is_some(),
 };
 
 const PLANNED: &[Column] = &[
@@ -49,6 +54,7 @@ const PLANNED: &[Column] = &[
         title: "Row size",
         width: 90.,
         text: |node| Unit::Bytes.exact(node.width),
+        is_known: |node| node.width > 0.,
     },
     COST,
 ];
@@ -61,6 +67,7 @@ const MEASURED: &[Column] = &[
             node.actual
                 .map_or_else(String::new, |actual| milliseconds(actual.time))
         },
+        is_known: |_| true,
     },
     Column {
         title: "Rows",
@@ -69,6 +76,7 @@ const MEASURED: &[Column] = &[
             node.actual
                 .map_or_else(String::new, |actual| rows(actual.rows))
         },
+        is_known: |_| true,
     },
     ESTIMATED,
     Column {
@@ -78,6 +86,7 @@ const MEASURED: &[Column] = &[
             node.actual
                 .map_or_else(String::new, |actual| rows(actual.loops))
         },
+        is_known: |_| true,
     },
     BUFFERS,
     COST,
@@ -86,11 +95,13 @@ const MEASURED: &[Column] = &[
 /// Wide enough for the bar and the time.
 const OWN: f32 = 140.;
 
-fn columns(plan: &Plan) -> &'static [Column] {
-    match plan.analyzed {
+fn columns(plan: &Plan) -> Vec<&'static Column> {
+    let all = match plan.analyzed {
         true => MEASURED,
         false => PLANNED,
-    }
+    };
+    let is_known = |column: &&Column| plan.nodes.iter().any(column.is_known);
+    all.iter().filter(is_known).collect()
 }
 
 pub fn steps(plan: &Plan, cx: &mut Context<PlanView>) -> impl IntoElement + use<> {
@@ -111,7 +122,7 @@ pub fn steps(plan: &Plan, cx: &mut Context<PlanView>) -> impl IntoElement + use<
         .border_color(theme.border)
         .child(div().flex_1().min_w(px(220.)).child("Step"))
         .child(div().w(px(OWN)).flex_shrink_0().text_right().child(own))
-        .children(columns(plan).iter().map(|column| {
+        .children(columns(plan).into_iter().map(|column| {
             div()
                 .w(px(column.width))
                 .flex_shrink_0()
@@ -196,7 +207,7 @@ fn row(this: &PlanView, ix: usize, cx: &mut Context<PlanView>) -> Option<AnyElem
                     )
                     .child(div().w(px(72.)).flex_shrink_0().text_right().child(own)),
             )
-            .children(columns(plan).iter().map(|column| {
+            .children(columns(plan).into_iter().map(|column| {
                 let is_wrong = wrong.is_some() && column.title == ESTIMATED.title;
                 div()
                     .w(px(column.width))

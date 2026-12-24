@@ -109,6 +109,7 @@ pub fn read(text: &str) -> Result<Plan, QueryError> {
         settings: Vec::new(),
         text: String::new(),
         raw: text.to_owned(),
+        blocks: "Blocks of 8 kB",
         nodes: reader.nodes,
     };
     for trigger in list(top, "Triggers").iter().filter_map(Value::as_object) {

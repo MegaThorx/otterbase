@@ -5,14 +5,12 @@ use std::ops::Range;
 
 use super::super::dialect::{PostgresDialect, RULES};
 use crate::{
-    admin::{Misjudged, Plan, PlanFacts, PlanNode, TableFacts, Tip, TipKind},
+    admin::{
+        Misjudged, Plan, PlanFacts, PlanNode, TableFacts, Tip, TipKind,
+        advice::{FEW, Key, MANY_ROWS, conjuncts, count, in_order, percent, unwrap},
+    },
     dialect::{Dialect as _, TokenKind, tokens},
 };
-
-/// Below this many rows, reading a whole table is fine.
-const MANY_ROWS: f64 = 10_000.;
-/// An index pays if no more than this share of the rows is wanted.
-const FEW: f64 = 0.1;
 
 pub fn tips(plan: &Plan, facts: &PlanFacts) -> Vec<Tip> {
     let mut tips: Vec<Tip> = Vec::new();
@@ -53,26 +51,6 @@ pub fn tips(plan: &Plan, facts: &PlanFacts) -> Vec<Tip> {
         a.kind.cmp(&b.kind).then(share(b).total_cmp(&share(a)))
     });
     tips
-}
-
-fn count(number: f64) -> String {
-    let digits = format!("{:.0}", number.max(0.));
-    let mut out = String::new();
-    for (ix, digit) in digits.chars().enumerate() {
-        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
-fn percent(share: f64) -> String {
-    match share * 100. {
-        ..0.1 => "less than 0.1%".to_owned(),
-        share @ ..10. => format!("{share:.1}%"),
-        share => format!("{share:.0}%"),
-    }
 }
 
 /// The rows a scan read and kept, in all its loops.
@@ -178,28 +156,6 @@ fn quote_key(key: &str) -> String {
     }
 }
 
-/// Something an index can be built on, and how it is compared.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Key {
-    /// A column, or `lower(column)`.
-    name: String,
-    is_range: bool,
-}
-
-/// Columns that have to be equal come first, then a single range: an index
-/// can't make use of more.
-fn in_order(keys: Vec<Key>) -> Option<Vec<String>> {
-    let mut columns: Vec<String> = Vec::new();
-    let equal = keys.iter().filter(|key| !key.is_range).take(3);
-    let range = keys.iter().find(|key| key.is_range);
-    for key in equal.chain(range) {
-        if !columns.contains(&key.name) {
-            columns.push(key.name.clone());
-        }
-    }
-    (!columns.is_empty()).then_some(columns)
-}
-
 /// Finds comparisons in a condition that an index on the table called `alias`
 /// could answer. `OR` makes that impossible, so there are none then.
 fn index_columns(condition: &str, alias: &str, columns: &[String]) -> Vec<Key> {
@@ -221,46 +177,6 @@ fn index_columns(condition: &str, alias: &str, columns: &[String]) -> Vec<Key> {
         }
     }
     keys
-}
-
-/// Without parentheses around all of it.
-fn unwrap<'a, 'b>(mut words: &'b [&'a str]) -> &'b [&'a str] {
-    while let ["(", inner @ .., ")"] = words {
-        let mut depth = 0_i32;
-        let closes_early = inner.iter().any(|word| {
-            depth += match *word {
-                "(" => 1,
-                ")" => -1,
-                _ => 0,
-            };
-            depth < 0
-        });
-        if closes_early {
-            break;
-        }
-        words = inner;
-    }
-    words
-}
-
-fn conjuncts<'a, 'b>(words: &'b [&'a str]) -> Option<Vec<&'b [&'a str]>> {
-    let words = unwrap(words);
-    let (mut depth, mut start, mut parts) = (0, 0, Vec::new());
-    for (ix, word) in words.iter().enumerate() {
-        match *word {
-            "(" | "[" => depth += 1,
-            ")" | "]" => depth -= 1,
-            _ if depth > 0 => {}
-            word if word.eq_ignore_ascii_case("or") => return None,
-            word if word.eq_ignore_ascii_case("and") => {
-                parts.push(&words[start..ix]);
-                start = ix + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&words[start..]);
-    Some(parts)
 }
 
 struct Context<'a> {

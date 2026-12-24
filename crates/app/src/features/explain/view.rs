@@ -252,7 +252,7 @@ impl PlanView {
         let theme = cx.theme();
         let share = plan.share(ix) * 100.;
         let of = if plan.analyzed { "time" } else { "cost" };
-        let facts = facts(node).into_iter().map(|(name, value)| {
+        let facts = facts(node, plan.blocks).into_iter().map(|(name, value)| {
             v_flex()
                 .child(
                     div()
@@ -372,7 +372,7 @@ fn tip_row(
 }
 
 /// Everything about a step, the most telling first.
-fn facts(node: &PlanNode) -> Vec<(String, String)> {
+fn facts(node: &PlanNode, blocks: &str) -> Vec<(String, String)> {
     let mut facts = Vec::new();
     let mut add = |name: &str, value: String| facts.push((name.to_owned(), value));
     if let Some(actual) = node.actual {
@@ -385,10 +385,12 @@ fn facts(node: &PlanNode) -> Vec<(String, String)> {
         }
     }
     add("Rows expected", rows(node.estimated_rows));
-    add(
-        "Cost",
-        format!("{:.2} to {:.2}", node.startup_cost, node.total_cost),
-    );
+    if node.total_cost > 0. {
+        add(
+            "Cost",
+            format!("{:.2} to {:.2}", node.startup_cost, node.total_cost),
+        );
+    }
     if let Some(condition) = &node.index_condition {
         add("Finds rows by", condition.clone());
     }
@@ -417,7 +419,7 @@ fn facts(node: &PlanNode) -> Vec<(String, String)> {
         let parts: Vec<_> = parts
             .map(|(count, what)| format!("{} {what}", rows(count)))
             .collect();
-        add("Blocks of 8 kB", parts.join(", "));
+        add(blocks, parts.join(", "));
     }
     facts.extend(node.details.iter().cloned());
     facts
