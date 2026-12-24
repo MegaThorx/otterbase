@@ -55,7 +55,7 @@ impl Unit {
 
 pub(super) fn bytes(value: f64) -> String {
     let (mut size, mut ix) = (value.abs(), 0);
-    let units = ["B", "kB", "MB", "GB", "TB", "PB"];
+    let units = ["B", "KB", "MB", "GB", "TB", "PB"];
     while size >= 1024. && ix + 1 < units.len() {
         size /= 1024.;
         ix += 1;
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(Unit::Plain.mark(2_000_000., 500_000.), "2M");
         assert_eq!(Unit::Plain.mark(0.25, 0.05), "0.25");
         assert_eq!(Unit::Plain.mark(2500., 500.), "2500");
-        assert_eq!(Unit::Bytes.mark(1536., 512.), "1.5 kB");
+        assert_eq!(Unit::Bytes.mark(1536., 512.), "1.5 KB");
         assert_eq!(Unit::BytesPerSecond.mark(0., 512.), "0 B/s");
         assert_eq!(Unit::Percent.exact(99.95), "100.0%");
     }

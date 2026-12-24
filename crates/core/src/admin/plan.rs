@@ -57,7 +57,7 @@ pub struct Plan {
     pub text: String,
     /// As the server sent it.
     pub raw: String,
-    /// What a block is, such as `Blocks of 8 kB`.
+    /// What a block is, such as `Blocks of 8 KB`.
     pub blocks: &'static str,
 }
 

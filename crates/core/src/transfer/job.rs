@@ -189,23 +189,31 @@ impl From<Exported> for Report {
     }
 }
 
-/// `1 row`, `2 rows`.
+/// `1 row`, `12,000 rows`.
 fn count(number: u64, what: &str) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (ix, digit) in digits.chars().enumerate() {
+        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
     let end = if number == 1 { "" } else { "s" };
-    format!("{number} {what}{end}")
+    format!("{text} {what}{end}")
 }
 
-/// A size as people read it.
+/// A size as people read it, written as everywhere else in the app.
 fn bytes(size: u64) -> String {
-    let mut size = size as f64;
-    for unit in ["bytes", "kB", "MB", "GB"] {
-        if size < 1000.0 {
-            return match unit {
-                "bytes" => format!("{size} {unit}"),
-                _ => format!("{size:.1} {unit}"),
-            };
+    if size < 1024 {
+        return count(size, "byte");
+    }
+    let mut size = size as f64 / 1024.0;
+    for unit in ["KB", "MB", "GB"] {
+        if size < 1024.0 {
+            return format!("{size:.1} {unit}");
         }
-        size /= 1000.0;
+        size /= 1024.0;
     }
     format!("{size:.1} TB")
 }
@@ -226,5 +234,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<Job>(&again).unwrap(), job);
         assert_eq!(bytes(999), "999 bytes");
         assert_eq!(bytes(1_234_567), "1.2 MB");
+        assert_eq!(bytes(1024), "1.0 KB");
+        assert_eq!(count(1, "row"), "1 row");
+        assert_eq!(count(50_000, "row"), "50,000 rows");
     }
 }

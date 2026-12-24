@@ -58,10 +58,10 @@ pub async fn read(session: &Session) -> Result<Vec<DatabaseSetting>, QueryError>
         choice(label, sql, REWRITES)
     });
     let sizes = [
-        ("4 kB", 4096.),
-        ("8 kB", 8192.),
-        ("16 kB", 16384.),
-        ("32 kB", 32768.),
+        ("4 KB", 4096.),
+        ("8 KB", 8192.),
+        ("16 KB", 16384.),
+        ("32 KB", 32768.),
     ];
     let size_choices = sizes
         .iter()
@@ -114,7 +114,7 @@ pub async fn read(session: &Session) -> Result<Vec<DatabaseSetting>, QueryError>
             title: "Page size",
             value: Unit::Bytes.exact(page),
             about: format!(
-                "What is read and written at once. 4 kB is right for nearly everything. Larger \
+                "What is read and written at once. 4 KB is right for nearly everything. Larger \
                  pages help with large texts and pictures.{page_about}"
             ),
             choices: choices(size_choices.collect()),
