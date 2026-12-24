@@ -140,8 +140,8 @@ fn is_read(window: &Window, cx: &App) -> bool {
     let pointer = window.mouse_position();
     let is_beside = pointer.x < right - settings.width || pointer.x > right;
     let mut cards = cx.global::<Cards>().all.iter();
-    // A window without a screen never has the pointer.
-    let is_here = window.is_window_hovered() || cfg!(test);
+    // The pointer of a test or of the driver is never said to be in the window.
+    let is_here = window.is_window_hovered() || cfg!(any(test, feature = "driver"));
     is_here
         && !is_beside
         && cards.any(|card| {
