@@ -816,16 +816,21 @@ fn a_save_can_take_a_while(cx: &mut TestAppContext) {
     };
     wait_for(&mut setup, "1");
 
-    setup.app.update(|window, cx| {
+    setup.app.update(|_, cx| {
         assert!(!tab.read(cx).is_kept(cx));
         let closing = tab.read(cx).closing(cx).unwrap();
         assert!(closing.contains("still being saved"), "{closing}");
-        commands::run("app.quit", window, cx);
     });
-    // It asks instead.
-    setup.wait_for_dialog(true);
-    setup.app.press("escape");
-    setup.wait_for_dialog(false);
+    // It asks instead, and only once at a time.
+    for _ in 0..2 {
+        setup.app.update(|window, cx| {
+            commands::run("app.quit", window, cx);
+            commands::run("app.quit", window, cx);
+        });
+        setup.wait_for_dialog(true);
+        setup.app.press("escape");
+        setup.wait_for_dialog(false);
+    }
 
     // Somebody else is next in the queue, before the table is read again.
     let sql = lock("access exclusive");

@@ -25,6 +25,8 @@ pub struct Documents {
     pub(super) stored: HashMap<Uuid, StoredDocument>,
     /// Opened before the saved layout was there. `None` once it is.
     early: Option<Vec<Entity<DocumentTab>>>,
+    /// The question of `may_quit` is on the screen.
+    asks_to_quit: bool,
 }
 
 pub enum DocumentsEvent {
@@ -327,8 +329,17 @@ pub(super) fn may_quit(quit: fn(&mut Window, &mut App), window: &mut Window, cx:
     if lost.is_empty() {
         return true;
     }
+    let documents = super::documents(cx);
+    let asks = documents.update(cx, |documents, _| {
+        std::mem::replace(&mut documents.asks_to_quit, true)
+    });
+    // The window can be closed again while the question is there.
+    if asks && window.has_active_dialog(cx) {
+        return false;
+    }
     let text: SharedString = lost.join("\n").into();
     window.open_alert_dialog(cx, move |alert, _, _| {
+        let documents = documents.clone();
         alert
             .title("Quit Otterbase?")
             .description(text.clone())
@@ -338,6 +349,9 @@ pub(super) fn may_quit(quit: fn(&mut Window, &mut App), window: &mut Window, cx:
             .on_ok(move |_, window, cx| {
                 quit(window, cx);
                 true
+            })
+            .on_close(move |_, _, cx| {
+                documents.update(cx, |documents, _| documents.asks_to_quit = false);
             })
     });
     false
