@@ -30,6 +30,12 @@ pub fn moment(time: SystemTime) -> String {
     time.strftime(format).to_string()
 }
 
+/// `Thursday, 24 December 2026, 14:03`, for text that is read elsewhere.
+pub fn full_moment(time: SystemTime) -> String {
+    let format = "%A, %-d %B %Y, %H:%M";
+    local(time).map_or_else(String::new, |time| time.strftime(format).to_string())
+}
+
 /// `0.4 ms`, `12 ms`, `1.25 s`, `3 min 5 s`
 pub fn duration(time: Duration) -> String {
     let ms = time.as_secs_f64() * 1000.;

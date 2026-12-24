@@ -80,7 +80,7 @@ pub async fn read(session: &Session) -> Result<Activity, QueryError> {
             },
             statement: statement.filter(|sql| !sql.is_empty()),
             wait,
-            age: seconds(12).unwrap_or_default(),
+            age: seconds(12),
             statement_age: seconds(13),
             transaction_age: seconds(14),
             state_age: seconds(15),

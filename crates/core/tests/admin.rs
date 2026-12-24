@@ -193,7 +193,7 @@ fn whoever_has_no_rights_is_told() {
         );
         let grantee = Grantee::Role("watcher".into());
         block_on(admin.grants(&own, &grantee)).unwrap();
-        for kind in GrantKind::ALL {
+        for (kind, _) in admin.terms(session.server()).roles.kinds.iter().copied() {
             block_on(admin.grantable(&own, kind)).unwrap();
         }
         run(session, "create extension if not exists pg_stat_statements");
@@ -282,7 +282,7 @@ fn statement_statistics() {
         for number in 0..3 {
             run(&plain, &format!("select {number} as something_to_find"));
         }
-        for order in StatementOrder::ALL {
+        for &order in admin.terms(plain.server()).statement_orders {
             let ready = block_on(admin.statements(&plain, &query(order))).unwrap();
             let Statements::Ready {
                 statements,
@@ -585,7 +585,7 @@ fn grants_of_every_kind() {
              create server granted_server foreign data wrapper postgres_fdw",
         );
         let grantee = Grantee::Role("granted".into());
-        for kind in GrantKind::ALL {
+        for (kind, _) in admin.terms(session.server()).roles.kinds.iter().copied() {
             let objects = block_on(admin.grantable(session, kind)).unwrap();
             let is_wanted = |object: &&otterbase_core::admin::GrantObject| match kind {
                 GrantKind::Tablespace => false,
@@ -691,7 +691,7 @@ fn plans_with_tips() {
             let plan = admin
                 .read_plan(rows.iter().next().unwrap().text(0))
                 .unwrap();
-            let facts = block_on(admin.plan_facts(session, &plan)).unwrap();
+            let facts = block_on(admin.plan_facts(session, &sql, &plan)).unwrap();
             let tips = admin.plan_tips(&plan, &facts);
             (plan, facts, tips)
         };
@@ -801,7 +801,7 @@ fn finds_a_value_in_all_tables() {
             time_per_table: Duration::from_secs(5),
         };
         let seeker = server.session_as("seeker");
-        for sql in admin.search_settings(&search("otter", MatchKind::Contains)) {
+        for sql in admin.search_settings(session.server(), &search("otter", MatchKind::Contains)) {
             run(&seeker, &sql);
         }
         assert!(fetch(&seeker, "create table \"Seek\".x ()").is_err());

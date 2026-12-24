@@ -7,6 +7,7 @@ mod metrics;
 mod roles;
 mod search;
 mod statements;
+mod terms;
 mod tips;
 
 use async_trait::async_trait;
@@ -16,9 +17,10 @@ use crate::{
     Dialect as _, QueryError, ServerInfo, Session,
     admin::{
         Activity, Administration, ExplainOptions, GrantChange, GrantKind, GrantObject, Grantee,
-        Grants, IndexReport, MaintenanceTarget, MaintenanceTask, Overview, PasswordChange, Plan,
-        PlanFacts, Progress, RoleDetails, Roles, Sample, Scope, SearchTable, ServerSession,
-        Statements, StatementsQuery, TableHealth, TableSearch, Tie, Tip, ValueSearch,
+        Grants, IndexHealth, IndexReport, MaintenanceTarget, MaintenanceTask, Overview,
+        PasswordChange, Plan, PlanFacts, Progress, RoleDetails, Roles, Sample, Scope, SearchTable,
+        ServerSession, Statements, StatementsQuery, TableHealth, TableSearch, Terms, Tie, Tip,
+        ValueSearch,
     },
 };
 
@@ -51,6 +53,10 @@ fn json_list(text: Option<&str>) -> Vec<String> {
 impl Administration for PostgresAdministration {
     async fn prepare(&self, session: &Session) -> Result<(), QueryError> {
         session.fetch(PREPARE).await.map(drop)
+    }
+
+    fn terms(&self, server: &ServerInfo) -> Terms {
+        terms::terms(server.major)
     }
 
     async fn activity(&self, session: &Session) -> Result<Activity, QueryError> {
@@ -101,7 +107,12 @@ impl Administration for PostgresAdministration {
         explain::read(text)
     }
 
-    async fn plan_facts(&self, session: &Session, plan: &Plan) -> Result<PlanFacts, QueryError> {
+    async fn plan_facts(
+        &self,
+        session: &Session,
+        _: &str,
+        plan: &Plan,
+    ) -> Result<PlanFacts, QueryError> {
         maintenance::plan_facts(session, plan).await
     }
 
@@ -124,6 +135,11 @@ impl Administration for PostgresAdministration {
         target: Option<&MaintenanceTarget>,
     ) -> Option<String> {
         maintenance::statement(task, target)
+    }
+
+    fn drop_index(&self, index: &IndexHealth) -> Option<String> {
+        let name = qualified(&index.name.schema, &index.name.name);
+        Some(format!("drop index concurrently {name}"))
     }
 
     async fn session_id(&self, session: &Session) -> Result<i64, QueryError> {
@@ -156,10 +172,6 @@ impl Administration for PostgresAdministration {
         roles::privileges(server.major, kind)
     }
 
-    fn has_membership_options(&self, server: &ServerInfo) -> bool {
-        server.major >= 16
-    }
-
     fn change_role(
         &self,
         server: &ServerInfo,
@@ -190,7 +202,7 @@ impl Administration for PostgresAdministration {
         search::tables(session, schemas).await
     }
 
-    fn search_settings(&self, search: &ValueSearch) -> Vec<String> {
+    fn search_settings(&self, _: &ServerInfo, search: &ValueSearch) -> Vec<String> {
         search::settings(search)
     }
 

@@ -109,6 +109,7 @@ pub fn read(text: &str) -> Result<Plan, QueryError> {
         settings: Vec::new(),
         text: String::new(),
         raw: text.to_owned(),
+        blocks: "Blocks of 8 kB",
         nodes: reader.nodes,
     };
     for trigger in list(top, "Triggers").iter().filter_map(Value::as_object) {
@@ -248,6 +249,7 @@ impl Reader {
             total_cost: get("Total Cost").unwrap_or_default(),
             own_cost: 0.,
             estimated_rows: get("Plan Rows").unwrap_or_default(),
+            has_no_estimate: false,
             width: get("Plan Width").unwrap_or_default(),
             actual,
             buffers: buffers(map),

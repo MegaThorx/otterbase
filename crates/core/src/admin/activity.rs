@@ -6,6 +6,8 @@ pub struct Activity {
     pub sessions: Vec<ServerSession>,
     /// The server hides what others do from this user. How to change that.
     pub hidden: Option<String>,
+    /// Among it who waits for whom, so that no lock doesn't mean there is none.
+    pub hides_locks: bool,
 }
 
 /// A session on the server, of whatever program.
@@ -31,7 +33,7 @@ pub struct ServerSession {
     pub wait: Option<String>,
     /// Seconds since it was opened, and since the last statement and the
     /// transaction started. For an idle one, `state_age` tells for how long.
-    pub age: f64,
+    pub age: Option<f64>,
     pub statement_age: Option<f64>,
     pub transaction_age: Option<f64>,
     pub state_age: Option<f64>,

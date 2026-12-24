@@ -13,7 +13,8 @@ impl Setup {
             eprintln!("skipped: {variable} is not set");
             return None;
         };
-        let mut this = Self::connect(&url, Environment::default(), name, cx);
+        let profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+        let mut this = Self::connect(profile, name, cx);
         this.sql(&format!(
             "drop database if exists $s; create database $s; {sql}"
         ));

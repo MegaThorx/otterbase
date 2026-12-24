@@ -14,6 +14,7 @@ Examples:
   otterbase import -c Shop orders.csv public.orders --on-conflict update --key id
   otterbase backup -c Shop -o shop.dump
   otterbase restore -c Test shop.dump --clean
+  otterbase schedule run 'Nightly backup'
 
 Passwords:
   They are never taken from an argument, which other users of this computer
@@ -30,8 +31,10 @@ Exit codes:
   4  Refused to protect a read-only, staging, or production connection
   5  A file can't be read or written
   6  The rows or values don't fit
-  7  Another program, such as pg_dump, is missing or failed
+  7  Another program, such as pg_dump or mysqldump, is missing or failed
   8  It worked, but some rows or objects were left out
+  9  The keychain is locked, or doesn't have the password
+  10  The scheduled job is running already
   130  Cancelled";
 
 /// Works with databases without opening a window.
@@ -81,7 +84,7 @@ pub enum Command {
     Export(ExportArgs),
     /// Reads rows from a CSV, Excel, JSON, or XML file into a table
     Import(ImportArgs),
-    /// Backs up a database with pg_dump
+    /// Backs up a database with pg_dump or mysqldump
     Backup(BackupArgs),
     /// Restores a backup
     Restore(RestoreArgs),
@@ -97,6 +100,35 @@ pub enum Command {
         connection: ConnectionArgs,
         /// The file with the job
         file: PathBuf,
+    },
+    /// Lists and runs the scheduled jobs that were made in the window
+    #[command(
+        after_help = "Examples:\n  otterbase schedule list\n  otterbase schedule run 'Nightly backup'"
+    )]
+    Schedule {
+        #[command(subcommand)]
+        command: ScheduleCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ScheduleCommand {
+    /// Shows when each job runs next, and how it went last
+    List {
+        /// Writes JSON, for other programs
+        #[arg(long)]
+        json: bool,
+    },
+    /// Tells the system again when to start each job, for example after the
+    /// program was moved
+    Sync,
+    /// Runs a job now. It never asks for anything
+    Run {
+        /// The name of the job, or its id
+        job: String,
+        /// The system started it at its time
+        #[arg(long, hide = true)]
+        by_timer: bool,
     },
 }
 
@@ -214,7 +246,8 @@ pub struct ExportArgs {
     #[command(flatten)]
     pub connection: ConnectionArgs,
 
-    /// Tables, as schema.table. Without a schema, “public” is meant
+    /// Tables, as schema.table. Without a schema, “public” is meant, and for
+    /// MySQL the database of the connection
     #[arg(required_unless_present = "query", conflicts_with = "query")]
     pub tables: Vec<String>,
 
@@ -352,7 +385,7 @@ pub struct BackupArgs {
     #[arg(short, long, value_name = "FILE")]
     pub output: PathBuf,
 
-    /// By default SQL for names with .sql, otherwise custom
+    /// By default SQL for names with .sql and for MySQL, otherwise custom
     #[arg(short, long, value_enum)]
     pub format: Option<BackupKind>,
 
@@ -360,7 +393,7 @@ pub struct BackupArgs {
     #[arg(long)]
     pub overwrite: bool,
 
-    /// Only this schema. Can be repeated
+    /// Only this schema, or for MySQL this database. Can be repeated
     #[arg(short = 'n', long, value_name = "NAME")]
     pub schema: Vec<String>,
 
@@ -410,7 +443,7 @@ pub struct PartArgs {
     #[arg(long)]
     pub rows_only: bool,
 
-    /// Leaves out who owns what
+    /// Leaves out who owns what, for MySQL who views and routines run as
     #[arg(long)]
     pub no_owner: bool,
 
@@ -422,7 +455,8 @@ pub struct PartArgs {
     #[arg(short, long, value_name = "NUMBER", default_value_t = 1)]
     pub jobs: u32,
 
-    /// The folder with pg_dump and pg_restore, if they aren't found
+    /// The folder with pg_dump and pg_restore, or with mysqldump and mysql, if
+    /// they aren't found
     #[arg(long, value_name = "FOLDER")]
     pub programs: Option<PathBuf>,
 }
@@ -455,7 +489,8 @@ pub struct RestoreArgs {
     #[arg(long)]
     pub clean: bool,
 
-    /// Goes on after an error, instead of taking everything back
+    /// Goes on after an error, instead of taking everything back. MySQL
+    /// can't do that and stops there
     #[arg(long)]
     pub skip_errors: bool,
 

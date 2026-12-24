@@ -95,8 +95,9 @@ pub fn places(script: &Script, object: &ObjectRef) -> Vec<Place> {
         .collect();
     let found = found.into_iter().filter_map(|mention| {
         let meaning = names.iter().find(|one| one.range == mention.range);
+        let is_known = meaning.is_some_and(|one| is_it(&one.symbol, object));
         let is_certain = match meaning.map(|one| &one.symbol) {
-            Some(symbol) if is_it(symbol, object) => true,
+            Some(_) if is_known => true,
             // Something else with the same name.
             Some(Symbol::Local(_) | Symbol::Object(_) | Symbol::Parameter(_)) => return None,
             Some(Symbol::Unknown(..)) | None => is_plain(script, object, &alone, &mention.range),
@@ -104,15 +105,37 @@ pub fn places(script: &Script, object: &ObjectRef) -> Vec<Place> {
         let has_schema =
             !object.kind.is_part() && script.sql[..mention.range.start].trim_end().ends_with('.');
         let (text, mark) = line_of(script.sql, &mention.range);
-        Some(Place {
+        let place = Place {
             range: mention.range,
             line: mention.line,
             text,
             mark,
             is_certain: is_certain && (knows_path || has_schema),
-        })
+        };
+        Some((place, is_known, has_schema))
     });
-    found.collect()
+    let mut found: Vec<_> = found.collect();
+    // In `select orders.id from shop.orders`, the first one is as clear as the
+    // second, unless the query also has `orders` without a schema.
+    let is_owner = |place: &Place| script.sql[place.range.end..].trim_start().starts_with('.');
+    let sources: Vec<_> = found
+        .iter()
+        .filter(|(place, is_known, _)| *is_known && !is_owner(place))
+        .map(|(place, _, has_schema)| (place.range.start, *has_schema))
+        .collect();
+    for (place, is_known, _) in &mut found {
+        if !*is_known || place.is_certain || object.kind.is_part() || !is_owner(place) {
+            continue;
+        }
+        let mut statements = script.statements.iter();
+        let own = statements.find(|one| one.range.contains(&place.range.start));
+        let mut near = sources
+            .iter()
+            .filter(|(at, _)| own.is_some_and(|own| own.range.contains(at)))
+            .peekable();
+        place.is_certain = near.peek().is_some() && near.all(|(_, has_schema)| *has_schema);
+    }
+    found.into_iter().map(|(place, ..)| place).collect()
 }
 
 /// Whether a name outside of a query, as in `return shop.f(1)`, can only be
@@ -400,6 +423,44 @@ mod tests {
                 "select  h(r.f)",
                 "with x as (select 1) table x",
             ]
+        );
+    }
+
+    #[test]
+    fn a_schema_in_the_query_makes_its_other_names_clear() {
+        let dialect = driver::by_id("postgres").unwrap().dialect();
+        let shop = crate::catalog::Schema {
+            name: "shop".into(),
+            loaded: true,
+            relations: vec![crate::catalog::Relation {
+                name: "orders".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // What `public` has isn't known.
+        let catalog = Catalog {
+            schemas: vec![std::sync::Arc::new(shop)],
+            ..Default::default()
+        };
+        let certain = |sql: &str| -> Vec<bool> {
+            let script = Script {
+                sql,
+                statements: &dialect.split(sql),
+                dialect,
+                catalog: &catalog,
+                search_path: &["public".into(), "shop".into()],
+            };
+            let kind = ObjectKind::Relation(Default::default());
+            let object = ObjectRef::new(kind, ObjectName::new("shop", "orders"));
+            let found = places(&script, &object);
+            found.iter().map(|one| one.is_certain).collect()
+        };
+        assert_eq!(certain("select orders.id from shop.orders"), [true, true]);
+        assert_eq!(certain("select orders.id from orders"), [false, false]);
+        assert_eq!(
+            certain("select orders.id from orders; select 1 from shop.orders"),
+            [false, false, true]
         );
     }
 

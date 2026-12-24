@@ -1,0 +1,33 @@
+#!/bin/sh
+# scripts/test-mysql-tools: mysqldump, mysql, mariadb-dump, and mariadb for
+# tests, taken out of the servers' images into target/mysql-tools. Prints the
+# folders, separated by a colon. Nothing is installed.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)/target/mysql-tools
+folders=
+for each in mysql:8.4:mysqldump:mysql mariadb:11:mariadb-dump:mariadb; do
+    IFS=: read -r kind version dump client <<END
+$each
+END
+    folder=$root/$kind
+    if [ ! -x "$folder/bin/$client" ]; then
+        rm -rf "$folder"
+        mkdir -p "$folder/bin" "$folder/lib" "$folder/real"
+        docker run --rm --entrypoint sh "$kind:$version" -c "
+            mkdir -p /out/lib /out/real
+            for program in $dump $client; do
+                cp -L /usr/bin/\$program /out/real/
+                ldd /usr/bin/\$program | grep -o '/[^ ]*' | xargs -I{} cp -L {} /out/lib/
+            done
+            tar -C /out -c ." | tar -x -C "$folder"
+        # With the libraries they were made for.
+        loader=$(find "$folder/lib" -name 'ld-linux*' | head -n 1)
+        for program in $dump $client; do
+            printf '#!/bin/sh\nexec "%s" --library-path "%s" "%s" "$@"\n' \
+                "$loader" "$folder/lib" "$folder/real/$program" >"$folder/bin/$program"
+            chmod +x "$folder/bin/$program"
+        done
+    fi
+    folders="$folders:$folder/bin"
+done
+echo "${folders#:}"

@@ -30,6 +30,11 @@ export OTTERBASE_TEST_MARIADB_URL=$(scripts/test-db up mariadb)
 export OTTERBASE_TEST_CONN=$(scripts/test-conn up)
 export OTTERBASE_TEST_CONN_MYSQL=$(scripts/test-conn up mysql)
 export OTTERBASE_TEST_ADMIN="$(scripts/test-admin up)"
+export OTTERBASE_TEST_ADMIN_MYSQL="$(scripts/test-admin up mysql)"
+export OTTERBASE_TEST_MYSQL_TOOLS=$(scripts/test-mysql-tools)
+export OTTERBASE_TEST_MAIL=$(scripts/test-mail up)
+export OTTERBASE_TEST_SYSTEMD=$(scripts/test-systemd up)
+export OTTERBASE_TEST_POSTGIS=$(scripts/test-postgis up)
 scripts/limit cargo test --workspace
 ```
 
@@ -53,7 +58,16 @@ The DDL tests write their scripts to the folder in `OTTERBASE_DDL_KEEP`, if that
 
 `scripts/test-admin` starts one server for each supported version of PostgreSQL, for tests that
 end sessions, change roles, and reset statistics. Never do that on the server of `scripts/test-db`,
-which others use at the same time. `scripts/test-admin down` removes them.
+which others use at the same time. `scripts/test-admin down` removes them. With `mysql` behind
+it, both commands are about one server each of MySQL and MariaDB.
+
+`scripts/test-mysql-tools` takes `mysqldump`, `mysql`, and their relatives of MariaDB out of the
+images of the test servers and puts them into `target/mysql-tools`, so nothing has to be installed.
+
+`scripts/test-mail` starts mail servers that keep what they get and never pass it on. Look at it on
+http://127.0.0.1:56525, and never use another server for a test. `scripts/test-systemd` starts a
+systemd of its own in a container, as tests must not touch the timers of the user.
+`scripts/test-postgis` starts a server with PostGIS. `down` removes them.
 
 Anything visible is also tried in the real window and looked at in a screenshot:
 
@@ -65,6 +79,10 @@ scripts/hidden '(sleep 2; echo "click label:Run"; sleep 1; shot /tmp/run.png; ec
 The driver's commands (`click`, `key`, `type`, `scroll`, `drag`, `find`) are described in
 the `driver` module of the `gpui-kit` crate. Its own `screenshot` doesn't work on Linux; use `shot`.
 `HIDDEN_WIDTH` and `HIDDEN_HEIGHT` set the size of the hidden display.
+
+The hidden display has a `systemctl` that only pretends, so scheduled jobs can be tried there. When
+you run `otterbase schedule` by hand, set `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, and
+`XDG_CONFIG_HOME` to folders that don't exist, or it reaches your own keychain and timers.
 
 The hidden display has no keychain. To try one, build the mock with
 `cargo build -p otterbase-store --example mock_keychain` and start it first in the same

@@ -20,8 +20,8 @@ use crate::{
     catalog::ObjectName,
     process::{self, Said},
     transfer::{
-        Archive, ArchiveItem, Backup, BackupFormat, BackupTools, Content, Control, ErrorKind,
-        IfExists, JobError, Program, Restore, RestoreErrors,
+        Archive, ArchiveItem, Backup, BackupFormat, BackupTerms, BackupTools, Content, Control,
+        ErrorKind, IfExists, JobError, Program, Restore, RestoreErrors,
     },
 };
 
@@ -31,6 +31,26 @@ const DUMP: &str = "pg_dump";
 const RESTORE: &str = "pg_restore";
 
 impl BackupTools for PgTools {
+    fn terms(&self) -> BackupTerms {
+        BackupTerms {
+            dump: DUMP,
+            restore: RESTORE,
+            formats: &[
+                BackupFormat::Custom,
+                BackupFormat::Directory,
+                BackupFormat::Tar,
+                BackupFormat::Sql,
+            ],
+            schemas: "schemas",
+            owners: "Who owns what",
+            has_privileges: true,
+            inserts: "INSERT statements, for other databases",
+            left_out: "Roles belong to the server, so they aren't in it.",
+            takes_back: true,
+            runs_scripts: false,
+        }
+    }
+
     fn find(&self, server_major: u32, folder: Option<&Path>) -> Result<Program, JobError> {
         let found = installed(DUMP, folder);
         choose(&found, server_major).cloned().ok_or_else(|| {

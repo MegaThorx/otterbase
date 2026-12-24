@@ -119,7 +119,11 @@ pub struct TableSearch {
     pub sql: String,
     /// Each as it has to be written in SQL.
     pub key: Vec<String>,
+    /// The type of each, if a value has to be written differently for some.
+    pub key_types: Vec<String>,
     pub columns: Vec<String>,
+    /// Finds all rows that match, for a table where nothing tells them apart.
+    pub any: Option<String>,
 }
 
 /// A row that has the value.
@@ -128,6 +132,9 @@ pub struct SearchHit {
     pub table: ObjectName,
     /// How to write what identifies the row, and its value.
     pub key: Vec<(String, String)>,
+    pub key_types: Vec<String>,
+    /// Finds this row among others, if there is no key.
+    pub any: Option<String>,
     /// The columns that match, with the start of what is in them.
     pub matches: Vec<(String, String)>,
 }
@@ -143,6 +150,8 @@ impl TableSearch {
         SearchHit {
             table: table.clone(),
             key: key.collect(),
+            key_types: self.key_types.clone(),
+            any: self.any.clone(),
             matches: matches.collect(),
         }
     }
@@ -151,8 +160,13 @@ impl TableSearch {
 impl SearchHit {
     /// The condition that finds this row again.
     pub fn condition(&self, dialect: &dyn crate::Dialect) -> String {
-        let parts = self.key.iter();
-        let parts = parts.map(|(name, value)| format!("{name} = {}", dialect.quote_literal(value)));
+        if let Some(any) = &self.any {
+            return any.clone();
+        }
+        let parts = self.key.iter().enumerate().map(|(ix, (name, value))| {
+            let type_name = self.key_types.get(ix).map_or("", String::as_str);
+            format!("{name} = {}", dialect.literal(type_name, value))
+        });
         parts.collect::<Vec<_>>().join(" and ")
     }
 }

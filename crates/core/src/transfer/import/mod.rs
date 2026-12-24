@@ -19,9 +19,9 @@ use super::{
 };
 use crate::{
     Connection, Dialect, Session, TypeCategory,
-    catalog::{Generated, ObjectName},
+    catalog::{ConstraintKind, Generated, ObjectName},
     data::TableDetails,
-    dialect::Isolation,
+    dialect::{Isolation, OnConflict},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +58,9 @@ pub struct NewTable {
     pub columns: Vec<NewColumn>,
     #[serde(default)]
     pub primary_key: Vec<String>,
+    /// Takes a table with this name as it is, for imports that run again.
+    #[serde(default)]
+    pub if_missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,7 +143,15 @@ impl NewTable {
             parts.push(format!("primary key ({})", key.join(", ")));
         }
         let name = dialect.qualified_name(&table.schema, &table.name);
-        format!("create table {name} (\n    {}\n)", parts.join(",\n    "))
+        let condition = if self.if_missing {
+            "if not exists "
+        } else {
+            ""
+        };
+        format!(
+            "create table {condition}{name} (\n    {}\n)",
+            parts.join(",\n    ")
+        )
     }
 }
 
@@ -237,15 +248,27 @@ impl Import {
             statements.push(new.create(&self.table, dialect));
         }
         if self.truncate {
-            statements.push(format!("truncate table {table}"));
+            statements.push(clear(dialect, &table, self.commit));
         }
         // What runs is a faster form of the same.
         let insert = format!("insert into {table} ({}) values (…)", names.join(", "));
+        let key: Vec<_> = match &self.mode {
+            ImportMode::Update { key } => key.iter().map(quote).collect(),
+            _ => Vec::new(),
+        };
+        let on_conflict = match &self.mode {
+            ImportMode::Insert => OnConflict::Fail,
+            ImportMode::Skip => OnConflict::Skip,
+            ImportMode::Update { .. } => OnConflict::Update(&key),
+        };
+        if let Some(ending) = dialect.insert_ending(&on_conflict, &names) {
+            statements.push(insert + &ending);
+            return statements;
+        }
         statements.push(match &self.mode {
             ImportMode::Insert => insert,
             ImportMode::Skip => format!("{insert} on conflict do nothing"),
-            ImportMode::Update { key } => {
-                let key: Vec<_> = key.iter().map(quote).collect();
+            ImportMode::Update { .. } => {
                 format!("{insert} on conflict ({}) do update set …", key.join(", "))
             }
         });
@@ -270,24 +293,65 @@ impl Import {
             control.wait(session.fetch(sql))??;
             Ok(())
         };
-        run(&dialect.begin(Isolation::Default))?;
+        if let Some(sql) = dialect.prepare_loading() {
+            run(sql)?;
+        }
+        // Where a new table can't be taken back, creating it ends whatever has
+        // begun before.
+        let takes_back = connection.capabilities().transactional_ddl;
+        if takes_back {
+            run(&dialect.begin(Isolation::Default))?;
+        }
         if let Some(new) = &self.create {
             run(&new.create(&self.table, dialect))?;
         }
+        let stays = match &self.create {
+            Some(_) if !takes_back => format!("\nThe new table {} is there already.", self.table),
+            _ => String::new(),
+        };
+        self.fill(connection, control, &session, rejects.as_mut(), takes_back)
+            .map_err(|error| JobError {
+                message: error.message + &stays,
+                ..error
+            })
+            .and_then(|mut imported| {
+                if let Some(rejects) = rejects {
+                    imported.notes.extend(rejects.finish()?);
+                }
+                Ok(imported)
+            })
+    }
+
+    fn fill(
+        &self,
+        connection: &Connection,
+        control: &Control,
+        session: &Session,
+        rejects: Option<&mut Rejects>,
+        has_begun: bool,
+    ) -> Result<Imported, JobError> {
+        let dialect = connection.dialect();
+        let run = |sql: &str| -> Result<(), JobError> {
+            control.wait(session.fetch(sql))??;
+            Ok(())
+        };
+        if !has_begun {
+            run(&dialect.begin(Isolation::Default))?;
+        }
         if self.truncate {
             let table = dialect.qualified_name(&self.table.schema, &self.table.name);
-            run(&format!("truncate table {table}"))?;
+            run(&clear(dialect, &table, self.commit))?;
         }
-        let (types, place) = self.place(connection, &session, control)?;
+        let (types, place) = self.place(connection, session, control)?;
         let in_one = self.commit == Commit::AtEnd;
         if !in_one {
             run("commit")?;
         }
-        let mut loader = Loader::new(&session, control, place, !in_one)?;
+        let mut loader = Loader::new(session, control, place, !in_one)?;
         let mut state = State {
             job: self,
             imported: Imported::default(),
-            rejects: rejects.as_mut(),
+            rejects,
             places: Vec::new(),
             control,
         };
@@ -301,11 +365,7 @@ impl Import {
         if in_one {
             run("commit")?;
         }
-        let mut imported = state.imported;
-        if let Some(rejects) = rejects {
-            imported.notes.extend(rejects.finish()?);
-        }
-        Ok(imported)
+        Ok(state.imported)
     }
 
     fn read(
@@ -390,6 +450,15 @@ impl Import {
                 from_json: matches!(self.format, InputFormat::Json(_)),
             });
         }
+        let mut is_ambiguous = false;
+        if let ImportMode::Update { key } = &self.mode
+            && connection
+                .dialect()
+                .insert_ending(&OnConflict::Skip, std::slice::from_ref(&self.table.name))
+                .is_some()
+        {
+            is_ambiguous = self.is_ambiguous(key, &details)?;
+        }
         let place = Place {
             table: self.table.clone(),
             columns: self.columns.iter().map(|c| c.to.clone()).collect(),
@@ -404,8 +473,49 @@ impl Import {
             },
             overrides_identity,
             needs_insert: details.relation.row_security,
+            is_final: details.is_final,
+            is_ambiguous,
         };
         Ok((types, place))
+    }
+
+    /// Whether a row could be taken for one with the same values in another
+    /// unique key than the one it is to be found by.
+    fn is_ambiguous(&self, wanted: &[String], details: &TableDetails) -> Result<bool, JobError> {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let is_wanted = |key: &Vec<Option<String>>| {
+            let mut names = key.iter().flatten();
+            key.len() == wanted.len() && names.all(|name| wanted.iter().any(|w| same(w, name)))
+        };
+        let keys = details.relation.indexes.iter().filter(|index| index.unique);
+        let mut keys: Vec<_> = keys.map(|index| index.columns.clone()).collect();
+        let constraints = details.relation.constraints.iter();
+        let constraints = constraints
+            .filter(|it| matches!(it.kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique));
+        keys.extend(constraints.map(|it| it.columns.iter().cloned().map(Some).collect()));
+        if !keys.iter().any(is_wanted) {
+            return Err(JobError::invalid(format!(
+                "Rows can only be found by the primary key or a unique index, and {} has none \
+                 of just {}.",
+                self.table,
+                wanted.join(", ")
+            )));
+        }
+        // The server fills in a new number, which is never there yet.
+        let is_new = |name: &str| {
+            let column = details.relation.column(name);
+            let is_numbered = column.is_some_and(|column| {
+                matches!(
+                    column.generated,
+                    Generated::IdentityAlways | Generated::IdentityByDefault
+                )
+            });
+            is_numbered && !self.columns.iter().any(|mapping| same(&mapping.to, name))
+        };
+        let is_other = |key: &Vec<Option<String>>| {
+            !is_wanted(key) && !key.iter().flatten().any(|name| is_new(name))
+        };
+        Ok(keys.iter().any(is_other))
     }
 
     /// Adds a row, or says what is wrong with it.
@@ -430,6 +540,15 @@ impl Import {
         }
         rows.end_row(record.line);
         Ok(())
+    }
+}
+
+/// The statement that empties the table, in a way that can be taken back if
+/// that is what the user wants.
+pub(super) fn clear(dialect: &dyn Dialect, table: &str, commit: Commit) -> String {
+    match commit {
+        Commit::AtEnd => dialect.clear_table(table),
+        Commit::EachBatch => format!("truncate table {table}"),
     }
 }
 

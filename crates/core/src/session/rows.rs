@@ -12,7 +12,7 @@ pub struct Rows {
 }
 
 impl Rows {
-    pub(super) fn new(columns: Vec<ColumnInfo>) -> Self {
+    pub fn new(columns: Vec<ColumnInfo>) -> Self {
         Self {
             columns,
             batches: Vec::new(),
@@ -39,7 +39,7 @@ impl Rows {
         self.batches
     }
 
-    pub(super) fn push(&mut self, batch: RowBatch) {
+    pub fn push(&mut self, batch: RowBatch) {
         self.batches.push(batch);
     }
 

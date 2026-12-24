@@ -1,0 +1,38 @@
+#!/bin/sh
+# Stands in for systemctl inside scripts/hidden, so that nothing there can reach
+# the user's real systemd: that one is found through XDG_RUNTIME_DIR, whatever
+# the other folders are. It remembers which timers run in a folder of the hidden
+# display and never starts anything.
+set -eu
+state="${XDG_STATE_HOME:?only for scripts/hidden}/systemctl"
+units="${XDG_CONFIG_HOME:?only for scripts/hidden}/systemd/user"
+[ "${OTTERBASE_HIDDEN:-}" = yes ] || { echo "only for scripts/hidden" >&2; exit 1; }
+mkdir -p "$state"
+echo "$*" >>"$state/calls"
+[ "${1:-}" = --user ] || { echo "only --user works here" >&2; exit 1; }
+shift
+verb=
+names=
+for word in "$@"; do
+    case "$word" in
+    -*) ;;
+    *) if [ -z "$verb" ]; then verb=$word; else names="$names $word"; fi ;;
+    esac
+done
+case "$verb" in
+is-system-running) echo running ;;
+daemon-reload | reset-failed | clean) ;;
+enable | restart | start)
+    for name in $names; do
+        [ -f "$units/$name" ] || { echo "Unit $name does not exist" >&2; exit 5; }
+        : >"$state/$name"
+    done ;;
+disable | stop) for name in $names; do rm -f "$state/$name"; done ;;
+list-timers)
+    list=
+    for file in "$state"/*.timer; do
+        [ -e "$file" ] && list="$list,{\"unit\":\"$(basename "$file")\",\"next\":0}"
+    done
+    echo "[${list#,}]" ;;
+*) echo "unknown here: $verb" >&2; exit 1 ;;
+esac

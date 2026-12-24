@@ -77,6 +77,13 @@ pub trait Driver: Send + Sync + 'static {
         None
     }
 
+    /// The schema that is meant when nobody names one. `None` if there is
+    /// none with these settings.
+    fn default_schema(&self, params: &ConnectionParams) -> Option<String> {
+        let _ = params;
+        None
+    }
+
     /// Splits a URL into what may be saved and what may not. An error must not
     /// quote the URL, which can hold a password.
     fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Credentials), ConnectError>;

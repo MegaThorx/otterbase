@@ -3,6 +3,7 @@ mod cli;
 mod features;
 mod guard;
 mod registry;
+mod schedule;
 mod shell;
 mod state;
 #[cfg(test)]
@@ -104,6 +105,10 @@ fn init(core: Core, store: Store, vault: Vault, cx: &mut App) {
     cx.set_global(registry());
     ui::grid::bind(cx);
     commands::bind(cx);
+    // Above the status bar, where they cover no toolbar and no "Save".
+    let notices = &mut Theme::global_mut(cx).notification;
+    notices.placement = Anchor::BottomRight;
+    notices.margins.bottom = px(44.);
     state::init(core, store, vault, cx);
 }
 

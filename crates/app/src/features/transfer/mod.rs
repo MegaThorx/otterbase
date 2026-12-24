@@ -5,7 +5,7 @@ mod export;
 mod generate;
 mod import;
 mod panel;
-mod parts;
+pub mod parts;
 mod run;
 
 use gpui_kit::{App, Window};
@@ -83,7 +83,10 @@ pub fn register(registry: &mut Registry) {
         Command::new("transfer.import", "Import…", |window, cx| {
             let node = object::any_current(cx);
             let target = node.as_ref().and_then(import_target);
-            let front = || Some((front_connection(cx)?, "public".to_owned(), None));
+            let front = || {
+                let connection = front_connection(cx)?;
+                Some((connection, usual_schema(connection, cx), None))
+            };
             if let Some((connection, schema, table)) = target.or_else(front) {
                 import::show(connection, schema, table, window, cx);
             }
@@ -132,6 +135,19 @@ pub fn register(registry: &mut Registry) {
         .menu(Menu::Connection, "8 backup")
         .enabled(|cx| front_connection(cx).is_some_and(|id| has_tools(id, cx))),
     );
+}
+
+/// The schema that is meant when nobody names one, or nothing.
+fn usual_schema(connection: Uuid, cx: &App) -> String {
+    let connections = State::global(cx).connections.read(cx);
+    let params = connections
+        .profile(connection)
+        .map(|profile| &profile.params);
+    let schema = params.and_then(|params| {
+        let driver = driver::by_id(&params.driver)?;
+        driver.default_schema(params)
+    });
+    schema.unwrap_or_default()
 }
 
 /// The schema of an object or the object itself, if it is a schema.

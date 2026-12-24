@@ -225,3 +225,142 @@ fn a_connection_from_a_newer_version_is_kept() {
     });
     assert_eq!(kept.recv_blocking().unwrap(), 1);
 }
+
+mod schedules {
+    use otterbase_core::schedule::{Clock, Plan, When, Written};
+    use otterbase_store::{RunState, Schedule, Store};
+    use uuid::Uuid;
+
+    fn schedule() -> Schedule {
+        Schedule {
+            id: Uuid::new_v4(),
+            plan: Plan {
+                name: "Nightly".into(),
+                when: When::Daily {
+                    at: Clock::new(3, 0),
+                },
+                catch_up: true,
+                steps: Vec::new(),
+                go_on: false,
+                mail: None,
+            },
+            is_paused: false,
+        }
+    }
+
+    #[test]
+    fn runs_are_remembered_until_the_job_is_deleted() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = || {
+            let (store, opened) = Store::open(Some(folder.path().into()));
+            opened.recv_blocking().unwrap();
+            store
+        };
+        // The window and the command line, at the same time.
+        let (window, line) = (open(), open());
+        let mut job = schedule();
+        window.schedules().save(&job).recv_blocking().unwrap();
+        let begin = |state, summary| {
+            let begun = line.schedules().begin(job.id, false, state, summary);
+            begun.recv_blocking().unwrap()
+        };
+        let first = begin(RunState::Running, "Starting");
+        let progress = line.schedules().progress(first, "Half", "a");
+        progress.recv_blocking().unwrap();
+        let runs = || window.schedules().runs(job.id).recv_blocking().unwrap();
+        assert_eq!(
+            (runs()[0].summary.as_str(), runs()[0].ended),
+            ("Half", None)
+        );
+        let done = line
+            .schedules()
+            .finish(first, RunState::Failed, "No server", "a\nb");
+        done.recv_blocking().unwrap();
+        begin(RunState::Skipped, "Still running");
+        let found = runs();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].state, RunState::Skipped);
+        assert_eq!(
+            (found[1].state, found[1].log.as_str()),
+            (RunState::Failed, "a\nb")
+        );
+        assert!(found[1].ended.unwrap() >= found[1].started);
+
+        let unseen = || window.schedules().unseen().recv_blocking().unwrap();
+        assert_eq!(unseen().len(), 1);
+        window
+            .schedules()
+            .mark_seen(vec![first])
+            .recv_blocking()
+            .unwrap();
+        assert!(unseen().is_empty());
+
+        // Saving it again keeps its history, deleting it doesn't.
+        (job.is_paused, job.plan.name) = (true, "Renamed".into());
+        window.schedules().save(&job).recv_blocking().unwrap();
+        assert_eq!(runs().len(), 2);
+        let saved = line.schedules().get(job.id).recv_blocking().unwrap();
+        assert_eq!(saved.as_ref(), Some(&job));
+        window.schedules().delete(job.id).recv_blocking().unwrap();
+        assert!(runs().is_empty());
+        assert!(line.schedules().list().recv_blocking().unwrap().is_empty());
+    }
+
+    #[test]
+    fn files_belong_to_a_step_of_a_run() {
+        let store = Store::in_memory();
+        let job = schedule();
+        store.schedules().save(&job).recv_blocking().unwrap();
+        let (step, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let file = |name: &str| Written {
+            path: name.into(),
+            is_folder: false,
+            size: 3,
+            modified: "1".into(),
+        };
+        let add = |step, run, files| {
+            let added = store.schedules().add_files(job.id, step, run, files);
+            added.recv_blocking().unwrap();
+        };
+        add(step, 1, vec![file("a"), file("b")]);
+        add(other, 1, vec![file("c")]);
+        add(step, 2, vec![file("d")]);
+        let files = |step| {
+            store
+                .schedules()
+                .files(job.id, step)
+                .recv_blocking()
+                .unwrap()
+        };
+        assert_eq!(
+            files(step),
+            [(2, vec![file("d")]), (1, vec![file("a"), file("b")])]
+        );
+        let forgotten = store.schedules().forget_files(job.id, step, vec![1]);
+        forgotten.recv_blocking().unwrap();
+        assert_eq!(files(step), [(2, vec![file("d")])]);
+        assert_eq!(files(other).len(), 1);
+    }
+
+    #[test]
+    fn a_run_that_was_cut_off_ends() {
+        let store = Store::in_memory();
+        let job = schedule();
+        store.schedules().save(&job).recv_blocking().unwrap();
+        let begun = store
+            .schedules()
+            .begin(job.id, true, RunState::Running, "x");
+        begun.recv_blocking().unwrap();
+        store
+            .schedules()
+            .end_lost(job.id, "Cut off")
+            .recv_blocking()
+            .unwrap();
+        let runs = store.schedules().last_runs().recv_blocking().unwrap();
+        assert_eq!(
+            (runs[0].state, runs[0].summary.as_str()),
+            (RunState::Failed, "Cut off")
+        );
+        assert!(runs[0].by_hand && runs[0].ended.is_some());
+    }
+}

@@ -29,6 +29,8 @@ pub struct Sample {
 /// Numbers that only grow, until somebody resets them.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Counters {
+    /// `None` if the server only counts transactions.
+    pub statements: Option<f64>,
     pub commits: f64,
     pub rollbacks: f64,
     pub blocks_hit: f64,
@@ -49,6 +51,7 @@ pub struct Counters {
 /// What happened per second between two samples.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Rates {
+    pub statements: Option<f64>,
     pub commits: f64,
     pub rollbacks: f64,
     pub blocks_hit: f64,
@@ -81,6 +84,7 @@ impl Rates {
             (grown >= 0.).then_some(grown / seconds)
         };
         Some(Self {
+            statements: optional(|c| c.statements),
             commits: rate(|c| c.commits)?,
             rollbacks: rate(|c| c.rollbacks)?,
             blocks_hit: rate(|c| c.blocks_hit)?,
@@ -116,6 +120,8 @@ pub struct Overview {
     /// The largest first.
     pub databases: Vec<DatabaseSize>,
     pub replicas: Vec<Replica>,
+    /// Those that this server follows, with what went wrong in `sync`.
+    pub sources: Vec<Replica>,
     pub slots: Vec<ReplicationSlot>,
     /// Why something above is missing.
     pub hidden: Option<String>,

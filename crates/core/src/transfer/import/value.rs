@@ -8,7 +8,7 @@ use serde_json::value::RawValue;
 use super::super::read::CellKind;
 use crate::{
     TypeCategory,
-    data::{ArrayText, ArrayValue, json, write_array},
+    data::{ArrayText, ArrayValue, json, to_utc, write_array},
 };
 
 /// How values are written in a file.
@@ -79,14 +79,21 @@ pub fn convert<'a>(
         .split('(')
         .next()
         .unwrap_or_default()
+        .trim_end_matches(" zerofill")
+        .trim_end_matches(" unsigned")
         .trim();
     let value = match wanted.category {
+        // All there is for them in MySQL.
+        TypeCategory::Number if base == "tinyint" && boolean_word(trimmed).is_some() => {
+            let is_true = boolean_word(trimmed).unwrap_or_default();
+            Cow::Borrowed(if is_true { "1" } else { "0" })
+        }
         TypeCategory::Number if base != "money" => {
             let number = match kind {
                 CellKind::Exact => Cow::Borrowed(trimmed),
                 _ => number(trimmed, options).ok_or("isn't a number")?,
             };
-            whole(number, base)?
+            whole(number, base, wanted.type_name.contains("unsigned"))?
         }
         TypeCategory::Boolean => match boolean(trimmed) {
             Some(value) => Cow::Borrowed(if value { "true" } else { "false" }),
@@ -196,11 +203,23 @@ fn is_number(text: &str) -> bool {
 }
 
 /// Checks integers here, for a clearer error, and accepts `12.00` as 12.
-fn whole<'a>(number: Cow<'a, str>, base: &str) -> Result<Cow<'a, str>, String> {
+fn whole<'a>(number: Cow<'a, str>, base: &str, is_unsigned: bool) -> Result<Cow<'a, str>, String> {
     let range = match base {
-        "smallint" | "int2" => i64::from(i16::MIN)..=i64::from(i16::MAX),
-        "integer" | "int4" | "int" => i64::from(i32::MIN)..=i64::from(i32::MAX),
-        "bigint" | "int8" => i64::MIN..=i64::MAX,
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" if is_unsigned => {
+            let bits = match base {
+                "tinyint" => 8,
+                "smallint" => 16,
+                "mediumint" => 24,
+                "bigint" => 64,
+                _ => 32,
+            };
+            0..=(1_i128 << bits) - 1
+        }
+        "tinyint" => -128..=127,
+        "mediumint" => -(1 << 23)..=(1 << 23) - 1,
+        "smallint" | "int2" => i16::MIN.into()..=i16::MAX.into(),
+        "integer" | "int4" | "int" => i32::MIN.into()..=i32::MAX.into(),
+        "bigint" | "int8" => i64::MIN.into()..=i64::MAX.into(),
         _ => return Ok(number),
     };
     let number = match number.split_once('.') {
@@ -210,11 +229,16 @@ fn whole<'a>(number: Cow<'a, str>, base: &str) -> Result<Cow<'a, str>, String> {
         Some(_) => return Err("isn't a whole number".into()),
         None => number,
     };
-    match number.parse::<i64>() {
+    match number.parse::<i128>() {
         Ok(value) if range.contains(&value) => Ok(number),
         _ if number.contains(['e', 'E', 'n', 'N']) => Err("isn't a whole number".into()),
         _ => Err(format!("is out of range for {base}")),
     }
+}
+
+/// One that isn't a number.
+fn boolean_word(text: &str) -> Option<bool> {
+    boolean(text).filter(|_| !is_number(text))
 }
 
 pub(super) fn boolean(text: &str) -> Option<bool> {
@@ -290,7 +314,13 @@ fn date_time<'a>(text: &'a str, base: &str, order: DateOrder) -> Result<Cow<'a, 
             false => Ok(Cow::Owned(date)),
         };
     }
-    Ok(Cow::Owned(format!("{date} {rest}")))
+    let value = format!("{date} {rest}");
+    // The one type that has no idea of zones, and it varies whether the server
+    // reads them.
+    match to_utc(&value).filter(|_| base == "datetime") {
+        Some(utc) => Ok(Cow::Owned(utc)),
+        None => Ok(Cow::Owned(value)),
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +384,16 @@ mod tests {
         );
         let error = plain("40000", &small, &options).unwrap_err();
         assert_eq!(error, "is out of range for smallint");
+        for (text, name) in [
+            ("-1", "int unsigned"),
+            ("128", "tinyint"),
+            ("8388608", "mediumint"),
+        ] {
+            assert!(plain(text, &wanted(name, TypeCategory::Number), &options).is_err());
+        }
+        let huge = wanted("bigint unsigned", TypeCategory::Number);
+        let largest = "18446744073709551615";
+        assert_eq!(plain(largest, &huge, &options).unwrap(), largest);
         let big = wanted("bigint", TypeCategory::Number);
         assert_eq!(
             plain("-9223372036854775808", &big, &options).unwrap(),
@@ -393,6 +433,11 @@ mod tests {
         assert_eq!(
             plain("2025-12-24T10:00:00.123456Z", &stamp, &day).unwrap(),
             "2025-12-24 10:00:00.123456Z"
+        );
+        let plain_time = wanted("datetime(6)", TypeCategory::DateTime);
+        assert_eq!(
+            plain("2025-12-24T10:00:00.5+02:00", &plain_time, &day).unwrap(),
+            "2025-12-24 08:00:00.5"
         );
         let time = wanted("time", TypeCategory::DateTime);
         assert_eq!(plain("10:15", &time, &day).unwrap(), "10:15");
@@ -434,6 +479,11 @@ mod tests {
         };
         assert_eq!(plain("", &text, &other).unwrap(), "NULL");
         assert_eq!(plain(" a ", &text, &other).unwrap(), "a");
+        let tiny = wanted("tinyint(1)", TypeCategory::Number);
+        assert_eq!(plain("Yes", &tiny, &options).unwrap(), "1");
+        assert_eq!(plain("false", &tiny, &options).unwrap(), "0");
+        assert_eq!(plain("7", &tiny, &options).unwrap(), "7");
+        assert!(plain("maybe", &tiny, &options).is_err());
         let boolean = wanted("bool", TypeCategory::Boolean);
         assert_eq!(plain("Ja", &boolean, &options).unwrap(), "true");
         assert!(plain("maybe", &boolean, &options).is_err());

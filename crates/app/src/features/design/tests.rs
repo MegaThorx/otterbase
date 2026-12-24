@@ -12,7 +12,7 @@ use std::{
 
 use gpui_kit::{App, Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
 use otterbase_core::{
-    ConnectionProfile, Environment, Session,
+    ConnectionProfile, Core, Environment, Session,
     catalog::{DataTypeKind, ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
     parse_url,
 };
@@ -54,6 +54,44 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 
 const TABLE: ObjectKind = ObjectKind::Relation(RelationKind::Table);
 
+/// A database for one test, whose locks would be in the way of all others.
+struct Alone {
+    // The session needs it.
+    _core: Core,
+    session: Session,
+    name: String,
+}
+
+impl Alone {
+    fn create(name: &str) -> Option<(Self, ConnectionProfile)> {
+        let Ok(url) = std::env::var("OTTERBASE_TEST_URL") else {
+            eprintln!("skipped: OTTERBASE_TEST_URL is not set");
+            return None;
+        };
+        let core = Core::new().unwrap();
+        let session = core.connect(&url).recv_blocking().unwrap().unwrap();
+        let name = format!("design_app_{name}_{}", std::process::id());
+        block_on(session.fetch(&format!("create database {name}"))).unwrap();
+        let mut profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+        profile.params.database = name.clone();
+        let this = Self {
+            _core: core,
+            session,
+            name,
+        };
+        Some((this, profile))
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        let sql = format!("drop database {} with (force)", self.name);
+        if let Err(error) = block_on(self.session.fetch(&sql)) {
+            eprintln!("{}: {error:?}", self.name);
+        }
+    }
+}
+
 struct Setup {
     app: TestApp,
     id: Uuid,
@@ -77,16 +115,25 @@ impl Setup {
             eprintln!("skipped: OTTERBASE_TEST_URL is not set");
             return None;
         };
-        let this = Self::connect(&url, environment, name, cx);
-        this.sql(&format!("create schema $s; {sql}"));
-        Some(this)
-    }
-
-    fn connect(url: &str, environment: Environment, name: &str, cx: &mut TestAppContext) -> Self {
-        let mut app = TestApp::start(Store::in_memory(), cx);
-        let mut profile = ConnectionProfile::new(parse_url(url).unwrap().0);
+        let mut profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
         profile.name = "Live".into();
         profile.environment = environment;
+        Some(Self::start_on(profile, name, sql, cx))
+    }
+
+    fn start_on(
+        profile: ConnectionProfile,
+        name: &str,
+        sql: &str,
+        cx: &mut TestAppContext,
+    ) -> Self {
+        let this = Self::connect(profile, name, cx);
+        this.sql(&format!("create schema $s; {sql}"));
+        this
+    }
+
+    fn connect(profile: ConnectionProfile, name: &str, cx: &mut TestAppContext) -> Self {
+        let mut app = TestApp::start(Store::in_memory(), cx);
         let id = connect_to(&mut app, profile);
         let opened = app.update(|_, cx| {
             let connections = State::global(cx).connections.read(cx);
@@ -733,9 +780,10 @@ fn sql_that_was_cut_off_is_asked_about_again(cx: &mut TestAppContext) {
 fn a_save_can_take_a_while(cx: &mut TestAppContext) {
     let sql = "create table $s.book (id int primary key, title text); \
                create view $s.titles as select title from $s.book";
-    let Some(mut setup) = Setup::start("slow", sql, cx) else {
+    let Some((_alone, profile)) = Alone::create("slow") else {
         return;
     };
+    let mut setup = Setup::start_on(profile, "slow", sql, cx);
     let tab = setup.design("book");
     setup.fill(&tab, "name title", "heading");
     setup.plan(&tab, "heading");
@@ -789,10 +837,10 @@ fn a_save_can_take_a_while(cx: &mut TestAppContext) {
     wait_for(&mut setup, "2");
     block_on(first.fetch("commit")).unwrap();
     let second = next.join().unwrap();
-    setup.wait_for(&tab, |tab, _| !tab.is_changed);
+    setup.app.wait(|_, cx| !tab.read(cx).is_changed);
     // That long it tries by itself.
     std::thread::sleep(Duration::from_secs(5));
-    setup.wait_for(&tab, |tab, _| tab.problem().is_some());
+    setup.app.wait(|_, cx| tab.read(cx).problem().is_some());
     setup.app.update(|_, cx| {
         let tab = tab.read(cx);
         assert!(tab.is_kept(cx) && tab.closing(cx).is_none());
@@ -800,20 +848,16 @@ fn a_save_can_take_a_while(cx: &mut TestAppContext) {
         assert!(tab.is_locked(cx));
     });
     block_on(second.fetch("rollback")).unwrap();
-    // The list of objects can't be read either. The notice about that lies on top
-    // of the button until it has faded out.
-    let id = setup.id;
-    setup
-        .app
-        .wait(|_, cx| !State::global(cx).catalogs.read(cx).is_reading(id));
+    // The object tree may have complained as well, right above the button.
     setup
         .app
         .update(|window, cx| window.clear_notifications(cx));
-    setup
-        .app
-        .wait(|window, cx| window.notifications(cx).is_empty());
+    // They fade out.
+    setup.app.wait(|_, _| true);
+    setup.app.pass(Duration::from_secs(1));
+    setup.app.wait(|_, _| true);
     setup.click("refresh");
-    setup.wait_for(&tab, |tab, cx| !tab.is_locked(cx));
+    setup.app.wait(|_, cx| !tab.read(cx).is_locked(cx));
     setup.app.update(|_, cx| {
         let tab = tab.read(cx);
         assert!(tab.problem().is_none());

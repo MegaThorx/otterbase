@@ -258,7 +258,7 @@ fn card(
         true => "never ran".to_owned(),
         false => format!(
             "{} · {cost}",
-            ui::count(passed(node) as usize, "row", "rows")
+            ui::count(passed(node).round() as usize, "row", "rows")
         ),
     };
     div()

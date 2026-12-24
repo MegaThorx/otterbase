@@ -18,18 +18,12 @@ pub enum StatementOrder {
     Rows,
     BlocksRead,
     TempBlocks,
-}
-
-impl StatementOrder {
-    pub const ALL: [Self; 7] = [
-        Self::TotalTime,
-        Self::MeanTime,
-        Self::MaxTime,
-        Self::Calls,
-        Self::Rows,
-        Self::BlocksRead,
-        Self::TempBlocks,
-    ];
+    /// Rows it looked at, to find those it returned.
+    RowsRead,
+    /// Runs that had to read a whole table.
+    WithoutIndex,
+    /// Temporary tables that didn't fit into memory.
+    DiskTables,
 }
 
 /// What a server remembers about the statements it ran.
@@ -82,11 +76,17 @@ pub struct StatementStats {
     pub mean_time: f64,
     pub min_time: f64,
     pub max_time: f64,
-    pub deviation: f64,
+    /// `None` if the server doesn't work it out.
+    pub deviation: Option<f64>,
     pub rows: f64,
     pub blocks_hit: f64,
     pub blocks_read: f64,
     pub temp_blocks: f64,
+    pub rows_read: f64,
+    pub without_index: f64,
+    pub disk_tables: f64,
+    /// One that really ran, with its values, if the server keeps one.
+    pub example: Option<String>,
     /// Time spent waiting for the disk, if the server measures it.
     pub io_time: f64,
 }

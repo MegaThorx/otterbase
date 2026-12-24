@@ -14,12 +14,13 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::admin::{
-    Grant, GrantAction, GrantChange, GrantKind, GrantObject, Grantee, Grants,
-};
+use otterbase_core::admin::{Grant, GrantAction, GrantChange, GrantKind, GrantObject, Grantee};
 
 use super::{
-    super::{actions::change, server::Server},
+    super::{
+        actions::{change, how_they_count},
+        server::{Link, Server},
+    },
     add,
 };
 use crate::{state::notices, ui};
@@ -66,6 +67,11 @@ impl Line {
         }
     }
 
+    /// Whether it says something without any change.
+    fn is_worth_it(&self) -> bool {
+        !self.now.is_empty() || self.object.kind.is_whole()
+    }
+
     fn is_changed(&self) -> bool {
         self.changes().next().is_some()
     }
@@ -104,6 +110,11 @@ pub struct Privileges {
     grantee: Option<Grantee>,
     lines: Vec<Line>,
     is_cut: bool,
+    /// Privileges that only the server could list.
+    offered: Vec<(GrantKind, Vec<String>)>,
+    notes: Vec<String>,
+    /// Also those on the whole server that the role doesn't have.
+    shows_all: bool,
     /// Stays on top while the user goes through the roles.
     pinned: Option<GrantObject>,
     /// The places of those that fit the filters.
@@ -131,6 +142,9 @@ impl Privileges {
             grantee: None,
             lines: Vec::new(),
             is_cut: false,
+            offered: Vec::new(),
+            notes: Vec::new(),
+            shows_all: false,
             pinned: None,
             shown: Vec::new(),
             kind: None,
@@ -153,13 +167,25 @@ impl Privileges {
     fn unpin(&mut self, cx: &mut Context<Self>) {
         self.pinned = None;
         self.lines
-            .retain(|line| !line.now.is_empty() || line.is_changed());
+            .retain(|line| line.is_worth_it() || line.is_changed());
         self.arrange(cx);
     }
 
     #[cfg(test)]
     pub fn grantee(&self) -> Option<&Grantee> {
         self.grantee.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn has_read(&self) -> bool {
+        self.reading.is_none()
+    }
+
+    #[cfg(test)]
+    pub fn toggle_named(&mut self, object: &str, privilege: &str, cx: &mut Context<Self>) {
+        let mut lines = self.lines.iter();
+        let ix = lines.position(|line| line.object.title() == object);
+        self.toggle(ix.unwrap(), privilege, false, cx);
     }
 
     #[cfg(test)]
@@ -193,9 +219,11 @@ impl Privileges {
             let _ = this.update(cx, |this, cx| {
                 this.reading = None;
                 match grants {
-                    Ok(Grants { grants, is_cut }) => {
-                        this.lines = grants.into_iter().map(Line::new).collect();
-                        this.is_cut = is_cut;
+                    Ok(grants) => {
+                        this.lines = grants.grants.into_iter().map(Line::new).collect();
+                        this.is_cut = grants.is_cut;
+                        this.offered = grants.offered;
+                        this.notes = grants.notes;
                         this.error = None;
                         if let Some(object) = this.pinned.clone() {
                             this.add(vec![object], cx);
@@ -212,6 +240,10 @@ impl Privileges {
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let text = self.search.read(cx).value().trim().to_lowercase();
         let fits = |line: &Line| {
+            // They have a place of their own.
+            if line.object.kind.is_whole() {
+                return false;
+            }
             if self.pinned.as_ref() == Some(&line.object) {
                 return true;
             }
@@ -274,7 +306,7 @@ impl Privileges {
     pub fn toggle(
         &mut self,
         ix: usize,
-        privilege: &'static str,
+        privilege: &str,
         wants_option: bool,
         cx: &mut Context<Self>,
     ) {
@@ -290,85 +322,207 @@ impl Privileges {
         cx.notify();
     }
 
+    /// Every privilege for an object, also those that only this server knows.
+    fn privileges(&self, link: &Link, line: &Line) -> Vec<String> {
+        let kind = line.object.kind;
+        let known = link.admin.privileges(link.connection.server(), kind);
+        let mut all: Vec<String> = known.iter().map(|name| (*name).to_owned()).collect();
+        let offered = self.offered.iter().filter(|(other, _)| *other == kind);
+        let offered = offered.flat_map(|(_, names)| names);
+        for name in offered.chain(line.now.iter().map(|(name, _)| name)) {
+            if !all.contains(name) {
+                all.push(name.clone());
+            }
+        }
+        all
+    }
+
+    fn chip(
+        &self,
+        ix: usize,
+        line: &Line,
+        privilege: String,
+        has_options: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let has_options = has_options && self.grantee != Some(Grantee::Everyone);
+        let now = Line::state(&line.now, &privilege);
+        let wanted = Line::state(&line.wanted, &privilege);
+        let is_changed = now != wanted;
+        let color = match (is_changed, wanted) {
+            (true, None) => theme.danger,
+            (true, Some(_)) => theme.success,
+            _ => theme.foreground,
+        };
+        let name = privilege.to_lowercase();
+        let label = match wanted {
+            Some(true) => format!("{name} +"),
+            _ => name,
+        };
+        let hint = match (wanted, has_options) {
+            (None, false) => "Click to grant",
+            (None, true) => "Click to grant, right-click to let the role pass it on",
+            (Some(true), false) => "May pass it on. Click to revoke",
+            (Some(false), false) => "Click to revoke",
+            (Some(true), true) => {
+                "May pass it on. Click to revoke, right-click to only take that away"
+            }
+            (Some(false), true) => "Click to revoke, right-click to let the role pass it on",
+        };
+        let clicked = privilege.clone();
+        div()
+            .id(SharedString::from(format!("{ix}-{privilege}")))
+            .px_1p5()
+            .py_0p5()
+            .flex_shrink_0()
+            .rounded(theme.radius)
+            .border_1()
+            .text_xs()
+            .cursor_pointer()
+            .map(|this| match wanted.is_some() {
+                true => this
+                    .bg(color.opacity(0.14))
+                    .border_color(color.opacity(0.5)),
+                false => this
+                    .border_color(match is_changed {
+                        true => color.opacity(0.5),
+                        false => theme.border,
+                    })
+                    .text_color(match is_changed {
+                        true => color,
+                        false => theme.muted_foreground.opacity(0.7),
+                    }),
+            })
+            .when(is_changed && wanted.is_none(), |this| this.line_through())
+            .child(label)
+            .role(Role::CheckBox)
+            .aria_label(SharedString::from(format!(
+                "{privilege} on {}",
+                line.object.title()
+            )))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle(ix, &clicked, false, cx);
+            }))
+            .when(has_options, |this| {
+                this.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| this.toggle(ix, &privilege, true, cx)),
+                )
+            })
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx)
+            })
+            .into_any_element()
+    }
+
+    /// What the role may do everywhere, which comes before everything else.
+    fn whole(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let link = self.server.read(cx).link()?.clone();
+        let terms = link.terms().roles;
+        let mut blocks = Vec::new();
+        let mut hidden = 0;
+        for (ix, line) in self.lines.iter().enumerate() {
+            if !line.object.kind.is_whole() {
+                continue;
+            }
+            let all = self.privileges(&link, line);
+            let count = all.len();
+            let is_shown = |name: &String| {
+                self.shows_all
+                    || Line::state(&line.now, name).is_some()
+                    || Line::state(&line.wanted, name).is_some()
+            };
+            let shown: Vec<_> = all.into_iter().filter(is_shown).collect();
+            hidden += count - shown.len();
+            let is_empty = shown.is_empty();
+            let chips = shown
+                .into_iter()
+                .map(|name| self.chip(ix, line, name, terms.has_grant_options, cx));
+            let chips: Vec<_> = chips.collect();
+            let muted = cx.theme().muted_foreground;
+            blocks.push(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .text_sm()
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .flex_shrink_0()
+                            .text_color(muted)
+                            .child(line.object.kind.name()),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(chips)
+                            .when(is_empty, |this| {
+                                this.child(div().text_color(muted).child("nothing"))
+                            }),
+                    ),
+            );
+        }
+        if blocks.is_empty() {
+            return None;
+        }
+        let label = match (self.shows_all, hidden) {
+            (true, _) => "Show less".to_owned(),
+            (false, hidden) => format!("Show {} more", ui::grouped(hidden)),
+        };
+        Some(
+            v_flex()
+                .id("whole")
+                .flex_shrink_0()
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .px_3()
+                .pt_2()
+                .pb_1()
+                .gap_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .children(blocks)
+                .when(self.shows_all || hidden > 0, |this| {
+                    this.child(
+                        h_flex().pl(px(118.)).child(
+                            Button::new("show-all")
+                                .label(label)
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.shows_all = !this.shows_all;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
     fn row(&self, place: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ix = *self.shown.get(place)?;
         let line = self.lines.get(ix)?;
-        let link = self.server.read(cx).link()?;
-        let theme = cx.theme();
-        let all = link
-            .admin
-            .privileges(link.connection.server(), line.object.kind);
+        let link = self.server.read(cx).link()?.clone();
+        let terms = link.terms().roles;
+        let all = self.privileges(&link, line);
         let has_all = all
             .iter()
             .all(|name| Line::state(&line.wanted, name).is_some());
-        let is_public = self.grantee == Some(Grantee::Everyone);
-        let chips = all.iter().map(|privilege| {
-            let now = Line::state(&line.now, privilege);
-            let wanted = Line::state(&line.wanted, privilege);
-            let is_changed = now != wanted;
-            let color = match (is_changed, wanted) {
-                (true, None) => theme.danger,
-                (true, Some(_)) => theme.success,
-                _ => theme.foreground,
-            };
-            let name = privilege.to_lowercase();
-            let label = match wanted {
-                Some(true) => format!("{name} +"),
-                _ => name,
-            };
-            let hint = match (wanted, is_public) {
-                (None, true) => "Click to grant",
-                (None, false) => "Click to grant, right-click to let the role pass it on",
-                (Some(_), true) => "Click to revoke",
-                (Some(true), false) => {
-                    "May pass it on. Click to revoke, right-click to only take that away"
-                }
-                (Some(false), false) => "Click to revoke, right-click to let the role pass it on",
-            };
-            div()
-                .id(SharedString::from(format!("{ix}-{privilege}")))
-                .px_1p5()
-                .py_0p5()
-                .flex_shrink_0()
-                .rounded(theme.radius)
-                .border_1()
-                .text_xs()
-                .cursor_pointer()
-                .map(|this| match wanted.is_some() {
-                    true => this
-                        .bg(color.opacity(0.14))
-                        .border_color(color.opacity(0.5)),
-                    false => this
-                        .border_color(match is_changed {
-                            true => color.opacity(0.5),
-                            false => theme.border,
-                        })
-                        .text_color(match is_changed {
-                            true => color,
-                            false => theme.muted_foreground.opacity(0.7),
-                        }),
-                })
-                .when(is_changed && wanted.is_none(), |this| this.line_through())
-                .child(label)
-                .role(Role::CheckBox)
-                .aria_label(SharedString::from(format!(
-                    "{privilege} on {}",
-                    line.object.title()
-                )))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle(ix, privilege, false, cx);
-                }))
-                .when(!is_public, |this| {
-                    this.on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| this.toggle(ix, privilege, true, cx)),
-                    )
-                })
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx)
-                })
-        });
+        let chips = all
+            .iter()
+            .map(|name| self.chip(ix, line, name.clone(), terms.has_grant_options, cx));
         let chips: Vec<_> = chips.collect();
+        // Where tables have more privileges than fit, these get all the room.
+        let of_tables = link
+            .admin
+            .privileges(link.connection.server(), GrantKind::Table);
+        let is_long = of_tables.len() > 8;
+        let theme = cx.theme();
         Some(
             h_flex()
                 .w_full()
@@ -385,12 +539,14 @@ impl Privileges {
                         .flex_shrink_0()
                         .truncate()
                         .text_color(theme.muted_foreground)
-                        .child(line.object.kind.name()),
+                        .child(terms.name_of(line.object.kind)),
                 )
                 .child(
                     h_flex()
-                        .flex_1()
-                        .min_w(px(90.))
+                        .map(|this| match is_long {
+                            true => this.w(px(250.)).flex_shrink_0(),
+                            false => this.flex_1().min_w(px(90.)),
+                        })
                         .gap_2()
                         .child(div().min_w_0().truncate().child(line.object.title()))
                         .when(line.is_owner, |this| {
@@ -407,7 +563,10 @@ impl Privileges {
                     // As wide as all those of a table, so that they stand in columns.
                     h_flex()
                         .id(("privileges", ix))
-                        .w(px(500.))
+                        .map(|this| match is_long {
+                            true => this.flex_1(),
+                            false => this.w(px(500.)),
+                        })
                         .min_w_0()
                         .gap_1()
                         .overflow_x_scroll()
@@ -421,7 +580,7 @@ impl Privileges {
                             .ghost()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(line) = this.lines.get_mut(ix) {
-                                    for name in all {
+                                    for name in &all {
                                         let kept = Line::state(&line.wanted, name);
                                         let wanted = Some(kept.unwrap_or_default());
                                         line.set(name, wanted.filter(|_| !has_all));
@@ -437,6 +596,11 @@ impl Privileges {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let kind = self.kind;
+        let kinds = self.server.read(cx).terms().roles.kinds;
+        let named = move |kind: Option<GrantKind>| {
+            let known = kinds.iter().find(|(other, _)| Some(*other) == kind);
+            known.map_or("All kinds", |(_, name)| name)
+        };
         let this = cx.weak_entity();
         let owned = self.lines.iter().filter(|line| line.is_owner).count();
         h_flex()
@@ -453,16 +617,16 @@ impl Privileges {
             )
             .child(
                 Button::new("kind")
-                    .label(kind.map_or("All kinds", GrantKind::name))
+                    .label(named(kind))
                     .small()
                     .ghost()
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
-                        let kinds = GrantKind::ALL.into_iter().map(Some);
+                        let kinds = kinds.iter().map(|(kind, _)| Some(*kind));
                         for other in std::iter::once(None).chain(kinds) {
                             let this = this.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(other.map_or("All kinds", GrantKind::name))
+                                PopupMenuItem::new(named(other))
                                     .checked(other == kind)
                                     .on_click(move |_, _, cx| {
                                         let _ = this.update(cx, |this, cx| {
@@ -508,7 +672,10 @@ impl Privileges {
     /// The SQL of the changes, and the buttons to run or forget it.
     fn preview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let statements = self.statements(cx);
-        let count = ui::count(statements.len(), "statement", "statements");
+        let mut count = ui::count(statements.len(), "statement", "statements");
+        if let (Some(link), 2..) = (self.server.read(cx).link(), statements.len()) {
+            count = format!("{count}, {}", how_they_count(&link.connection));
+        }
         v_flex()
             .flex_shrink_0()
             .p_2()
@@ -523,7 +690,7 @@ impl Privileges {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("{count}, in one transaction")),
+                            .child(count),
                     )
                     .child(div().flex_1())
                     .child(
@@ -535,7 +702,7 @@ impl Privileges {
                                 for line in &mut this.lines {
                                     line.wanted = line.now.clone();
                                 }
-                                this.lines.retain(|line| !line.now.is_empty());
+                                this.lines.retain(Line::is_worth_it);
                                 this.arrange(cx);
                             })),
                     )
@@ -558,8 +725,12 @@ impl Render for Privileges {
             range.filter_map(|ix| this.row(ix, cx)).collect::<Vec<_>>()
         });
         let is_empty = self.shown.is_empty();
-        let message = match (self.lines.is_empty(), self.reading.is_some()) {
+        let mut lines = self.lines.iter();
+        let has_whole = self.lines.iter().any(|line| line.object.kind.is_whole());
+        let has_none = !lines.any(|line| !line.object.kind.is_whole());
+        let message = match (has_none, self.reading.is_some()) {
             (_, true) => "",
+            (true, _) if has_whole => "Nothing is granted on single databases or anything in them.",
             (true, _) => {
                 "Nothing is granted to this role itself. It may still have privileges \
                           through its groups, and those that everyone has."
@@ -580,6 +751,11 @@ impl Render for Privileges {
                 );
                 this.child(ui::banner(text, false, cx))
             })
+            .children(
+                self.notes
+                    .iter()
+                    .map(|note| ui::banner(note.clone(), false, cx)),
+            )
             .children(self.pinned.as_ref().map(|object| {
                 h_flex()
                     .flex_shrink_0()
@@ -599,6 +775,7 @@ impl Render for Privileges {
                             .on_click(cx.listener(|this, _, _, cx| this.unpin(cx))),
                     )
             }))
+            .children(self.whole(cx))
             .child(self.toolbar(cx))
             .child(div().flex_1().min_h_0().map(|this| {
                 match is_empty {

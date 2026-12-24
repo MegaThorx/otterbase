@@ -39,6 +39,7 @@ enum Order<T> {
 }
 
 pub struct RecordColumn<T> {
+    is_hidden: bool,
     title: &'static str,
     width: f32,
     is_code: bool,
@@ -51,6 +52,7 @@ pub struct RecordColumn<T> {
 impl<T> RecordColumn<T> {
     pub fn new(title: &'static str, width: f32, text: fn(&T) -> String) -> Self {
         Self {
+            is_hidden: false,
             title,
             width,
             is_code: false,
@@ -140,7 +142,9 @@ pub trait RecordTableExt<T: Record> {
     fn set_filter(&self, filter: impl Fn(&T) -> bool + 'static, cx: &mut App);
     fn set_message(&self, message: impl Into<SharedString>, cx: &mut App);
     /// Sorts by a column until the user picks another.
-    fn sort_by(&self, column: usize, cx: &mut App);
+    fn sort_by(&self, title: &str, cx: &mut App);
+    /// Leaves out columns that a server has nothing for.
+    fn hide(&self, titles: &[&str], cx: &mut App);
     fn selected<'a>(&self, cx: &'a App) -> Option<&'a T>;
     fn count(&self, cx: &App) -> usize;
 }
@@ -164,10 +168,26 @@ impl<T: Record> RecordTableExt<T> for RecordTable<T> {
         change(self, cx, |records| records.message = message);
     }
 
-    fn sort_by(&self, column: usize, cx: &mut App) {
+    fn sort_by(&self, title: &str, cx: &mut App) {
         change(self, cx, |records| {
+            let mut columns = records.columns.iter();
+            let Some(column) = columns.position(|column| column.title == title) else {
+                return;
+            };
             let is_down = matches!(records.columns[column].order, Order::Number(_));
             records.sort = Some((column, is_down));
+        });
+    }
+
+    fn hide(&self, titles: &[&str], cx: &mut App) {
+        let is_same = |column: &RecordColumn<T>| column.is_hidden == titles.contains(&column.title);
+        if self.read(cx).delegate().columns.iter().all(is_same) {
+            return;
+        }
+        change(self, cx, |records| {
+            for column in &mut records.columns {
+                column.is_hidden = titles.contains(&column.title);
+            }
         });
     }
 
@@ -185,12 +205,12 @@ fn change<T: Record>(table: &RecordTable<T>, cx: &mut App, change: impl FnOnce(&
     table.update(cx, |table, cx| {
         // A refresh asks the columns for their widths again, which must not
         // undo what the user dragged.
-        let columns = table.delegate().columns.len();
-        let widths: Vec<_> = (0..columns).map(|ix| table.col_width(ix)).collect();
+        let places = table.delegate().shown_columns();
+        let widths: Vec<_> = (0..places.len()).map(|ix| table.col_width(ix)).collect();
         let records = table.delegate_mut();
-        for (column, width) in records.columns.iter_mut().zip(widths) {
+        for (place, width) in places.into_iter().zip(widths) {
             if let Some(width) = width {
-                column.width = width.into();
+                records.columns[place].width = width.into();
             }
         }
         change(records);
@@ -205,13 +225,35 @@ impl<T: Record> Records<T> {
         self.rows.get(*self.shown.get(row)?)
     }
 
+    fn shown_columns(&self) -> Vec<usize> {
+        let columns = self.columns.iter().enumerate();
+        columns
+            .filter(|(_, column)| !column.is_hidden)
+            .map(|(ix, _)| ix)
+            .collect()
+    }
+
+    /// Where the column at this place of the table is in the list of all.
+    fn place(&self, shown: usize) -> usize {
+        let mut columns = self.columns.iter().enumerate();
+        let column = columns
+            .by_ref()
+            .filter(|(_, column)| !column.is_hidden)
+            .nth(shown);
+        column.map_or(0, |(ix, _)| ix)
+    }
+
     fn arrange(&mut self) {
         let fits = |row: &T| {
             let by_text = self.text.is_empty()
-                || self.columns.iter().any(|column| {
-                    let text = (column.text)(row);
-                    text.to_lowercase().contains(&self.text)
-                });
+                || self
+                    .columns
+                    .iter()
+                    .filter(|it| !it.is_hidden)
+                    .any(|column| {
+                        let text = (column.text)(row);
+                        text.to_lowercase().contains(&self.text)
+                    });
             by_text && self.filter.as_ref().is_none_or(|filter| filter(row))
         };
         let rows = self.rows.iter().enumerate();
@@ -242,7 +284,7 @@ impl<T: Record> Records<T> {
 
 impl<T: Record> TableDelegate for Records<T> {
     fn columns_count(&self, _: &App) -> usize {
-        self.columns.len()
+        self.columns.iter().filter(|it| !it.is_hidden).count()
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -250,6 +292,7 @@ impl<T: Record> TableDelegate for Records<T> {
     }
 
     fn column(&self, ix: usize, _: &App) -> Column {
+        let ix = self.place(ix);
         let column = &self.columns[ix];
         let result = Column::new(column.title, column.title)
             .width(px(column.width))
@@ -275,6 +318,7 @@ impl<T: Record> TableDelegate for Records<T> {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
+        let ix = self.place(ix);
         self.sort = match sort {
             ColumnSort::Default => None,
             ColumnSort::Ascending => Some((ix, false)),
@@ -295,7 +339,7 @@ impl<T: Record> TableDelegate for Records<T> {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let column = &self.columns[ix];
+        let column = &self.columns[self.place(ix)];
         let Some(record) = self.row(row) else {
             return div().into_any_element();
         };
@@ -333,7 +377,9 @@ impl<T: Record> TableDelegate for Records<T> {
 
     fn cell_text(&self, row: usize, ix: usize, _: &App) -> String {
         let record = self.row(row);
-        record.map_or_else(String::new, |record| (self.columns[ix].text)(record))
+        record.map_or_else(String::new, |record| {
+            (self.columns[self.place(ix)].text)(record)
+        })
     }
 
     fn context_menu(

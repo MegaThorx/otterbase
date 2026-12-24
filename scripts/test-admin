@@ -1,8 +1,35 @@
 #!/bin/sh
-# scripts/test-admin up|down: one throwaway server for each supported version of
-# PostgreSQL, for tests that end sessions, change roles, and reset statistics.
-# Prints their URLs. Nobody else may use these servers.
+# scripts/test-admin up|down [postgres|mysql]: one throwaway server for each
+# supported version of PostgreSQL, or one each of MySQL and MariaDB, for tests
+# that end sessions, change roles, and reset statistics. Prints their URLs.
+# Nobody else may use these servers.
 set -eu
+if [ "${2:-postgres}" = mysql ]; then
+    tuning="--performance-schema=ON --innodb-buffer-pool-size=128M --local-infile=ON
+        --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=OFF --event-scheduler=OFF"
+    case "${1:-}" in
+    up)
+        urls=
+        for server in mysql:8.4:55626 mariadb:11:55627; do
+            kind=${server%%:*} port=${server##*:}
+            name=otterbase-myadmin-$kind
+            # shellcheck disable=SC2086
+            docker inspect "$name" >/dev/null 2>&1 || docker run -d --rm --name "$name" \
+                --cpuset-cpus 0-3 --memory 2560m -p "127.0.0.1:$port:3306" \
+                -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=test \
+                --tmpfs /var/lib/mysql "${server%:*}" $tuning >/dev/null
+            ping=mysqladmin
+            [ "$kind" = mariadb ] && ping=mariadb-admin
+            until docker exec "$name" "$ping" -h 127.0.0.1 ping >/dev/null 2>&1; do sleep 0.3; done
+            urls="$urls $kind://root@127.0.0.1:$port/test"
+        done
+        echo "${urls# }"
+        ;;
+    down) docker stop otterbase-myadmin-mysql otterbase-myadmin-mariadb >/dev/null 2>&1 || true ;;
+    *) echo "usage: scripts/test-admin up|down [postgres|mysql]" >&2; exit 2 ;;
+    esac
+    exit
+fi
 versions="15:15-alpine 16:16 17:17 18:18.1-bookworm"
 case "${1:-}" in
 up)
@@ -31,5 +58,5 @@ down)
         docker stop "otterbase-admin-${version%%:*}" >/dev/null 2>&1 || true
     done
     ;;
-*) echo "usage: scripts/test-admin up|down" >&2; exit 2 ;;
+*) echo "usage: scripts/test-admin up|down [postgres|mysql]" >&2; exit 2 ;;
 esac

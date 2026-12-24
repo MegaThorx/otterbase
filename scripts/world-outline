@@ -1,0 +1,69 @@
+#!/usr/bin/env -S python3 -I
+"""scripts/world-outline COUNTRIES.zip: makes crates/core/src/geo/world.bin from
+"Admin 0 - Countries" of Natural Earth in the scale 1:50m, version 5.1.1:
+
+  https://naciscdn.org/naturalearth/50m/cultural/ne_50m_admin_0_countries.zip
+
+It is in the public domain. The file holds the number of countries. For each
+follows the number of its rings, and for each ring the number of its points and
+the points in hundredths of a degree: longitude and latitude, each as the
+difference to the one before. All numbers have 7 bits in a byte, the lowest
+first. Differences are folded, so that small ones below zero are short as well.
+"""
+import pathlib
+import struct
+import sys
+import zipfile
+
+archive = zipfile.ZipFile(sys.argv[1])
+shapes = archive.read("ne_50m_admin_0_countries.shp")
+out = bytearray()
+
+
+def number(value):
+    while value > 127:
+        out.append(value & 127 | 128)
+        value >>= 7
+    out.append(value)
+
+
+def folded(value):
+    number(value * 2 if value >= 0 else -value * 2 - 1)
+
+
+countries = []
+at = 100
+while at < len(shapes):
+    (length,) = struct.unpack_from(">i", shapes, at + 4)
+    at += 8
+    (kind,) = struct.unpack_from("<i", shapes, at)
+    assert kind == 5, kind
+    parts, points = struct.unpack_from("<2i", shapes, at + 36)
+    starts = [*struct.unpack_from(f"<{parts}i", shapes, at + 44), points]
+    values = struct.unpack_from(f"<{points * 2}d", shapes, at + 44 + 4 * parts)
+    rings = []
+    for start, end in zip(starts, starts[1:]):
+        ring = []
+        for ix in range(start, end):
+            point = (round(values[ix * 2] * 100), round(values[ix * 2 + 1] * 100))
+            if not ring or ring[-1] != point:
+                ring.append(point)
+        if len(ring) > 3:
+            rings.append(ring)
+    countries.append(rings)
+    at += length * 2
+
+number(len(countries))
+for rings in countries:
+    number(len(rings))
+    for ring in rings:
+        number(len(ring))
+        last = (0, 0)
+        for point in ring:
+            folded(point[0] - last[0])
+            folded(point[1] - last[1])
+            last = point
+
+target = pathlib.Path(__file__).resolve().parent.parent / "crates/core/src/geo/world.bin"
+target.write_bytes(out)
+print(len(countries), "countries,", len(out), "bytes")

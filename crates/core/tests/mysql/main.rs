@@ -5,6 +5,7 @@
 mod common;
 
 mod alter;
+mod backup;
 mod catalog;
 mod data;
 mod ddl;
@@ -14,7 +15,9 @@ mod read_only;
 mod runs;
 mod saving;
 mod server;
+mod transfer;
 mod usages;
 mod values;
+mod watching;
 
 use server::{Server, cell, done, each, series, until_paused};
