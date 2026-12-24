@@ -640,10 +640,13 @@ with recursive seeds (class, id) as (
     from pg_catalog.pg_inherits i join pg_catalog.pg_class k on k.oid = i.inhrelid
     where f.class = 'r' and i.inhparent = f.id and k.relkind in ('r', 'p', 'f')
     union all
-    -- A table has a type of the same name, and each type one for arrays.
-    select 't', y.oid, false from pg_catalog.pg_type y
-    where f.class = 'r' and y.typrelid = f.id
-       or f.class = 't' and y.typelem = f.id and y.typcategory = 'A'
+    -- A table has a type of the same name, and each type one for arrays. Only
+    -- this way around there is an index.
+    select 't', k.reltype, false from pg_catalog.pg_class k
+    where f.class = 'r' and k.oid = f.id and k.reltype <> 0
+    union all
+    select 't', y.typarray, false from pg_catalog.pg_type y
+    where f.class = 't' and y.oid = f.id and y.typarray <> 0
     union all
     select 't', g.rngmultitypid, false from pg_catalog.pg_range g
     where f.class = 't' and g.rngtypid = f.id

@@ -59,6 +59,10 @@ display on the development machine, 2026-12-23:
 | Autocomplete list, with 10,000 tables cached | under 50 ms | 1 to 5 ms; 11 ms with other builds running |
 | Search by name in 10,000 tables with 100,000 columns | under 50 ms | 9 ms for the slowest, with other builds running |
 
+In a schema with 5,000 tables, the table designer opens in 50 ms, or in 550 ms for a table that all
+others refer to (2026-12-24). Comparing two such schemas takes 0.2 to 0.6 s on another thread; the
+example `alter` of the core measures it.
+
 Loading 1 million rows of 8 columns takes about 0.8 s and brings memory to about 260 MB.
 Building the object tree's rows for 10,000 tables takes 1 to 3 ms, without reading or drawing them.
 

@@ -5,11 +5,14 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{component::input::Rope, *};
 use lsp_types::{CompletionContext, CompletionResponse, CompletionTriggerKind};
-use otterbase_core::catalog::{Catalog, Column, KindFilter, NameQuery, Relation, Schema};
+use otterbase_core::catalog::{
+    Catalog, Column, KindFilter, NameQuery, ObjectName, Relation, Schema,
+};
 use uuid::Uuid;
 
 use crate::{
     features::{
+        design::table,
         finder::Names,
         object_tree,
         query::{PAGE_ROWS, QueryEditor},
@@ -159,6 +162,7 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
 
     let connection = cx.update(|_, cx| view.read(cx).connection())?;
     let connection = connection.ok_or_else(|| anyhow::anyhow!("no connection"))?;
+    designer(connection, cx).await?;
     let (all, filtered) = cx.update(|_, cx| tree(connection, cx))?;
     println!("tree of {TABLES} tables     {:>8.1} ms", ms(all));
     println!("the same, filtered       {:>8.1} ms", ms(filtered));
@@ -198,6 +202,40 @@ async fn completion(view: &Entity<QueryEditor>, cx: &mut AsyncWindowContext) -> 
     }
     let slowest = times.into_iter().fold(0., f64::max);
     println!("completion, slowest      {slowest:>8.1} ms");
+    Ok(())
+}
+
+/// From the click until the table can be changed, and how long the longest
+/// frame takes meanwhile. The tables come from `examples/alter.rs` of the core.
+async fn designer(connection: Uuid, cx: &mut AsyncWindowContext) -> Result<()> {
+    let is_there = cx.update(|_, cx| {
+        let catalog = State::global(cx).catalogs.read(cx).catalog(connection);
+        catalog.is_some_and(|catalog| catalog.schema("many_links").is_some())
+    })?;
+    if !is_there {
+        println!("no designer: the tables of the example `alter` are missing");
+        return Ok(());
+    }
+    for (name, note) in [("t4999", "alone"), ("t0", "used by 5,000")] {
+        let table = ObjectName::new("many_links", name);
+        let started = Instant::now();
+        let tab = cx.update(|window, cx| table::open(connection, table, window, cx))?;
+        let mut longest = Duration::ZERO;
+        while !cx.update(|_, cx| tab.read(cx).design(cx).is_some())? {
+            let frame = Instant::now();
+            next_frame(cx).await;
+            longest = longest.max(frame.elapsed());
+            if started.elapsed() > Duration::from_secs(30) {
+                return Err(anyhow::anyhow!("the designer never opened"));
+            }
+        }
+        next_frame(cx).await;
+        let took = ms(started.elapsed());
+        println!(
+            "designer, {note:<14} {took:>8.1} ms, longest frame {:.1} ms",
+            ms(longest)
+        );
+    }
     Ok(())
 }
 
