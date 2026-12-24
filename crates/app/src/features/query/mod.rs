@@ -2,6 +2,7 @@
 
 pub mod completion;
 mod editor;
+mod explain;
 mod files;
 mod outcome;
 mod parameters;
@@ -74,6 +75,22 @@ pub fn register(registry: &mut Registry) {
         })
         .menu(Menu::Query, "1 run")
         .shortcut("secondary-shift-enter")
+        .enabled(has_editor),
+    );
+    registry.command(
+        Command::new("query.explain", "Explain", |_, cx| {
+            with_active(cx, |editor, cx| editor.explain(false, cx));
+        })
+        .menu(Menu::Query, "2 plan")
+        .shortcut("secondary-e")
+        .enabled(has_editor),
+    );
+    registry.command(
+        Command::new("query.explain_analyze", "Run and measure", |_, cx| {
+            with_active(cx, |editor, cx| editor.explain(true, cx));
+        })
+        .menu(Menu::Query, "2 plan")
+        .shortcut("secondary-alt-e")
         .enabled(has_editor),
     );
     register_text(registry);

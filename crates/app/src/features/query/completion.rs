@@ -54,7 +54,7 @@ impl Provider {
     pub fn for_query(editor: WeakEntity<QueryEditor>) -> Self {
         let asked = editor.clone();
         let mut this = Self::new(move |cx| {
-            let scope = asked.read_with(cx, |editor, _| editor.completion_scope());
+            let scope = asked.read_with(cx, |editor, cx| editor.completion_scope(cx));
             let (connection, search_path) = scope.ok()?;
             Some(Scope {
                 connection,

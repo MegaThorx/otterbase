@@ -11,6 +11,7 @@ use async_trait::async_trait;
 
 use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, QueryError,
+    admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     data::TableDetails,
     dialect::Dialect,
@@ -55,6 +56,11 @@ pub trait Driver: Send + Sync + 'static {
     fn default_port(&self) -> u16;
 
     fn dialect(&self) -> &'static dyn Dialect;
+
+    /// What it can do for looking after a server, if anything.
+    fn administration(&self) -> Option<&'static dyn Administration> {
+        None
+    }
 
     /// Splits a URL into what may be saved and what may not. An error must not
     /// quote the URL, which can hold a password.

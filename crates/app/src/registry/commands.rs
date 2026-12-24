@@ -165,16 +165,37 @@ pub fn bind(cx: &mut App) {
 
 fn bind_ours(changed: &BTreeMap<String, String>, cx: &mut App) {
     let commands = &Registry::global(cx).commands;
-    let bindings = commands.iter().filter_map(|command| {
-        let context = match command.context {
+    let (local, global): (Vec<_>, Vec<_>) = commands
+        .iter()
+        .filter_map(|command| Some((command, keys(command, changed)?)))
+        .partition(|(command, _)| command.context.is_some());
+    // Users may write `ctrl` where we write `secondary`.
+    let everywhere: Vec<_> = global.iter().map(|(_, keys)| parse(keys, cx)).collect();
+    let bind = |command: &Command, keys: &str, context: Option<&str>| {
+        let context = match context {
             Some(context) => Some(KeyBindingContextPredicate::parse(context).ok()?.into()),
             None => None,
         };
         let action = Box::new(RunCommand { id: command.id });
-        let keys = keys(command, changed)?;
         KeyBinding::load(keys, action, context, false, None, cx).ok()
-    });
-    let bindings: Vec<_> = bindings.collect();
+    };
+    // Later bindings win, so what only works in one place comes last.
+    let mut bindings: Vec<_> = global
+        .iter()
+        .filter_map(|(command, keys)| bind(command, keys, None))
+        .collect();
+    for (command, keys) in local {
+        let Some(context) = command.context else {
+            continue;
+        };
+        bindings.extend(bind(command, keys, Some(context)));
+        if everywhere.contains(&parse(keys, cx)) {
+            // A binding without a context counts as the innermost one. To beat
+            // it in a text field, say, this one has to match in there, too.
+            let inside = format!("({context}) > !Nowhere");
+            bindings.extend(bind(command, keys, Some(&inside)));
+        }
+    }
     cx.bind_keys(bindings);
 }
 
