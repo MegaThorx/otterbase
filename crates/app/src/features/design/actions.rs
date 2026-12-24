@@ -158,7 +158,12 @@ pub fn register(registry: &mut Registry) {
         },
     );
 
-    add("Rename…", "8 edit", can_rename, |node, window, cx| {
+    let is_left_to_us = |node: &TreeNode, cx: &App| {
+        can_rename(node, cx)
+            && !matches!(node, TreeNode::Object { connection, object }
+                if crate::features::rename::can_rename(*connection, object, cx))
+    };
+    add("Rename…", "8 edit", is_left_to_us, |node, window, cx| {
         with(node, |id, object| {
             objects::describe(id, object.clone(), "name", window, cx)
         });

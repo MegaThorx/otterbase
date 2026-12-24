@@ -8,8 +8,11 @@ mod shell;
 
 use std::{sync::Arc, time::Duration};
 
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::{component::Root, test::TestWindowExt as _, *};
+use gpui_kit::{
+    component::{Root, WindowExt as _},
+    test::{TestQueryExt as _, TestWindowExt as _},
+    *,
+};
 use otterbase_core::{ConnectionProfile, Core, parse_url};
 use otterbase_store::{MemorySecrets, Secrets, Store, Vault};
 
@@ -94,6 +97,18 @@ impl TestApp {
 
     pub fn press(&mut self, keys: &str) {
         self.update(|window, cx| window.press(keys, cx));
+    }
+
+    /// Clicks in the middle of what has this label.
+    #[track_caller]
+    pub fn click_label(&mut self, label: &str) {
+        let at = self.update(|window, _| window.find_by_label(label).bounds().center());
+        let (window, button) = (self.window, gpui_kit::MouseButton::Left);
+        let mut cx = gpui_kit::VisualTestContext::from_window(window, &self.cx);
+        cx.simulate_mouse_move(at, None, Default::default());
+        cx.simulate_mouse_down(at, button, Default::default());
+        cx.simulate_mouse_up(at, button, Default::default());
+        self.pass(Duration::from_millis(50));
     }
 
     pub fn input(&mut self, text: &str) {

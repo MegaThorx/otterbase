@@ -107,6 +107,13 @@ pub(super) fn focus(tab: &Entity<DocumentTab>, window: &mut Window, cx: &mut App
     activate(tab.clone(), content.as_ref(), cx);
 }
 
+/// Goes back to the tab in front, from a panel.
+pub fn focus_active(window: &mut Window, cx: &mut App) {
+    if let Some(tab) = super::documents(cx).read(cx).active_tab() {
+        focus(&tab, window, cx);
+    }
+}
+
 pub(super) fn by_panel(id: PanelId, cx: &App) -> Option<Entity<DocumentTab>> {
     let tabs = &super::documents(cx).read(cx).tabs;
     let mut tabs = tabs

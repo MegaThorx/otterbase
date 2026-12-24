@@ -2,7 +2,6 @@ use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{
     assets::IconName,
-    base::input::{Diagnostic, DiagnosticSeverity},
     component::{
         ActiveTheme as _, Theme,
         input::{
@@ -33,15 +32,20 @@ use uuid::Uuid;
 use super::{
     INDENT, KEYWORDS, MANUAL_COMMIT, PAGE_ROWS, RUN, completion,
     files::{self, FileLink},
+    names,
     outcome::{Outcome, OutcomeEvent, Place, Prepared},
     parameters as ask,
     placeholders::Placeholders,
     prepare::{What, choose, is_password, prepare},
+    problems::{self, Problems},
 };
 use crate::{
     guard,
     registry::{Document, DocumentEvent, Saved},
-    state::{State, connections::ConnectionsEvent, notices},
+    state::{
+        State, catalogs::CatalogEvent, connections::ConnectionsEvent, notices,
+        settings::SettingValues,
+    },
     ui::{self, DraggedObject, Results},
 };
 
@@ -84,12 +88,23 @@ pub struct QueryEditor {
     /// Commits or rolls back.
     pub(super) ending: Option<Task<()>>,
     values: ask::Values,
-    search_path: Arc<[String]>,
+    pub(super) search_path: Arc<[String]>,
+    /// False as long as the path is only what most servers use.
+    pub(super) path_known: bool,
+    /// The connection whose names were asked for last.
+    names_of: Option<Uuid>,
     /// What follows after a completion was inserted.
     pub(super) follow: Vec<completion::Follow>,
     placeholders: Placeholders,
     /// Of the text as it was at the last look.
-    statements: Arc<Vec<Statement>>,
+    pub(super) statements: Arc<Vec<Statement>>,
+    pub(super) problems: Problems,
+    pub(super) links: names::Links,
+    /// The marks at all uses of the name at the cursor.
+    pub(super) uses: RangeDecorationCollection,
+    /// The cursor and the length of the text they were looked for with.
+    pub(super) uses_at: (usize, usize),
+    pub(super) marking: Task<()>,
     looking: Task<()>,
     mark: GutterDecorationCollection,
     frame: RangeDecorationCollection,
@@ -132,7 +147,8 @@ impl Document for QueryEditor {
                 .language("sql")
                 .line_number(true)
                 .default_value(saved.text);
-            completion::Provider::for_query(this).attach(&mut editor);
+            completion::Provider::for_query(this.clone()).attach(&mut editor);
+            names::install(&mut editor, this);
             let end = editor.text().len();
             let clip = |at: usize| editor.text().floor_char_boundary(at.min(end));
             let (from, to) = (clip(selection.start), clip(selection.end));
@@ -144,11 +160,12 @@ impl Document for QueryEditor {
             }
             editor
         });
-        let (mark, frame) = editor.update(cx, |editor, cx| {
-            let mark = editor.create_gutter_decorations_collection(Vec::new(), cx);
+        let (mark, frame, uses, ruler) = editor.update(cx, |editor, cx| {
             (
-                mark,
+                editor.create_gutter_decorations_collection(Vec::new(), cx),
                 editor.create_range_decorations_collection(Vec::new(), cx),
+                editor.create_range_decorations_collection(Vec::new(), cx),
+                editor.create_overview_ruler_decorations_collection(Vec::new(), cx),
             )
         });
         let hint = match came_back && end_of(&editor, cx) > 0 {
@@ -158,6 +175,7 @@ impl Document for QueryEditor {
         let outcome = cx.new(|_| Outcome::new(hint));
         let results = cx.new(|cx| Results::new("", window, cx));
         let connections = State::global(cx).connections.clone();
+        let catalogs = State::global(cx).catalogs.clone();
         let subscriptions = vec![
             cx.subscribe_in(&editor, window, |this, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -166,22 +184,41 @@ impl Document for QueryEditor {
             }),
             cx.observe(&editor, |this, _, cx| this.moved(cx)),
             // The marks keep the color they were made with.
-            cx.observe_global::<Theme>(Self::mark_statement),
+            cx.observe_global::<Theme>(|this, cx| {
+                this.marked = Marked::Unknown;
+                this.mark_statement(cx);
+                this.draw_problems(cx);
+            }),
+            cx.observe_global::<SettingValues>(Self::check_again),
+            cx.subscribe(&catalogs, |this, _, event, cx| {
+                let CatalogEvent::Changed(id) = event;
+                if this.next_connection(cx) == Some(*id) {
+                    this.catalog_changed(cx);
+                }
+            }),
             cx.observe(&outcome, |_, _, cx| cx.notify()),
             cx.subscribe_in(&outcome, window, Self::on_outcome),
             cx.subscribe(&connections, |this, _, event, cx| match event {
-                ConnectionsEvent::Closed { id, lost } if this.connection == Some(*id) => {
-                    this.disconnect(*lost, cx);
+                ConnectionsEvent::Closed { id, lost } => {
+                    problems::forget_connection(*id, cx);
+                    if this.connection == Some(*id) {
+                        this.disconnect(*lost, cx);
+                        this.check_again(cx);
+                    }
                 }
                 ConnectionsEvent::Opened(id) if this.next_connection(cx) == Some(*id) => {
                     this.want_names(cx);
+                    this.read_search_path(cx);
                     // To save rows that were changed before the connection was lost.
                     let has_changes = this.outcome.read(cx).is_unsaved(cx);
                     if has_changes && this.session.is_none() && this.preparing.is_none() {
                         this.connect(None, cx);
                     }
                 }
-                ConnectionsEvent::Changed => cx.notify(),
+                ConnectionsEvent::Changed => {
+                    this.follow_active(cx);
+                    cx.notify();
+                }
                 _ => {}
             }),
         ];
@@ -207,7 +244,14 @@ impl Document for QueryEditor {
             search_path: Arc::from(["pg_catalog".to_owned(), "public".to_owned()]),
             follow: Vec::new(),
             placeholders: Placeholders::default(),
+            path_known: false,
+            names_of: None,
             statements: Arc::default(),
+            problems: Problems::new(ruler),
+            links: names::Links::new(),
+            uses,
+            uses_at: (usize::MAX, 0),
+            marking: Task::ready(()),
             looking: Task::ready(()),
             mark,
             frame,
@@ -217,7 +261,10 @@ impl Document for QueryEditor {
             _subscriptions: subscriptions,
         };
         this.look(cx);
+        this.names_of = this.next_connection(cx);
         this.want_names(cx);
+        this.read_search_path(cx);
+        this.check_again(cx);
         this
     }
 
@@ -304,7 +351,7 @@ fn end_of(editor: &Entity<EditorState>, cx: &App) -> usize {
 }
 
 impl QueryEditor {
-    fn plain_title(&self) -> String {
+    pub fn plain_title(&self) -> String {
         let file = self.file.as_ref().and_then(|file| file.path.file_name());
         match (&self.name, file) {
             (Some(name), _) => name.clone(),
@@ -353,9 +400,22 @@ impl QueryEditor {
 
     /// Where the text would run. A tab without a connection takes the active
     /// one, but not if its own is gone.
-    fn next_connection(&self, cx: &App) -> Option<Uuid> {
+    pub(super) fn next_connection(&self, cx: &App) -> Option<Uuid> {
         let connections = &State::global(cx).connections;
         self.connection.or_else(|| connections.read(cx).active())
+    }
+
+    /// A tab without a connection goes by the names of the active one, which
+    /// may be another one now.
+    fn follow_active(&mut self, cx: &mut Context<Self>) {
+        let next = self.next_connection(cx);
+        if next != self.names_of {
+            self.names_of = next;
+            self.path_known = false;
+            self.want_names(cx);
+            self.read_search_path(cx);
+            self.check_again(cx);
+        }
     }
 
     /// Something that is saved with the tab is different now.
@@ -369,6 +429,7 @@ impl QueryEditor {
     fn text_changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(DocumentEvent::Changed);
         self.look(cx);
+        self.text_moved(cx);
         let follow = std::mem::take(&mut self.follow);
         let editor = self.editor.read(cx);
         let (text, cursor) = (editor.text(), editor.cursor());
@@ -393,6 +454,7 @@ impl QueryEditor {
     /// The cursor may be somewhere else.
     fn moved(&mut self, cx: &mut Context<Self>) {
         self.mark_statement(cx);
+        self.mark_uses_soon(cx);
         let editor = self.editor.read(cx);
         let place = (editor.cursor(), editor.scroll_y_f64() as i64);
         let length = editor.text().len();
@@ -735,7 +797,7 @@ impl QueryEditor {
             let connections = State::global(cx).connections.clone();
             connections.update(cx, |connections, cx| connections.set_active(id, cx));
             self.changed(cx);
-            self.want_names(cx);
+            self.follow_active(cx);
         }
     }
 
@@ -748,6 +810,7 @@ impl QueryEditor {
         self.outcome
             .update(cx, |outcome, cx| outcome.disconnect(lost, cx));
         self.session = None;
+        self.session_is_new(cx);
         self.transaction = TransactionState::None;
         if was_open {
             self.fail(
@@ -853,6 +916,7 @@ impl QueryEditor {
     fn connected(&mut self, session: Session, cx: &mut Context<Self>) {
         self.session = Some(session.clone());
         self.transaction = TransactionState::None;
+        self.session_is_new(cx);
         self.read_search_path(cx);
         self.watch = cx.spawn(async move |this, cx| {
             session.closed().await;
@@ -898,12 +962,22 @@ impl QueryEditor {
         }
     }
 
-    /// Asks where names without a schema are looked for.
+    /// Asks where names without a schema are looked for: the session of this
+    /// tab, or before there is one, any other what a new one would do.
     fn read_search_path(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.session.clone() else {
-            return;
+        let own = self.session.clone();
+        let connections = State::global(cx).connections.read(cx);
+        let open = self.next_connection(cx);
+        let open = open.and_then(|id| connections.connection(id));
+        let asked = match (own.as_ref(), open) {
+            (Some(own), _) => Some((own.clone(), own.driver().dialect().search_path_query())),
+            (None, Some(open)) => {
+                let sql = open.dialect().default_search_path_query();
+                Some((open.metadata().clone(), sql))
+            }
+            (None, None) => None,
         };
-        let Some(sql) = session.driver().dialect().search_path_query() else {
+        let Some((session, Some(sql))) = asked else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -911,8 +985,18 @@ impl QueryEditor {
             let Ok(rows) = session.fetch(sql).await else {
                 return;
             };
-            let path = rows.iter().map(|row| row.text(0).to_owned()).collect();
-            let _ = this.update(cx, |this, _| this.search_path = path);
+            let path: Arc<[String]> = rows.iter().map(|row| row.text(0).to_owned()).collect();
+            let _ = this.update(cx, |this, cx| {
+                // Meanwhile the tab may have got a session of its own.
+                if this.session.is_some() != own.is_some() {
+                    return;
+                }
+                if !this.path_known || this.search_path != path {
+                    this.search_path = path;
+                    this.path_known = true;
+                    this.check_again(cx);
+                }
+            });
         })
         .detach();
     }
@@ -1055,6 +1139,7 @@ impl QueryEditor {
         Self::settle(this, cx).await?;
         let started = window.update(cx, |_, window, cx| {
             this.update(cx, |this, cx| {
+                this.session_runs(&prepared.filled.sql, cx);
                 let page = PAGE_ROWS.get(cx) as usize;
                 let begin = this.begin(cx);
                 this.outcome.update(cx, |outcome, cx| {
@@ -1118,7 +1203,10 @@ impl QueryEditor {
                     self.show_error(place, message.clone(), cx);
                 }
             }
-            OutcomeEvent::PathChanged => self.read_search_path(cx),
+            OutcomeEvent::PathChanged => {
+                self.path_known = false;
+                self.read_search_path(cx);
+            }
             OutcomeEvent::Jump(place) => {
                 let Some(offset) = self.find_place(place, cx) else {
                     let text = "It was changed or removed since.";
@@ -1155,38 +1243,23 @@ impl QueryEditor {
         let Some(offset) = self.find_place(place, cx) else {
             return;
         };
-        self.editor.update(cx, |editor, cx| {
-            let text = editor.text().clone();
-            let word = text.slice(offset..text.len()).chars();
-            let length: usize = word
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .map(char::len_utf8)
-                .sum();
-            // At the very end there is nothing to underline but what is before.
-            let start = match length == 0 && offset == text.len() {
-                true => text.floor_char_boundary(offset.saturating_sub(1)),
-                false => offset,
-            };
-            let end = text.ceil_char_boundary((offset + length.max(1)).min(text.len()));
-            let range = text.offset_to_position(start)..text.offset_to_position(end);
-            if let Some(diagnostics) = editor.diagnostics_mut() {
-                diagnostics.reset(&text);
-                diagnostics
-                    .push(Diagnostic::new(range, message).with_severity(DiagnosticSeverity::Error));
-            }
-            cx.notify();
-        });
+        let text = self.editor.read(cx).text().clone();
+        let word = text.slice(offset..text.len()).chars();
+        let length: usize = word
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .map(char::len_utf8)
+            .sum();
+        // At the very end there is nothing to underline but what is before.
+        let start = match length == 0 && offset == text.len() {
+            true => text.floor_char_boundary(offset.saturating_sub(1)),
+            false => offset,
+        };
+        let end = text.ceil_char_boundary((offset + length.max(1)).min(text.len()));
+        self.set_run_error(start..end, message, cx);
     }
 
     pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
-        self.editor.update(cx, |editor, cx| {
-            if let Some(diagnostics) = editor.diagnostics_mut()
-                && !diagnostics.is_empty()
-            {
-                diagnostics.clear();
-                cx.notify();
-            }
-        });
+        self.clear_run_error(cx);
     }
 }
 
@@ -1212,6 +1285,7 @@ impl Focusable for QueryEditor {
 
 impl Render for QueryEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
         let editor = div()
             .size_full()
             .on_drop(cx.listener(Self::take_name))
@@ -1226,7 +1300,15 @@ impl Render for QueryEditor {
                     this.placeholders.clear(cx);
                 }),
             )
-            .child(Editor::new(&self.editor).h(relative(1.)).bordered(false));
+            .on_action(cx.listener(|this, fix: &names::ApplyFix, window, cx| {
+                this.apply_fix(fix, window, cx);
+            }))
+            .child(
+                Editor::new(&self.editor)
+                    .h(relative(1.))
+                    .bordered(false)
+                    .context_menu(move |menu, _, cx| names::context_menu(&this, menu, cx)),
+            );
         v_flex()
             .size_full()
             .key_context(super::CONTEXT)
