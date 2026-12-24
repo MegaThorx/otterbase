@@ -1,7 +1,7 @@
 //! One server of every kind.
 
 use otterbase_core::{
-    Connection, Core, Session,
+    Connection, ConnectionProfile, Core, Session,
     transfer::{Control, JobError, Running},
 };
 
@@ -21,6 +21,16 @@ pub struct Place {
 
 impl Place {
     pub fn all() -> Vec<Self> {
+        Self::open(|_| {})
+    }
+
+    /// The same servers, for reading only.
+    #[allow(dead_code, reason = "not every program with tests needs it")]
+    pub fn readers() -> Vec<Self> {
+        Self::open(|profile| profile.params.read_only = true)
+    }
+
+    fn open(change: fn(&mut ConnectionProfile)) -> Vec<Self> {
         let urls = SERVERS.iter().filter_map(|variable| {
             let url = std::env::var(variable).ok();
             if url.is_none() {
@@ -29,7 +39,7 @@ impl Place {
             url
         });
         let places = urls.map(|url| {
-            let (core, connection) = open_url(&url, |_| {});
+            let (core, connection) = open_url(&url, change);
             let session = connection.open_session().recv_blocking().unwrap().unwrap();
             Self {
                 _core: core,

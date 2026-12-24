@@ -6,7 +6,7 @@ mod common;
 use common::{block_on, fetch, place::Place, run};
 use otterbase_core::{
     catalog::ObjectName,
-    compare::{Copied, CopyPlan, CopyTable, CopyTables, IfThere, OnMisfit},
+    compare::{Comparison, Copied, CopyPlan, CopyTable, CopyTables, IfThere, OnMisfit, TablePair},
     transfer::{ErrorKind, JobError, Running},
 };
 
@@ -635,6 +635,32 @@ fn a_cancelled_copy_leaves_nothing() {
     places
         .iter()
         .for_each(|place| place.drop_schema("copy_cancel"));
+}
+
+/// Where the rows come from, nothing has to be allowed.
+#[test]
+fn a_read_only_connection_is_enough_to_read_from() {
+    let places = Place::all();
+    let readers = Place::readers();
+    for (at, reader) in readers.iter().enumerate() {
+        let to = &places[(at + 1) % places.len()];
+        places[at].schema("copy_reader");
+        run(
+            &places[at].session,
+            "create table copy_reader.a (id int primary key, v varchar(9)); \
+             insert into copy_reader.a values (1, 'x')",
+        );
+        to.schema("copy_read");
+        let job = one(("copy_reader", "a"), ("copy_read", "a"));
+        assert_eq!(copy(reader, to, &job).unwrap().rows, 1);
+        let pair = TablePair::new(job.tables[0].to.clone(), job.tables[0].from.clone());
+        let wanted = reader.connection.clone();
+        let diff = to.work(move |to, control| Comparison::new(to, &wanted).compare(&pair, control));
+        assert!(diff.unwrap().is_same());
+        assert!(copy(to, reader, &one(("copy_read", "a"), ("copy_reader", "b"))).is_err());
+        to.drop_schema("copy_read");
+        places[at].drop_schema("copy_reader");
+    }
 }
 
 struct Dice(u64);
