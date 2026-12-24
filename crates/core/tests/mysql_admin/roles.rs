@@ -102,6 +102,15 @@ fn accounts_from_the_first_to_the_last_day() {
             assert!(roles.note.is_some() && !roles.can_create);
         }
 
+        // Everybody may change the own password.
+        run(session, "alter user ro_anna identified by 'mine'");
+        let own = server.session_as("ro_anna:mine");
+        let me = find(&own, "ro_anna@%");
+        assert!(me.is_limited);
+        save(&own, Some(&me), &me, &set("it's new"));
+        assert!(server.try_session_as("ro_anna:it's%20new").is_ok());
+        assert!(server.try_session_as("ro_anna:mine").is_err());
+
         let renamed = RoleDetails {
             name: "ro_bea@127.%".into(),
             can_login: false,

@@ -124,6 +124,7 @@ pub async fn read(session: &Session) -> Result<Roles, QueryError> {
     let alone = |current: String| Roles {
         roles: vec![RoleDetails {
             name: current.clone(),
+            is_limited: !can_create,
             ..RoleDetails::default()
         }],
         current,
@@ -158,8 +159,10 @@ pub async fn read(session: &Session) -> Result<Roles, QueryError> {
                 notes.push(format!("needs a new password every {days} days"));
             }
             let comment = row.text(13);
+            let name = full_name(row.text(0), row.text(1));
             RoleDetails {
-                name: full_name(row.text(0), row.text(1)),
+                is_limited: !can_create && name == current,
+                name,
                 can_login: row.bool(2) && !is_group,
                 is_group,
                 superuser: row.bool(4),
@@ -714,6 +717,9 @@ pub fn change(
     password: &PasswordChange,
 ) -> Vec<String> {
     let is_maria = is_maria(server);
+    if before.is_some_and(|role| role.is_limited) {
+        return own_password(is_maria, password).into_iter().collect();
+    }
     let is_bare = is_bare(server, before, after);
     let name = account(&name_of(server, before, after));
     let mut statements = Vec::new();
@@ -837,25 +843,40 @@ fn memberships(
     });
 }
 
+/// What everybody may do. MySQL only takes the password itself here, and hides
+/// it in its logs.
+fn own_password(is_maria: bool, change: &PasswordChange) -> Option<String> {
+    let password = match change {
+        PasswordChange::Keep => return None,
+        PasswordChange::Remove => String::new(),
+        PasswordChange::Set(password) if is_maria => native_hash(password),
+        PasswordChange::Set(password) => password.reveal().to_owned(),
+    };
+    Some(format!("set password = {}", literal(&password)))
+}
+
+/// What `mysql_native_password` keeps.
+fn native_hash(password: &Password) -> String {
+    let sha1 = |bytes: &[u8]| digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, bytes);
+    let hash = sha1(sha1(password.reveal().as_bytes()).as_ref());
+    let hex = hash.as_ref().iter().map(|byte| format!("{byte:02X}"));
+    format!("*{}", hex.collect::<String>())
+}
+
 /// Hashed here, so that neither the network nor the logs of the server ever
 /// see it.
 fn password_option(is_maria: bool, major: u32, change: &PasswordChange) -> Option<String> {
-    let old_hash = |password: &Password| {
-        let sha1 = |bytes: &[u8]| digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, bytes);
-        let hash = sha1(sha1(password.reveal().as_bytes()).as_ref());
-        let hex = hash.as_ref().iter().map(|byte| format!("{byte:02X}"));
-        format!("*{}", hex.collect::<String>())
-    };
     match change {
         PasswordChange::Keep => None,
         // An empty one lets everybody in, which is what is asked for.
         PasswordChange::Remove => Some("identified by ''".into()),
-        PasswordChange::Set(password) if is_maria => {
-            Some(format!("identified by password '{}'", old_hash(password)))
-        }
+        PasswordChange::Set(password) if is_maria => Some(format!(
+            "identified by password '{}'",
+            native_hash(password)
+        )),
         PasswordChange::Set(password) if major < 8 => Some(format!(
             "identified with mysql_native_password as '{}'",
-            old_hash(password)
+            native_hash(password)
         )),
         PasswordChange::Set(password) => {
             let hash = caching_sha2(password.reveal().as_bytes(), &salt());
@@ -1046,6 +1067,12 @@ mod tests {
             assert!(!sql.contains("s3cret"), "{sql}");
             let shown = redact(&sql, &RULES);
             assert!(shown.ends_with("'***'"), "{shown}");
+            let me = RoleDetails {
+                is_limited: true,
+                ..role("a@%")
+            };
+            let sql = change(&server, Some(&me), &me, &password).join(";\n");
+            assert_eq!(redact(&sql, &RULES), "set password = '***'");
         }
     }
 

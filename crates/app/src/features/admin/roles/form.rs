@@ -357,6 +357,7 @@ impl Render for RoleForm {
         let terms = self.link.terms().roles;
         let is_bare = self.is_bare();
         let is_group = self.before.as_ref().is_some_and(|role| role.is_group);
+        let is_limited = self.before.as_ref().is_some_and(|role| role.is_limited);
         let is_superuser = self.roles.is_superuser;
         let mut role = self.after.clone();
         let boxes = terms.attributes.iter().map(|attribute| {
@@ -399,8 +400,8 @@ impl Render for RoleForm {
         v_flex()
             .gap_2()
             .pr_2()
-            .child(match is_group {
-                // The server can't rename those.
+            .child(match is_group || is_limited {
+                // The server can't rename those, or not for this user.
                 true => h_flex()
                     .gap_3()
                     .text_sm()
@@ -424,19 +425,29 @@ impl Render for RoleForm {
                     ),
                 )
             })
-            .when(terms.has_expiry, |this| {
+            .when(terms.has_expiry && !is_limited, |this| {
                 this.child(field("Password works until", &self.until))
             })
-            .when(!is_bare, |this| {
+            .when(!is_bare && !is_limited, |this| {
                 this.child(field("Most connections", &self.limit))
             })
-            .when(terms.has_comment, |this| {
+            .when(terms.has_comment && !is_limited, |this| {
                 this.child(field("Comment", &self.comment))
             })
-            .child(heading("Attributes"))
-            .child(h_flex().flex_wrap().gap_y_1p5().children(boxes))
-            .child(heading("Groups"))
-            .child(groups)
+            .when(!is_limited, |this| {
+                this.child(heading("Attributes"))
+                    .child(h_flex().flex_wrap().gap_y_1p5().children(boxes))
+                    .child(heading("Groups"))
+                    .child(groups)
+            })
+            .when(is_limited, |this| {
+                this.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("You may only change your own password."),
+                )
+            })
             .children(
                 self.problem
                     .clone()

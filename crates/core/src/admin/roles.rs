@@ -20,6 +20,8 @@ pub struct RoleDetails {
     pub can_login: bool,
     /// It can't be made into one that may log in, nor be renamed.
     pub is_group: bool,
+    /// We may only change its password, as it is ourselves.
+    pub is_limited: bool,
     pub superuser: bool,
     pub create_databases: bool,
     pub create_roles: bool,
@@ -44,6 +46,7 @@ impl Default for RoleDetails {
             name: String::new(),
             can_login: true,
             is_group: false,
+            is_limited: false,
             superuser: false,
             create_databases: false,
             create_roles: false,

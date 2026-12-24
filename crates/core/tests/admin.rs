@@ -193,7 +193,7 @@ fn whoever_has_no_rights_is_told() {
         );
         let grantee = Grantee::Role("watcher".into());
         block_on(admin.grants(&own, &grantee)).unwrap();
-        for kind in GrantKind::ALL {
+        for (kind, _) in admin.terms(session.server()).roles.kinds.iter().copied() {
             block_on(admin.grantable(&own, kind)).unwrap();
         }
         run(session, "create extension if not exists pg_stat_statements");
@@ -585,7 +585,7 @@ fn grants_of_every_kind() {
              create server granted_server foreign data wrapper postgres_fdw",
         );
         let grantee = Grantee::Role("granted".into());
-        for kind in GrantKind::ALL {
+        for (kind, _) in admin.terms(session.server()).roles.kinds.iter().copied() {
             let objects = block_on(admin.grantable(session, kind)).unwrap();
             let is_wanted = |object: &&otterbase_core::admin::GrantObject| match kind {
                 GrantKind::Tablespace => false,
