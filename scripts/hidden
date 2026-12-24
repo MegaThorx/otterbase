@@ -20,10 +20,13 @@ export XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_STATE_HOME=
 export XDG_CACHE_HOME="$home/cache"
 # Its own bus starts the same services as the desktop's, except keychains: those
 # would use the real folders. crates/store/examples/mock_keychain.rs is one to try.
+# Nor portals: KDE's crashes again and again before the display is there, and each
+# time leaves a dump on the real system. HIDDEN_PORTALS=yes is for file dialogs.
 mkdir "$home/services"
 for service in /usr/share/dbus-1/services/*.service; do
     case "$service" in
     *[Ss]ecret* | *keyring* | *kwallet*) ;;
+    *portal*) [ -z "${HIDDEN_PORTALS:-}" ] || ln -s "$service" "$home/services/" ;;
     *) ln -s "$service" "$home/services/" ;;
     esac
 done
