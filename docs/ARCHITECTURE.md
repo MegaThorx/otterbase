@@ -352,6 +352,9 @@ as well as for the system, so both do the same. All that the system knows is the
 - A lock on a file keeps a job from running twice. It goes away with the process.
 - `keep` deletes old files, but only those that this very step wrote and nobody changed since:
   the store has their checksums.
+- A job has to work again and again. `features/schedule::add` lets an import create its table only
+  if it is missing, and change the rows it knows if the new table has a key. `Step::job_at` and
+  `Generate::go_on` give each run of test data other rows, with numbers that count on.
 
 `mail::send` is the only thing that sends mail. It runs only for a job whose plan says so, or for
 the button in the settings.

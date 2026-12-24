@@ -166,6 +166,7 @@ fn a_map_shows_the_rows_of_the_next_run(cx: &mut TestAppContext) {
         (points(5), Some(5)),
         ("select 1 as a".into(), None),
         (points(7), Some(7)),
+        (points(9).replace("4326)", "4326)::geography"), Some(9)),
     ] {
         app.update(|window, cx| {
             shell::show(&editor, window, cx);
