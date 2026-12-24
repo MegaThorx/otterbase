@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::{
+    compare::MySqlRows,
     ddl::{MARIADB, MYSQL, account},
     functions, grammar,
     keywords::KEYWORDS,
@@ -9,6 +10,7 @@ use super::{
 };
 use crate::{
     QueryError, ServerInfo, TypeCategory,
+    compare::RowDialect,
     data::split_offset,
     ddl::DdlWriter,
     dialect::{
@@ -358,6 +360,10 @@ impl Dialect for MySqlDialect {
         )
     }
 
+    fn rows(&self) -> Option<&'static dyn RowDialect> {
+        Some(&MySqlRows)
+    }
+
     fn ddl(&self) -> Option<&'static dyn DdlWriter> {
         Some(&MYSQL)
     }
@@ -367,6 +373,11 @@ impl Dialect for MySqlDialect {
             true => &MARIADB,
             false => &MYSQL,
         })
+    }
+
+    fn is_same_ddl(&self, a: &ServerInfo, b: &ServerInfo) -> bool {
+        let [a, b] = [a, b].map(|server| server.version.contains("MariaDB"));
+        a == b
     }
 
     fn role(&self, name: &str) -> String {

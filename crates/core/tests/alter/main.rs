@@ -5,6 +5,7 @@
 //! directions, from nothing, and to nothing. OTTERBASE_ALTER_CASE runs only
 //! the cases whose name contains it, and shows their scripts.
 
+mod chosen;
 #[path = "../common/mod.rs"]
 mod common;
 mod random;

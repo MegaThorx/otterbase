@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     QueryError, ServerInfo, Storage, TypeCategory,
     catalog::{ObjectName, ObjectRef},
+    compare::RowDialect,
     ddl::DdlWriter,
 };
 
@@ -234,6 +235,17 @@ pub trait Dialect: Send + Sync + 'static {
     /// differ in what they can change, and how.
     fn ddl_for(&self, _server: &ServerInfo) -> Option<&'static dyn DdlWriter> {
         self.ddl()
+    }
+
+    /// Reads and changes rows side by side with those of another database.
+    fn rows(&self) -> Option<&'static dyn RowDialect> {
+        None
+    }
+
+    /// Whether what one of these servers says about its objects can be run on
+    /// the other.
+    fn is_same_ddl(&self, _a: &ServerInfo, _b: &ServerInfo) -> bool {
+        true
     }
 
     /// The name as it is if that is unambiguous, quoted otherwise.

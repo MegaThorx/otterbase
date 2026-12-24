@@ -62,6 +62,8 @@ pub struct QueryError {
     pub code: Option<String>,
     /// Where the problem is, as a byte offset into the SQL that was submitted.
     pub offset: Option<usize>,
+    /// Which functions were running, innermost first, in the server's words.
+    pub context: Option<Box<str>>,
 }
 
 impl QueryError {

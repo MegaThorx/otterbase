@@ -24,6 +24,7 @@ crates/core/src
   data/        rows as text, files, and SQL; filters; saving changed rows
   ddl/         DDL written from the catalog, comparing catalogs, and running the changes
   admin/       sessions, metrics, plans, roles, maintenance, value search: the trait and its model
+  compare/     what differs between two schemas or tables, making it the same, copying tables
   transfer/    export, import, backup, and test data, as jobs that are plain data
   schedule/    when a job runs, what it does, and which of its files may go
   mail.rs      mail over SMTP
@@ -373,6 +374,30 @@ about generated columns can't be restored into MySQL, so such a backup is refuse
 `BackupTerms` has the words and the abilities of a database's programs, for the dialogs and the
 command line.
 
+### Comparing and copying
+
+`otterbase_core::compare` has three jobs that need two databases. The connection of the job is
+always the side that changes, and `Other` is the one that is only read.
+
+- `schema` compares two catalogs. `SchemaPair` says which schemas belong together, `SchemaDiff`
+  has an `Item` for each object. `choose` draws in what the chosen objects can't do without,
+  `migrate` writes the way there and back with `DdlWriter::alter`. A rename is only suggested:
+  until somebody accepts it, it is one object less and one more. Servers whose `is_same_ddl` is
+  false, such as MySQL and MariaDB, are only compared.
+- `Loaded` is a side: a connection, a `Snapshot` in a file, or a script. A script has to be run to
+  be understood, so `Scratch` makes a database for it and drops it again in any case.
+- `rows` compares tables of any size with little memory. Both servers send their rows in the order
+  of the key, and `RowDialect` writes that order so that all of them agree on it, whatever their
+  collations. The client checks the order as it reads and stops if a server breaks it. Values are
+  the same if they mean the same; what was treated like that is in the notes.
+- `Spool` keeps the differences on disk. `Sync` loads them into temporary tables and changes the
+  rows in one transaction, tables in the order of their foreign keys.
+- `copy` finds a type for each column, lists what can't come along, and says for each row what
+  doesn't fit. Nothing is changed silently. On PostgreSQL all of it is one transaction. MySQL and
+  MariaDB fill tables under other names and rename them at the end. Then both sides are compared.
+
+`ui/diff` shows differences as a tree and two texts side by side, for any feature that has some.
+
 ### Command line
 
 `cli/args.rs` has the arguments, `cli/jobs.rs` turns them into a `Job`. It runs before anything
@@ -672,7 +697,8 @@ and back, from nothing and to nothing, and compares the result with the target.
 `OTTERBASE_ALTER_CASE` picks one. The same test makes random pairs: `OTTERBASE_ALTER_PAIRS` says
 how many, and `OTTERBASE_ALTER_SEED` repeats one. `alter_mysql.sql`, `mysql/alter.rs`, and
 `mysql/random.rs` do the same for MySQL and MariaDB, and also measure whether a step copies the
-table or blocks others as it says.
+table or blocks others as it says. `chosen.rs` next to each of them makes only some of the
+differences, and takes them back.
 
 In the app, `features/design` has the tabs (`table`, `text`) and the dialogs (`objects.rs`).
 `Form` shows a model as fields, `ask` is a dialog with a form and the SQL it leads to, and
@@ -729,6 +755,49 @@ columns of lists, and what can be granted. Add to it rather than asking which da
 
 In the app, `features/admin` polls through `poll.rs`, which stops while its tab isn't visible.
 `admin::open` opens a section, `explain::open` a plan, and `value_search::open` the search.
+
+### The debugger
+
+`Driver::debugger()` gives a `Debugger`, if a database has one. `start` returns a `Debugging`, which
+takes `Command`s and tells `Event`s (`core/src/debug.rs`); dropping it ends everything on the server.
+The tab is `features/debugger`. `debug::stop_all` runs before the app quits.
+
+For PostgreSQL it uses the `pldbgapi` extension (`core/src/postgres/debug`), with sessions of its own:
+
+- The **target** runs the call, in a transaction that waits for Keep or Undo at the end. When
+  waiting for a call of others, the target is their session.
+- The **proxy** tells the target what to do. It has the breakpoint at the start of the routine.
+- The **holder** only has the user's other breakpoints. The extension can't take a breakpoint away
+  from a target that is attached, but they all go when their session ends. So removing one means
+  closing the holder and opening another.
+
+The extension is easy to break, so these rules matter:
+
+- Only select a frame in which the debugger has stopped. Reading any other crashes the **server**
+  after a few times. `Track` keeps count of what is safe, and the tab says so for the others.
+- Nothing may interrupt the proxy while it waits for the target: no timer (`statement_timeout`, or
+  the one for statistics that starts when a session is idle outside a transaction). A timer that is
+  already running goes off even after the setting is 0, so after attaching it is slept through.
+- Signals of the server interrupt it as well: new settings, or anybody who creates or drops a
+  database. `Proxy::recover` reads the answer that was left if a step had been running for a while.
+  Otherwise half an answer may be waiting, which the extension can't cope with, so the debugging
+  ends and says why.
+- The wait for a target ends in rounds, as the server only notices between statements that the app is
+  gone. A round can end right after a target was accepted, whose number is lost then, and which would
+  wait forever. So the statement also takes an advisory lock on the number, which outlives it. If the
+  round ends in the middle of the first message, which takes far less than a millisecond, the wait
+  starts over, and that one call goes on without a stop.
+- The proxy has to `settle` the target before it goes away. With the wrong `errno` left over, the
+  target would read from the closed connection forever, and not even `pg_terminate_backend` ends it.
+- Waiting for a target takes turns with a short time limit. A waiting proxy doesn't notice that the
+  app is gone before its statement ends.
+- Every command to the target takes about 80 ms, so stops that nobody asked for are expensive.
+- There are 50 places for debugged sessions on the whole server. The extension keeps the place of a
+  call that ended well, and without one, a call runs without any stop. So `Actor::reserve` takes the
+  place with an empty `DO` block (function 0, the only block that a read-only session
+  may send) before the call, and `Actor::release` runs that block again when the proxy is gone, as only a failed connection frees a place. The sessions of others
+  can't be made to do that, so a server that debugs many of them needs a restart at some point.
+- There is room for about 20 breakpoints on the whole server, and only superusers may set them.
 
 ## Understanding SQL
 

@@ -2,8 +2,10 @@
 
 mod admin;
 mod columns;
+mod compare;
 mod connect;
 mod ddl;
+mod debug;
 mod dialect;
 #[cfg(unix)]
 mod door;
@@ -37,6 +39,7 @@ use crate::{
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     client::ClientProgram,
     data::TableDetails,
+    debug::Debugger,
     transport::{Target, Transport},
 };
 
@@ -83,6 +86,10 @@ impl Driver for Postgres {
 
     fn administration(&self) -> Option<&'static dyn Administration> {
         Some(&admin::PostgresAdministration)
+    }
+
+    fn debugger(&self) -> Option<&'static dyn Debugger> {
+        Some(&debug::PgDebugger)
     }
 
     fn parse_url(&self, url: &str) -> Result<(ConnectionParams, Credentials), ConnectError> {

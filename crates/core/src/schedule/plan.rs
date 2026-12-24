@@ -8,6 +8,7 @@ use uuid::Uuid;
 use super::When;
 use crate::{
     ConnectionParams,
+    compare::{CompareSchemas, IfThere, SyncRows, Then, Wanted},
     transfer::{ImportMode, Job, Target},
 };
 
@@ -123,7 +124,13 @@ impl Step {
             Job::Export(job) => path_of(&job.target),
             Job::RunSql(job) => path_of(&job.target),
             Job::Backup(job) => Some(&job.target),
-            Job::Import(_) | Job::Restore(_) | Job::Generate(_) => None,
+            Job::Snapshot(job) => Some(&job.path),
+            Job::CompareSchemas(CompareSchemas { then, .. })
+            | Job::SyncRows(SyncRows { then, .. }) => match then {
+                Then::Write { path, .. } => Some(path),
+                Then::Report | Then::Run => None,
+            },
+            Job::Import(_) | Job::Restore(_) | Job::Generate(_) | Job::Copy(_) => None,
         }
     }
 
@@ -166,7 +173,33 @@ impl Step {
                 true => format!("Each run empties the table and adds {} rows.", job.rows),
                 false => format!("Each run adds {} other rows.", job.rows),
             }),
-            Job::RunSql(_) | Job::Export(_) | Job::Backup(_) => None,
+            Job::CompareSchemas(job) => Some(match (&job.wanted, &job.then) {
+                (Wanted::Connection(other), then) => format!(
+                    "Compares with {}{}",
+                    other.name,
+                    after(then, " and changes what is different.")
+                ),
+                (Wanted::Snapshot(path) | Wanted::Script(path), then) => format!(
+                    "Compares with {}{}",
+                    path.display(),
+                    after(then, " and changes what is different.")
+                ),
+            }),
+            Job::SyncRows(job) => Some(format!(
+                "Compares with {}{}",
+                job.from.name,
+                after(&job.then, " and takes over what is different.")
+            )),
+            Job::Copy(job) => {
+                let there = match job.copy.if_there {
+                    IfThere::Fail => "Fails if a table is there already.",
+                    IfThere::Append => "Each run adds all rows.",
+                    IfThere::Empty => "Each run empties the tables and fills them again.",
+                    IfThere::Replace => "Each run drops the tables and makes them again.",
+                };
+                Some(format!("Reads from {}. {there}", job.from.name))
+            }
+            Job::RunSql(_) | Job::Export(_) | Job::Backup(_) | Job::Snapshot(_) => None,
         }
     }
 
@@ -182,7 +215,34 @@ impl Step {
             Job::Backup(_) => "Back up".into(),
             Job::Restore(_) => "Restore a backup".into(),
             Job::Generate(job) => format!("Test data for {}", job.table.name),
+            Job::CompareSchemas(job) => match job.then {
+                Then::Run => "Update schemas".into(),
+                _ => "Compare schemas".into(),
+            },
+            Job::SyncRows(job) => {
+                let what = if job.then == Then::Run {
+                    "Sync"
+                } else {
+                    "Compare"
+                };
+                match &job.tables[..] {
+                    [one] => format!("{what} {}", one.now.name),
+                    many => format!("{what} {} tables", many.len()),
+                }
+            }
+            Job::Copy(job) => match &job.copy.tables[..] {
+                [one] => format!("Copy {}", one.from.name),
+                many => format!("Copy {} tables", many.len()),
+            },
+            Job::Snapshot(_) => "Save a snapshot".into(),
         }
+    }
+}
+
+fn after(then: &Then, run: &'static str) -> &'static str {
+    match then {
+        Then::Run => run,
+        Then::Report | Then::Write { .. } => ".",
     }
 }
 
@@ -198,7 +258,13 @@ fn with_target(mut job: Job, path: PathBuf) -> Job {
         Job::Export(job) => job.target = Target::File(path),
         Job::RunSql(job) => job.target = Target::File(path),
         Job::Backup(job) => job.target = path,
-        Job::Import(_) | Job::Restore(_) | Job::Generate(_) => {}
+        Job::Snapshot(job) => job.path = path,
+        Job::CompareSchemas(CompareSchemas { then, .. }) | Job::SyncRows(SyncRows { then, .. }) => {
+            if let Then::Write { path: old, .. } = then {
+                *old = path;
+            }
+        }
+        Job::Import(_) | Job::Restore(_) | Job::Generate(_) | Job::Copy(_) => {}
     }
     job
 }

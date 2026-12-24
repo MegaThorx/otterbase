@@ -9,6 +9,7 @@ mod admin;
 #[cfg(unix)]
 mod client;
 mod columns;
+mod compare;
 mod connect;
 mod ddl;
 mod dialect;

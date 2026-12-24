@@ -16,13 +16,17 @@ Examples:
   otterbase backup -c Shop -o shop.dump
   otterbase restore -c Test shop.dump --clean
   otterbase schedule run 'Nightly backup'
+  otterbase compare -c Test --from Shop -o migration.sql
+  otterbase sync -c Test --from Shop public.orders --apply
+  otterbase copy -c Test --from Shop public.orders
 
 Passwords:
   They are never taken from an argument, which other users of this computer
   could read. In this order, they come from the variable OTTERBASE_PASSWORD, from
   the system's keychain if the connection keeps them there, and from a prompt.
   Instead of a saved connection, --url or the variable OTTERBASE_URL can name one.
-  Only the URL in the variable may hold a password.
+  Only the URL in the variable may hold a password. The connection of --from has
+  the variables OTTERBASE_FROM_PASSWORD and OTTERBASE_FROM_URL.
 
 Exit codes:
   0  Everything worked
@@ -92,6 +96,14 @@ pub enum Command {
     Restore(RestoreArgs),
     /// Fills a table with made-up rows
     Generate(GenerateArgs),
+    /// Compares schemas, and can make them the same
+    Compare(CompareArgs),
+    /// Compares the rows of tables, and can make them the same
+    Sync(SyncArgs),
+    /// Copies tables from another database, also of another kind
+    Copy(CopyArgs),
+    /// Saves the definitions of a database to a file, for comparing them later
+    Snapshot(SnapshotArgs),
     /// Runs a job from a JSON file, as --save-job writes it
     #[command(
         after_help = "Example:\n  otterbase export -c Shop orders -o orders.csv --save-job \
@@ -155,6 +167,211 @@ pub struct ConnectionArgs {
     /// Writes the job to a file instead of running it
     #[arg(long, value_name = "FILE")]
     pub save_job: Option<PathBuf>,
+}
+
+/// The side that is only read.
+#[derive(Debug, Args)]
+pub struct FromArgs {
+    /// The saved connection to read from. It is never changed
+    #[arg(long, value_name = "NAME", conflicts_with = "from_url")]
+    pub from: Option<String>,
+
+    /// Its database URL instead, without a password
+    #[arg(long, value_name = "URL")]
+    pub from_url: Option<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(
+    after_help = "The connection of -c is the one that changes, but only with --apply.\n\n\
+                  Examples:\n  otterbase compare -c Test --from Shop\n  \
+                  otterbase compare -c Shop --script schema.sql --schema public -o migration.sql\n  \
+                  otterbase compare -c Test --snapshot shop.json.gz --apply --drop"
+)]
+pub struct CompareArgs {
+    #[command(flatten)]
+    pub connection: ConnectionArgs,
+
+    #[command(flatten)]
+    pub from: FromArgs,
+
+    /// A file from “otterbase snapshot” to compare with
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["from", "from_url", "script"])]
+    pub snapshot: Option<PathBuf>,
+
+    /// A file with SQL to compare with. It is tried out in a new database,
+    /// which is dropped again
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["from", "from_url"])]
+    pub script: Option<PathBuf>,
+
+    /// Only this schema. If it is called something else on the other side,
+    /// HERE=THERE
+    #[arg(long, value_name = "SCHEMA")]
+    pub schema: Vec<String>,
+
+    /// Writes a script that makes the changes
+    #[arg(short, long, value_name = "FILE", conflicts_with = "apply")]
+    pub output: Option<PathBuf>,
+
+    /// Replaces the file if it exists
+    #[arg(long)]
+    pub overwrite: bool,
+
+    /// Makes the changes
+    #[arg(long)]
+    pub apply: bool,
+
+    /// Also drops what the other side doesn't have
+    #[arg(long)]
+    pub drop: bool,
+
+    /// Goes on even if rows or values are lost
+    #[arg(long)]
+    pub lose_data: bool,
+}
+
+#[derive(Debug, Args)]
+#[command(
+    after_help = "The connection of -c is the one that changes, but only with --apply.\n\n\
+                  Examples:\n  otterbase sync -c Test --from Shop public.orders\n  \
+                  otterbase sync -c Test --from Shop public.orders=sales.orders --apply --delete"
+)]
+pub struct SyncArgs {
+    #[command(flatten)]
+    pub connection: ConnectionArgs,
+
+    #[command(flatten)]
+    pub from: FromArgs,
+
+    /// The tables, as schema.table. If one is called something else on the
+    /// other side, HERE=THERE
+    #[arg(required = true)]
+    pub tables: Vec<String>,
+
+    /// The columns that find a row, instead of the primary key
+    #[arg(long, value_delimiter = ',', value_name = "COLUMNS")]
+    pub key: Vec<String>,
+
+    /// Columns to leave out
+    #[arg(long, value_delimiter = ',', value_name = "COLUMNS")]
+    pub without: Vec<String>,
+
+    /// Writes a script that makes the changes
+    #[arg(short, long, value_name = "FILE", conflicts_with = "apply")]
+    pub output: Option<PathBuf>,
+
+    /// Replaces the file if it exists
+    #[arg(long)]
+    pub overwrite: bool,
+
+    /// Makes the changes, all or none
+    #[arg(long)]
+    pub apply: bool,
+
+    /// Doesn't add rows that are missing
+    #[arg(long)]
+    pub no_insert: bool,
+
+    /// Doesn't change rows that are different
+    #[arg(long)]
+    pub no_update: bool,
+
+    /// Deletes rows that the other side doesn't have
+    #[arg(long)]
+    pub delete: bool,
+
+    /// Lets deleted rows take rows of other tables along
+    #[arg(long, requires = "delete")]
+    pub cascade: bool,
+
+    /// Keeps triggers from running
+    #[arg(long)]
+    pub without_triggers: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum IfTable {
+    /// Copies nothing
+    Fail,
+    /// Adds the rows
+    Append,
+    /// Deletes the rows that are there
+    Empty,
+    /// Drops the table and makes it anew
+    Replace,
+}
+
+#[derive(Debug, Args)]
+#[command(after_help = "Views and routines aren't translated.\n\nExamples:\n  \
+                  otterbase copy -c Test --from Shop public.orders --dry-run\n  \
+                  otterbase copy -c Test --from Shop public.orders public.items \
+                  --to-schema copy --if-exists replace")]
+pub struct CopyArgs {
+    /// Where the tables go
+    #[command(flatten)]
+    pub connection: ConnectionArgs,
+
+    #[command(flatten)]
+    pub from: FromArgs,
+
+    /// The tables, as schema.table. To give one another name, THERE=HERE
+    #[arg(required = true)]
+    pub tables: Vec<String>,
+
+    /// The schema or database that the tables go to
+    #[arg(long, value_name = "SCHEMA")]
+    pub to_schema: Option<String>,
+
+    /// What to do if a table is there already
+    #[arg(long, value_enum, default_value = "fail")]
+    pub if_exists: IfTable,
+
+    /// Another type for a column of a single table
+    #[arg(long = "type", value_name = "COLUMN=TYPE")]
+    pub types: Vec<String>,
+
+    /// Columns to leave out
+    #[arg(long, value_delimiter = ',', value_name = "COLUMNS")]
+    pub without: Vec<String>,
+
+    /// Leaves out rows with values that don't fit, and says which
+    #[arg(long)]
+    pub skip_errors: bool,
+
+    #[arg(long)]
+    pub no_indexes: bool,
+
+    #[arg(long)]
+    pub no_foreign_keys: bool,
+
+    #[arg(long)]
+    pub no_comments: bool,
+
+    /// Doesn't compare the rows again afterwards
+    #[arg(long)]
+    pub no_verify: bool,
+
+    /// Only shows what would run, and what can't be carried over
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SnapshotArgs {
+    #[command(flatten)]
+    pub connection: ConnectionArgs,
+
+    /// The file. With .gz or .zst at the end, it is compressed
+    #[arg(short, long, value_name = "FILE")]
+    pub output: PathBuf,
+
+    /// Replaces the file if it exists
+    #[arg(long)]
+    pub overwrite: bool,
+
+    /// Only this schema
+    #[arg(long)]
+    pub schema: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

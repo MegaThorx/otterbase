@@ -504,6 +504,7 @@ fn server_info(connection: &Connection<Tap, BoundStream<Tap>>) -> ServerInfo {
         major,
         capabilities: Capabilities {
             schemas: true,
+            schemas_are_databases: false,
             read_only_sessions: true,
             transactions: true,
             transactional_ddl: true,

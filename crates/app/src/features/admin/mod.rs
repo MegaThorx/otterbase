@@ -1,7 +1,7 @@
 //! Looking after a server: a tab for each connection with its load, sessions,
 //! locks, slowest statements, tables, and roles.
 
-mod actions;
+pub mod actions;
 mod activity;
 mod dashboard;
 mod maintenance;

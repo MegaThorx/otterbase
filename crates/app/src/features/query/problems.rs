@@ -8,7 +8,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::{Duration, Instant},
 };
 
@@ -172,15 +172,30 @@ struct Mistake {
     is_syntax: bool,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct Key {
-    /// The address, which stays taken as long as the snapshot is used.
-    catalog: usize,
+    /// Doesn't keep the snapshot, but its address, so that no later one can be
+    /// taken for it.
+    catalog: Option<Weak<Catalog>>,
     path: Option<Arc<[String]>>,
     touched: Touched,
     off: HashSet<Check>,
     /// The address of its grammar.
     grammar: usize,
+}
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        let is_same_catalog = match (&self.catalog, &other.catalog) {
+            (Some(one), Some(other)) => one.ptr_eq(other),
+            (one, other) => one.is_none() && other.is_none(),
+        };
+        is_same_catalog
+            && self.path == other.path
+            && self.touched == other.touched
+            && self.off == other.off
+            && self.grammar == other.grammar
+    }
 }
 
 /// Everything a check needs, so that it can run on another thread.
@@ -206,7 +221,7 @@ impl Facts {
         let mut touched = Touched::of(&sql, &statements, self.dialect);
         touched.extend(&self.touched);
         let key = Key {
-            catalog: self.catalog.as_ref().map_or(0, |c| Arc::as_ptr(c).addr()),
+            catalog: self.catalog.as_ref().map(Arc::downgrade),
             path: self.path.clone(),
             touched: touched.clone(),
             off: self.off.clone(),
@@ -219,7 +234,7 @@ impl Facts {
             let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
             if cache.key.as_ref() != Some(&key) {
                 cache.statements.clear();
-                cache.key = Some(key);
+                cache.key = Some(key.clone());
             }
             std::mem::take(&mut cache.statements)
         };
@@ -252,7 +267,10 @@ impl Facts {
             }));
         }
         let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.statements = new;
+        // Another check may have started since, with a newer catalog.
+        if cache.key.as_ref() == Some(&key) {
+            cache.statements = new;
+        }
         Checked {
             found,
             // With tables that only the script knows, the server is no judge.
@@ -996,4 +1014,48 @@ pub(super) fn apply_edits(
         .text()
         .floor_char_boundary(cursor.min(editor.text().len()));
     editor.set_selected_range(cursor..cursor, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use otterbase_core::{
+        catalog::{Catalog, Schema},
+        driver,
+    };
+
+    use super::{Cache, Facts, Touched};
+
+    /// A new snapshot often gets the place in memory of the one before.
+    #[test]
+    fn answers_never_outlive_their_catalog() {
+        let cache = Mutex::<Cache>::default();
+        let check = |schemas: &[&str]| {
+            let schemas = schemas.iter().map(|name| {
+                Arc::new(Schema {
+                    name: (*name).to_owned(),
+                    loaded: true,
+                    ..Schema::default()
+                })
+            });
+            let facts = Facts {
+                text: "select * from there.a".into(),
+                dialect: driver::by_id("postgres").unwrap().dialect(),
+                catalog: Some(Arc::new(Catalog {
+                    schemas: schemas.collect(),
+                    server: None,
+                })),
+                path: None,
+                server: Default::default(),
+                touched: Touched::default(),
+                off: Default::default(),
+            };
+            facts.check(&cache).found[0].message.to_string()
+        };
+        for _ in 0..50 {
+            assert!(check(&["here"]).contains("no schema"));
+            assert!(check(&["here", "there"]).contains("no table"));
+        }
+    }
 }

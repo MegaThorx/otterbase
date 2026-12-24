@@ -1,4 +1,4 @@
-use std::{any::Any, path::PathBuf, sync::Arc, time::Duration};
+use std::{any::Any, borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
 
 use tokio::{
     runtime::Handle,
@@ -92,29 +92,46 @@ impl Way {
 
     /// Opens it if it isn't open yet.
     pub async fn metadata(&self) -> Result<&Session, ConnectError> {
-        self.metadata.get_or_try_init(|| self.open(None)).await
+        self.metadata
+            .get_or_try_init(|| self.open(None, None))
+            .await
     }
 
     pub async fn open_session(self: &Arc<Self>) -> Result<Session, ConnectError> {
-        self.open(Some(self.clone())).await
+        self.open(Some(self.clone()), None).await
     }
 
-    async fn open(&self, way: Option<Arc<Self>>) -> Result<Session, ConnectError> {
-        match self.try_session(way.clone()).await {
+    /// With `options`, the session starts with these settings on top of those
+    /// of the connection.
+    async fn open(
+        &self,
+        way: Option<Arc<Self>>,
+        options: Option<&str>,
+    ) -> Result<Session, ConnectError> {
+        match self.try_session(way.clone(), options).await {
             // The tunnel broke since the last session, and nobody noticed yet.
             Err(error)
                 if error.kind == ConnectErrorKind::Unreachable
                     && self.transport.is_broken().await =>
             {
-                self.try_session(way).await
+                self.try_session(way, options).await
             }
             result => result,
         }
     }
 
-    async fn try_session(&self, way: Option<Arc<Self>>) -> Result<Session, ConnectError> {
+    async fn try_session(
+        &self,
+        way: Option<Arc<Self>>,
+        options: Option<&str>,
+    ) -> Result<Session, ConnectError> {
         self.transport.prepare().await?;
-        let params = &self.params;
+        let mut params = Cow::Borrowed(&self.params);
+        if let Some(options) = options {
+            let all = params.to_mut().options.entry("options".into()).or_default();
+            *all = format!("{all} {options}");
+        }
+        let params = params.as_ref();
         let connection = self
             .driver
             .connect(params, &self.access, self.transport.clone())
@@ -204,6 +221,38 @@ impl Connection {
     /// The same for work that is on the network threads already.
     pub(crate) async fn new_session(&self) -> Result<Session, ConnectError> {
         self.inner.way.open_session().await
+    }
+
+    /// The same server through the same tunnel, but another database of it.
+    pub(crate) async fn to_database(&self, name: &str) -> Result<Self, ConnectError> {
+        let known = &self.inner.way;
+        let mut profile = known.profile.clone();
+        name.clone_into(&mut profile.params.database);
+        // Only databases in memory are held, and those have no others.
+        let mut params = known.params.clone();
+        name.clone_into(&mut params.database);
+        let way = Arc::new(Way {
+            profile,
+            params,
+            _held: None,
+            driver: known.driver,
+            access: known.access.clone(),
+            transport: known.transport.clone(),
+            log: known.log.clone(),
+            handle: known.handle.clone(),
+            metadata: OnceCell::new(),
+        });
+        let metadata = way.metadata().await?.clone();
+        Ok(Self {
+            inner: Arc::new(Inner { way, metadata }),
+        })
+    }
+
+    /// A session that starts with more settings, written as PostgreSQL's
+    /// `options`.
+    pub(crate) async fn new_session_with(&self, options: &str) -> Result<Session, ConnectError> {
+        let way = &self.inner.way;
+        way.open(Some(way.clone()), Some(options)).await
     }
 
     /// Prepares the database's own command line program, such as `psql`, to

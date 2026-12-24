@@ -86,6 +86,7 @@ pub(super) fn query_error(error: Error) -> QueryError {
         message,
         code: name(code.extended_code).map(str::to_owned),
         offset,
+        context: None,
     }
 }
 

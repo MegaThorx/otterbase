@@ -497,3 +497,11 @@ create trigger `t``r` before insert on `a``b; --` for each row set new.`/* z` = 
 create table `a``b; --` (`y'x` int, `/* z` bigint comment '*/ '';', `sel"ect` varchar(20) default 'a\\''b', key `x'y` (`y'x`), constraint `it's` check (`y'x` > 1));
 create trigger `t``r` before insert on `a``b; --` for each row set new.`/* z` = 2;
 -- rename column|otter_alter.a`b; --|x'y|y'x
+--- a virtual column moves another one over
+-- from
+create table t (a int, b bigint, c bigint generated always as (b + 1) virtual);
+insert into t (a, b) values (1, 2);
+-- to
+create table t (d bigint generated always as (b + 1) virtual, a int, b bigint, c bigint generated always as (b + 1) virtual);
+-- check select c, d from t => 3,3
+-- warns Copies the whole table

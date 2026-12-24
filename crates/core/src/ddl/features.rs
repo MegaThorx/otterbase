@@ -64,6 +64,15 @@ pub struct Features {
     /// Words in [`Relation::options`](crate::catalog::Relation::options) that a
     /// table either has or hasn't, each with what it means.
     pub table_options: &'static [(&'static str, &'static str)],
+    /// Columns of views have defaults and comments of their own, instead of those
+    /// of the tables.
+    pub view_columns: bool,
+    /// Routines of the same name can stand side by side if they take different
+    /// arguments.
+    pub overloads: bool,
+    /// No two tables of a schema can have foreign keys or checks of the same
+    /// name.
+    pub shared_key_names: bool,
     /// Tables have an engine.
     pub engines: &'static [&'static str],
     /// Types of sequences, if there are any, and the largest number of one.

@@ -366,7 +366,7 @@ pub fn preview_loaded(
     out
 }
 
-pub(super) fn closed() -> JobError {
+pub(crate) fn closed() -> JobError {
     JobError::new(super::ErrorKind::Connection, "The connection was closed.")
 }
 

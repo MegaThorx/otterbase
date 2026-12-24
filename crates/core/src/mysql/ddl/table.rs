@@ -539,6 +539,10 @@ impl Pair<'_> {
     /// else happens in the same statement. In MariaDB, it also does if one gets
     /// another place.
     fn shifts_virtual_columns(&self, clauses: &[Clause]) -> bool {
+        let place = |table: &Relation, name: &str| {
+            let mut columns = table.columns.iter();
+            columns.position(|column| is_same_name(&column.name, name))
+        };
         if !self.is_maria {
             let is_virtual = |column: &&Column| Self::kind(column) == 2;
             let comes_or_goes = |other: &Relation, column: &Column| {
@@ -548,18 +552,21 @@ impl Pair<'_> {
             let gone = gone.filter(|column| comes_or_goes(self.new, column));
             let added = self.new.columns.iter().filter(is_virtual);
             let added = added.filter(|column| comes_or_goes(self.old, column));
-            let count = gone.count() + added.count();
+            let added = added.count();
+            let count = gone.count() + added;
             let others = clauses.iter().filter(|clause| match clause.rank {
                 Rank::DropIndex => clause.sql.starts_with("DROP PRIMARY"),
                 Rank::Index => !clause.sql.starts_with("ADD") || clause.cost.copies,
                 _ => true,
             });
-            return count > 0 && others.count() > count;
+            // A new one that makes others move over counts as more, too.
+            let moves = |column: &Column| {
+                let new = place(self.new, &column.name);
+                new.is_some() && new != place(self.old, &column.name)
+            };
+            let mut olds = self.old.columns.iter().filter(is_virtual);
+            return count > 0 && (others.count() > count || (added > 0 && olds.any(moves)));
         }
-        let place = |table: &Relation, name: &str| {
-            let mut columns = table.columns.iter();
-            columns.position(|column| is_same_name(&column.name, name))
-        };
         let is_virtual = |column: &&Column| Self::kind(column) == 2;
         let mut virtuals = self.old.columns.iter().chain(&self.new.columns);
         let shifts = virtuals

@@ -39,6 +39,7 @@ pub(super) async fn connect(params: &ConnectionParams) -> Result<SqliteConnectio
 }
 
 const CAPABILITIES: Capabilities = Capabilities {
+    schemas_are_databases: false,
     schemas: true,
     read_only_sessions: true,
     transactions: true,

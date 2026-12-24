@@ -35,6 +35,7 @@ export OTTERBASE_TEST_MYSQL_TOOLS=$(scripts/test-mysql-tools)
 export OTTERBASE_TEST_MAIL=$(scripts/test-mail up)
 export OTTERBASE_TEST_SYSTEMD=$(scripts/test-systemd up)
 export OTTERBASE_TEST_POSTGIS=$(scripts/test-postgis up)
+export OTTERBASE_TEST_DEBUGGER="$(scripts/test-debugger up)"
 scripts/limit cargo test --workspace
 ```
 
@@ -67,7 +68,9 @@ images of the test servers and puts them into `target/mysql-tools`, so nothing h
 `scripts/test-mail` starts mail servers that keep what they get and never pass it on. Look at it on
 http://127.0.0.1:56525, and never use another server for a test. `scripts/test-systemd` starts a
 systemd of its own in a container, as tests must not touch the timers of the user.
-`scripts/test-postgis` starts a server with PostGIS. `down` removes them.
+`scripts/test-postgis` starts a server with PostGIS. `scripts/test-debugger` starts four, PostgreSQL
+15 to 18, with the `pldbgapi` extension; one of its tests kills a copy of itself, to see that a
+crash leaves nothing on the server. `down` removes them.
 
 Anything visible is also tried in the real window and looked at in a screenshot:
 

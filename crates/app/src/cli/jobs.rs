@@ -5,6 +5,10 @@ use std::path::Path;
 use otterbase_core::{
     Connection, ConnectionParams,
     catalog::ObjectName,
+    compare::{
+        CompareSchemas, Copy, CopyTable, CopyTables, IfThere, OnMisfit, Other, RowChoice,
+        SchemaPair, SyncOptions, SyncRows, TablePair, TakeSnapshot, Then, Wanted,
+    },
     driver,
     transfer::{
         Backup, BackupFormat, Commit, Compression, Content, Control, CsvOptions, ExcelOptions,
@@ -19,8 +23,9 @@ use otterbase_core::{
 use super::{
     Failure,
     args::{
-        BackupArgs, BackupKind, CsvArgs, ExportArgs, Format, GenerateArgs, ImportArgs, OnConflict,
-        OutputArgs, PartArgs, RestoreArgs, RunArgs,
+        BackupArgs, BackupKind, CompareArgs, CopyArgs, CsvArgs, ExportArgs, Format, GenerateArgs,
+        IfTable, ImportArgs, OnConflict, OutputArgs, PartArgs, RestoreArgs, RunArgs, SnapshotArgs,
+        SyncArgs,
     },
 };
 
@@ -545,6 +550,148 @@ pub fn generate(
     job.seed = args.seed;
     job.truncate = args.truncate;
     Ok(job)
+}
+
+/// `HERE=THERE`, or one name for both.
+fn both(text: &str) -> (&str, &str) {
+    text.split_once('=').unwrap_or((text, text))
+}
+
+fn then(output: Option<&Path>, overwrite: bool, apply: bool) -> Result<Then, Failure> {
+    Ok(match output {
+        Some(path) => Then::Write {
+            path: absolute(path)?,
+            if_exists: if_exists(overwrite),
+        },
+        None if apply => Then::Run,
+        None => Then::Report,
+    })
+}
+
+fn if_exists(overwrite: bool) -> IfExists {
+    match overwrite {
+        true => IfExists::Replace,
+        false => IfExists::Fail,
+    }
+}
+
+const NO_SIDE: &str = "Name the connection to read from with --from.";
+
+pub fn compare(args: &CompareArgs, from: Option<Other>) -> Result<Job, Failure> {
+    let wanted = match (from, &args.snapshot, &args.script) {
+        (_, Some(path), _) => Wanted::Snapshot(absolute(path)?),
+        (_, _, Some(path)) => Wanted::Script(absolute(path)?),
+        (Some(other), ..) => Wanted::Connection(other),
+        _ => {
+            return Err(Failure::usage(
+                "Name what to compare with: --from, --snapshot, or --script.",
+            ));
+        }
+    };
+    let mut job = CompareSchemas::new(wanted);
+    let pairs = args.schema.iter().map(|text| both(text));
+    job.schemas = pairs
+        .map(|(now, wanted)| SchemaPair::new(now, wanted))
+        .collect();
+    job.then = then(args.output.as_deref(), args.overwrite, args.apply)?;
+    job.drops = args.drop;
+    job.loses_data = args.lose_data;
+    Ok(Job::CompareSchemas(job))
+}
+
+pub fn sync(
+    args: &SyncArgs,
+    connection: &Connection,
+    from: Option<(Other, Connection)>,
+) -> Result<Job, Failure> {
+    let (other, from) = from.ok_or_else(|| Failure::usage(NO_SIDE))?;
+    let mut tables = Vec::new();
+    for text in &args.tables {
+        let (now, wanted) = both(text);
+        let pair = TablePair::new(placed(now, connection)?, placed(wanted, &from)?);
+        tables.push(TablePair {
+            key: args.key.clone(),
+            without: args.without.clone(),
+            ..pair
+        });
+    }
+    Ok(Job::SyncRows(SyncRows {
+        from: other,
+        tables,
+        choice: RowChoice {
+            insert: !args.no_insert,
+            update: !args.no_update,
+            delete: args.delete,
+            ..RowChoice::default()
+        },
+        options: SyncOptions {
+            may_cascade: args.cascade,
+            without_triggers: args.without_triggers,
+        },
+        then: then(args.output.as_deref(), args.overwrite, args.apply)?,
+    }))
+}
+
+pub fn copy(
+    args: &CopyArgs,
+    connection: &Connection,
+    from: Option<(Other, Connection)>,
+) -> Result<Job, Failure> {
+    let (other, from) = from.ok_or_else(|| Failure::usage(NO_SIDE))?;
+    let mut types = Vec::new();
+    for text in &args.types {
+        let pair = text.split_once('=').ok_or_else(|| {
+            Failure::usage(format!("“{text}” isn't a type. Write --type COLUMN=TYPE."))
+        })?;
+        types.push((pair.0.to_owned(), pair.1.to_owned()));
+    }
+    if !types.is_empty() && args.tables.len() != 1 {
+        return Err(Failure::usage("--type needs a single table."));
+    }
+    let mut tables = Vec::new();
+    for text in &args.tables {
+        let (there, here) = both(text);
+        let there = placed(there, &from)?;
+        let mut here = match text.contains('=') {
+            true => table(here)?,
+            false => ObjectName::new("", there.name.clone()),
+        };
+        if here.schema.is_empty() {
+            let known = usual_schema(&connection.profile().params);
+            place(&mut here, args.to_schema.as_deref().or(known.as_deref()))?;
+        }
+        tables.push(CopyTable {
+            types: types.clone(),
+            without: args.without.clone(),
+            ..CopyTable::new(there, here)
+        });
+    }
+    let copy = CopyTables {
+        if_there: match args.if_exists {
+            IfTable::Fail => IfThere::Fail,
+            IfTable::Append => IfThere::Append,
+            IfTable::Empty => IfThere::Empty,
+            IfTable::Replace => IfThere::Replace,
+        },
+        on_misfit: match args.skip_errors {
+            true => OnMisfit::LeaveOut,
+            false => OnMisfit::Fail,
+        },
+        indexes: !args.no_indexes,
+        foreign_keys: !args.no_foreign_keys,
+        comments: !args.no_comments,
+        verify: !args.no_verify,
+        ..CopyTables::new(tables)
+    };
+    Ok(Job::Copy(Copy::new(other, copy)))
+}
+
+pub fn snapshot(args: &SnapshotArgs) -> Result<Job, Failure> {
+    Ok(Job::Snapshot(TakeSnapshot {
+        path: absolute(&args.output)?,
+        if_exists: if_exists(args.overwrite),
+        schemas: args.schema.clone(),
+    }))
 }
 
 #[cfg(test)]

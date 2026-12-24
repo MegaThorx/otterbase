@@ -36,6 +36,7 @@ use super::{
 };
 use crate::{
     features::{
+        debugger,
         object::full_name,
         object_tree,
         query::completion::{Provider, Scope},
@@ -653,7 +654,22 @@ impl DefinitionEditor {
                     .child(title),
             )
             .when_some(routine.zip(connection), |bar, (object, connection)| {
-                bar.child(
+                let debugged = object.clone();
+                let can_debug = debugger::applies(connection, &object, cx);
+                bar.when(can_debug, |bar| {
+                    bar.child(
+                        Button::new("debug")
+                            .label("Debug…")
+                            .icon(IconName::Bug)
+                            .small()
+                            .ghost()
+                            .disabled(self.is_changed || busy)
+                            .on_click(move |_, window, cx| {
+                                debugger::open(connection, debugged.clone(), window, cx);
+                            }),
+                    )
+                })
+                .child(
                     Button::new("run")
                         .label("Run…")
                         .icon(IconName::Play)

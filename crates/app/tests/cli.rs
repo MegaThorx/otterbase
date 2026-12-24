@@ -412,3 +412,144 @@ fn works_with_database_files() {
     setup.ok(&[&["generate"][..], &on, &["b", "-r", "300"]].concat());
     assert!(run("select count(*) from b").ends_with("\n303\n"));
 }
+
+#[test]
+fn compares_syncs_and_copies() {
+    let Some(setup) = setup() else { return };
+    let id = std::process::id();
+    let (a, b) = (format!("cli_now_{id}"), format!("cli_wanted_{id}"));
+    let run = |sql: &str| setup.ok(&["run", "-c", "Test", "-e", sql]);
+    let says = |args: &[&str]| {
+        let output = setup.run(args);
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{args:?}: {text}");
+        text
+    };
+    run(&format!(
+        "create schema {a}; create schema {b}; \
+         create table {a}.t (id int primary key, v text, old int); \
+         create table {a}.gone (id int); \
+         create table {b}.t (id int primary key, v text, n numeric); \
+         create view {b}.w as select id from {b}.t; \
+         insert into {a}.t values (1, 'same', 1), (2, 'other', 1), (9, 'mine', 1); \
+         insert into {b}.t values (1, 'same', 1), (2, 'changed', 1.50), (3, 'new', null)"
+    ));
+    let schemas = format!("{a}={b}");
+    let compare = [
+        "compare", "-c", "Test", "--from", "Reader", "--schema", &schemas,
+    ];
+    let with = |more: &[&'static str]| [&compare[..], more].concat();
+
+    // Only looking changes nothing.
+    let text = says(&compare);
+    assert!(text.contains(&format!("{a}.t is different.")), "{text}");
+    assert!(text.contains(&format!("{a}.gone is only here.")), "{text}");
+    assert!(text.contains("3 differences."), "{text}");
+    // Dropping a column loses values, and that needs a word of its own.
+    setup.fails(&with(&["--apply"]), 4, "nothing was changed");
+    let mut live = with(&["--apply", "--lose-data"]);
+    live[2] = "Live";
+    setup.fails(&live, 4, "production");
+    live[2] = "Reader";
+    setup.fails(&live, 4, "read-only");
+    says(&with(&["-o", "migration.sql"]));
+    let script = fs::read_to_string(setup.path("migration.sql")).unwrap();
+    assert!(
+        script.contains("DROP COLUMN old") && !script.contains("gone"),
+        "{script}"
+    );
+    setup.fails(&with(&["-o", "migration.sql"]), 5, "exists");
+    let text = says(&with(&["--apply", "--lose-data"]));
+    assert!(text.contains("1 object that is only here stay"), "{text}");
+    let text = says(&with(&["--apply", "--lose-data", "--drop"]));
+    assert!(text.contains("1 difference, 1 statement run"), "{text}");
+    assert!(says(&compare).contains("No differences."));
+
+    // The same against a snapshot and a script.
+    says(&[
+        "snapshot",
+        "-c",
+        "Reader",
+        "-o",
+        "wanted.json.gz",
+        "--schema",
+        &b,
+    ]);
+    let args = [
+        "compare",
+        "-c",
+        "Test",
+        "--snapshot",
+        "wanted.json.gz",
+        "--schema",
+        &schemas,
+    ];
+    assert!(says(&args).contains("No differences."));
+    fs::write(
+        setup.path("wanted.sql"),
+        format!("create schema {a}; create table {a}.t (id int primary key);"),
+    )
+    .unwrap();
+    let args = [
+        "compare",
+        "-c",
+        "Test",
+        "--script",
+        "wanted.sql",
+        "--schema",
+        &a,
+    ];
+    let text = says(&args);
+    assert!(text.contains(&format!("{a}.w is only here.")), "{text}");
+    let left = "select count(*) from pg_database where datname like 'otterbase_compare_%'";
+    assert_eq!(run(left), "count\n0\n");
+
+    // Rows.
+    let tables = format!("{a}.t={b}.t");
+    let sync = ["sync", "-c", "Test", "--from", "Reader", &tables];
+    let text = says(&sync);
+    assert!(
+        text.contains("1 missing, 2 different, 1 only here"),
+        "{text}"
+    );
+    let rows = format!("select string_agg(id || v, ',' order by id) r from {a}.t");
+    assert_eq!(run(&rows), "r\n\"1same,2other,9mine\"\n");
+    let text = says(&[&sync[..], &["--apply"]].concat());
+    assert!(text.contains("1 added, 2 changed, 0 deleted"), "{text}");
+    assert_eq!(run(&rows), "r\n\"1same,2changed,3new,9mine\"\n");
+    says(&[&sync[..], &["-o", "rows.sql", "--delete"]].concat());
+    says(&["run", "-c", "Test", "rows.sql"]);
+    assert_eq!(run(&rows), "r\n\"1same,2changed,3new\"\n");
+    let mut live = [&sync[..], &["--apply"]].concat();
+    live[2] = "Live";
+    setup.fails(&live, 4, "production");
+
+    // Copies, also from a job that was saved.
+    let (from, to) = (format!("{b}.t"), format!("{a}.copy"));
+    let table = format!("{from}={to}");
+    let copy = ["copy", "-c", "Test", "--from", "Reader", &table];
+    let sql = setup.ok(&[&copy[..], &["--dry-run"]].concat());
+    assert!(sql.starts_with("CREATE TABLE"), "{sql}");
+    assert!(says(&copy).contains("3 rows copied."));
+    setup.fails(&copy, 2, "is there already");
+    let saved = [
+        &copy[..],
+        &["--if-exists", "replace", "--save-job", "copy.json"],
+    ]
+    .concat();
+    says(&saved);
+    let job = fs::read_to_string(setup.path("copy.json")).unwrap();
+    assert!(
+        job.contains("\"replace\"") && !job.contains("postgres"),
+        "{job}"
+    );
+    assert!(says(&["job", "-c", "Test", "copy.json"]).contains("3 rows copied."));
+    // It would drop the table.
+    setup.fails(
+        &["job", "-c", "Live", "copy.json", "--allow-production"],
+        4,
+        "--allow-destructive",
+    );
+    setup.fails(&["copy", "-c", "Test", &table], 2, "--from");
+    run(&format!("drop schema {a} cascade; drop schema {b} cascade"));
+}
