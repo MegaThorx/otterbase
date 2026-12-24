@@ -213,10 +213,8 @@ fn the_folder_of_psql_can_be_typed(cx: &mut TestAppContext) {
     app.pass(Duration::from_millis(50));
     app.click_label("Terminal");
     app.click_label("Folder of psql");
-    // One key at a time, as from a keyboard.
-    for key in "/opt/pg".chars() {
-        app.key(&key.to_string());
-    }
+    // This draws between the keys, before anybody hears of the change.
+    app.input("/opt/pg");
     app.pass(Duration::from_millis(50));
     assert_eq!(app.update(|_, cx| super::PROGRAMS.get(cx)), "/opt/pg");
 }

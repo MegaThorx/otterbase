@@ -111,12 +111,6 @@ impl TestApp {
         self.pass(Duration::from_millis(50));
     }
 
-    /// Presses a key without drawing in between, as the system does.
-    pub fn key(&mut self, key: &str) {
-        let mut cx = gpui_kit::VisualTestContext::from_window(self.window, &self.cx);
-        cx.simulate_keystrokes(key);
-    }
-
     pub fn input(&mut self, text: &str) {
         self.update(|window, cx| window.input(text, cx));
     }

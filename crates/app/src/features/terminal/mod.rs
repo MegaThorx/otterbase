@@ -12,16 +12,13 @@ mod view;
 
 use std::path::PathBuf;
 
-use gpui_kit::{
-    App, Window,
-    component::setting::{SettingField, SettingItem},
-};
+use gpui_kit::{App, Window};
 use uuid::Uuid;
 
 pub use panel::Terminals;
 
 use crate::{
-    registry::{Command, Menu, Registry, Setting, SettingRow, TreeAction, TreeNode},
+    registry::{Command, Menu, Registry, Setting, SettingRow, TreeAction, TreeNode, text},
     shell,
     state::State,
 };
@@ -71,11 +68,9 @@ pub fn register(registry: &mut Registry) {
         |node, window, cx| open(Some(node.connection()), window, cx),
     ));
     registry.setting(SettingRow::new("Terminal", |_| {
-        let field = SettingField::input(
-            |cx| PROGRAMS.get(cx).into(),
-            |value: gpui_kit::SharedString, cx| PROGRAMS.set(value.trim().to_owned(), cx),
-        );
-        SettingItem::new("Folder of psql", field.default_value("")).description(
+        text(
+            &PROGRAMS,
+            "Folder of psql",
             "Where the command line programs of the database are. Empty to look in the usual places.",
         )
     }));
