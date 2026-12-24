@@ -237,7 +237,7 @@ fn split(path: &[Name]) -> Option<(&Name, Option<&Name>)> {
 }
 
 /// Whether `t.*` or `schema.t.*` means this table. An empty path means all.
-fn matches_path(source: &Source, path: &[Name]) -> bool {
+pub(crate) fn matches_path(source: &Source, path: &[Name]) -> bool {
     let Some((name, schema)) = split(path) else {
         // `excluded` has to be named.
         return !source.range.is_empty();

@@ -10,4 +10,5 @@ pub mod comment;
 pub mod complete;
 pub mod format;
 pub mod fuzzy;
+pub mod navigate;
 pub mod params;

@@ -11,7 +11,10 @@ use otterbase_core::{
     Connection, Dialect,
     catalog::{Catalog, Introspect, ObjectKind, ObjectName, ObjectRef, RelationKind, Schemas},
     dialect::tokens,
-    sql::check::{Known, Problem, Touched, check, names, outdated, understands},
+    sql::{
+        check::{Known, Problem, Touched, check, names, outdated, understands},
+        navigate::{Script, apply},
+    },
 };
 
 const FIXTURE: &str = include_str!("fixtures/checks.sql");
@@ -294,4 +297,67 @@ fn notices_that_the_catalog_is_out_of_date() {
     assert_eq!(ask("select fresh_feed()"), ["checks_fresh"]);
     run(session, "drop schema checks_fresh cascade");
     assert_eq!(ask("select checks_fresh.x()"), ["checks_fresh"]);
+}
+
+/// Renames every alias and query, and applies every offered change. If the
+/// server took the statement before, it must take it afterwards.
+#[test]
+fn changes_leave_statements_working() {
+    let Some(url) = url() else { return };
+    let (_core, connection) = open_url(&url, |_| {});
+    let session = connection.metadata();
+    run(session, FIXTURE);
+    let catalog = catalog(&connection);
+    let dialect = connection.dialect();
+    let path = ["pg_catalog", "public"].map(str::to_owned);
+    run(session, "set search_path = public");
+    let works = |sql: &str| {
+        let answer = fetch(session, &format!("prepare p as {sql}"));
+        answer.map(|_| run(session, "deallocate p"))
+    };
+    let (mut renamed, mut refused, mut changed) = (0, 0, 0);
+    let mut wrong = Vec::new();
+    for statement in dialect.split(VALID) {
+        let sql = &VALID[statement.body];
+        if works(sql).is_err() {
+            continue;
+        }
+        let statements = dialect.split(sql);
+        let script = Script {
+            sql,
+            statements: &statements,
+            dialect,
+            catalog: &catalog,
+            search_path: &path,
+        };
+        for token in tokens(sql, dialect.lex_rules()) {
+            let at = token.range.start;
+            let mut results = Vec::new();
+            if script
+                .name_at(at)
+                .is_some_and(|name| script.is_local(&name))
+            {
+                match script.rename(at, "Quite New") {
+                    Ok(edits) => {
+                        renamed += 1;
+                        results.push(apply(sql, &edits));
+                    }
+                    Err(_) => refused += 1,
+                }
+            }
+            for action in script.actions(at) {
+                changed += 1;
+                results.push(apply(sql, &action.edits));
+            }
+            for result in results {
+                if let Err(error) = works(&result) {
+                    wrong.push(format!("{error}\n    {result}"));
+                }
+            }
+        }
+    }
+    eprintln!("{renamed} renamed, {refused} refused, {changed} other changes");
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(renamed > refused * 5);
 }
