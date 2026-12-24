@@ -3,6 +3,7 @@
 
 mod build;
 mod queries;
+mod repair;
 
 use std::collections::BTreeMap;
 
@@ -11,7 +12,7 @@ use super::{
     dialect::MySqlDialect,
 };
 use crate::{
-    Dialect as _, QueryError, Rows, ServerInfo, Session,
+    Dialect as _, QueryError, Row, Rows, ServerInfo, Session,
     catalog::{Catalog, Introspect, ObjectKind, ObjectName, ObjectRef, RelationKind, Schemas},
     data::TableDetails,
 };
@@ -54,6 +55,7 @@ struct Contents {
     schema_privileges: Rows,
     table_privileges: Rows,
     column_privileges: Rows,
+    repaired: repair::Repaired,
 }
 
 #[derive(Default)]
@@ -417,6 +419,16 @@ async fn contents(
                 }
             }
         }
+    }
+    if definitions && !version.is_maria {
+        let all = &mut contents.repaired;
+        let of_routine = |row: Row<'_>| match row.text(2) {
+            "PROCEDURE" => "procedure",
+            _ => "function",
+        };
+        repair::repair(session, &contents.triggers, [0, 2, 5], |_| "trigger", all).await;
+        repair::repair(session, &contents.routines, [0, 1, 9], of_routine, all).await;
+        repair::repair(session, &contents.events, [0, 1, 12], |_| "event", all).await;
     }
     Ok(contents)
 }
