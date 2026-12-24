@@ -120,9 +120,9 @@ Each phase ends with something usable.
 - [ ] 3.10 Go to definition and rename refactoring
 - [ ] 3.14 Built-in psql terminal
 - [ ] 4.12 Virtual foreign keys for databases without them
-- [ ] 5.1 Visual table designer: columns, keys, indexes, checks
-- [ ] 5.2 Editors for views, functions, triggers, and sequences
-- [ ] 5.3 Postgres extras: enums, partitions, extensions, RLS
+- [x] 5.1 Visual table designer: columns, keys, indexes, checks
+- [x] 5.2 Editors for views, functions, triggers, and sequences
+- [x] 5.3 Postgres extras: enums, partitions, extensions, RLS
 - [ ] 5.4 ER diagram generated from a database
 - [x] 9.5 Split editors and movable panels
 

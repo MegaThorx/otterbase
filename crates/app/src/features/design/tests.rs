@@ -10,7 +10,7 @@ use std::{
 use gpui_kit::{Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
 use otterbase_core::{
     Session,
-    catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
+    catalog::{DataTypeKind, ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
 };
 use otterbase_store::Store;
 use uuid::Uuid;
@@ -507,11 +507,11 @@ fn tables_are_copied_emptied_and_dropped(cx: &mut TestAppContext) {
     setup.click("ok");
     let there = "select count(*)::text from pg_class where relnamespace = '$s'::regnamespace and \
                  relname in ('book', 'ids')";
-    setup.app.pass(std::time::Duration::from_millis(500));
-    assert_eq!(setup.sql(there).as_deref(), Some("2"));
+    // Until it has failed, nothing in the dialog can be changed.
     setup
         .app
-        .wait(|window, _| window.try_find("ok").is_some() && window.try_find("cascade").is_some());
+        .wait(|window, _| window.try_find("dismiss").is_some());
+    assert_eq!(setup.sql(there).as_deref(), Some("2"));
     setup.click("cascade");
     setup.agree();
     assert_eq!(setup.sql(there).as_deref(), Some("0"));
@@ -544,5 +544,63 @@ fn a_function_is_run_with_a_form(cx: &mut TestAppContext) {
             text.contains("sum('37'::integer)")
         })
     });
+    setup.finish();
+}
+
+#[gpui_kit::test]
+fn partitions_enums_and_policies(cx: &mut TestAppContext) {
+    let sql = "create table $s.log (at date, n int) partition by range (at); \
+               create type $s.mood as enum ('good', 'bad'); \
+               create table $s.book (id int primary key, mood $s.mood); \
+               insert into $s.book values (1, 'bad')";
+    let Some(mut setup) = Setup::start("extras", sql, cx) else {
+        return;
+    };
+    let (id, log) = (setup.id, setup.name("log"));
+    setup
+        .app
+        .update(|window, cx| objects::add_partition(id, log, false, window, cx));
+    setup.wait_for_dialog(true);
+    setup.app.input("log_2025");
+    // Past the box for the default partition.
+    setup.app.press("tab");
+    setup.app.press("tab");
+    setup.app.input("'2025-01-01'");
+    setup.app.press("tab");
+    setup.app.input("'2026-01-01'");
+    setup.agree();
+    setup.sql("insert into $s.log values ('2025-06-01', 1)");
+    let count = "select count(*)::text from $s.log_2025";
+    assert_eq!(setup.sql(count).as_deref(), Some("1"));
+
+    // Another name for the type, and rows keep their values.
+    let mood = ObjectRef::new(ObjectKind::Type(DataTypeKind::Enum), setup.name("mood"));
+    setup
+        .app
+        .update(|window, cx| objects::edit(id, mood, window, cx));
+    setup.wait_for_dialog(true);
+    setup.app.input("feeling");
+    setup.agree();
+    let value = "select mood::$s.feeling::text from $s.book";
+    assert_eq!(setup.sql(value).as_deref(), Some("bad"));
+
+    let tab = setup.design("book");
+    setup.app.update(|window, cx| {
+        let form = tab.read(cx).form.clone().unwrap();
+        form.update(cx, |form, cx| {
+            form.change("test", window, cx, |model| {
+                model.page = table::Page::Policies;
+                model.add(table::Page::Policies);
+                model.design.table.policies[0].name = "own".into();
+                model.design.table.policies[0].using = Some("id > 0".into());
+                model.design.table.row_security = true;
+            });
+        });
+    });
+    setup.plan(&tab, "CREATE POLICY");
+    setup.app.press("secondary-s");
+    setup.app.wait(|_, cx| !tab.read(cx).is_changed);
+    let policy = "select qual from pg_policies where schemaname = '$s'";
+    assert_eq!(setup.sql(policy).as_deref(), Some("(id > 0)"));
     setup.finish();
 }
