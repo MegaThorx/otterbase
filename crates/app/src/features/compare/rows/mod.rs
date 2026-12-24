@@ -140,6 +140,8 @@ pub struct RowsPage {
     choice: RowChoice,
     options: SyncOptions,
     comparing: Option<Task<()>>,
+    /// Whether to compare as soon as the tables are known.
+    is_waiting: bool,
     /// Works out what would run.
     preparing: Option<Task<()>>,
     error: Option<SharedString>,
@@ -231,6 +233,7 @@ impl Document for RowsPage {
             options: kept.options.clone(),
             kept,
             comparing: None,
+            is_waiting: false,
             preparing: None,
             error: None,
             grid,
@@ -346,7 +349,22 @@ impl RowsPage {
             self.selected = first.map(|entry| entry.pair.now.clone());
             self.show_rows(cx);
         }
+        if self.is_waiting && !self.entries.is_empty() {
+            self.compare(None, cx);
+        }
         cx.notify();
+    }
+
+    /// Whether the tables of both sides have been read.
+    fn is_known(&self, cx: &App) -> bool {
+        [&self.now, &self.wanted].iter().all(|side| {
+            let side = side.read(cx);
+            let (catalog, schema) = (side.catalog(cx), side.chosen(cx).schema);
+            let (Some(catalog), Some(schema)) = (catalog, schema) else {
+                return false;
+            };
+            catalog.schema(&schema).is_none_or(|schema| schema.loaded)
+        })
     }
 
     /// Shows the differences of the selected table.
@@ -376,6 +394,7 @@ impl RowsPage {
 
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.comparing = None;
+        self.is_waiting = false;
         self.preparing = None;
         for entry in &mut self.entries {
             if matches!(entry.progress, Progress::Waiting | Progress::Reading(_)) {
@@ -409,6 +428,14 @@ impl RowsPage {
             }
         }
         self.show_rows(cx);
+        if self.entries.is_empty() && !self.is_known(cx) {
+            // A tab from before a restart, for example.
+            self.is_waiting = true;
+            for side in [&self.now, &self.wanted] {
+                side.update(cx, |side, cx| side.connect(cx));
+            }
+            return cx.notify();
+        }
         if pairs.is_empty() {
             self.error = Some(match self.entries.is_empty() {
                 true => "These schemas have no tables with the same names.".into(),
@@ -491,8 +518,8 @@ impl RowsPage {
                         true => Vec::new(),
                         false => asked.triggers(&connection, control)?,
                     };
-                    let is_one = connection.capabilities().transactional_ddl;
-                    Ok((sql.join(";\n"), triggers, is_one))
+                    let is_final = asked.final_tables(&connection, control)?;
+                    Ok((sql.join(";\n"), triggers, is_final))
                 });
                 work.result().await
             }
@@ -500,7 +527,7 @@ impl RowsPage {
             let _ = this.update(cx, |this, cx| {
                 this.preparing = None;
                 cx.notify();
-                let (sql, triggers, _) = match prepared {
+                let (sql, triggers, is_final) = match prepared {
                     Ok(prepared) => prepared,
                     Err(error) => {
                         this.error = Some(error.message.into());
@@ -508,7 +535,7 @@ impl RowsPage {
                     }
                 };
                 let page = cx.weak_entity();
-                let question = this.question(id, &place, counts, triggers, sql.clone());
+                let question = this.question(id, &place, counts, triggers, is_final, sql.clone());
                 let agreed = move |seen: bool, cx: &mut App| {
                     let (sync, page) = (sync.clone(), page.clone());
                     run::run_prepared(
@@ -538,6 +565,7 @@ impl RowsPage {
         place: &str,
         counts: [u64; 3],
         triggers: Vec<String>,
+        is_final: Vec<String>,
         sql: String,
     ) -> Review {
         let mut lines = Vec::new();
@@ -560,6 +588,13 @@ impl RowsPage {
              somebody has changed in the meantime also stops it."
                 .into(),
         ));
+        if !is_final.is_empty() {
+            let text = format!(
+                "But for these tables, which can't take anything back: {}.",
+                is_final.join(", ")
+            );
+            lines.push((true, text.into()));
+        }
         if self.options.may_cascade && self.choice.delete && counts[2] > 0 {
             let text = "Rows of other tables that refer to the deleted ones may be deleted or \
                         changed as well.";

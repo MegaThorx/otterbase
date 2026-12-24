@@ -205,7 +205,7 @@ impl Side {
     }
 
     /// Goes to the server that is chosen, to learn what it has.
-    fn connect(&self, cx: &mut Context<Self>) {
+    pub fn connect(&self, cx: &mut Context<Self>) {
         if let Some(id) = self.connection(cx) {
             let connections = State::global(cx).connections.clone();
             connections.update(cx, |connections, cx| drop(connections.open(id, cx)));

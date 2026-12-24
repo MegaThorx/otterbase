@@ -429,14 +429,10 @@ impl CompareSchemas {
             )
         })?;
         if extra > 0 && !self.drops {
-            let things = if extra == 1 {
-                "object that is"
-            } else {
-                "objects that are"
-            };
-            report
-                .notes
-                .push(format!("{extra} {things} only here stay."));
+            report.notes.push(match extra {
+                1 => "1 object that is only here stays.".into(),
+                _ => format!("{extra} objects that are only here stay."),
+            });
         }
         let mut lost = Vec::new();
         for step in &migration.plan.steps {

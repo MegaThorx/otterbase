@@ -384,7 +384,7 @@ fn compares_syncs_and_copies() {
     );
     setup.fails(&with(&["-o", "migration.sql"]), 5, "exists");
     let text = says(&with(&["--apply", "--lose-data"]));
-    assert!(text.contains("1 object that is only here stay"), "{text}");
+    assert!(text.contains("1 object that is only here stays"), "{text}");
     let text = says(&with(&["--apply", "--lose-data", "--drop"]));
     assert!(text.contains("1 difference, 1 statement run"), "{text}");
     assert!(says(&compare).contains("No differences."));

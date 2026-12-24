@@ -222,9 +222,18 @@ fn rows_become_like_others(cx: &mut TestAppContext) {
         });
         page.read(cx).save(cx)
     });
+    app.update(|_, cx| {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| {
+            connections.close(id, cx);
+            connections.close(other, cx);
+        });
+    });
     let page: Entity<RowsPage> =
         app.update(|window, cx| shell::open::<RowsPage>(saved, window, cx));
-    app.wait(|_, cx| page.read(cx).names().len() == 2);
+    // Nothing is known yet, so comparing connects first.
+    app.update(|_, cx| page.update(cx, |page, cx| page.compare(None, cx)));
+    app.wait(|_, cx| page.read(cx).names().len() == 2 && !page.read(cx).is_comparing());
     app.update(|_, cx| {
         let Some(Job::SyncRows(job)) = page.read(cx).job(false, cx).map(|(_, job)| job) else {
             panic!("there is no job");

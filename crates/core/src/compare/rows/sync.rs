@@ -720,6 +720,23 @@ impl Sync {
         Ok(statements)
     }
 
+    /// The tables with chosen rows that keep what was done, whatever comes after.
+    pub fn final_tables(
+        &self,
+        connection: &Connection,
+        control: &Control,
+    ) -> Result<Vec<String>, JobError> {
+        let mut found = Vec::new();
+        for table in &self.tables {
+            let counts = RowState::ALL.map(|state| table.count(state));
+            let name = &table.diff.pair.now;
+            if counts.iter().sum::<u64>() > 0 && describe(connection, name, control)?.is_final {
+                found.push(name.to_string());
+            }
+        }
+        Ok(found)
+    }
+
     /// Which triggers will run for the chosen rows.
     pub fn triggers(
         &self,
