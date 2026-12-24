@@ -1,7 +1,7 @@
 //! Reads rows from a file into a table.
 
 mod guess;
-pub(super) mod load;
+pub(crate) mod load;
 mod value;
 
 use std::{ops::ControlFlow, path::PathBuf};

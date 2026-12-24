@@ -13,6 +13,7 @@ use std::{
 use otterbase_core::{
     ConnectionProfile, Environment, Remember,
     catalog::ObjectName,
+    compare::{CompareSchemas, Other, SchemaPair, SyncRows, TablePair, Then, Wanted},
     mail::{MailSecurity, MailServer},
     parse_url,
     schedule::{Attach, Clock, MailRule, MailWhen, Plan, Step, When, fingerprint},
@@ -288,6 +289,71 @@ fn imports_and_test_data_can_run_again() {
     let count = "select 1 / (count(*) = 4)::int from jobs_again.new;
         select 1 / (count(*) = 20 and max(n) = 20)::int from jobs_again.made; drop schema jobs_again cascade";
     setup.run(&setup.save(vec![sql(&setup.test, count)]), 0);
+}
+
+/// The definitions first, and then the rows, from another connection. That
+/// one is production, but only read from.
+#[test]
+fn a_schema_follows_another_connection() {
+    let Some(setup) = setup() else { return };
+    let prepare = "drop schema if exists jobs_now, jobs_wanted cascade;
+        create schema jobs_now; create schema jobs_wanted;
+        create table jobs_now.a (id int primary key);
+        insert into jobs_now.a values (1), (2);
+        create table jobs_now.own (id int);
+        create table jobs_wanted.a (id int primary key, name text);
+        insert into jobs_wanted.a values (2, 'two'), (3, 'three')";
+    setup.run(&setup.save(vec![sql(&setup.test, prepare)]), 0);
+    let live = || Other::new(setup.live.id, "Live");
+    let mut schemas = CompareSchemas::new(Wanted::Connection(live()));
+    schemas.schemas = vec![SchemaPair {
+        now: Some("jobs_now".into()),
+        wanted: Some("jobs_wanted".into()),
+    }];
+    schemas.then = Then::Run;
+    let rows = SyncRows {
+        from: live(),
+        tables: vec![TablePair::new(
+            ObjectName::new("jobs_now", "a"),
+            ObjectName::new("jobs_wanted", "a"),
+        )],
+        choice: Default::default(),
+        options: Default::default(),
+        then: Then::Run,
+    };
+    let step = |job| Step {
+        job,
+        ..sql(&setup.test, "")
+    };
+    let job = setup.save(vec![
+        step(Job::CompareSchemas(schemas)),
+        step(Job::SyncRows(rows)),
+    ]);
+    // The second time there is nothing to do, which is fine.
+    for _ in 0..2 {
+        let run = setup.run(&job, 0);
+        assert_eq!(run.state, RunState::Done, "{run:?}");
+        let check = "select 1 / (count(*) = 3 and max(name) = 'two')::int from jobs_now.a;
+            select 1 / (count(*) = 0)::int from jobs_now.own";
+        setup.run(&setup.save(vec![sql(&setup.test, check)]), 0);
+    }
+
+    // The other way round it is production that changes, which nobody has
+    // agreed to.
+    let mut back = CompareSchemas::new(Wanted::Connection(Other::new(setup.test.id, "Test")));
+    back.schemas = vec![SchemaPair {
+        now: Some("jobs_wanted".into()),
+        wanted: Some("jobs_now".into()),
+    }];
+    back.then = Then::Run;
+    let step = Step {
+        job: Job::CompareSchemas(back),
+        ..sql(&setup.live, "")
+    };
+    setup.run(&setup.save(vec![step]), 4);
+    let done = "select 1 / (to_regclass('jobs_wanted.own') is null)::int;
+        drop schema jobs_now, jobs_wanted cascade";
+    setup.run(&setup.save(vec![sql(&setup.test, done)]), 0);
 }
 
 #[test]

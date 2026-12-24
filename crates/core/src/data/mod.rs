@@ -28,6 +28,7 @@ mod zone;
 pub use aggregate::{Summarizer, Summary};
 pub use array::{ArrayText, ArrayValue, parse_array, write_array};
 pub use compare::SortKey;
+pub(crate) use compare::instant;
 pub use decimal::{Decimal, NotDecimal};
 pub use filter::{Condition, Filter, Operator, check_condition};
 pub use group::{Aggregate, Function, Grouping, group_rows};

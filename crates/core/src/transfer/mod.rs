@@ -27,12 +27,14 @@ pub use backup::{
 };
 pub use control::{Control, Progress, Running, stop_all};
 pub use error::{ErrorKind, JobError};
+pub(crate) use export::closed;
 pub use export::{
     CsvOptions, ExcelOptions, Export, ExportFormat, Exported, IfExists, InsertOptions, JsonOptions,
     JsonShape, Source, Target, export_loaded, is_folder, preview_loaded, suggest_name,
 };
 pub use file::{Compression, Output, open_input};
 pub use generate::{ColumnPlan, Generate, Generator, Spread};
+pub(crate) use import::load;
 pub use import::{
     BadRow, Commit, DateOrder, FileColumn, Guess, Import, ImportMode, Imported, Mapping, NewColumn,
     NewTable, OnError, ValueOptions, Wanted, convert, guess, keep_json, match_columns, tidy_name,

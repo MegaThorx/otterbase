@@ -70,6 +70,10 @@ In a schema with 5,000 tables, the table designer opens in 50 ms, or in 550 ms f
 others refer to (2026-12-24). Comparing two such schemas takes 0.2 to 0.6 s on another thread; the
 example `alter` of the core measures it.
 
+For tables of 1 million rows (2026-12-24, servers in containers): comparing takes 2 to 4 s, changing
+300,000 rows 5 to 10 s, and copying with a second comparison at the end 7 to 29 s. All of it stays
+below 130 MB of memory. `compare_million.rs` in the tests of the core measures it.
+
 Loading 1 million rows of 8 columns takes about 0.8 s and brings memory to about 260 MB.
 Building the object tree's rows for 10,000 tables takes 1 to 3 ms, without reading or drawing them.
 
@@ -164,9 +168,9 @@ Each phase ends with something usable.
 - [x] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
   (MySQL 8.4 and MariaDB 11; see [what is different there](#on-mysql-and-mariadb))
 - [x] 6.3 Import Excel, JSON, and XML
-- [ ] 6.5 Compare two schemas and generate a migration
-- [ ] 6.6 Compare and sync data between databases
-- [ ] 6.7 Copy tables between different database types
+- [x] 6.5 Compare two schemas and generate a migration
+- [x] 6.6 Compare and sync data between databases
+- [x] 6.7 Copy tables between different database types
 - [x] 6.8 Generate test data
 - [x] 9.7 Command line mode for scripted exports
 
@@ -174,7 +178,7 @@ Each phase ends with something usable.
 
 - [x] 4.11 Map view for PostGIS data
 - [x] 5.5 Visual data modeling, with SQL generated from the model
-- [ ] 7.6 PL/pgSQL debugger
+- [x] 7.6 PL/pgSQL debugger
 - [x] 8.1 Scheduled jobs for queries, backups, and exports (tested on Linux with systemd)
 - [x] 8.2 Email notifications for jobs
 
@@ -185,15 +189,21 @@ Each phase ends with something usable.
 
 ## Known constraints
 
-- 7.6 needs the `pldbgapi` extension installed and preloaded on the server, so it won't
-  work on every hosted database.
+- 7.6 needs the `pldbgapi` extension installed and preloaded on the server, and a superuser, so it
+  won't work on every hosted database. It is for PostgreSQL 14 and newer, and was tried with 15 to
+  18. Records, `NEW`, and `OLD` can't be read, as the extension doesn't give them out. It only has
+  room for 50 debugged sessions, and forgets to give the place of a foreign one back, so a server
+  that waits for many calls of others needs a restart at some point. Creating or dropping a
+  database on the same server can end the debugging. The tab says so in both cases.
 - 7.8 needs `pg_stat_statements` preloaded and enabled on the server, and for MySQL and MariaDB
   the performance schema, which MariaDB has off by default.
 - 6.7 needs a second database type, so it can't come before MySQL.
 - 8.1 runs through systemd user timers, which call the command line mode. They only run while the
   user is signed in, unless `loginctl enable-linger` was used. Without systemd, jobs can be
   kept and run by hand.
-- 6.5 builds on the schema model and DDL generation from phase 3.
+- 6.5 builds on the schema model and DDL generation from phase 3. MySQL and MariaDB write
+  definitions differently, so between those two it only compares.
+- 6.7 leaves out views and routines, as nothing translates them.
 
 ## On Windows and macOS
 

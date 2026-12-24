@@ -4,6 +4,7 @@ mod chart;
 mod choice;
 pub mod diagram;
 mod dialog;
+pub mod diff;
 mod dragged;
 mod environment;
 pub mod grid;

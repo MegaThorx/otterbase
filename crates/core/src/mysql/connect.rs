@@ -445,6 +445,7 @@ fn server_info(version: &str) -> ServerInfo {
         major,
         capabilities: Capabilities {
             schemas: true,
+            schemas_are_databases: true,
             read_only_sessions: true,
             transactions: true,
             transactional_ddl: false,

@@ -45,6 +45,7 @@ trusted network, choose “Verify the authority and the host” in its settings.
 otterbase export -c Shop public.orders -o orders.csv.zst
 otterbase import -c Shop customers.xlsx public.customers
 otterbase backup -c Shop -o shop.dump
+otterbase compare --help    # also: sync, copy, snapshot
 ```
 
 These open no window. `-c` names a saved connection; `OTTERBASE_URL` and `OTTERBASE_PASSWORD` work

@@ -91,6 +91,12 @@ impl<'a, 'f> Alter<'a, 'f> {
             let is_volatile = column.default.as_deref().is_some_and(is_volatile);
             if is_serial.is_some() || sequence.is_some() || computed || is_volatile {
                 warnings.push(Warning::Rewrites);
+                if computed && !column.nullable {
+                    warnings.push(Warning::MayFail(format!(
+                        "Fails if {} comes out empty for any row.",
+                        column.name
+                    )));
+                }
             } else if !column.nullable
                 && column.default.is_none()
                 && column.generated == Generated::No

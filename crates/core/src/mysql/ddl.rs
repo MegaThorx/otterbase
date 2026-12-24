@@ -113,6 +113,9 @@ const FEATURES: Features = Features {
     idle_indexes: true,
     identity: false,
     column_order: true,
+    view_columns: false,
+    overloads: false,
+    shared_key_names: true,
     engines: &["InnoDB", "MyISAM", "MEMORY", "ARCHIVE", "CSV"],
     sequences: &[],
     largest_number: i64::MAX,
@@ -252,6 +255,10 @@ impl DdlWriter for MySqlDdl {
 
     fn rename(&self, catalog: &Catalog, renames: &Renames) -> Catalog {
         Names::new(renames, self.is_maria).project(catalog, Reach::All)
+    }
+
+    fn keep_owners(&self, now: &Catalog, wanted: &Catalog) -> Option<Catalog> {
+        Some(objects::keep_definers(now, wanted))
     }
 
     fn text_header(&self, sql: &str) -> Option<TextHeader> {

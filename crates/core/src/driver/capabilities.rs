@@ -6,6 +6,9 @@
 pub struct Capabilities {
     /// Tables live in schemas inside a database.
     pub schemas: bool,
+    /// A schema is what other servers call a database: statements reach every
+    /// one of them from any connection.
+    pub schemas_are_databases: bool,
     /// The server can be told to refuse writing on a session.
     pub read_only_sessions: bool,
     pub transactions: bool,

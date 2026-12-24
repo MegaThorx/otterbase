@@ -190,7 +190,7 @@ pub(super) fn error(packet: &[u8]) -> QueryError {
     QueryError {
         message: format!("ERROR {code} ({state}): {message}"),
         code: Some(code.to_string()),
-        offset: None,
+        ..QueryError::default()
     }
 }
 

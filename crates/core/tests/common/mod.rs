@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "each test file uses some of these")]
 
 pub mod catalogs;
+pub mod place;
 pub mod server;
 pub mod shop;
 

@@ -6,7 +6,7 @@
 
 mod actions;
 mod dialog;
-mod execute;
+pub mod execute;
 pub mod form;
 mod known;
 mod objects;
@@ -18,6 +18,7 @@ mod templates;
 mod tests;
 pub mod text;
 
+pub use pane::{Pane, review};
 pub use runner::{Runner, RunnerEvent, Work};
 
 use gpui_kit::{App, SharedString};

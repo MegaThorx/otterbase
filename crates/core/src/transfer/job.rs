@@ -8,7 +8,11 @@ use super::{
     Backup, BackupTools, Control, Export, Exported, Generate, Import, JobError, Restore, RunSql,
     Running, Source, Target, is_archive,
 };
-use crate::{Connection, dialect::Risk, dialect::risks};
+use crate::{
+    Connection,
+    compare::{CompareSchemas, Copy, Other, SyncRows, TakeSnapshot, Wanted},
+    dialect::{Risk, risks},
+};
 
 /// Work that can be saved, and run on any connection it fits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20,6 +24,10 @@ pub enum Job {
     Backup(Backup),
     Restore(Restore),
     Generate(Generate),
+    CompareSchemas(CompareSchemas),
+    SyncRows(SyncRows),
+    Copy(Copy),
+    Snapshot(TakeSnapshot),
 }
 
 /// What a job did, in words.
@@ -44,6 +52,24 @@ impl Job {
             Self::Backup(job) => job.problem(),
             Self::Restore(job) => job.problem(),
             Self::Generate(job) => job.problem(),
+            Self::CompareSchemas(job) => job.problem(),
+            Self::SyncRows(job) => job.problem(),
+            Self::Copy(job) => job.copy.problem(),
+            Self::Snapshot(_) => None,
+        }
+    }
+
+    /// The connection that the job reads from, besides the one that it runs
+    /// on. It has to be opened and handed over before anything else.
+    pub fn other(&mut self) -> Option<&mut Other> {
+        match self {
+            Self::CompareSchemas(CompareSchemas {
+                wanted: Wanted::Connection(other),
+                ..
+            }) => Some(other),
+            Self::SyncRows(job) => Some(&mut job.from),
+            Self::Copy(job) => Some(&mut job.from),
+            _ => None,
         }
     }
 
@@ -73,6 +99,10 @@ impl Job {
                 false => "drop schema restored".into(),
             },
             Self::Generate(job) => job.statements(dialect).join(";\n"),
+            Self::CompareSchemas(job) => job.sql(connection, control)?,
+            Self::SyncRows(job) => job.sql(connection, control)?,
+            Self::Copy(job) => job.sql(connection, control)?,
+            Self::Snapshot(_) => String::new(),
         })
     }
 
@@ -135,6 +165,10 @@ impl Job {
             Self::Generate(job) => {
                 format!("{} written", count(job.run(connection, control)?, "row"))
             }
+            Self::CompareSchemas(job) => return job.run(connection, control),
+            Self::SyncRows(job) => return job.run(connection, control),
+            Self::Copy(job) => return job.run(connection, control),
+            Self::Snapshot(job) => return job.run(connection, control),
         };
         Ok(report)
     }

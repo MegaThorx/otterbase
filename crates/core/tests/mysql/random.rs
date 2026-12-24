@@ -13,7 +13,7 @@ use crate::{
 const OWN: &str = "otter_random";
 
 /// Numbers that are the same again for the same seed (SplitMix64).
-struct Dice(u64);
+pub struct Dice(pub u64);
 
 impl Dice {
     fn next(&mut self) -> u64 {
@@ -24,7 +24,7 @@ impl Dice {
         z ^ (z >> 31)
     }
 
-    fn below(&mut self, count: usize) -> usize {
+    pub fn below(&mut self, count: usize) -> usize {
         (self.next() % count.max(1) as u64) as usize
     }
 
@@ -110,7 +110,7 @@ struct Table {
 }
 
 #[derive(Clone)]
-struct Model {
+pub struct Model {
     tables: Vec<Table>,
     routine: u8,
 }
@@ -220,7 +220,7 @@ impl Table {
 }
 
 impl Model {
-    fn new(dice: &mut Dice) -> Self {
+    pub fn new(dice: &mut Dice) -> Self {
         let mut model = Self {
             tables: Vec::new(),
             routine: 0,
@@ -265,7 +265,7 @@ impl Model {
         self.tables.push(table);
     }
 
-    fn change(&mut self, dice: &mut Dice, rename: bool) {
+    pub fn change(&mut self, dice: &mut Dice, rename: bool) {
         if self.tables.is_empty() || dice.one_in(25) {
             self.add_table(dice);
             return;
@@ -348,7 +348,7 @@ impl Model {
         }
     }
 
-    fn sql(&self, is_maria: bool) -> String {
+    pub fn sql(&self, is_maria: bool) -> String {
         let mut sql = String::new();
         match self.routine {
             1 => sql += "create function f(n int) returns int deterministic return n * 2;\n",
@@ -481,18 +481,18 @@ impl Model {
         }
     }
 
-    /// What has another name in `to`.
-    fn renames(&self, to: &Self) -> Renames {
+    /// What has another name in `to`, in this database.
+    pub fn renames(&self, to: &Self, own: &str) -> Renames {
         let mut renames = Renames::default();
         for table in &self.tables {
             let Some(new) = to.tables.iter().find(|other| other.uid == table.uid) else {
                 continue;
             };
-            let old_name = ObjectName::new(OWN, table.name.clone());
+            let old_name = ObjectName::new(own, table.name.clone());
             if table.name != new.name {
                 let kind = ObjectKind::Relation(RelationKind::Table);
                 let object = ObjectRef::new(kind, old_name.clone());
-                let name = ObjectName::new(OWN, new.name.clone());
+                let name = ObjectName::new(own, new.name.clone());
                 renames.objects.push((object, name));
             }
             for column in &table.columns {
@@ -529,7 +529,7 @@ fn random_definitions_become_others() {
             for _ in 0..1 + dice.below(12) {
                 to.change(&mut dice, true);
             }
-            let renames = from.renames(&to);
+            let renames = from.renames(&to, OWN);
             let back = reversed(&renames);
             let maria = server.is_maria;
             let ways = [("there", &from, &to, &renames), ("back", &to, &from, &back)];

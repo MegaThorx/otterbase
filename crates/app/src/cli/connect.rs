@@ -8,10 +8,15 @@ use otterbase_core::{
 };
 use otterbase_store::{Store, Vault};
 
-use super::{Failure, args::ConnectionArgs};
+use super::{
+    Failure,
+    args::{ConnectionArgs, FromArgs},
+};
 
 const PASSWORD: &str = "OTTERBASE_PASSWORD";
 const URL: &str = "OTTERBASE_URL";
+const FROM_PASSWORD: &str = "OTTERBASE_FROM_PASSWORD";
+const FROM_URL: &str = "OTTERBASE_FROM_URL";
 
 pub fn saved() -> Result<Vec<ConnectionProfile>, Failure> {
     let (store, opened) = Store::open(otterbase_store::data_dir());
@@ -48,7 +53,45 @@ fn find(name: &str) -> Result<ConnectionProfile, Failure> {
 }
 
 pub fn choose(args: &ConnectionArgs) -> Result<(ConnectionProfile, Credentials), Failure> {
-    let (profile, mut credentials) = if let Some(name) = &args.connection {
+    let found = search(
+        args.connection.as_deref(),
+        args.url.as_deref(),
+        PASSWORD,
+        URL,
+    )?;
+    found.ok_or_else(|| {
+        Failure::usage(format!(
+            "Name a connection with --connection or --url, or set {URL}."
+        ))
+    })
+}
+
+/// The connection that is only read from, if one is named.
+pub fn choose_from(args: &FromArgs) -> Result<Option<(ConnectionProfile, Credentials)>, Failure> {
+    search(
+        args.from.as_deref(),
+        args.from_url.as_deref(),
+        FROM_PASSWORD,
+        FROM_URL,
+    )
+}
+
+/// A saved connection by its number, for a job that was saved.
+pub fn choose_id(id: uuid::Uuid) -> Result<(ConnectionProfile, Credentials), Failure> {
+    let found = search(Some(&id.to_string()), None, FROM_PASSWORD, FROM_URL)?;
+    found.ok_or_else(|| Failure::usage("There is no such connection."))
+}
+
+fn search(
+    name: Option<&str>,
+    url: Option<&str>,
+    password_variable: &str,
+    url_variable: &str,
+) -> Result<Option<(ConnectionProfile, Credentials)>, Failure> {
+    let set = std::env::var(url_variable)
+        .ok()
+        .filter(|url| !url.is_empty());
+    let (profile, mut credentials) = if let Some(name) = name {
         let profile = find(name)?;
         let known = match profile.remember {
             Remember::Keychain => {
@@ -62,28 +105,26 @@ pub fn choose(args: &ConnectionArgs) -> Result<(ConnectionProfile, Credentials),
             _ => Credentials::default(),
         };
         (profile, known)
-    } else if let Some(url) = &args.url {
+    } else if let Some(url) = url {
         let (params, credentials) = read_url(url)?;
         if credentials != Credentials::default() {
             // Everyone on this computer can read arguments.
             return Err(Failure::usage(format!(
-                "A password can't be in an argument. Put it into the variable {PASSWORD}, or \
-                 the whole URL into {URL}."
+                "A password can't be in an argument. Put it into the variable \
+                 {password_variable}, or the whole URL into {url_variable}."
             )));
         }
         (ConnectionProfile::new(params), credentials)
-    } else if let Some(url) = std::env::var(URL).ok().filter(|url| !url.is_empty()) {
+    } else if let Some(url) = set {
         let (params, credentials) = read_url(&url)?;
         (ConnectionProfile::new(params), credentials)
     } else {
-        return Err(Failure::usage(format!(
-            "Name a connection with --connection or --url, or set {URL}."
-        )));
+        return Ok(None);
     };
-    if let Ok(password) = std::env::var(PASSWORD) {
+    if let Ok(password) = std::env::var(password_variable) {
         credentials.password = Some(Password::new(password));
     }
-    Ok((profile, credentials))
+    Ok(Some((profile, credentials)))
 }
 
 /// The settings of the connection that is named, if one is, without asking the

@@ -1,12 +1,16 @@
 use super::{
+    compare::PostgresRows,
     ddl::PostgresDdl,
+    debug,
     grammar::GRAMMAR,
+    introspect,
     keywords::{KEYWORDS, NOT_FOR_FUNCTIONS},
     vocabulary::VOCABULARY,
 };
 use crate::{
     QueryError, ServerInfo, TypeCategory,
     catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
+    compare::RowDialect,
     ddl::DdlWriter,
     dialect::{
         Destruction, Dialect, Keyword, LexRules, Merge, MergeSql, OnConflict, Risk, Shortened,
@@ -60,6 +64,10 @@ impl Dialect for PostgresDialect {
     fn needs_quotes(&self, word: &str) -> bool {
         self.keyword(word).is_some_and(|keyword| keyword.reserved)
             || NOT_FOR_FUNCTIONS.binary_search(&word).is_ok()
+    }
+
+    fn rows(&self) -> Option<&'static dyn RowDialect> {
+        Some(&PostgresRows)
     }
 
     fn ddl(&self) -> Option<&'static dyn DdlWriter> {
@@ -356,15 +364,7 @@ impl Dialect for PostgresDialect {
     }
 
     fn default_search_path_query(&self) -> Option<&'static str> {
-        // The change ends with the statement. The case makes sure that it comes
-        // before the question.
-        Some(
-            "select path.name from (select set_config('search_path', reset_val, true) as set \
-             from pg_catalog.pg_settings where name = 'search_path' offset 0) as changed, \
-             lateral unnest(case when changed.set is null then null \
-             else pg_catalog.current_schemas(true) end) with ordinality as path (name, place) \
-             order by path.place",
-        )
+        Some(DEFAULT_SEARCH_PATH)
     }
 
     fn rename(&self, object: &ObjectRef, new: &str) -> Option<String> {
@@ -521,6 +521,9 @@ where p.proname in ({names})"
     }
 
     fn read_only_violation(&self, statement: &str) -> Option<String> {
+        if OUR_OWN.contains(&statement.trim()) {
+            return None;
+        }
         let words = Words::of(statement);
         let refuse = |what: &str| Some(format!("This connection is read-only: {what}"));
         let first = words.at(0);
@@ -550,6 +553,20 @@ where p.proname in ({names})"
         None
     }
 }
+
+/// The change ends with the statement. The case makes sure that it comes before
+/// the question.
+const DEFAULT_SEARCH_PATH: &str = "select path.name from (select \
+    set_config('search_path', reset_val, true) as set \
+    from pg_catalog.pg_settings where name = 'search_path' offset 0) as changed, \
+    lateral unnest(case when changed.set is null then null \
+    else pg_catalog.current_schemas(true) end) with ordinality as path (name, place) \
+    order by path.place";
+
+/// What the app itself has to run on read-only connections, too. None of it
+/// changes data, but others like it could, so only exactly these are let
+/// through.
+const OUR_OWN: &[&str] = &[debug::NOTHING, introspect::PREPARE, DEFAULT_SEARCH_PATH];
 
 /// Characters left of a value that is too long to show.
 const SHOWN_WHEN_CUT: usize = 1000;
@@ -921,6 +938,7 @@ mod tests {
             "explain select \"insert\" from a",
             "begin isolation level repeatable read read only",
             "show transaction_read_only",
+            "do 'begin perform 1; end'",
             "select current_setting('transaction_read_only')",
             "set search_path = a",
             "reset all",
@@ -955,6 +973,7 @@ mod tests {
             "set transaction read write",
             "set session characteristics as transaction read write",
             "set transaction_read_only = off",
+            "do 'begin perform 2; end'",
             "set session \"default_transaction_read_only\" to off",
             "reset default_transaction_read_only",
             "select set_config('default_transaction_read_only', 'off', false)",
