@@ -244,6 +244,13 @@ pub(super) fn bad_attach() -> QueryError {
     ))
 }
 
+/// An empty database in memory that nobody else sees, with what sessions have.
+pub(super) fn scratch() -> Result<Connection, rusqlite::Error> {
+    let connection = Connection::open_in_memory()?;
+    add_regexp(&connection)?;
+    Ok(connection)
+}
+
 /// SQLite knows the operator `regexp`, but has no function behind it. Views
 /// and triggers can't use this one, as they would break everywhere else.
 fn add_regexp(connection: &Connection) -> Result<(), rusqlite::Error> {

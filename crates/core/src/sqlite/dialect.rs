@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     QueryError, Storage, TypeCategory,
+    ddl::DdlWriter,
     dialect::{
         Destruction, Dialect, Isolation, Keyword, LexRules, OnConflict, Risk, Shortened, Statement,
         StatementClass, TokenKind, ValueKind, Vocabulary, tokens,
@@ -98,6 +99,10 @@ enum Pragma {
 }
 
 impl Dialect for SqliteDialect {
+    fn ddl(&self) -> Option<&'static dyn DdlWriter> {
+        Some(&super::ddl::SqliteDdl)
+    }
+
     fn lex_rules(&self) -> &'static LexRules {
         &RULES
     }

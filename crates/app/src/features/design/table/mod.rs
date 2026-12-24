@@ -564,7 +564,7 @@ impl TableDesigner {
                 if !is_changed {
                     return Ok(Plan::default());
                 }
-                let problems = design.problems();
+                let problems = design.problems(ddl);
                 if !problems.is_empty() {
                     let lines = problems.iter().map(ToString::to_string);
                     return Err(lines.collect::<Vec<_>>().join("\n"));

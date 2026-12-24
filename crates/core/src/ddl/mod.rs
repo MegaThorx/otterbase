@@ -21,7 +21,7 @@ use std::fmt;
 
 use crate::catalog::{
     Catalog, Column, Constraint, ForeignKey, Index, IndexKey, ObjectKind, ObjectName, ObjectRef,
-    Policy,
+    Policy, Relation,
 };
 
 pub use action::{Action, Bound};
@@ -75,6 +75,12 @@ pub trait DdlWriter: Send + Sync + 'static {
     /// this isn't supported.
     fn alter(&self, _change: Change<'_>) -> Option<Plan> {
         None
+    }
+
+    /// Why the database wouldn't take a table like this, as far as it is known
+    /// without asking. `name_of` tells what a column is called on screen.
+    fn problems(&self, _: &Relation, _: &dyn Fn(&str) -> String) -> Vec<String> {
+        Vec::new()
     }
 
     /// The types that are always there, the usual ones first.

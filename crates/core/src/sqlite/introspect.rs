@@ -20,6 +20,13 @@ use crate::{
 
 /// What belongs to SQLite itself.
 const OWN: &str = "sqlite";
+/// In [`Relation::extension`] of the tables that a virtual table keeps its
+/// rows in.
+const SHADOW: &str = "virtual table";
+
+/// In [`Relation::options`].
+pub(super) const WITHOUT_ROWID: &str = "without rowid";
+pub(super) const STRICT: &str = "strict";
 
 /// The answers for one schema.
 struct Answers {
@@ -38,10 +45,73 @@ fn literal(text: &str) -> String {
     SqliteDialect.quote_literal(text)
 }
 
+fn objects_query(schema: &str) -> String {
+    format!(
+        "select type, name, tbl_name, sql from {}.sqlite_schema",
+        quoted(schema)
+    )
+}
+
+fn columns_query(schema: &str) -> String {
+    format!(
+        "select m.name, {COLUMNS} from {}.sqlite_schema m \
+         join pragma_table_xinfo(m.name, {}) x where m.type in ('table', 'view')",
+        quoted(schema),
+        literal(schema)
+    )
+}
+
+fn columns_of_query(schema: &str, table: &str) -> String {
+    let (schema, table) = (literal(schema), literal(table));
+    format!("select {table}, {COLUMNS} from pragma_table_xinfo({table}, {schema}) x")
+}
+
+fn kinds_query(schema: &str) -> String {
+    let schema = literal(schema);
+    format!("select name, type, wr, strict from pragma_table_list where schema = {schema}")
+}
+
+/// Reads a schema without a session. `None` if it isn't there.
+pub(super) fn read_from(db: &rusqlite::Connection, name: &str) -> Option<Schema> {
+    let fetch = |sql: &str| -> rusqlite::Result<Rows> {
+        let mut statement = db.prepare(sql)?;
+        let width = statement.column_count();
+        let read = statement.query_map([], |row| {
+            (0..width)
+                .map(|ix| {
+                    Ok(super::value::show(row.get_ref(ix)?).map(|(text, _)| text.into_owned()))
+                })
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        let read = read.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut rows = Rows::new(Vec::new());
+        let cells = read.iter().map(|row| row.iter().map(Option::as_deref));
+        rows.push(crate::RowBatch::from_rows(width, cells));
+        Ok(rows)
+    };
+    let objects = fetch(&objects_query(name)).ok()?;
+    let columns = match fetch(&columns_query(name)) {
+        Ok(rows) => vec![rows],
+        Err(_) => objects
+            .iter()
+            .filter(|row| matches!(row.text(0), "table" | "view"))
+            .filter_map(|row| fetch(&columns_of_query(name, row.text(1))).ok())
+            .collect(),
+    };
+    let answers = Answers {
+        schema: name.to_owned(),
+        columns,
+        kinds: fetch(&kinds_query(name)).ok()?,
+        objects,
+        estimates: Rows::default(),
+    };
+    Some(schema(&answers, true))
+}
+
 const COLUMNS: &str = "x.cid, x.name, x.type, x.\"notnull\", x.dflt_value, x.pk, x.hidden";
 
 async fn read(session: &Session, schema: &str) -> Result<Answers, QueryError> {
-    let (name, text) = (quoted(schema), literal(schema));
+    let name = quoted(schema);
     let mut own = session.exclusive().await;
     // All of it as it is at one moment.
     let has_transaction = own.fetch("begin").await.is_ok();
@@ -51,11 +121,7 @@ async fn read(session: &Session, schema: &str) -> Result<Answers, QueryError> {
                 "select type, name, tbl_name, sql from {name}.sqlite_schema"
             ))
             .await?;
-        let columns = format!(
-            "select m.name, {COLUMNS} from {name}.sqlite_schema m \
-             join pragma_table_xinfo(m.name, {text}) x where m.type in ('table', 'view')"
-        );
-        let columns = match own.fetch(&columns).await {
+        let columns = match own.fetch(&columns_query(schema)).await {
             Ok(rows) => vec![rows],
             // One view that refers to something that is gone spoils it all.
             Err(_) => {
@@ -64,20 +130,13 @@ async fn read(session: &Session, schema: &str) -> Result<Answers, QueryError> {
                     .iter()
                     .filter(|row| matches!(row.text(0), "table" | "view"))
                 {
-                    let table = literal(row.text(1));
-                    let one = format!(
-                        "select {table}, {COLUMNS} from pragma_table_xinfo({table}, {text}) x"
-                    );
+                    let one = columns_of_query(schema, row.text(1));
                     columns.extend(own.fetch(&one).await.ok());
                 }
                 columns
             }
         };
-        let kinds = own
-            .fetch(&format!(
-                "select name, type, wr, strict from pragma_table_list where schema = {text}"
-            ))
-            .await?;
+        let kinds = own.fetch(&kinds_query(schema)).await?;
         let has_estimates = objects.iter().any(|row| row.text(1) == "sqlite_stat1");
         let estimates = match has_estimates {
             // Somebody can have put anything into it.
@@ -207,6 +266,30 @@ fn narrow(schema: &mut Schema, name: &str, object: &ObjectRef, dependents: bool)
             break;
         }
     }
+    // And what those need in turn, because a view can only be looked at with
+    // all of its tables.
+    let known: HashMap<String, &Relation> = schema
+        .relations
+        .iter()
+        .map(|relation| (relation.name.to_ascii_lowercase(), relation))
+        .collect();
+    let mut open: Vec<String> = found.iter().cloned().collect();
+    while let Some(relation) = open.pop().and_then(|name| known.get(&name)) {
+        let mut needed = BTreeSet::new();
+        if relation.kind == RelationKind::View {
+            needed.extend(names(relation.source.as_deref().unwrap_or_default()));
+        }
+        for trigger in &relation.triggers {
+            needed.extend(names(&trigger.definition));
+        }
+        let keys = relation.foreign_keys.iter();
+        needed.extend(keys.map(|key| key.references.name.to_ascii_lowercase()));
+        for name in needed {
+            if known.contains_key(&name) && found.insert(name.clone()) {
+                open.push(name);
+            }
+        }
+    }
     schema
         .relations
         .retain(|relation| found.contains(&relation.name.to_ascii_lowercase()));
@@ -242,7 +325,7 @@ fn schema(answers: &Answers, definitions: bool) -> Schema {
         relation.extension = if name.starts_with("sqlite_") {
             Some(OWN.into())
         } else {
-            (table_kind == "shadow").then(|| "virtual table".into())
+            (table_kind == "shadow").then(|| SHADOW.into())
         };
         relation.estimated_rows = estimates.get(name).copied();
         relations.push(relation);
@@ -480,26 +563,66 @@ pub(super) fn rowid_alias(text: &TableText) -> Option<&str> {
         })
 }
 
+/// A table as its definition describes it.
+#[derive(Debug, Clone)]
+pub(super) struct Structure {
+    pub relation: Relation,
+    pub text: TableText,
+    /// Where each constraint of the relation stands in the text: behind which
+    /// column, if it doesn't stand alone, and its place there.
+    pub constraints: Vec<(Option<usize>, usize)>,
+    /// The same for its foreign keys.
+    pub foreign_keys: Vec<(Option<usize>, usize)>,
+}
+
 fn table(name: &str, sql: &str, rows: &[crate::Row<'_>]) -> Relation {
+    let columns = columns_of(rows);
+    if let Some(module) = module(sql) {
+        return Relation {
+            name: name.to_owned(),
+            columns,
+            access_method: Some(module),
+            source: Some(sql.to_owned()),
+            ..Relation::default()
+        };
+    }
+    let structure = structure(name, sql).filter(|read| {
+        // Whatever was misunderstood, better to notice.
+        let same = |(a, b): (&Column, &Column)| a.name == b.name;
+        read.relation.columns.len() == columns.len()
+            && read.relation.columns.iter().zip(&columns).all(same)
+    });
+    let Some(Structure { mut relation, .. }) = structure else {
+        return Relation {
+            name: name.to_owned(),
+            columns,
+            source: Some(sql.to_owned()),
+            ..Relation::default()
+        };
+    };
+    for (column, now) in relation.columns.iter_mut().zip(columns) {
+        (column.type_name, column.default) = (now.type_name, now.default);
+        column.category = now.category;
+    }
+    relation
+}
+
+/// `None` if the text isn't understood in full.
+pub(super) fn structure(name: &str, sql: &str) -> Option<Structure> {
+    let text = TableText::read(sql)?;
+    let columns = text.columns.iter().zip(1..).map(|(column, number)| Column {
+        name: column.name.clone(),
+        number,
+        type_name: column.type_name.clone(),
+        category: SqliteDialect.type_category(&column.type_name),
+        nullable: true,
+        ..Column::default()
+    });
     let mut relation = Relation {
         name: name.to_owned(),
-        columns: columns_of(rows),
+        columns: columns.collect(),
         source: Some(sql.to_owned()),
         ..Relation::default()
-    };
-    if let Some(module) = module(sql) {
-        relation.access_method = Some(module);
-        return relation;
-    }
-    let text = TableText::read(sql).filter(|text| {
-        // Whatever was misunderstood, better to notice.
-        let same =
-            |(column, row): (&Column, &super::definition::ColumnText)| column.name == row.name;
-        text.columns.len() == relation.columns.len()
-            && relation.columns.iter().zip(&text.columns).all(same)
-    });
-    let Some(text) = text else {
-        return relation;
     };
     let known: Vec<String> = relation
         .columns
@@ -507,21 +630,28 @@ fn table(name: &str, sql: &str, rows: &[crate::Row<'_>]) -> Relation {
         .map(|column| column.name.clone())
         .collect();
     if text.without_rowid {
-        relation.options.push("without rowid".into());
+        relation.options.push(WITHOUT_ROWID.into());
     }
     if text.strict {
-        relation.options.push("strict".into());
+        relation.options.push(STRICT.into());
     }
-    let mut names = Names::default();
     for (column, part) in relation.columns.iter_mut().zip(&text.columns) {
         for constraint in &part.parts {
             match &constraint.rule {
                 Rule::Collate(name) => column.collation = Some(name.clone()),
                 Rule::NotNull => {
+                    column.nullable = false;
                     column.not_null = constraint.name.as_ref().map(|name| NotNull {
                         name: name.clone(),
                         ..NotNull::default()
                     });
+                }
+                Rule::Default(range) => {
+                    let default = &sql[range.clone()];
+                    let inner = default
+                        .strip_prefix('(')
+                        .and_then(|text| text.strip_suffix(')'));
+                    column.default = Some(inner.unwrap_or(default).trim().to_owned());
                 }
                 Rule::Generated { expression, stored } => {
                     let expression = sql[expression.clone()].to_owned();
@@ -530,23 +660,40 @@ fn table(name: &str, sql: &str, rows: &[crate::Row<'_>]) -> Relation {
                         false => Generated::Virtual(expression),
                     };
                 }
-                Rule::PrimaryKey {
-                    autoincrement: true,
-                    ..
-                } => {
-                    column.generated = Generated::IdentityByDefault;
-                }
                 _ => {}
             }
         }
     }
-    let of_columns = text.columns.iter().flat_map(|column| {
+    let (mut constraints, mut foreign_keys) = (Vec::new(), Vec::new());
+    let of_columns = text.columns.iter().enumerate().flat_map(|(ix, column)| {
         let name = std::slice::from_ref(&column.name);
-        column.parts.iter().map(move |part| (part, name))
+        let parts = column.parts.iter().enumerate();
+        parts.map(move |(part_ix, part)| (part, name, (Some(ix), part_ix)))
     });
-    let of_table = text.constraints.iter().map(|part| (part, &[][..]));
-    for (part, own) in of_columns.chain(of_table) {
+    let of_table = text.constraints.iter().enumerate();
+    let of_table = of_table.map(|(ix, part)| (part, &[][..], (None, ix)));
+    let mut names = Names::default();
+    for (part, own, place) in of_columns.chain(of_table) {
+        let before = (relation.constraints.len(), relation.foreign_keys.len());
         add_constraint(&mut relation, sql, part, own, &known, &mut names);
+        if relation.constraints.len() > before.0 {
+            constraints.push(place);
+        }
+        if relation.foreign_keys.len() > before.1 {
+            foreign_keys.push(place);
+        }
+        if let Rule::PrimaryKey {
+            autoincrement: true,
+            ..
+        } = part.rule
+        {
+            let key = relation.primary_key().map(|key| key.columns.clone());
+            let columns = relation.columns.iter_mut();
+            for column in columns.filter(|c| key.as_ref().is_some_and(|key| key.contains(&c.name)))
+            {
+                column.generated = Generated::IdentityByDefault;
+            }
+        }
     }
     if text.without_rowid || text.strict || rowid_alias(&text).is_some() {
         // Only an ordinary table lets a primary key be empty.
@@ -559,7 +706,12 @@ fn table(name: &str, sql: &str, rows: &[crate::Row<'_>]) -> Relation {
             column.nullable = false;
         }
     }
-    relation
+    Some(Structure {
+        relation,
+        text,
+        constraints,
+        foreign_keys,
+    })
 }
 
 fn add_constraint(
@@ -570,6 +722,10 @@ fn add_constraint(
     known: &[String],
     names: &mut Names,
 ) {
+    let conflict = part.conflict.as_ref();
+    let conflict = conflict.map_or_else(String::new, |word| {
+        format!(" ON CONFLICT {}", word.to_ascii_uppercase())
+    });
     let mut key = |kind: ConstraintKind, keys: &[IndexKey]| {
         let columns: Vec<String> = match keys {
             [] => own.to_vec(),
@@ -587,7 +743,7 @@ fn add_constraint(
             _ => ("UNIQUE", format!("unique {}", listed(&columns))),
         };
         let definition = match keys {
-            [] => format!("{word} ({})", quoted_list(&columns)),
+            [] => format!("{word} ({}){conflict}", quoted_list(&columns)),
             _ => sql[part.body.clone()].to_owned(),
         };
         let (name, unnamed) = names.give(part.name.as_ref(), usual);
@@ -635,7 +791,7 @@ fn add_constraint(
                 unnamed,
                 kind: ConstraintKind::Check,
                 columns: own.to_vec(),
-                definition: format!("CHECK ({})", &sql[range.clone()]),
+                definition: format!("CHECK ({}){conflict}", &sql[range.clone()]),
                 validated: true,
                 ..Constraint::default()
             });

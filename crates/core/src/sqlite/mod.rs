@@ -6,6 +6,7 @@
 //! wait, and a result that nobody reads on lets go of the file, so that
 //! others can write.
 
+mod ddl;
 mod definition;
 mod dialect;
 mod error;

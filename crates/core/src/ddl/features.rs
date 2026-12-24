@@ -36,8 +36,19 @@ pub struct Features {
     pub idle_indexes: bool,
     /// Columns that are numbered do so with a sequence of their own.
     pub identity: bool,
-    /// Columns can go to another place, or be left out of `SELECT *`.
+    /// Columns can go to another place.
     pub column_order: bool,
+    /// Columns can be left out of `SELECT *`.
+    pub hidden_columns: bool,
+    /// A primary key alone doesn't keep its columns from being NULL.
+    pub nullable_keys: bool,
+    /// The usual type for a key that is a number.
+    pub key_type: &'static str,
+    /// Columns don't need a type.
+    pub untyped_columns: bool,
+    /// Words in [`Relation::options`](crate::catalog::Relation::options) that a
+    /// table either has or hasn't, each with what it means.
+    pub table_options: &'static [(&'static str, &'static str)],
     /// Tables have an engine.
     pub engines: &'static [&'static str],
     /// Types of sequences, if there are any, and the largest number of one.

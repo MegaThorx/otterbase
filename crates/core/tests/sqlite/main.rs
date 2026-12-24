@@ -6,6 +6,8 @@ mod common;
 
 mod connecting;
 mod data;
+mod design;
+mod rebuild;
 mod running;
 
 use std::path::Path;

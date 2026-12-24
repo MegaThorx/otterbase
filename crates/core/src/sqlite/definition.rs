@@ -43,6 +43,8 @@ pub(super) struct ConstraintText {
     /// Without that.
     pub body: Range<usize>,
     pub rule: Rule,
+    /// What stands behind `on conflict`.
+    pub conflict: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -276,10 +278,13 @@ impl<'a> Reader<'a> {
     }
 
     /// `on conflict replace`
-    fn conflict(&mut self) {
-        if self.take(&["on", "conflict"]) {
+    fn conflict(&mut self) -> Option<String> {
+        self.take(&["on", "conflict"]).then(|| {
             self.at += 1;
-        }
+            self.tokens
+                .get(self.at - 1)
+                .map_or_else(String::new, |token| token.text.to_owned())
+        })
     }
 
     fn action(&mut self) -> Option<ForeignKeyAction> {
@@ -355,6 +360,7 @@ impl<'a> Reader<'a> {
             name = Some(self.name()?.0);
         }
         let body = self.start();
+        let mut conflict = None;
         let rule = if self.take(&["primary", "key"]) {
             let keys = match of_column {
                 true => Vec::new(),
@@ -362,7 +368,7 @@ impl<'a> Reader<'a> {
             };
             let descending = self.take(&["desc"]);
             self.take(&["asc"]);
-            self.conflict();
+            conflict = self.conflict();
             Rule::PrimaryKey {
                 autoincrement: self.take(&["autoincrement"]) || self.was_autoincrement(body),
                 keys,
@@ -373,11 +379,11 @@ impl<'a> Reader<'a> {
                 true => Vec::new(),
                 false => self.keys()?,
             };
-            self.conflict();
+            conflict = self.conflict();
             Rule::Unique { keys }
         } else if self.take(&["check"]) {
             let inner = self.parentheses()?;
-            self.conflict();
+            conflict = self.conflict();
             Rule::Check(inner)
         } else if !of_column && self.take(&["foreign", "key"]) {
             let columns = self.names()?;
@@ -386,10 +392,10 @@ impl<'a> Reader<'a> {
         } else if !of_column {
             return Some(self.nothing(name.is_some(), start));
         } else if self.take(&["not", "null"]) {
-            self.conflict();
+            conflict = self.conflict();
             Rule::NotNull
         } else if self.take(&["null"]) {
-            self.conflict();
+            conflict = self.conflict();
             Rule::Null
         } else if self.take(&["default"]) {
             Rule::Default(self.default()?)
@@ -410,6 +416,7 @@ impl<'a> Reader<'a> {
             name,
             body: body..self.end(),
             rule,
+            conflict,
         }))
     }
 
@@ -420,6 +427,7 @@ impl<'a> Reader<'a> {
             name: None,
             body: self.end()..self.end(),
             rule: Rule::Null,
+            conflict: None,
         })
     }
 
@@ -622,6 +630,86 @@ impl HeadText {
         head.body = reader.start();
         Some(head)
     }
+}
+
+/// What a `create` statement makes, and where its name stands.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Created {
+    /// `table`, `index`, `view`, or `trigger`.
+    pub kind: String,
+    pub is_virtual: bool,
+    pub schema: Option<String>,
+    pub name: String,
+    /// With its schema.
+    pub range: Range<usize>,
+}
+
+pub(super) fn created(sql: &str) -> Option<Created> {
+    let mut reader = Reader::new(sql);
+    reader.take(&["create"]).then_some(())?;
+    let mut is_virtual = false;
+    loop {
+        if reader.take(&["virtual"]) {
+            is_virtual = true;
+        } else if !reader.take(&["temp"])
+            && !reader.take(&["temporary"])
+            && !reader.take(&["unique"])
+        {
+            break;
+        }
+    }
+    let kind = reader.text(0).to_ascii_lowercase();
+    reader.at += 1;
+    reader.take(&["if", "not", "exists"]);
+    let start = reader.start();
+    let (schema, name) = reader.qualified()?;
+    matches!(kind.as_str(), "table" | "index" | "view" | "trigger").then(|| Created {
+        kind,
+        is_virtual,
+        schema,
+        name: unquoted(&sql[name.clone()]),
+        range: start..name.end,
+    })
+}
+
+/// Whether two texts mean the same: comments, spaces, quotes around names, and
+/// the case of words don't count.
+pub(super) fn same_sql(a: &str, b: &str) -> bool {
+    let read = |sql: &str| -> Vec<(bool, String)> {
+        let tokens = tokens(sql, &RULES).filter(|token| token.kind != TokenKind::Comment);
+        let mut read: Vec<_> = tokens
+            .map(|token| {
+                let text = &sql[token.range];
+                match token.kind {
+                    TokenKind::Word | TokenKind::QuotedIdentifier => {
+                        (false, unquoted(text).to_ascii_lowercase())
+                    }
+                    kind => (kind == TokenKind::String, text.to_owned()),
+                }
+            })
+            .collect();
+        while read.last().is_some_and(|(_, text)| text == ";") {
+            read.pop();
+        }
+        read
+    };
+    a == b || read(a) == read(b)
+}
+
+/// Whether the definition of a table says `name.column` of itself.
+pub(super) fn structure_mentions(sql: &str, name: &str) -> bool {
+    let reader = Reader::new(sql);
+    let inner = TableText::read(sql).map_or(0, |table| table.inner.start);
+    (0..reader.tokens.len()).any(|ix| {
+        let token = &reader.tokens[ix];
+        token.range.start >= inner
+            && matches!(token.kind, TokenKind::Word | TokenKind::QuotedIdentifier)
+            && reader
+                .tokens
+                .get(ix + 1)
+                .is_some_and(|next| next.text == ".")
+            && unquoted(token.text).eq_ignore_ascii_case(name)
+    })
 }
 
 /// The module and arguments of `create virtual table a using fts5(b, c)`.

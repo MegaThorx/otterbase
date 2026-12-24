@@ -105,7 +105,7 @@ fn a_new_table_is_made() {
         let mut design = TableDesign::create("shop");
         assert!(!design.is_changed());
         assert_eq!(
-            design.problems(),
+            design.problems(shop.ddl),
             [
                 Problem::NoName,
                 Problem::ColumnWithoutName(0),
@@ -229,7 +229,7 @@ fn a_column_in_use_is_named() {
                 .iter()
                 .all(|c| c.name != "positive")
         );
-        let problems = design.problems();
+        let problems = design.problems(shop.ddl);
         assert_eq!(
             problems.iter().map(ToString::to_string).collect::<Vec<_>>(),
             ["reports.totals still uses the column total."]

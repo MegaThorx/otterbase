@@ -34,9 +34,6 @@ pub struct Model {
     pub look: Look,
 }
 
-/// Which types are the usual ones for a column that was just added.
-const NUMBERS: [&str; 2] = ["bigint", "integer"];
-
 impl Model {
     pub fn new(driver: &str, schema: &str) -> Self {
         let mut model = Self {
@@ -170,9 +167,7 @@ impl Model {
         let key = design.table.columns[0].name.clone();
         design.table.columns[0].nullable = false;
         if let Some(ddl) = self.ddl() {
-            let known = ddl.type_names();
-            let number = NUMBERS.iter().find(|name| known.contains(name));
-            design.table.columns[0].type_name = number.map_or("integer", |name| name).to_owned();
+            design.table.columns[0].type_name = ddl.features().key_type.to_owned();
             design.table.constraints.push(Constraint {
                 kind: ConstraintKind::PrimaryKey,
                 columns: vec![key],
@@ -192,15 +187,18 @@ impl Model {
         opened: Option<&ObjectName>,
         design: &TableDesign,
     ) -> Result<Self, Vec<Problem>> {
-        let mut problems = design.problems();
+        let Some(ddl) = self.ddl() else {
+            return Err(Vec::new());
+        };
+        let mut problems = design.problems(ddl);
         let is_other = opened != Some(&design.name);
         if is_other && self.catalog.relation(&design.name).is_some() {
             let text = format!("There is another table called {}.", design.name.name);
             problems.push(Problem::Part(text));
         }
-        let Some(ddl) = self.ddl().filter(|_| problems.is_empty()) else {
+        if !problems.is_empty() {
             return Err(problems);
-        };
+        }
         // With itself as the baseline, a design knows what else has to follow.
         let mut design = design.clone();
         design.baseline = opened.map(|_| Arc::new(self.catalog.clone()));
