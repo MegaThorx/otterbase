@@ -118,6 +118,10 @@ mod tests {
 
     #[test]
     fn a_picture_has_the_texts_in_it() {
+        if std::env::var_os("OTTERBASE_TEST_WINE").is_some() {
+            eprintln!("SKIPPED: Wine has no fonts");
+            return;
+        }
         let text = svg(&drawing(), "a", &colors());
         let picture = png(&text, 2.).unwrap();
         assert_eq!(picture.scale, 2.);

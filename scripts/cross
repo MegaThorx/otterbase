@@ -1,0 +1,72 @@
+#!/bin/sh
+# scripts/cross windows|macos CARGO-COMMAND...: builds for another system from
+# Linux, with zig as the C compiler and linker. Needs neither Microsoft's nor
+# Apple's SDK, but zig, llvm-rc, and cargo-zigbuild:
+#   cargo install cargo-zigbuild --locked --root target/tools
+# These builds are for checking and testing. What users get is built on the system
+# itself, see scripts/package.
+#   scripts/cross windows clippy --workspace --all-targets
+#   scripts/cross windows test -p otterbase-core    # in Wine, on a hidden display
+#   scripts/cross macos check -p otterbase-core     # can't link, so only checks
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+tools=$root/target/tools
+[ $# -gt 1 ] || { sed -n '2,11s/^# //p' "$0" >&2; exit 2; }
+system=$1
+command=$2
+shift 2
+export PATH="$tools/bin:$PATH" ZIG_GLOBAL_CACHE_DIR="$tools/zig-cache"
+export CARGO_ZIGBUILD_CACHE_DIR="$tools/zigbuild-cache"
+cd "$root"
+case $command in
+build) command=zigbuild ;;
+esac
+
+# The shaders of the interface toolkit are compiled by a program of
+# Microsoft's SDK. Wine has a library that does the same, good enough for tests.
+shaders() {
+    source=$(cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-gnu |
+        grep -o '[^"]*/gpui_renderer_d3d11-[^"/]*/Cargo.toml' | head -n 1)
+    source=$(dirname "$source")/src/shaders.hlsl
+    out=$tools/shaders/$(cksum <"$source" | tr ' ' -)
+    if [ ! -d "$out" ]; then
+        rm -rf "$out.part"
+        mkdir -p "$out.part"
+        zig cc -target x86_64-windows-gnu -O1 -o "$tools/shaders/compile.exe" \
+            scripts/cross.d/shaders.c -ld3dcompiler_47
+        "$root/scripts/wine" "$tools/shaders/compile.exe" "$source" "$out.part" >&2
+        mv "$out.part" "$out"
+    fi
+    echo "$out"
+}
+
+case $system in
+windows)
+    target=x86_64-pc-windows-gnu
+    export RC_x86_64_pc_windows_gnu=llvm-rc
+    export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER="$root/scripts/wine"
+    GPUI_SHADERS_DIR=$(shaders)
+    export GPUI_SHADERS_DIR
+    ;;
+macos)
+    target=aarch64-apple-darwin
+    # On a Mac, the interface toolkit puts its shaders into this file, which
+    # only matters to programs that run. The first try shows where it belongs.
+    "$root/scripts/limit" cargo-zigbuild "$command" --target "$target" "$@" && exit
+    code=$?
+    found=
+    for out in target/$target/*/build/gpui_platform_apple/*/out; do
+        if [ -d "$out" ] && [ ! -e "$out/stitched_shaders.metal" ]; then
+            : >"$out/stitched_shaders.metal"
+            found=yes
+        fi
+    done
+    [ -n "$found" ] || exit $code
+    echo "Trying again with a file in place of the shaders." >&2
+    ;;
+*)
+    echo "There is no way to build for $system from here." >&2
+    exit 2
+    ;;
+esac
+exec "$root/scripts/limit" cargo-zigbuild "$command" --target "$target" "$@"

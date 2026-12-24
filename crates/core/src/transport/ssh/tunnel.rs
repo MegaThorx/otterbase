@@ -9,22 +9,24 @@ use std::{
 use async_trait::async_trait;
 use tempfile::TempDir;
 use tokio::{
-    io::{AsyncBufReadExt as _, BufReader},
     net::UnixStream,
     process::Command,
     sync::{mpsc, watch},
     task::AbortHandle,
 };
 
-use super::{super::askpass, messages};
+use super::{
+    super::askpass,
+    messages,
+    said::{Said, listen},
+};
 use crate::{
     Access, ConnectError,
-    process::{Group, die_with_us, private_folder},
+    private::private_folder,
+    process::Group,
     transport::{BoxIo, Endpoint, Target, Transport},
 };
 
-/// Lines of `ssh` that are kept for messages.
-const MAX_LINES: usize = 60;
 /// How often to look whether the tunnel is there.
 const LOOK_EVERY: Duration = Duration::from_millis(20);
 /// How long news from `ssh` may take to get here.
@@ -53,12 +55,6 @@ struct Tunnel {
     said: Arc<Mutex<Said>>,
     ended: watch::Receiver<bool>,
     supervisor: AbortHandle,
-}
-
-#[derive(Debug, Default)]
-struct Said {
-    lines: Vec<String>,
-    channel_problem: Option<String>,
 }
 
 impl Drop for Tunnel {
@@ -124,19 +120,16 @@ impl Ssh {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            // So that what `ssh` starts, such as jump hosts, ends with it.
-            .process_group(0)
-            .kill_on_drop(true);
-        die_with_us(&mut command);
+            .stderr(Stdio::piped());
         let listener = askpass::listen(&mut command, &folder.path().join("ask")).map_err(failed)?;
-        let child = Group(command.spawn().map_err(failed)?);
+        // With what it starts, such as jump hosts.
+        let group = Group::spawn(&mut command).map_err(failed)?;
 
         let said = Arc::new(Mutex::new(Said::default()));
         let (ended, has_ended) = watch::channel(false);
         let (declined, mut unanswered) = mpsc::unbounded_channel();
         let supervisor = tokio::spawn(supervise(
-            child,
+            group,
             folder.path().to_owned(),
             said.clone(),
             askpass::serve(listener, self.access.clone(), declined),
@@ -234,36 +227,21 @@ impl Transport for Ssh {
 }
 
 async fn supervise(
-    mut child: Group,
+    mut group: Group,
     folder: PathBuf,
     said: Arc<Mutex<Said>>,
     answers: impl Future<Output = ()>,
     mut stop: watch::Receiver<bool>,
     ended: watch::Sender<bool>,
 ) {
-    let stderr = child.0.stderr.take();
-    let listen = async {
-        let Some(stderr) = stderr else { return };
-        let mut lines = BufReader::new(stderr).split(b'\n');
-        while let Ok(Some(line)) = lines.next_segment().await {
-            let line = String::from_utf8_lossy(&line).trim_end().to_owned();
-            let mut said = said.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(problem) = messages::channel_problem(&line) {
-                said.channel_problem = Some(problem);
-            }
-            if said.lines.len() == MAX_LINES {
-                said.lines.remove(0);
-            }
-            said.lines.push(line);
-        }
-    };
+    let stderr = group.child.stderr.take();
     let run = async {
         // Its last words come before its end, unless a process it left behind
         // keeps the pipe open.
-        let mut listen = std::pin::pin!(listen);
+        let mut listen = std::pin::pin!(listen(stderr, &said));
         tokio::select! {
-            () = &mut listen => drop(child.0.wait().await),
-            _ = child.0.wait() => {
+            () = &mut listen => drop(group.child.wait().await),
+            _ = group.child.wait() => {
                 let _ = tokio::time::timeout(Duration::from_millis(200), listen).await;
             }
         }
@@ -276,6 +254,6 @@ async fn supervise(
             let _ = std::fs::remove_dir_all(folder);
         }
     }
-    drop(child);
+    drop(group);
     ended.send_replace(true);
 }

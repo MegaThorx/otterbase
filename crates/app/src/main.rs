@@ -1,3 +1,7 @@
+// Otherwise a console opens next to the window. `otterbase.com` is for those
+// who want one, see `crates/console`.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod bench;
 mod cli;
 mod features;
@@ -24,6 +28,13 @@ use shell::Workspace;
 
 fn main() -> ExitCode {
     otterbase_core::transport::askpass::answer_if_asked();
+    #[cfg(windows)]
+    if std::env::args_os().len() > 1 {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // SAFETY: it has no conditions. Without a console, there is none to
+        // write to, which is fine.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
     // Before anything that needs a display.
     if let Some(code) = cli::run() {
         return code;
@@ -32,8 +43,9 @@ fn main() -> ExitCode {
     let core = match Core::new() {
         Ok(core) => core,
         Err(error) => {
-            eprintln!("Otterbase couldn't start its network threads: {error}");
-            return ExitCode::FAILURE;
+            fail(&format!(
+                "Otterbase couldn't start its network threads: {error}"
+            ));
         }
     };
     let bench = std::env::args().any(|arg| arg == "--bench");
@@ -83,10 +95,13 @@ fn main() -> ExitCode {
                     title: Some("Otterbase".into()),
                     ..Default::default()
                 }),
+                // The name of the `.desktop` file, which has the icon.
                 app_id: Some("otterbase".into()),
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                icon: icon(),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
                 let workspace = cx.new(|cx| Workspace::new(window, cx));
                 if bench {
@@ -95,10 +110,44 @@ fn main() -> ExitCode {
                 }
                 shell::start(opened, window, cx);
                 workspace
+            });
+            cx.spawn(async move |_| {
+                if let Err(error) = window.await {
+                    fail(&format!("Otterbase couldn't open its window: {error:#}"));
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
         });
     ExitCode::SUCCESS
+}
+
+/// Ends the program, as nothing would be left of it to see.
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let (text, title) = (wide(message), wide("Otterbase"));
+        // SAFETY: both end with a zero and outlive the call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_ICONERROR,
+            )
+        };
+    }
+    std::process::exit(1)
+}
+
+/// For X11, which gets it from the program itself.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn icon() -> Option<Arc<image::RgbaImage>> {
+    let picture = include_bytes!("../../../assets/icon/128.png");
+    let picture = image::load_from_memory_with_format(picture, image::ImageFormat::Png);
+    Some(Arc::new(picture.ok()?.into_rgba8()))
 }
 
 /// Sets up everything that doesn't need a window.

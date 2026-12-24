@@ -451,7 +451,10 @@ impl Render for Finder {
                         })),
                 )
                 .child(div().flex_1())
-                .child("Tab changes the kind. Ctrl+Enter shows it in the tree.")
+                .child(match cfg!(target_os = "macos") {
+                    true => "Tab changes the kind. Cmd+Enter shows it in the tree.",
+                    false => "Tab changes the kind. Ctrl+Enter shows it in the tree.",
+                })
         });
         div().child(palette).children(kinds)
     }

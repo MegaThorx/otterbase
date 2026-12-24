@@ -7,24 +7,24 @@
 //! password. From then on it only passes bytes on. So these programs never
 //! learn the password, and need to know nothing about the way.
 
-use std::{io, path::PathBuf, sync::Arc};
+use std::{ffi::OsString, io, path::PathBuf, sync::Arc};
 
 use mysql_common::constants::CapabilityFlags;
 use tempfile::TempDir;
-use tokio::{
-    net::{UnixListener, UnixStream},
-    task::{AbortHandle, JoinSet},
-};
+use tokio::task::{AbortHandle, JoinSet};
 
 use super::{
     connect, packets,
     stream::{Channel, INIT_DB},
 };
-use crate::{ConnectError, Connection, process::private_folder, transport::BoxIo};
+use crate::{
+    ConnectError, Connection, private::private_folder, socket::PipeListener, transport::BoxIo,
+};
 
 /// Closes with everything that goes through it when it is dropped.
 pub struct Door {
     folder: TempDir,
+    socket: OsString,
     accept: AbortHandle,
 }
 
@@ -80,21 +80,19 @@ impl Door {
             ConnectError::unreachable(format!("A private socket can't be made: {error}."))
         };
         let folder = private_folder().map_err(failed)?;
-        let door = Self {
-            accept: tokio::spawn(serve(
-                UnixListener::bind(folder.path().join(SOCKET)).map_err(failed)?,
-                Arc::new(connection.clone()),
-                method,
-                typed,
-            ))
-            .abort_handle(),
+        let listener = PipeListener::open(&folder.path().join("mysql.sock")).map_err(failed)?;
+        let socket = listener.name().to_owned();
+        let serve = serve(listener, Arc::new(connection.clone()), method, typed);
+        Ok(Self {
             folder,
-        };
-        Ok(door)
+            socket,
+            accept: tokio::spawn(serve).abort_handle(),
+        })
     }
 
-    pub fn socket(&self) -> PathBuf {
-        self.folder.path().join(SOCKET)
+    /// What the programs know the socket by.
+    pub fn socket(&self) -> &OsString {
+        &self.socket
     }
 
     /// A name in there that nothing has.
@@ -102,8 +100,6 @@ impl Door {
         self.folder.path().join("nothing")
     }
 }
-
-const SOCKET: &str = "mysql.sock";
 
 /// How a program that somebody types into gets in.
 #[derive(Clone, Copy)]
@@ -113,7 +109,7 @@ struct Typed {
 }
 
 async fn serve(
-    listener: UnixListener,
+    mut listener: PipeListener,
     connection: Arc<Connection>,
     method: &'static str,
     typed: Option<Typed>,
@@ -121,7 +117,7 @@ async fn serve(
     let mut open = JoinSet::new();
     loop {
         tokio::select! {
-            Ok((client, _)) = listener.accept() => {
+            Ok(client) = listener.accept() => {
                 let connection = connection.clone();
                 open.spawn(async move {
                     // Whatever goes wrong now, both sides notice themselves.
@@ -136,8 +132,8 @@ async fn serve(
     }
 }
 
-async fn pass(client: UnixStream, connection: &Connection, method: &str) -> io::Result<()> {
-    let mut channel = Channel::new(Box::new(client) as BoxIo);
+async fn pass(client: BoxIo, connection: &Connection, method: &str) -> io::Result<()> {
+    let mut channel = Channel::new(client);
     let greeting = greeting(&connection.server().version, method, 1);
     channel.reply(&greeting).await?;
     let answer = channel.read().await?;
@@ -168,12 +164,12 @@ const EXPECTED: CapabilityFlags = PASSED_ON
 
 /// Logs in first, so that the program learns the number of its session.
 async fn lend(
-    client: UnixStream,
+    client: BoxIo,
     connection: &Connection,
     method: &str,
     typed: Typed,
 ) -> io::Result<()> {
-    let mut channel = Channel::new(Box::new(client) as BoxIo);
+    let mut channel = Channel::new(client);
     let (access, transport, _) = connection.way();
     let mut params = connection.profile().params.clone();
     params.read_only |= typed.read_only;

@@ -4,6 +4,10 @@ use std::sync::Arc;
 
 use crate::Secrets;
 
+#[cfg(windows)]
+mod credential_manager;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod secret_service;
 
@@ -24,13 +28,32 @@ pub fn unattended_keychain() -> Arc<dyn Secrets> {
     Arc::new(SecretService::default().unattended())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-pub fn unattended_keychain() -> Arc<dyn Secrets> {
-    keychain()
+#[cfg(target_os = "macos")]
+pub fn keychain() -> Arc<dyn Secrets> {
+    Arc::new(macos::Keychain::default())
 }
 
-/// The keychains of macOS and Windows go here.
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+#[cfg(target_os = "macos")]
+pub fn unattended_keychain() -> Arc<dyn Secrets> {
+    Arc::new(macos::Keychain::unattended())
+}
+
+#[cfg(windows)]
+pub fn keychain() -> Arc<dyn Secrets> {
+    Arc::new(credential_manager::CredentialManager)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "macos",
+    windows
+)))]
 pub fn keychain() -> Arc<dyn Secrets> {
     Arc::new(crate::NoSecrets)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos")))]
+pub fn unattended_keychain() -> Arc<dyn Secrets> {
+    keychain()
 }

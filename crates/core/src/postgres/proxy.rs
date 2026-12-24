@@ -10,12 +10,16 @@ use std::{io, path::Path, sync::Arc};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
-    net::{UnixListener, UnixStream},
     task::{AbortHandle, JoinSet},
 };
 
 use super::connect::Way;
-use crate::{ConnectError, Connection, process::private_folder, transport::BoxIo};
+use crate::{
+    ConnectError, Connection,
+    private::private_folder,
+    socket::{Listener, Stream},
+    transport::BoxIo,
+};
 
 /// Any number would do, as each door has a folder of its own.
 pub const PORT: u16 = 5432;
@@ -43,7 +47,7 @@ impl Proxy {
         };
         let folder = private_folder().map_err(failed)?;
         let socket = folder.path().join(format!(".s.PGSQL.{PORT}"));
-        let listener = UnixListener::bind(socket).map_err(failed)?;
+        let listener = Listener::bind(&socket).map_err(failed)?;
         let accept = tokio::spawn(serve(listener, Arc::new(way))).abort_handle();
         Ok(Self { folder, accept })
     }
@@ -53,11 +57,11 @@ impl Proxy {
     }
 }
 
-async fn serve(listener: UnixListener, way: Arc<Way>) {
+async fn serve(listener: Listener, way: Arc<Way>) {
     let mut open = JoinSet::new();
     loop {
         tokio::select! {
-            Ok((client, _)) = listener.accept() => {
+            Ok(client) = listener.accept() => {
                 let way = way.clone();
                 open.spawn(async move {
                     // Whatever goes wrong now, both sides notice themselves.
@@ -69,7 +73,7 @@ async fn serve(listener: UnixListener, way: Arc<Way>) {
     }
 }
 
-async fn pass(mut client: UnixStream, way: &Way) -> io::Result<()> {
+async fn pass(mut client: Stream, way: &Way) -> io::Result<()> {
     let server = match way.open().await {
         Ok(server) => server,
         Err(error) => {
@@ -100,7 +104,7 @@ fn message_of(kind: u8, body: &[u8]) -> Vec<u8> {
     out
 }
 
-async fn relay(client: UnixStream, server: BoxIo) -> io::Result<()> {
+async fn relay(client: Stream, server: BoxIo) -> io::Result<()> {
     let (mut from_client, mut to_client) = client.into_split();
     let (mut from_server, mut to_server) = tokio::io::split(server);
     let up = async {

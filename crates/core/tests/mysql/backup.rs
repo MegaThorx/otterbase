@@ -109,6 +109,7 @@ fn done(job: Backup, connection: &Connection) -> u64 {
     running.result_blocking().unwrap_or_else(|e| panic!("{e}"))
 }
 
+#[cfg(unix)]
 pub fn there_and_back(connection: &Connection, database: &str, folder: &Path, programs: &Path) {
     let file = folder.join("a.sql");
     let mut job = backup(file.clone(), programs);

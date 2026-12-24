@@ -228,6 +228,17 @@ fn footer(form: &Entity<ConnectionForm>, cx: &App) -> DialogFooter {
         ))
 }
 
+/// Where `libpq` looks for a file.
+macro_rules! libpq_file {
+    ($name:literal) => {
+        if cfg!(windows) {
+            concat!(r"%APPDATA%\postgresql\", $name, ", if it exists")
+        } else {
+            concat!("~/.postgresql/", $name, ", if it exists")
+        }
+    };
+}
+
 /// What an empty field stands for, which depends on the kind of server.
 struct Defaults {
     database: &'static str,
@@ -242,10 +253,10 @@ impl Defaults {
         match driver {
             "postgres" => Self {
                 database: "Same as the user",
-                ca_file: "~/.postgresql/root.crt, if it exists",
-                certificate_file: "~/.postgresql/postgresql.crt, if it exists",
-                key_file: "~/.postgresql/postgresql.key, if it exists",
-                crl_file: "~/.postgresql/root.crl, if it exists",
+                ca_file: libpq_file!("root.crt"),
+                certificate_file: libpq_file!("postgresql.crt"),
+                key_file: libpq_file!("postgresql.key"),
+                crl_file: libpq_file!("root.crl"),
             },
             _ => Self {
                 database: "None",

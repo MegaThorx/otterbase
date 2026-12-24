@@ -26,13 +26,14 @@ pub mod model;
 mod mysql;
 mod params;
 mod postgres;
-#[cfg(unix)]
+pub mod private;
 mod process;
 pub mod rename;
 mod result;
 mod runtime;
 pub mod schedule;
 mod session;
+mod socket;
 pub mod sql;
 mod sqlite;
 pub mod transfer;

@@ -1,5 +1,4 @@
 //! Backups with the real programs. They are skipped if none are installed.
-#![cfg(unix)]
 
 mod common;
 
@@ -253,6 +252,9 @@ fn encrypted_with_a_password() {
 
 #[test]
 fn through_a_tunnel() {
+    if std::env::var_os("OTTERBASE_TEST_WINE").is_some() {
+        return eprintln!("SKIPPED: Wine has no ssh");
+    }
     let Some(servers) = test_conn() else { return };
     askpass::set_helper(PathBuf::from(env!("CARGO_BIN_EXE_otterbase-askpass")));
     let folder = tempfile::tempdir().unwrap();

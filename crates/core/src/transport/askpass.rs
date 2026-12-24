@@ -6,55 +6,43 @@
 //! only the user can open. An answer is never in an argument, a variable, or a
 //! file.
 
-use std::path::PathBuf;
-#[cfg(unix)]
-use std::sync::OnceLock;
+use std::{path::PathBuf, sync::OnceLock};
 
 /// Names the socket. Set only for the `ssh` processes we start.
-#[cfg(unix)]
 const SOCKET: &str = "OTTERBASE_ASKPASS";
 
-#[cfg(unix)]
 static HELPER: OnceLock<PathBuf> = OnceLock::new();
 
 /// Call this first in `main`. If `ssh` started this process to ask something,
 /// it does that and never returns.
 pub fn answer_if_asked() {
-    #[cfg(unix)]
-    {
-        if let Some(socket) = std::env::var_os(SOCKET) {
-            std::process::exit(helper::run(PathBuf::from(socket)));
-        }
-        // Looked up now, as the file may be replaced by an update later.
-        if let Ok(program) = std::env::current_exe() {
-            let _ = HELPER.set(program);
-        }
+    if let Some(socket) = std::env::var_os(SOCKET) {
+        std::process::exit(helper::run(&socket));
+    }
+    // Looked up now, as the file may be replaced by an update later.
+    if let Ok(program) = std::env::current_exe() {
+        let _ = HELPER.set(program);
     }
 }
 
 /// Uses another program that calls [`answer_if_asked`], for programs that
 /// don't themselves.
 pub fn set_helper(program: PathBuf) {
-    #[cfg(unix)]
     let _ = HELPER.set(program);
-    #[cfg(not(unix))]
-    drop(program);
 }
 
-#[cfg(unix)]
 pub(super) use server::{listen, serve};
 
 /// The side that `ssh` starts.
-#[cfg(unix)]
 mod helper {
     use std::{
+        ffi::OsStr,
         io::{Read as _, Write as _},
-        net::Shutdown,
-        os::unix::net::UnixStream,
-        path::PathBuf,
     };
 
-    pub fn run(socket: PathBuf) -> i32 {
+    use crate::socket::connect_pipe;
+
+    pub fn run(socket: &OsStr) -> i32 {
         let question = std::env::args().nth(1).unwrap_or_default();
         let hint = std::env::var("SSH_ASKPASS_PROMPT").unwrap_or_default();
         match ask(socket, &hint, &question) {
@@ -67,19 +55,17 @@ mod helper {
         }
     }
 
-    fn ask(socket: PathBuf, hint: &str, question: &str) -> std::io::Result<Option<Vec<u8>>> {
-        let mut stream = UnixStream::connect(socket)?;
+    fn ask(socket: &OsStr, hint: &str, question: &str) -> std::io::Result<Option<Vec<u8>>> {
+        let mut stream = connect_pipe(socket)?;
         write!(stream, "{hint}\0{question}\0")?;
         let mut reply = Vec::new();
         stream.read_to_end(&mut reply)?;
-        let _ = stream.shutdown(Shutdown::Both);
         // The first byte says whether there is an answer at all.
         Ok((reply.first() == Some(&b'+')).then(|| reply.split_off(1)))
     }
 }
 
 /// The side that runs in the app.
-#[cfg(unix)]
 mod server {
     use std::{
         collections::HashSet,
@@ -90,14 +76,13 @@ mod server {
 
     use tokio::{
         io::{AsyncReadExt as _, AsyncWriteExt as _},
-        net::{UnixListener, UnixStream},
         process::Command,
         sync::mpsc::UnboundedSender,
         task::JoinSet,
     };
 
     use super::{HELPER, SOCKET};
-    use crate::{Access, Password, Question};
+    use crate::{Access, Password, Question, socket::PipeListener, transport::BoxIo};
 
     const MAX_QUESTION: u64 = 16 << 10;
 
@@ -106,22 +91,23 @@ mod server {
     pub struct Asked(pub Question);
 
     /// Makes `command` ask through this socket.
-    pub fn listen(command: &mut Command, socket: &Path) -> io::Result<UnixListener> {
+    pub fn listen(command: &mut Command, socket: &Path) -> io::Result<PipeListener> {
         let helper = match HELPER.get() {
             Some(helper) => helper.clone(),
             None => std::env::current_exe()?,
         };
+        let listener = PipeListener::open(socket)?;
         command
             .env("SSH_ASKPASS", helper)
             .env("SSH_ASKPASS_REQUIRE", "force")
-            .env(SOCKET, socket);
-        UnixListener::bind(socket)
+            .env(SOCKET, listener.name());
+        Ok(listener)
     }
 
     /// Answers questions until it is dropped. Those without an answer go to
     /// `declined`.
     pub async fn serve(
-        listener: UnixListener,
+        mut listener: PipeListener,
         access: Arc<Access>,
         declined: UnboundedSender<Asked>,
     ) {
@@ -129,7 +115,7 @@ mod server {
         let mut open = JoinSet::new();
         loop {
             tokio::select! {
-                Ok((stream, _)) = listener.accept() => {
+                Ok(stream) = listener.accept() => {
                     let (access, seen) = (access.clone(), seen.clone());
                     let declined = declined.clone();
                     open.spawn(async move {
@@ -145,12 +131,12 @@ mod server {
     }
 
     async fn reply(
-        stream: UnixStream,
+        stream: BoxIo,
         access: &Access,
         seen: &Mutex<HashSet<String>>,
         declined: &UnboundedSender<Asked>,
     ) -> io::Result<()> {
-        let (reader, mut writer) = stream.into_split();
+        let (reader, mut writer) = tokio::io::split(stream);
         let mut reader = tokio::io::BufReader::new(reader.take(MAX_QUESTION));
         let hint = read_text(&mut reader).await?;
         let text = read_text(&mut reader).await?.trim().to_owned();

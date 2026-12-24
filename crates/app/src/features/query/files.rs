@@ -1,7 +1,11 @@
 //! Reading and writing `.sql` files. Everything here can block, so it never
 //! runs on the interface thread.
 
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Write as _},
+    path::Path,
+};
 
 /// Larger files are for a tool that doesn't load them whole.
 const MAX_BYTES: u64 = 50_000_000;
@@ -44,13 +48,18 @@ pub fn write(path: &Path, text: &str) -> Result<FileLink, String> {
     let mut name = target.file_name().unwrap_or_default().to_owned();
     name.push(".otterbase-new");
     let new = target.with_file_name(name);
-    let written = fs::write(&new, text).and_then(|()| {
+    let save = || {
+        let mut file = fs::File::create(&new)?;
+        file.write_all(text.as_bytes())?;
         if let Ok(old) = fs::metadata(&target) {
             fs::set_permissions(&new, old.permissions())?;
         }
-        fs::File::open(&new)?.sync_all()?;
+        // Windows only does this for one that may write.
+        file.sync_all()?;
+        drop(file);
         fs::rename(&new, &target)
-    });
+    };
+    let written = save();
     if let Err(problem) = written {
         let _ = fs::remove_file(&new);
         return Err(error(problem));

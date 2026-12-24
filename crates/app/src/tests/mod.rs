@@ -98,8 +98,22 @@ impl TestApp {
         result.expect("the window is open")
     }
 
+    /// Ctrl stands for Cmd on macOS, but where the system needs that itself.
     pub fn press(&mut self, keys: &str) {
-        self.update(|window, cx| window.press(keys, cx));
+        const SAME: [&str; 7] = [
+            "ctrl-f2",
+            "ctrl-space",
+            "ctrl-`",
+            "ctrl-tab",
+            "ctrl-pageup",
+            "ctrl-pagedown",
+            "ctrl-alt-pagedown",
+        ];
+        let keys = match cfg!(target_os = "macos") && !SAME.contains(&keys) {
+            true => keys.replace("ctrl-", "cmd-"),
+            false => keys.to_owned(),
+        };
+        self.update(|window, cx| window.press(&keys, cx));
     }
 
     /// Clicks in the middle of what has this label.

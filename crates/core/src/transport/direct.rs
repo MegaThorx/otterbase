@@ -6,6 +6,7 @@ use socket2::{SockRef, TcpKeepalive};
 use tokio::net::TcpStream;
 
 use super::{BoxIo, Endpoint, Target, Transport};
+use crate::socket;
 
 /// How long an address gets before the next one is tried as well.
 const NEXT_ADDRESS_AFTER: Duration = Duration::from_millis(500);
@@ -86,14 +87,8 @@ async fn first_to_answer(addresses: impl Iterator<Item = SocketAddr>) -> io::Res
     }
 }
 
-#[cfg(unix)]
 async fn unix(path: &std::path::Path) -> io::Result<BoxIo> {
-    Ok(Box::new(tokio::net::UnixStream::connect(path).await?))
-}
-
-#[cfg(not(unix))]
-async fn unix(_: &std::path::Path) -> io::Result<BoxIo> {
-    Err(io::ErrorKind::Unsupported.into())
+    Ok(Box::new(socket::connect(path).await?))
 }
 
 #[cfg(test)]

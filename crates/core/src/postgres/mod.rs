@@ -7,22 +7,17 @@ mod connect;
 mod ddl;
 mod debug;
 mod dialect;
-#[cfg(unix)]
 mod door;
 mod effects;
 mod grammar;
 mod introspect;
 mod keywords;
-#[cfg(unix)]
 mod programs;
-#[cfg(unix)]
 mod proxy;
-#[cfg(unix)]
 mod psql;
 mod run;
 mod sizes;
 mod tap;
-#[cfg(unix)]
 mod tools;
 mod url;
 mod usages;
@@ -79,7 +74,6 @@ impl Driver for Postgres {
         Some("public".into())
     }
 
-    #[cfg(unix)]
     fn client(&self) -> Option<&'static dyn ClientProgram> {
         Some(&psql::Psql)
     }
@@ -155,7 +149,6 @@ impl Driver for Postgres {
         introspect::describe_table(session, table).await
     }
 
-    #[cfg(unix)]
     fn backup_tools(&self) -> Option<&'static dyn crate::transfer::BackupTools> {
         Some(&tools::PgTools)
     }

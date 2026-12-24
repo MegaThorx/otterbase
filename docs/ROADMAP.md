@@ -1,7 +1,7 @@
 # Otterbase roadmap
 
 A fast, native desktop client for SQL databases.
-PostgreSQL on Linux first, then MySQL and others. Windows and macOS later.
+PostgreSQL on Linux first, then MySQL and others. Windows and macOS are prepared.
 
 Status: features and stack are decided. The phase order is a proposal. The frame
 for all features works, with part of phase 1: saved connections with encryption, SSH, and the
@@ -23,7 +23,7 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Local storage | SQLite with rusqlite | Public domain, MIT | Connections, history, saved queries, and tabs; never passwords |
 | Encryption | rustls with aws-lc-rs | Apache-2.0, ISC, MIT, and BSD-3-Clause | TLS in Rust |
 | SSH tunnels | The system's OpenSSH | not shipped | Respects `~/.ssh/config`, agents, hardware keys, and jump hosts |
-| Passwords | System keychain, with oo7 on Linux | MIT | KWallet or GNOME Keyring; Windows and macOS to follow |
+| Passwords | System keychain, with oo7 on Linux, security-framework on macOS, and the Credential Manager through windows-sys | MIT or Apache-2.0 | KWallet or GNOME Keyring on Linux |
 | Excel files | calamine to read, zip to write | MIT | Both row by row |
 | JSON and XML files | serde_json, quick-xml | MIT or Apache-2.0, MIT | Read as a stream, numbers unchanged |
 | Encodings | encoding_rs, chardetng | Apache-2.0, MIT, and BSD-3-Clause | What browsers use to read and to guess them |
@@ -185,12 +185,12 @@ Each phase ends with something usable.
 - [x] 4.11 Map view for PostGIS data
 - [x] 5.5 Visual data modeling, with SQL generated from the model
 - [x] 7.6 PL/pgSQL debugger
-- [x] 8.1 Scheduled jobs for queries, backups, and exports (on Linux with systemd)
+- [x] 8.1 Scheduled jobs for queries, backups, and exports (tested on Linux with systemd)
 - [x] 8.2 Email notifications for jobs
 
 ### Later
 
-- [ ] Windows and macOS builds
+- [ ] Windows and macOS builds. All is written, but it hasn't run on a real computer yet, see below
 - [x] SQLite, with everything of phases 1 to 5 that it has
 - [ ] Other databases, such as SQL Server and Oracle
 
@@ -211,6 +211,32 @@ Each phase ends with something usable.
 - 6.5 builds on the schema model and DDL generation from phase 3. MySQL and MariaDB write
   definitions differently, so between those two it only compares.
 - 6.7 leaves out views and routines, as nothing translates them.
+
+## On Windows and macOS
+
+The code, the packages, and a workflow that builds and tests on both are there. All of it was made on
+Linux, so this is what is known:
+
+- **Windows**: everything compiles and links with the free tools of `scripts/cross`. The tests pass in
+  Wine, with real servers of PostgreSQL, MySQL, and MariaDB, with TLS, the Credential Manager, and
+  named pipes. Those of SSH and of the databases' own programs can't run there.
+  The window opens there too, but only with a changed copy of the toolkit, as Wine lacks some of what it
+  needs for fonts, touchpads, and drawing.
+- **macOS**: everything passes the compiler and clippy, but for the shaders of the toolkit. Linking
+  needs Apple's SDK, so nothing has run. Agents of launchd were tested with a stand-in for `launchctl`.
+- **Not tried at all**: Unix sockets on Windows, which `psql` and `pg_dump` need, and Wine lacks.
+  Backups, terminals, and SSH with the real programs on either. The Task Scheduler beyond what Wine
+  has of it. The keychain of macOS. The packages for macOS, and the workflow itself.
+
+The box can be ticked once the workflow has passed and somebody has used both.
+
+These work differently there:
+
+- Jobs only run while the user is signed in. After a time the computer slept through, launchd and the
+  Task Scheduler start a job once.
+- SSH on Windows logs in once for each session, so a one-time code is asked for as often. It can't lead
+  to a socket on the server, only to a port.
+- macOS asks again whether Otterbase may read its passwords after an update, until it is signed.
 
 ## On MySQL and MariaDB
 

@@ -12,7 +12,9 @@ use crate::{ConnectError, ConnectErrorKind};
 
 /// A file as the user wrote it, where `~` is the home folder.
 pub fn path(text: &str) -> PathBuf {
-    match (text.strip_prefix("~/"), std::env::home_dir()) {
+    let below = text.strip_prefix("~/");
+    let below = below.or_else(|| text.strip_prefix(r"~\").filter(|_| cfg!(windows)));
+    match (below, std::env::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(text),
     }

@@ -15,7 +15,7 @@ use async_channel::{Receiver, unbounded};
 use futures_util::{StreamExt as _, stream};
 use tokio::{process::Command, sync::watch};
 
-use super::{dialect::MySqlDialect, door::Door};
+use super::{dialect::MySqlDialect, door::Door, line_ends::LineEnds};
 use crate::{
     Connection, Dialect as _, Pending, ServerInfo,
     catalog::ObjectName,
@@ -242,7 +242,7 @@ fn installed(names: &[&str], folder: Option<&Path>) -> Vec<Program> {
     let mut found = Vec::new();
     for path in folders
         .iter()
-        .flat_map(|folder| names.iter().map(|name| folder.join(name)))
+        .flat_map(|folder| names.iter().map(|name| process::program_in(folder, name)))
     {
         let Ok(real) = fs::canonicalize(&path) else {
             continue;
@@ -251,11 +251,10 @@ fn installed(names: &[&str], folder: Option<&Path>) -> Vec<Program> {
             continue;
         }
         seen.push(real);
-        let output = std::process::Command::new(&path).arg("--version").output();
-        let Some(output) = output.ok().filter(|output| output.status.success()) else {
+        let Some(text) = process::answer(&path, &["--version"]) else {
             continue;
         };
-        if let Some(version) = version(&String::from_utf8_lossy(&output.stdout)) {
+        if let Some(version) = version(&text) {
             let major = version.split('.').next().and_then(|it| it.parse().ok());
             found.push(Program {
                 path,
@@ -298,12 +297,15 @@ fn usual_folders() -> Vec<PathBuf> {
         ("/opt", "mysql"),
         ("/opt", "mariadb"),
     ] {
-        let entries = fs::read_dir(parent).into_iter().flatten().flatten();
-        let fitting = entries
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(start))
-            .map(|entry| entry.path().join("bin"))
-            .filter(|folder| folder.is_dir());
-        folders.extend(fitting);
+        folders.extend(process::versions_in(Path::new(parent), start, "bin"));
+    }
+    for programs in process::program_files() {
+        folders.extend(process::versions_in(
+            &programs.join("MySQL"),
+            "MySQL Server",
+            "bin",
+        ));
+        folders.extend(process::versions_in(&programs, "MariaDB ", "bin"));
     }
     folders.extend(["/usr/bin", "/usr/local/bin"].map(PathBuf::from));
     folders
@@ -342,7 +344,11 @@ pub(super) fn way(program: &Program, door: &Door) -> Vec<OsString> {
     let mut socket = OsString::from("--socket=");
     socket.push(door.socket());
     let others = [
-        "--protocol=socket",
+        // A named pipe, where programs know no other sockets.
+        match cfg!(windows) {
+            true => "--protocol=pipe",
+            false => "--protocol=socket",
+        },
         // One in a file of the user's would win over the socket.
         "--host=localhost",
         "--user=otterbase",
@@ -567,6 +573,10 @@ fn collect(from: PipeReader, mut output: Output, keeps_definers: bool) -> Result
             format!("The program's output can't be read: {error}."),
         )
     };
+    let from: Box<dyn io::Read> = match cfg!(windows) {
+        true => Box::new(LineEnds::new(from)),
+        false => Box::new(from),
+    };
     let mut from = BufReader::with_capacity(256 * 1024, from);
     let mut is_start = true;
     loop {
@@ -728,7 +738,8 @@ fn read(line: &str) -> Line {
     let Some((program, text)) = line.split_once(": ") else {
         return Line::Other;
     };
-    let program = program.rsplit('/').next().unwrap_or(program);
+    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let program = program.strip_suffix(".exe").unwrap_or(program);
     let is_ours = DUMP.contains(&program) || CLIENT.contains(&program);
     if !is_ours || text.starts_with("[Warning]") || text.starts_with("Deprecated") {
         return Line::Other;
@@ -854,6 +865,8 @@ mod tests {
         assert!(error.message.starts_with(start), "{error}");
     }
 
+    // Only there a script can stand in for a program.
+    #[cfg(unix)]
     #[test]
     fn takes_the_one_of_the_server() {
         use std::os::unix::fs::PermissionsExt as _;

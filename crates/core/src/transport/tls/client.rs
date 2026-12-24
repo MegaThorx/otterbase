@@ -111,6 +111,7 @@ fn check_private(path: &Path) -> Result<(), ConnectError> {
     }
 }
 
+/// `libpq` doesn't look at it on Windows either, where a home folder is private.
 #[cfg(not(unix))]
 fn check_private(_: &Path) -> Result<(), ConnectError> {
     Ok(())

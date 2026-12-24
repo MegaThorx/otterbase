@@ -15,7 +15,8 @@ use std::{
 use common::{assert_cancel_works, fetch, open_with, test_conn};
 use otterbase_core::{
     ConnectError, ConnectErrorKind, Connection, ConnectionProfile, Core, Credentials, Outdated,
-    Password, Prompts, Question, SshSettings, parse_url, transport::askpass,
+    Password, Prompts, Question, SshSettings, parse_url,
+    transport::{askpass, ssh},
 };
 use tempfile::TempDir;
 
@@ -34,6 +35,9 @@ impl Setup {
     /// `rest` is added to the configuration of every host.
     fn new(rest: &str) -> Option<Self> {
         let servers = test_conn()?;
+        if one_for_each_stream() {
+            ssh::start_one_for_each_stream();
+        }
         askpass::set_helper(PathBuf::from(env!("CARGO_BIN_EXE_otterbase-askpass")));
         let folder = tempfile::tempdir().unwrap();
         let known = folder.path().join("known_hosts");
@@ -117,6 +121,11 @@ impl Setup {
     }
 }
 
+/// Whether to test the way it is done on Windows.
+fn one_for_each_stream() -> bool {
+    std::env::var_os("OTTERBASE_TEST_SSH_STREAMS").is_some()
+}
+
 fn nothing(_: &Question) -> Option<&'static str> {
     None
 }
@@ -144,7 +153,13 @@ fn one_tunnel_carries_everything_and_ends_with_the_connection() {
     let session = connection.open_session().recv_blocking().unwrap().unwrap();
     assert_cancel_works(&session);
     assert_cancel_works(connection.metadata());
-    assert_eq!(setup.processes().len(), 1);
+    let sessions = if one_for_each_stream() { 2 } else { 1 };
+    // Those of the cancel requests may still be about to end.
+    let started = Instant::now();
+    while setup.processes().len() != sessions {
+        assert!(started.elapsed() < Duration::from_secs(5), "ssh is left");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     // The tunnel lives as long as any session does.
     drop(connection);
     assert_eq!(fetch(&session, "select 1").unwrap().len(), 1);
@@ -353,6 +368,11 @@ fn sockets_on_the_far_side() {
     profile.params.host = "/var/run/postgresql".into();
     // The second host is only tried if the first one isn't there.
     let (connection, _) = setup.open(&profile, Credentials::default(), nothing);
+    if one_for_each_stream() {
+        let error = connection.err().unwrap();
+        assert_eq!(error.kind, ConnectErrorKind::Unsupported, "{error}");
+        return;
+    }
     let connection = connection.unwrap();
     let sql = "select inet_server_addr() is null";
     let rows = fetch(connection.metadata(), sql).unwrap();
@@ -434,6 +454,12 @@ fn stopping_ends_ssh_at_any_moment() {
     let connection = connection.unwrap();
     let line = fs::read(format!("/proc/{}/cmdline", setup.processes()[0])).unwrap();
     let line = String::from_utf8(line).unwrap();
+    if one_for_each_stream() {
+        assert!(!line.split('\0').any(|part| part == "-L"), "{line}");
+        setup.core.shut_down();
+        setup.assert_all_gone();
+        return;
+    }
     let mut parts = line.split('\0').skip_while(|part| *part != "-L");
     let socket = parts.nth(1).unwrap().split(':').next().unwrap();
     let folder = std::path::Path::new(socket).parent().unwrap();

@@ -3,8 +3,11 @@ use std::collections::BTreeMap;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu as MenuItems,
-    MenuItem, SharedString, Window, base::GlobalState,
+    MenuItem, SharedString, Window,
 };
+
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::base::GlobalState;
 
 use super::{Registry, Setting};
 use crate::state::settings::SettingValues;
@@ -145,6 +148,8 @@ impl Global for Bound {}
 /// Call this after the toolkit has bound its own keys: later bindings win.
 /// From then on, changed shortcuts take effect at once.
 pub fn bind(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    super::macos::listen(cx);
     let toolkit = cx.key_bindings().borrow().bindings().cloned().collect();
     // The settings are read later, which counts as a change.
     let changed = BTreeMap::new();
@@ -197,6 +202,8 @@ fn bind_ours(changed: &BTreeMap<String, String>, cx: &mut App) {
         }
     }
     cx.bind_keys(bindings);
+    #[cfg(target_os = "macos")]
+    super::macos::bind(cx);
 }
 
 fn keys<'a>(command: &Command, changed: &'a BTreeMap<String, String>) -> Option<&'a str> {
@@ -313,6 +320,12 @@ pub fn set_menus(cx: &mut App) {
         }
         MenuItems::new(menu.title()).items(items)
     };
-    let menus: Vec<_> = Menu::ALL.map(|name| menu(name).owned()).into();
-    GlobalState::global_mut(cx).set_app_menus(menus);
+    let menus = Menu::ALL.map(menu);
+    #[cfg(target_os = "macos")]
+    cx.set_menus(super::macos::menus(menus));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let menus = menus.map(MenuItems::owned).into();
+        GlobalState::global_mut(cx).set_app_menus(menus);
+    }
 }

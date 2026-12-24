@@ -114,7 +114,6 @@ pub(super) async fn connect(
 }
 
 /// The way to the server for another program, up to where it logs in.
-#[cfg(unix)]
 pub(super) struct Way {
     params: ConnectionParams,
     transport: Arc<dyn Transport>,
@@ -122,7 +121,6 @@ pub(super) struct Way {
     tls: Option<Tls>,
 }
 
-#[cfg(unix)]
 impl Way {
     pub async fn new(
         params: ConnectionParams,
@@ -173,8 +171,9 @@ impl Way {
     }
 }
 
+/// On Windows such a path starts with a drive.
 fn is_socket(host: &str) -> bool {
-    host.starts_with('/')
+    host.starts_with('/') || Path::new(host).is_absolute()
 }
 
 fn target(host: &str, port: u16) -> Target {

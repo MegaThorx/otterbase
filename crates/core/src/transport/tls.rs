@@ -9,7 +9,10 @@ mod files;
 pub(super) use files::path as home_path;
 mod verify;
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use rustls::{
     ClientConfig, ProtocolVersion, RootCertStore,
@@ -53,7 +56,7 @@ enum Trust {
         roots: RootCertStore,
         /// The same certificates once more, as a server may show one of them.
         certificates: Vec<CertificateDer<'static>>,
-        crl_file: Option<std::path::PathBuf>,
+        crl_file: Option<PathBuf>,
         /// Whether the name has to be right as well.
         name: bool,
     },
@@ -67,9 +70,14 @@ impl Tls {
         access: &Access,
         custom: Custom,
     ) -> Result<Self, ConnectError> {
-        let defaults = custom
-            .folder
-            .and_then(|folder| Some(std::env::home_dir()?.join(folder)));
+        let defaults = custom.folder.and_then(|folder| match cfg!(windows) {
+            // Where libpq has them, without the dot.
+            true => {
+                let data = std::env::var_os("APPDATA")?;
+                Some(PathBuf::from(data).join(folder.trim_start_matches('.')))
+            }
+            false => Some(std::env::home_dir()?.join(folder)),
+        });
         let trust = {
             let (settings, defaults) = (settings.clone(), defaults.clone());
             files::blocking(move || trust(&settings, defaults.as_deref())).await?

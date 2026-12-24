@@ -470,7 +470,7 @@ impl Names {
 const MAX_NAMES: usize = 200;
 
 fn names(typed: &str, only_folders: bool) -> Vec<(SharedString, bool)> {
-    let cut = typed.rfind('/').map_or(0, |at| at + 1);
+    let cut = typed.rfind(std::path::is_separator).map_or(0, |at| at + 1);
     let (folder, start) = typed.split_at(cut);
     if folder.is_empty() {
         return Vec::new();
@@ -801,6 +801,7 @@ mod tests {
         assert!(found("dates.csv", false).is_empty());
         assert!(names("nothing", false).is_empty());
         assert_eq!(expand("~/a"), home().join("a"));
-        assert_eq!(expand("/a"), PathBuf::from("/a"));
+        let root = if cfg!(windows) { r"C:\a" } else { "/a" };
+        assert_eq!(expand(root), PathBuf::from(root));
     }
 }

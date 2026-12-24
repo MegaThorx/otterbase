@@ -347,7 +347,11 @@ fn default_files_are_used() {
         return;
     }
     let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join(".postgresql");
+    let (variable, name) = match cfg!(windows) {
+        true => ("APPDATA", "postgresql"),
+        false => ("HOME", ".postgresql"),
+    };
+    let folder = home.path().join(name);
     std::fs::create_dir(&folder).unwrap();
     for (from, to) in [
         ("ca.crt", "root.crt"),
@@ -358,7 +362,7 @@ fn default_files_are_used() {
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "default_files_are_used", "--nocapture"])
-        .env("HOME", home.path())
+        .env(variable, home.path())
         .env(CHILD, "1")
         .output()
         .unwrap();

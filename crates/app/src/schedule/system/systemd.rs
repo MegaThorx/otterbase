@@ -13,7 +13,10 @@ use std::{
 use otterbase_core::schedule::{Days, Times};
 use uuid::Uuid;
 
-use super::{Entry, Program, System};
+use super::{
+    Entry, Program, System,
+    files::{delete, write},
+};
 
 const PREFIX: &str = "otterbase-job-";
 const WEEK: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -162,28 +165,6 @@ fn calendar(times: &Times) -> Vec<String> {
     lines
 }
 
-/// Whether the file had something else in it.
-fn write(path: &Path, content: &str) -> Result<bool, String> {
-    if fs::read_to_string(path).is_ok_and(|found| found == content) {
-        return Ok(false);
-    }
-    let failed = |error: io::Error| format!("{} can't be written: {error}.", path.display());
-    // systemd never sees half of it.
-    let part = path.with_extension("otterbase-part");
-    fs::write(&part, content).map_err(failed)?;
-    fs::rename(&part, path).map_err(failed)?;
-    Ok(true)
-}
-
-fn delete(path: &Path) -> Result<(), String> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(format!("{} can't be deleted: {error}.", path.display()))
-        }
-        _ => Ok(()),
-    }
-}
-
 impl System for Systemd {
     fn problem(&self) -> Option<String> {
         let nothing = "systemd isn't running here, so jobs can't start by themselves. You can \
@@ -212,9 +193,9 @@ impl System for Systemd {
         let (service, timer_text) = (self.service(entry.id)?, timer(entry)?);
         fs::create_dir_all(folder)
             .map_err(|error| format!("{} can't be made: {error}.", folder.display()))?;
-        let has_moved = write(&self.path(entry.id, "service")?, &service)?;
+        let has_moved = write(&self.path(entry.id, "service")?, service.as_bytes())?;
         let path = self.path(entry.id, "timer")?;
-        let has_new_times = write(&path, &timer_text)?;
+        let has_new_times = write(&path, timer_text.as_bytes())?;
         if !has_moved && !has_new_times {
             return Ok(());
         }
@@ -296,27 +277,6 @@ mod tests {
 
     const AT: Clock = Clock::new(3, 5);
 
-    fn whens() -> Vec<When> {
-        let mut whens = vec![
-            When::Daily { at: AT },
-            When::Weekly {
-                days: vec![0, 4],
-                at: AT,
-            },
-        ];
-        whens.extend([1, 7, 45, 60, 90, 1440].map(When::Minutes));
-        whens.extend([1, 28, 29, 30, 31].map(|day| When::Monthly { day, at: AT }));
-        let cron = [
-            "*/20 8-17 * * 1-5",
-            "0 0 13 * 5",
-            "5 4 * jan,jul *",
-            "1,2 3 29 2 *",
-            "0 12 * * 0",
-        ];
-        whens.extend(cron.map(|text| When::Cron(text.into())));
-        whens
-    }
-
     /// A systemctl that only takes down what it is told.
     fn setup(folder: &Path) -> Systemd {
         let systemctl = folder.join("systemctl");
@@ -372,7 +332,7 @@ mod tests {
             return;
         }
         let zone = jiff::tz::TimeZone::get("Europe/Berlin").unwrap();
-        for when in whens() {
+        for when in super::super::test_whens() {
             for base in ["2027-02-10T12:00", "2027-03-27T12:00", "2027-10-30T12:00"] {
                 let base: jiff::civil::DateTime = base.parse().unwrap();
                 let mut now = base.to_zoned_datetime(zone.clone()).unwrap();
@@ -437,7 +397,7 @@ mod tests {
             path: program,
             data: Some(strange),
         });
-        for when in whens() {
+        for when in super::super::test_whens() {
             let entry = entry(when);
             systemd.install(&entry).unwrap();
             for kind in ["service", "timer"] {

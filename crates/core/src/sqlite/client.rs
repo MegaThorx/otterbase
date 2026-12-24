@@ -63,7 +63,9 @@ fn find(folder: Option<PathBuf>) -> Option<PathBuf> {
         Some(folder) => vec![folder],
         None => std::env::split_paths(&std::env::var_os("PATH")?).collect(),
     };
-    let programs = folders.into_iter().map(|folder| folder.join(NAME));
+    let programs = folders
+        .into_iter()
+        .map(|folder| process::program_in(&folder, NAME));
     programs.into_iter().find(|program| program.is_file())
 }
 

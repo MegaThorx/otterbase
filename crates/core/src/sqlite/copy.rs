@@ -22,6 +22,7 @@ use super::{
 use crate::{
     Dialect as _, QueryError,
     dialect::{TokenKind, tokens},
+    private,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +131,9 @@ impl Copy {
         // Here the size of a page can't change, so a copy with the right one
         // has to help.
         let folder = tempfile::tempdir().map_err(no_place)?;
-        let path = folder.path().join("restore.db").display().to_string();
+        let place = folder.path().join("own");
+        private::make_folder(&place).map_err(no_place)?;
+        let path = place.join("restore.db").display().to_string();
         source
             .pragma_update(None, "page_size", wanted)
             .and_then(|()| source.execute("vacuum into ?1", [&path]))

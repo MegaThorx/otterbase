@@ -1,5 +1,4 @@
 //! The command line program of a database, going the way of its connection.
-#![cfg(unix)]
 
 mod common;
 
@@ -126,6 +125,9 @@ fn goes_through_encryption_with_a_password() {
 
 #[test]
 fn goes_through_a_tunnel() {
+    if std::env::var_os("OTTERBASE_TEST_WINE").is_some() {
+        return eprintln!("SKIPPED: Wine has no ssh");
+    }
     let Some(folder) = test_conn() else { return };
     askpass::set_helper(PathBuf::from(env!("CARGO_BIN_EXE_otterbase-askpass")));
     let core = Core::new().unwrap();
