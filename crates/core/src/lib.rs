@@ -11,6 +11,7 @@ mod batch;
 pub mod catalog;
 pub mod chart;
 pub mod client;
+pub mod compare;
 mod connection;
 pub mod data;
 pub mod ddl;

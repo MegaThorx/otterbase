@@ -1,0 +1,387 @@
+//! Some of the differences, with what they need, as a script.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt,
+    sync::Arc,
+};
+
+use super::{Entry, Item, Key, SchemaDiff, State, entries, key_of, owned, shell, sorted};
+use crate::{
+    catalog::*,
+    ddl::{Change, ChangeOptions, Plan, Renames, Warning},
+};
+
+/// Differences to be made, and those that have to come along.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chosen {
+    /// In the order of [`SchemaDiff::items`].
+    pub objects: Vec<ObjectRef>,
+    /// Which of them nobody asked for, and why they are there.
+    pub drawn_in: Vec<(ObjectRef, Reason)>,
+}
+
+/// Why an object has to change as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    /// This one wouldn't work without it.
+    NeededBy(ObjectRef),
+    /// It uses something that this one loses.
+    Uses(ObjectRef),
+}
+
+/// Reads as the rest of a sentence about the object.
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NeededBy(object) => write!(f, "needed by {}", object.short_name()),
+            Self::Uses(object) => write!(f, "uses {}", object.short_name()),
+        }
+    }
+}
+
+/// The way there, and the way back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Migration {
+    pub plan: Plan,
+    /// Turns the result into what was there before, as far as definitions go.
+    pub back: Plan,
+    /// What the way back can't bring back.
+    pub lost: Vec<String>,
+}
+
+/// What two states of an object have that others could rely on: columns and
+/// their types, keys, and labels.
+fn offers(entry: &Entry) -> HashSet<String> {
+    let mut found = HashSet::new();
+    match entry {
+        Entry::Relation(relation) => {
+            found.insert(format!("kind {:?}", relation.kind));
+            for column in &relation.columns {
+                found.insert(format!("column {} {}", column.name, column.type_name));
+            }
+            let is_key = |kind| matches!(kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique);
+            for key in relation.constraints.iter().filter(|c| is_key(c.kind)) {
+                found.insert(format!("key {:?}", key.columns));
+            }
+            for index in relation.indexes.iter().filter(|index| index.unique) {
+                found.insert(format!("index {:?}", index.columns));
+            }
+            found.insert(format!("partitions {:?}", relation.partition_key));
+        }
+        Entry::Type(data_type) => {
+            found.insert(format!("kind {:?}", data_type.kind));
+            found.extend(
+                data_type
+                    .labels
+                    .iter()
+                    .map(|label| format!("label {label}")),
+            );
+            for field in &data_type.fields {
+                found.insert(format!("field {} {}", field.name, field.type_name));
+            }
+            if let Some(domain) = &data_type.domain {
+                found.insert(format!("domain {}", domain.base_type));
+            }
+        }
+        Entry::Routine(routine) => {
+            found.insert(format!("result {:?}", routine.returns));
+            found.insert(format!("arguments {}", routine.arguments));
+        }
+        _ => {}
+    }
+    found
+}
+
+impl SchemaDiff {
+    /// Adds what the chosen objects can't do without. Objects that are the
+    /// same on both sides are left out.
+    pub fn choose(&self, objects: &[ObjectRef]) -> Chosen {
+        let (now, wanted) = (entries(&self.renamed), entries(&self.wanted));
+        let states: BTreeMap<Key, &Item> = self
+            .items
+            .iter()
+            .filter(|item| item.state != State::Same)
+            .map(|item| (key_of(&item.object), item))
+            .collect();
+        let mut users: BTreeMap<Key, Vec<Key>> = BTreeMap::new();
+        for (key, (_, entry)) in &now {
+            for need in entry.needs() {
+                users.entry(key_of(&need)).or_default().push(key.clone());
+            }
+        }
+        let mut open: Vec<Key> = objects.iter().map(key_of).collect();
+        open.retain(|key| states.contains_key(key));
+        let mut found: HashSet<Key> = open.iter().cloned().collect();
+        let mut drawn: Vec<(Key, Reason)> = Vec::new();
+        while let Some(key) = open.pop() {
+            let Some(item) = states.get(&key) else {
+                continue;
+            };
+            let mut add = |other: Key, reason: Reason| {
+                if other != key && states.contains_key(&other) && found.insert(other.clone()) {
+                    drawn.push((other.clone(), reason));
+                    open.push(other);
+                }
+            };
+            let (old, new) = (now.get(&key), wanted.get(&key));
+            if let Some((_, new)) = new {
+                let mut needs = new.needs();
+                if !item.object.name.schema.is_empty() {
+                    needs.push(ObjectRef::schema(item.object.name.schema.clone()));
+                }
+                for need in needs {
+                    let need = key_of(&need);
+                    let Some(other) = states.get(&need) else {
+                        continue;
+                    };
+                    let gains = match (now.get(&need), wanted.get(&need)) {
+                        (Some((_, old)), Some((_, new))) => {
+                            other.was.is_some() || !offers(new).is_subset(&offers(old))
+                        }
+                        (None, Some(_)) => true,
+                        _ => false,
+                    };
+                    if gains {
+                        add(need, Reason::NeededBy(item.object.clone()));
+                    }
+                }
+                // Its sequences may have been, or become, something else.
+                for sequence in owned(&self.wanted, &item.object) {
+                    let name = ObjectName::new(item.object.name.schema.clone(), &sequence.name);
+                    let sequence = key_of(&ObjectRef::new(ObjectKind::Sequence, name));
+                    if now.contains_key(&sequence) {
+                        add(sequence, Reason::NeededBy(item.object.clone()));
+                    }
+                }
+            }
+            if item.object.kind == ObjectKind::Sequence {
+                let of_table = self.renamed.schema(&item.object.name.schema);
+                let of_table = of_table.and_then(|schema| schema.sequence(&item.object.name.name));
+                if let Some((table, _)) = of_table.and_then(|s| s.owned_by.as_ref()) {
+                    let kind = ObjectKind::Relation(RelationKind::Table);
+                    let table = key_of(&ObjectRef::new(kind, table.clone()));
+                    add(table, Reason::Uses(item.object.clone()));
+                }
+            }
+            let Some((_, old)) = old else { continue };
+            if item.object.kind == ObjectKind::Schema && new.is_none() {
+                for other in now.values().map(|(object, _)| object) {
+                    if other.name.schema == item.object.name.schema {
+                        add(key_of(other), Reason::Uses(item.object.clone()));
+                    }
+                }
+            }
+            let loses = new.is_none_or(|(_, new)| !offers(old).is_subset(&offers(new)));
+            if loses {
+                for user in users.get(&key).into_iter().flatten() {
+                    add(user.clone(), Reason::Uses(item.object.clone()));
+                }
+            }
+        }
+        let place = |key: &Key| states.get(key).map(|item| item.object.clone());
+        let is_chosen =
+            |item: &&Item| item.state != State::Same && found.contains(&key_of(&item.object));
+        Chosen {
+            objects: self
+                .items
+                .iter()
+                .filter(is_chosen)
+                .map(|item| item.object.clone())
+                .collect(),
+            drawn_in: drawn
+                .into_iter()
+                .filter_map(|(key, reason)| Some((place(&key)?, reason)))
+                .collect(),
+        }
+    }
+
+    /// The names that change together with these objects.
+    fn renames_of(&self, chosen: &HashSet<Key>) -> Renames {
+        let mut renames = self.renames.clone();
+        let new_name = |name: &ObjectName| {
+            let mut objects = self.renames.objects.iter();
+            let found = objects.find(|(object, _)| object.name == *name);
+            found.map_or_else(|| name.clone(), |(_, new)| new.clone())
+        };
+        let has = |class: char, name: &ObjectName| {
+            chosen.contains(&(class, new_name(name), String::new()))
+        };
+        renames.objects.retain(|(object, new)| {
+            let renamed = ObjectRef {
+                name: new.clone(),
+                ..object.clone()
+            };
+            chosen.contains(&key_of(&renamed))
+        });
+        let of_chosen = |name: &ObjectName| has('r', name) || has('t', name);
+        renames.columns.retain(|(name, _, _)| of_chosen(name));
+        renames.labels.retain(|(name, _, _)| of_chosen(name));
+        renames
+    }
+
+    /// What is there with only the chosen differences made.
+    fn mixed(&self, chosen: &HashSet<Key>, renames: &Renames) -> Catalog {
+        let base = match self.writer() {
+            Some(ddl) if !renames.is_empty() => ddl.rename(&self.now, renames),
+            _ => self.now.clone(),
+        };
+        let mut schemas: BTreeMap<String, Schema> = base
+            .schemas
+            .iter()
+            .map(|schema| (schema.name.clone(), Schema::clone(schema)))
+            .collect();
+        let (now, wanted) = (entries(&self.renamed), entries(&self.wanted));
+        let mut server = base.server.as_deref().cloned();
+        for key in chosen {
+            let Some((object, old)) = now.get(key) else {
+                continue;
+            };
+            let (name, detail) = (&object.name.name, object.detail.as_deref());
+            if let (Entry::Extension(old), Some(server)) = (old, &mut server) {
+                server.extensions.retain(|other| other.name != old.name);
+            }
+            if object.kind == ObjectKind::Schema {
+                if !wanted.contains_key(key) {
+                    schemas.remove(&object.name.schema);
+                }
+                continue;
+            }
+            let Some(schema) = schemas.get_mut(&object.name.schema) else {
+                continue;
+            };
+            match old {
+                Entry::Relation(_) => {
+                    schema.relations.retain(|other| other.name != *name);
+                    schema.sequences.retain(|other| {
+                        let owner = other.owned_by.as_ref();
+                        owner.is_none_or(|(table, _)| *table != object.name)
+                    });
+                }
+                Entry::Routine(old) => schema.routines.retain(|other| {
+                    let is_it = other.name == *name && Some(other.signature.as_str()) == detail;
+                    !(is_it && other.kind == old.kind)
+                }),
+                Entry::Sequence(_) => schema.sequences.retain(|other| other.name != *name),
+                Entry::Type(_) => schema.types.retain(|other| other.name != *name),
+                Entry::Event(_) => schema.events.retain(|other| other.name != *name),
+                Entry::Schema(_) | Entry::Extension(_) => {}
+            }
+        }
+        // Schemas first, so that there is a place for the rest.
+        for key in chosen {
+            let Some((object, Entry::Schema(new))) = wanted.get(key) else {
+                continue;
+            };
+            let old = schemas.remove(&object.name.schema).unwrap_or_default();
+            let new = Schema {
+                loaded: true,
+                relations: old.relations,
+                routines: old.routines,
+                sequences: old.sequences,
+                types: old.types,
+                events: old.events,
+                ..shell(new)
+            };
+            schemas.insert(new.name.clone(), new);
+        }
+        for key in chosen {
+            let Some((object, new)) = wanted.get(key) else {
+                continue;
+            };
+            if let (Entry::Extension(new), Some(server)) = (new, &mut server) {
+                server.extensions.push((*new).clone());
+                server.extensions.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+            let Some(schema) = schemas.get_mut(&object.name.schema) else {
+                continue;
+            };
+            match *new {
+                Entry::Relation(new) => {
+                    schema.relations.push(new.clone());
+                    let sequences = owned(&self.wanted, object).into_iter().cloned();
+                    let sequences: Vec<_> = sequences.collect();
+                    let is_new = |name: &String| sequences.iter().any(|s| s.name == *name);
+                    schema.sequences.retain(|other| !is_new(&other.name));
+                    schema.sequences.extend(sequences);
+                }
+                Entry::Routine(new) => schema.routines.push(new.clone()),
+                Entry::Sequence(new) => schema.sequences.push(new.clone()),
+                Entry::Type(new) => schema.types.push(new.clone()),
+                Entry::Event(new) => schema.events.push(new.clone()),
+                Entry::Schema(_) | Entry::Extension(_) => {}
+            }
+        }
+        sorted(Catalog {
+            schemas: schemas.into_values().map(Arc::new).collect(),
+            server: server.map(Arc::new),
+        })
+    }
+
+    /// The script that makes these differences. `None` if none can be written
+    /// for this database. Get `chosen` from [`choose`](Self::choose), or
+    /// something may be missing.
+    pub fn migrate(&self, chosen: &Chosen, options: &ChangeOptions) -> Option<Migration> {
+        let ddl = self.writer().filter(|ddl| ddl.can_alter())?;
+        let keys: HashSet<Key> = chosen.objects.iter().map(key_of).collect();
+        let renames = self.renames_of(&keys);
+        let mixed = self.mixed(&keys, &renames);
+        let options = ChangeOptions {
+            include: self.include,
+            ..options.clone()
+        };
+        let plan = ddl.alter(Change {
+            from: &self.now,
+            to: &mixed,
+            renames: &renames,
+            options: &options,
+        })?;
+        let back = ddl.alter(Change {
+            from: &mixed,
+            to: &self.now,
+            renames: &reversed(&renames),
+            options: &options,
+        })?;
+        let mut lost: Vec<String> = Vec::new();
+        for step in &plan.steps {
+            for warning in &step.warnings {
+                if let Warning::LosesData(text) = warning {
+                    let line = format!("{}: {text}", step.step.object.name);
+                    if !lost.contains(&line) {
+                        lost.push(line);
+                    }
+                }
+            }
+        }
+        Some(Migration { plan, back, lost })
+    }
+}
+
+/// The same renames for the way back.
+fn reversed(renames: &Renames) -> Renames {
+    let new_name = |name: &ObjectName| {
+        let mut objects = renames.objects.iter();
+        let found = objects.find(|(old, _)| old.name == *name);
+        found.map_or_else(|| name.clone(), |(_, new)| new.clone())
+    };
+    let turn = |parts: &[(ObjectName, String, String)]| {
+        let parts = parts.iter();
+        let parts = parts.map(|(name, old, new)| (new_name(name), new.clone(), old.clone()));
+        parts.collect()
+    };
+    Renames {
+        objects: renames
+            .objects
+            .iter()
+            .map(|(old, new)| {
+                let object = ObjectRef {
+                    name: new.clone(),
+                    ..old.clone()
+                };
+                (object, old.name.clone())
+            })
+            .collect(),
+        columns: turn(&renames.columns),
+        labels: turn(&renames.labels),
+    }
+}
