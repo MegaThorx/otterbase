@@ -359,7 +359,7 @@ impl Comparison {
         if let Some((own, there)) = &self.schema {
             // Another schema could have that name already.
             now.schemas.retain(|schema| schema.name != *own);
-            now = self.ddl.rename(&now, &to_schema(there, own));
+            now = rename_schema(self.ddl, &now, there, own);
         }
         now
     }
@@ -450,11 +450,40 @@ impl Comparison {
     }
 }
 
-fn to_schema(old: &str, new: &str) -> Renames {
-    Renames {
+/// The catalog with this schema under a name that no other one there has.
+fn rename_schema(ddl: &dyn DdlWriter, catalog: &Catalog, old: &str, new: &str) -> Catalog {
+    let renames = Renames {
         objects: vec![(ObjectRef::schema(old), ObjectName::new(new, ""))],
         ..Renames::default()
+    };
+    let renamed = ddl.rename(catalog, &renames);
+    let Some(schema) = renamed.schema(old) else {
+        return renamed;
+    };
+    let mut renames = Renames::default();
+    // Where a schema keeps its name for good, its tables move to another one.
+    let relations = schema.relations.iter();
+    let relations = relations.map(|one| (ObjectKind::Relation(one.kind), &one.name));
+    let sequences = schema.sequences.iter();
+    let sequences = sequences.map(|one| (ObjectKind::Sequence, &one.name));
+    for (kind, name) in relations.chain(sequences) {
+        let object = ObjectRef::new(kind, ObjectName::new(old, name.clone()));
+        renames
+            .objects
+            .push((object, ObjectName::new(new, name.clone())));
     }
+    let mut catalog = ddl.rename(catalog, &renames);
+    let moved = catalog.schema(new).map(|there| Schema {
+        name: new.to_owned(),
+        relations: there.relations.clone(),
+        sequences: there.sequences.clone(),
+        ..(**schema).clone()
+    });
+    catalog.schemas.retain(|schema| schema.name != old);
+    if let Some(moved) = moved {
+        super::put(&mut catalog, moved);
+    }
+    catalog
 }
 
 /// The model with one of its schemas under another name.
@@ -472,7 +501,7 @@ fn with_schema(ddl: &dyn DdlWriter, model: &Model, from: &str, to: &str) -> Mode
     });
     let columns = model.renames.columns.iter();
     Model {
-        catalog: ddl.rename(&model.catalog, &to_schema(from, to)),
+        catalog: rename_schema(ddl, &model.catalog, from, to),
         renames: Renames {
             objects: objects.collect(),
             columns: columns

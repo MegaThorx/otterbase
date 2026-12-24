@@ -11,6 +11,7 @@ use common::{
 };
 use otterbase_core::{
     catalog::*,
+    driver::Session,
     model::{Comparison, Model, State},
 };
 
@@ -272,6 +273,7 @@ fn a_model_moves_to_another_schema(variable: &str) {
     let session = session.unwrap().unwrap();
     let run_id = std::process::id();
     let (a, b) = (format!("model_{run_id}_a"), format!("model_{run_id}_b"));
+    let _dropped = Dropped(&session, [a.clone(), b.clone()]);
     for sql in [
         format!("create database {a}"),
         format!("create database {b}"),
@@ -281,7 +283,7 @@ fn a_model_moves_to_another_schema(variable: &str) {
                 email varchar(80) character set ascii not null default 'none',
                 mood enum('sad', 'it''s ok') default 'sad' comment 'How ''they'' are',
                 made timestamp not null default current_timestamp on update current_timestamp,
-                twice int generated always as (id * 2) virtual,
+                size int generated always as (length(email) * 2) virtual,
                 unique by_email (email), key by_mood (mood, made desc),
                 constraint has_at check (email like '%@%')
             ) comment = 'People'"
@@ -317,6 +319,7 @@ fn a_model_moves_to_another_schema(variable: &str) {
     let major = connection.server().major;
     let compare =
         |schema: &str| Comparison::new(ddl, major, &model, &read(), Some((&a, schema))).unwrap();
+    assert_eq!(model.tables().count(), 2, "{text}");
     assert_eq!(compare(&a).differences, [], "{text}");
 
     let comparison = compare(&b);
@@ -341,9 +344,16 @@ fn a_model_moves_to_another_schema(variable: &str) {
     let settled = comparison.settle(&changed, &[ObjectName::new(b.clone(), "customers")].into());
     let comparison = Comparison::new(ddl, major, &settled, &read(), Some((&a, &b))).unwrap();
     assert_eq!(comparison.differences, []);
+}
 
-    for name in [&a, &b] {
-        common::run(&session, &format!("drop database {name}"));
+/// Databases that go even if a check fails.
+struct Dropped<'a>(&'a Session, [String; 2]);
+
+impl Drop for Dropped<'_> {
+    fn drop(&mut self) {
+        for name in &self.1 {
+            let _ = common::fetch(self.0, &format!("drop database if exists {name}"));
+        }
     }
 }
 
