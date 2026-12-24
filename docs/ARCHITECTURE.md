@@ -388,10 +388,11 @@ A `Schedule` in the store holds a `Plan`: when it runs (`When`), its steps, and 
 Each `Step` is a `Job` with a connection. `otterbase schedule run ID` does the work, for “Run now”
 as well as for the system, so both do the same. All that the system knows is the number of the job.
 
-- `schedule/system` makes the system start jobs. `System` is the trait for it, `systemd.rs` writes
-  user timers. For launchd or the Task Scheduler, implement it next to that and return it from
-  `native()`. Tests and the hidden display use a fake, `scripts/test-systemd` a real systemd in a
-  container. Never try it on the user's own.
+- `schedule/system` makes the system start jobs. `System` is the trait for it. `systemd.rs` writes
+  user timers, `launchd.rs` agents, and `task_scheduler.rs` tasks. Tests and the hidden display use a
+  fake, `scripts/test-systemd` a real systemd in a container. Never try it on the user's own.
+- launchd and the Task Scheduler can't be told every time exactly, so they start some jobs too often.
+  `told_at` says so, and `schedule run --by-timer` asks `is_due` before it does anything.
 - Nobody can answer a question while a job runs. So `unattended_keychain()` fails at once if the
   keychain is locked, and nothing else may ask either.
 - What needs a question in the window needs an agreement here. `Work::read` finds out what a step
@@ -455,8 +456,8 @@ so that a full disk doesn't go unnoticed.
 ### Passwords
 
 Passwords only ever go into `Secrets`. `keychain()` returns the one of the system: the Secret
-Service on Linux, and `NoSecrets` where there is none yet. For Windows and macOS, implement the
-trait next to `keychain/secret_service.rs` and return it there.
+Service on Linux, the login keychain on macOS, and the Credential Manager on Windows, which takes no
+secret longer than 2560 bytes. `NoSecrets` stands in elsewhere.
 
 `Vault` puts a memory in front of it and follows the connection's `Remember`: in the keychain,
 until Otterbase quits, or never. A keychain can wait for the user to unlock it, so the app only
@@ -742,6 +743,32 @@ definition, and new texts are tried under another name before anything changes. 
 that a rename sets, something empty is made first, as only some users may do that. A name that
 exists is refused by `Changed::is_taken`, because a plan would drop what has it.
 `features/rename.rs` shows all of it before it runs.
+
+## Windows and macOS
+
+What differs between systems is behind one interface with a file for each, so that nothing else asks
+where it runs:
+
+| In `crates/core/src` | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| `private.rs`: files that only the user may open | modes | modes | access lists |
+| `socket.rs`: `Listener`, for programs of PostgreSQL | Unix socket | Unix socket | Unix socket |
+| `socket.rs`: `PipeListener`, for our own and those of MySQL | Unix socket | Unix socket | named pipe |
+| `process.rs`: `Group`, a program that ends with us, with all it started | parent death signal | a watching shell | job object |
+| `transport/ssh`: how streams get through `ssh` | forwarded socket | forwarded socket | one `ssh -W` for each |
+
+- Never listen on a TCP port in place of a private socket. Every user of the computer could connect.
+- The `ssh` of Windows can't forward sockets. So each session has an `ssh` of its own, and its
+  streams are the input and output of that. It can't lead to a socket on the far side. Tests do the
+  same on Linux if `OTTERBASE_TEST_SSH_STREAMS` is set.
+- What a system lacks isn't offered, or an error says what is missing. Nothing fails silently.
+- The menus are at the top of the screen on macOS, see `registry/macos.rs`. Write `secondary` for Cmd
+  or Ctrl.
+- `otterbase.exe` is a program with windows, and a shell doesn't wait for those. `crates/console`
+  becomes `otterbase.com`, which does.
+- `scripts/icons` makes all pictures in `assets/icon` from the two SVG files there. X11 gets the icon
+  from the program, Wayland from the `.desktop` file that has the name in `app_id`, Windows from the
+  resource in `crates/app/build.rs`, and macOS from the bundle.
 
 ## Tests
 

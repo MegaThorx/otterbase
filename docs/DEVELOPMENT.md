@@ -88,4 +88,25 @@ The hidden display has no keychain. To try one, build the mock with
 `cargo build -p otterbase-store --example mock_keychain` and start it first in the same
 `scripts/hidden` command.
 
+## Windows and macOS
+
+`scripts/cross` checks both from Linux, without the SDK of either. It needs zig and `llvm-rc`, and for
+tests on Windows also Wine:
+
+```bash
+cargo install cargo-zigbuild --locked --root target/tools
+rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin
+scripts/cross windows clippy --workspace --all-targets -- -D warnings
+scripts/cross windows test -p otterbase-core --lib
+scripts/cross macos clippy --workspace --all-targets -- -D warnings
+```
+
+Wine has a prefix of its own in `target/wine` and runs on the hidden display. It has no Unix sockets,
+and lacks what the toolkit needs to open the window. Tests that need them are skipped there, and say so. Programs for
+macOS can't be linked.
+
+These builds are only for tests. `.github/workflows/build.yml` builds, tests, and packs on the systems
+themselves. There, `OTTERBASE_TEST_JOBS` lets tests use the real launchd and Task Scheduler, and
+`OTTERBASE_TEST_KEYCHAIN` the real keychain of macOS. Don't set them on a computer that somebody uses.
+
 A feature is ticked in [ROADMAP.md](ROADMAP.md) only when it works in the real app and has tests.
