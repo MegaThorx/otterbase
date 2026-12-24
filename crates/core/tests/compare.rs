@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::sync::{Mutex, PoisonError};
+
 use common::{fetch, place::Place, run};
 use otterbase_core::{
     catalog::*,
@@ -70,9 +72,12 @@ fn differences(
         .collect()
 }
 
-/// One test, so that nobody else has a scratch database meanwhile.
+/// Whoever has it is the only one with a scratch database.
+static SCRATCH: Mutex<()> = Mutex::new(());
+
 #[test]
 fn scripts_and_snapshots_say_what_a_schema_says() {
+    let _alone = SCRATCH.lock().unwrap_or_else(PoisonError::into_inner);
     for place in Place::all() {
         let name = "compare_script";
         place.schema(name);
@@ -229,6 +234,7 @@ fn scripts_and_snapshots_say_what_a_schema_says() {
 /// Everything a schedule or the command line would do.
 #[test]
 fn a_job_changes_a_schema_and_says_what_it_did() {
+    let _alone = SCRATCH.lock().unwrap_or_else(PoisonError::into_inner);
     for place in Place::all() {
         let on = place.connection.label().to_string();
         let folder = tempfile::tempdir().unwrap();
