@@ -14,13 +14,22 @@ use crate::{
     random::{Dice, Model},
 };
 
-fn diff(bench: &Bench<'_>, now: &Catalog, wanted: &Catalog, renames: &Renames) -> SchemaDiff {
+fn diff(
+    bench: &Bench<'_>,
+    now: &Catalog,
+    wanted: &Catalog,
+    renames: &Renames,
+    owners: bool,
+) -> SchemaDiff {
     let server = bench.session.server();
     SchemaDiff::new(
         now,
         wanted,
         &SchemaPair::by_name(now, wanted),
-        Options::default(),
+        Options {
+            owners,
+            ..Options::default()
+        },
         renames.clone(),
         bench.connection.dialect(),
         (server, server),
@@ -44,18 +53,20 @@ fn is_warned(plan: &Plan, error: &str) -> bool {
     })
 }
 
-/// Makes one of the differences, or all of them.
+/// Makes one of the differences, or all of them. The window and the jobs leave
+/// `owners` out.
 fn try_some(
     bench: &Bench<'_>,
     (from, to): (&str, &str),
     renames: &Renames,
+    owners: bool,
     pick: Option<&mut dyn FnMut(usize) -> usize>,
 ) -> Result<(), String> {
     bench.fill(to)?;
     let wanted = bench.read();
     bench.fill(from)?;
     let now = bench.read();
-    let all = diff(bench, &now, &wanted, renames);
+    let all = diff(bench, &now, &wanted, renames, owners);
     let items = all.items().iter();
     let different: Vec<_> = items.filter(|item| item.state != State::Same).collect();
     let whole = bench.plan(&now, &wanted, renames);
@@ -90,7 +101,7 @@ fn try_some(
             false => wrong(error),
         };
     }
-    let rest = diff(bench, &bench.read(), &wanted, &Renames::default());
+    let rest = diff(bench, &bench.read(), &wanted, &Renames::default(), owners);
     for object in &chosen.objects {
         if let Some(item) = rest.item(object)
             && item.state != State::Same
@@ -159,7 +170,8 @@ fn some_differences_are_made_and_taken_back() {
                         "all" => None,
                         _ => Some(&mut pick),
                     };
-                    if let Err(error) = try_some(&bench, (from, to), renames, pick) {
+                    if let Err(error) = try_some(&bench, (from, to), renames, part == "last", pick)
+                    {
                         failures.push(format!("{} ({way}, {part}, {own})\n{error}", case.name));
                     }
                 }
@@ -191,7 +203,13 @@ fn random_differences_are_made_and_taken_back() {
             let maria = server.is_maria;
             let pair = [&from, &to].map(|model| model.sql(maria));
             let mut pick = |count: usize| dice.below(count);
-            if let Err(error) = try_some(&bench, (&pair[0], &pair[1]), &renames, Some(&mut pick)) {
+            if let Err(error) = try_some(
+                &bench,
+                (&pair[0], &pair[1]),
+                &renames,
+                seed % 2 == 0,
+                Some(&mut pick),
+            ) {
                 failures.push(format!(
                     "seed {seed}\n{error}\n\nfrom\n{}\nto\n{}",
                     pair[0], pair[1]
