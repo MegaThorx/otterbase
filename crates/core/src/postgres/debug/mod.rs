@@ -12,6 +12,8 @@ mod track;
 
 use async_trait::async_trait;
 
+pub(super) use actor::NOTHING;
+
 use super::dialect::PostgresDialect;
 use crate::{
     Connection, Dialect as _, QueryError, Session,

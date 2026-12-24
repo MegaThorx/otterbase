@@ -745,6 +745,14 @@ fn crash_child() {
             call.waiting();
             call
         }
+        "holding another" => {
+            let mut call = start(&connection, id("on_change"), Launch::Wait, &[], true);
+            call.waiting();
+            println!("\nWAITING");
+            assert!(matches!(call.important(), Event::Attached(_)));
+            call.stop();
+            call
+        }
         "undecided" => {
             let sql = "select otter_debug.outer_f(1)";
             let mut call = start(&connection, id("outer_f"), launch(sql), &[], true);
@@ -769,6 +777,7 @@ fn a_crash_leaves_nothing_behind() {
             "running",
             "waiting",
             "undecided",
+            "holding another",
         ] {
             let mut child = Program::new(std::env::current_exe().unwrap())
                 .args(["--exact", "crash_child", "--nocapture"])
@@ -777,17 +786,31 @@ fn a_crash_leaves_nothing_behind() {
                 .spawn()
                 .unwrap();
             let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-            let ready = lines.map_while(Result::ok).any(|line| line == "READY");
-            assert!(ready, "{state}");
+            let mut lines = lines.map_while(Result::ok);
+            let other = server.core.connect(&server.url).recv_blocking();
+            let other = other.unwrap().unwrap();
+            let held = (state == "holding another").then(|| {
+                assert!(lines.any(|line| line == "WAITING"));
+                other.execute("insert into otter_debug.river values (7, 'ilz')", 10)
+            });
+            assert!(lines.any(|line| line == "READY"), "{state}");
             // Longer than any timer of the sessions.
             std::thread::sleep(Duration::from_secs(6));
             // Kills it without any chance to clean up.
             child.kill().unwrap();
             child.wait().unwrap();
             eprintln!("killed while {state}");
+            if let Some(held) = held {
+                // The other session goes on as if nothing had been.
+                let last = common::events(&held).pop();
+                assert!(
+                    matches!(last, Some(QueryEvent::Finished { .. })),
+                    "{last:?}"
+                );
+            }
             server.assert_clean(1);
         }
-        assert_eq!(server.rivers(), 0);
+        assert_eq!(server.rivers(), 1);
     }
 }
 
@@ -861,5 +884,84 @@ fn says_that_the_call_was_ended() {
         debugged.send(Command::Continue);
         assert!(debugged.ended().is_some());
         server.assert_clean(1);
+    }
+}
+
+/// Creating a database interrupts every session of the server, and with that
+/// the extension.
+#[test]
+fn ends_in_order_when_it_is_interrupted() {
+    let _one = one_at_a_time();
+    for server in servers() {
+        let mut call = server.call("outer_f", "select otter_debug.outer_f(1000)");
+        call.stop();
+        let (noise, is_over) = std::sync::mpsc::channel::<()>();
+        let watcher = &server.watcher;
+        let why = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                while is_over.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                    run(watcher, "create database otter_debug_noise");
+                    run(watcher, "drop database otter_debug_noise");
+                }
+            });
+            // Ends the noise, also if this panics.
+            let _noise = noise;
+            (0..300).find_map(|_| {
+                call.send(Command::StepOver);
+                match call.important() {
+                    Event::Stopped(_) => None,
+                    Event::Ended(why) => Some(why),
+                    event => panic!("{event:?}"),
+                }
+            })
+        });
+        // None at all would be better still.
+        if let Some(why) = why {
+            assert!(why.unwrap().contains("was interrupted"));
+        }
+        drop(call);
+        server.assert_clean(1);
+        assert_eq!(server.rivers(), 0);
+    }
+}
+
+#[test]
+fn a_read_only_connection_stays_that() {
+    let _one = one_at_a_time();
+    for server in servers() {
+        let (_core, connection) = open_url(&server.url, |profile| {
+            profile.params.read_only = true;
+        });
+        let launch = |sql: &str, in_transaction| Launch::Call {
+            sql: sql.into(),
+            in_transaction,
+        };
+        // Reading can be debugged as anywhere. The server refuses the rest.
+        let sql = "select otter_debug.outer_f(1)";
+        let mut call = start(
+            &connection,
+            server.id("outer_f"),
+            launch(sql, true),
+            &[],
+            true,
+        );
+        call.stop();
+        call.send(Command::Continue);
+        let error = call.end().error.expect("it wrote");
+        assert_eq!(error.code.as_deref(), Some("25006"), "{error:?}");
+        call.ended();
+        // This isn't even sent.
+        let sql = "call otter_debug.commits()";
+        let mut call = start(
+            &connection,
+            server.id("commits"),
+            launch(sql, false),
+            &[],
+            true,
+        );
+        let error = call.end().error.expect("it was sent");
+        assert!(error.message.contains("read-only"), "{error:?}");
+        call.ended();
+        assert_eq!(server.rivers(), 0);
     }
 }

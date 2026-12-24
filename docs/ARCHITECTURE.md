@@ -709,10 +709,12 @@ The extension is easy to break, so these rules matter:
 - Only select a frame in which the debugger has stopped. Reading any other crashes the **server**
   after a few times. `Track` keeps count of what is safe, and the tab says so for the others.
 - Nothing may interrupt the proxy while it waits for the target: no timer (`statement_timeout`, or
-  the one for statistics that starts when a session is idle outside a transaction) and no reload of
-  the settings. A timer that is already running goes off even after the setting is 0, so after
-  attaching it is slept through. If something interrupts it all the same, `Proxy::recover` reads the
-  answer that was left.
+  the one for statistics that starts when a session is idle outside a transaction). A timer that is
+  already running goes off even after the setting is 0, so after attaching it is slept through.
+- Signals of the server interrupt it as well: new settings, or anybody who creates or drops a
+  database. `Proxy::recover` reads the answer that was left if a step had been running for a while.
+  Otherwise half an answer may be waiting, which the extension can't cope with, so the debugging
+  ends and says why.
 - The proxy has to `settle` the target before it goes away. With the wrong `errno` left over, the
   target would read from the closed connection forever, and not even `pg_terminate_backend` ends it.
 - Waiting for a target takes turns with a short time limit. A waiting proxy doesn't notice that the
@@ -720,7 +722,8 @@ The extension is easy to break, so these rules matter:
 - Every command to the target takes about 80 ms, so stops that nobody asked for are expensive.
 - There are 50 places for debugged sessions on the whole server. The extension keeps the place of a
   call that ended well, and without one, a call runs without any stop. So `Actor::reserve` takes the
-  place with an empty `DO` block (function 0) before the call, and `Actor::release` runs that block
+  place with an empty `DO` block (function 0, the only block that a read-only session
+  may send) before the call, and `Actor::release` runs that block
   again when the proxy is gone, as only a failed connection frees a place. The sessions of others
   can't be made to do that, so a server that debugs many of them needs a restart at some point.
 - There is room for about 20 breakpoints on the whole server, and only superusers may set them.

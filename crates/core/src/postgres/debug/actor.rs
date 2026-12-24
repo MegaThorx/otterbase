@@ -9,7 +9,7 @@ use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use super::{
     Code,
-    proxy::{Move, Place, Proxy, Quiet, RawVariable},
+    proxy::{Move, Place, Proxy, Quiet, RawVariable, was_interrupted},
     read,
     track::Track,
 };
@@ -31,8 +31,9 @@ const NO_LIMITS: &str = "set statement_timeout = 0; set lock_timeout = 0; \
 /// Not every system can do that.
 const NOTICE_LOSS: &str = "set client_connection_check_interval = '2s'";
 
-/// Does nothing. The extension knows such a block as function 0.
-const NOTHING: &str = "do 'begin perform 1; end'";
+/// Does nothing, so a read-only session may run it, too. The extension knows
+/// such a block as function 0.
+pub const NOTHING: &str = "do 'begin perform 1; end'";
 
 const NO_ROOM: &str = "The server has no room for another debugging session, so nothing ran. Its \
     debugger only has room for 50, and doesn't notice when some of them end. An administrator has \
@@ -40,6 +41,11 @@ const NO_ROOM: &str = "The server has no room for another debugging session, so 
 
 /// How often to look whether the call of another session is over.
 const LOOK: Duration = Duration::from_millis(500);
+
+/// A step that was interrupted can go on. A list of variables that was only read
+/// in part can't, as the rest of it would pass for the next answer.
+const INTERRUPTED: &str = "The debugger of the server was interrupted. That can happen when \
+     somebody creates or drops a database, for example. Start it again.";
 
 /// How long one try to attach takes, for our own call and for that of others.
 const OUR_ROUND: Duration = Duration::from_millis(100);
@@ -102,7 +108,10 @@ pub async fn run(connection: Connection, plan: Plan, controls: Controls) {
         result = actor.drive() => result,
     };
     actor.clean_up().await;
-    let reason = result.err().map(|error| error.message);
+    let reason = result.err().map(|error| match was_interrupted(&error) {
+        true => INTERRUPTED.to_owned(),
+        false => error.message,
+    });
     actor.tell(Event::Ended(reason));
 }
 
@@ -625,8 +634,7 @@ impl Actor {
                 None => tokio::select! {
                     biased;
                     command = commands.recv() => command,
-                    // What it said just before the stop may arrive late. It
-                    // can also be ended by somebody else.
+                    // What it said just before the stop may arrive late.
                     event = next(events.as_ref()) => {
                         self.over = self.heard(event);
                         match self.over {

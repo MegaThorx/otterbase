@@ -190,7 +190,8 @@ Each phase ends with something usable.
   won't work on every hosted database. It is for PostgreSQL 14 and newer, and was tried with 15 to
   18. Records, `NEW`, and `OLD` can't be read, as the extension doesn't give them out. It only has
   room for 50 debugged sessions, and forgets to give the place of a foreign one back, so a server
-  that waits for many calls of others needs a restart at some point. The tab says so.
+  that waits for many calls of others needs a restart at some point. Creating or dropping a
+  database on the same server can end the debugging. The tab says so in both cases.
 - 7.8 needs `pg_stat_statements` preloaded and enabled on the server, and for MySQL and MariaDB
   the performance schema, which MariaDB has off by default.
 - 6.7 needs a second database type, so it can't come before MySQL.

@@ -1,6 +1,9 @@
 //! The session that controls the call, through the functions of the extension.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use serde::Deserialize;
 use tokio::sync::Mutex;
@@ -30,6 +33,9 @@ const SETTINGS: &str = "set statement_timeout = 0; set lock_timeout = 0; \
      set log_min_messages = fatal; set log_min_error_statement = panic; \
      set tcp_keepalives_idle = 30; set tcp_keepalives_interval = 10; \
      set tcp_keepalives_count = 3";
+
+/// Longer than any command that the target answers at once.
+const LONG: Duration = Duration::from_millis(250);
 
 /// The target waits after each command, and has to be left in order before we
 /// go away. Whoever has this knows that no command is on its way.
@@ -97,10 +103,18 @@ impl RawVariable {
     }
 }
 
-/// Whether a signal, such as for new settings of the server, made the proxy
-/// give up waiting. The target knows nothing of that.
-fn was_interrupted(error: &QueryError) -> bool {
+/// Whether a signal, such as for new settings of the server or a database that
+/// was created or dropped, made the proxy give up waiting. The target knows nothing of that.
+pub fn was_interrupted(error: &QueryError) -> bool {
     error.message.contains("select() failed")
+}
+
+/// Whether the answer to an interrupted step can still be read. It comes in two
+/// parts, about 40 ms apart. After an interruption between them the extension
+/// would take the second for the length of the next answer, and wait forever.
+/// That is only unlikely where the target has been busy for much longer.
+fn can_recover(error: &QueryError, began: Instant) -> bool {
+    was_interrupted(error) && began.elapsed() > LONG
 }
 
 fn garbled() -> QueryError {
@@ -232,8 +246,8 @@ impl Proxy {
 
     /// Where the target stopped first.
     pub async fn first_stop(&self) -> Result<Breakpoint, QueryError> {
-        let call = format!("pldbg_wait_for_breakpoint({})", self.listener);
-        self.place_after_all(&call).await
+        self.place(&format!("pldbg_wait_for_breakpoint({})", self.listener))
+            .await
     }
 
     /// Lets the target go on, and waits until it stops again.
@@ -243,14 +257,10 @@ impl Proxy {
             Move::Over => "pldbg_step_over",
             Move::Continue => "pldbg_continue",
         };
-        self.place_after_all(&format!("{function}({})", self.listener))
-            .await
-    }
-
-    /// Any signal, such as an old timer, interrupts the wait for the target.
-    async fn place_after_all(&self, call: &str) -> Result<Breakpoint, QueryError> {
-        match self.place(call).await {
-            Err(error) if was_interrupted(&error) => self.recover().await,
+        let began = Instant::now();
+        let result = self.place(&format!("{function}({})", self.listener)).await;
+        match result {
+            Err(error) if can_recover(&error, began) => self.recover().await,
             result => result,
         }
     }
@@ -260,8 +270,9 @@ impl Proxy {
     async fn recover(&self) -> Result<Breakpoint, QueryError> {
         let again = format!("pldbg_select_frame({}, 0)", self.listener);
         let place = loop {
+            let began = Instant::now();
             match self.place(&again).await {
-                Err(error) if was_interrupted(&error) => {}
+                Err(error) if can_recover(&error, began) => {}
                 result => break result?,
             }
         };

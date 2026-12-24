@@ -510,6 +510,10 @@ where p.proname in ({names})"
     }
 
     fn read_only_violation(&self, statement: &str) -> Option<String> {
+        // Every other block could do anything.
+        if statement.trim() == super::debug::NOTHING {
+            return None;
+        }
         let words = Words::of(statement);
         let refuse = |what: &str| Some(format!("This connection is read-only: {what}"));
         let first = words.at(0);
@@ -910,6 +914,7 @@ mod tests {
             "explain select \"insert\" from a",
             "begin isolation level repeatable read read only",
             "show transaction_read_only",
+            "do 'begin perform 1; end'",
             "select current_setting('transaction_read_only')",
             "set search_path = a",
             "reset all",
@@ -944,6 +949,7 @@ mod tests {
             "set transaction read write",
             "set session characteristics as transaction read write",
             "set transaction_read_only = off",
+            "do 'begin perform 2; end'",
             "set session \"default_transaction_read_only\" to off",
             "reset default_transaction_read_only",
             "select set_config('default_transaction_read_only', 'off', false)",
