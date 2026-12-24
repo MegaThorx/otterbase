@@ -12,7 +12,10 @@ mod tests;
 use std::ops::Range;
 
 use super::{analysis::Resolver, format::KeywordCase, fuzzy::fuzzy};
-use crate::{catalog::Catalog, dialect::Dialect};
+use crate::{
+    catalog::Catalog,
+    dialect::{Dialect, TokenKind, tokens},
+};
 use context::Place;
 
 /// More than anybody reads.
@@ -80,6 +83,16 @@ pub enum ItemKind {
 
 pub fn complete(request: &Request) -> Completions {
     let offset = request.offset;
+    if let Some(body) = body_at(request) {
+        let start = body.start + statement_in(&request.sql[body.start..offset], request.dialect);
+        let mut found = complete(&Request {
+            sql: &request.sql[start..body.end],
+            offset: offset - start,
+            ..*request
+        });
+        found.range = found.range.start + start..found.range.end + start;
+        return found;
+    }
     let statements = request.dialect.split(request.sql);
     let ended = statements.iter().rfind(|statement| {
         // Without a semicolon, only white space can be behind it.
@@ -98,6 +111,75 @@ pub fn complete(request: &Request) -> Completions {
     });
     found.range = found.range.start + from..found.range.end + from;
     found
+}
+
+/// The text between `$$` and `$$` if the cursor is in there, as the body of a
+/// routine is SQL as well.
+fn body_at(request: &Request) -> Option<Range<usize>> {
+    let (sql, offset) = (request.sql, request.offset);
+    // Most texts have none.
+    if !sql[..offset].contains('$') {
+        return None;
+    }
+    let mut first = None;
+    let mut found = None;
+    for token in tokens(sql, request.dialect.lex_rules()) {
+        if token.range.end >= offset {
+            found = Some(token);
+            break;
+        }
+        match token.kind {
+            TokenKind::Semicolon => first = None,
+            TokenKind::Comment => {}
+            _ => first = first.or(Some(token.range)),
+        }
+    }
+    let (token, first) = (found?, &sql[first?]);
+    if !["create", "do"]
+        .iter()
+        .any(|word| first.eq_ignore_ascii_case(word))
+    {
+        return None;
+    }
+    let text = &sql[token.range.clone()];
+    if token.kind != TokenKind::String || !text.starts_with('$') {
+        return None;
+    }
+    let tag = text[1..].find('$')? + 2;
+    let start = token.range.start + tag;
+    let end = match token.finished {
+        true => token.range.end - tag,
+        false => token.range.end,
+    };
+    (start <= offset && offset <= end).then_some(start..end)
+}
+
+/// Where the last statement starts, behind words of a procedural language
+/// that no `;` separates from it.
+fn statement_in(body: &str, dialect: &dyn Dialect) -> usize {
+    let is = |word: &str, all: &[&str]| all.iter().any(|one| word.eq_ignore_ascii_case(one));
+    let mut start = 0;
+    let mut before = "";
+    for token in tokens(body, dialect.lex_rules()) {
+        let word = &body[token.range.clone()];
+        let starts = is(
+            word,
+            &["select", "insert", "update", "delete", "with", "perform"],
+        );
+        if token.kind == TokenKind::Semicolon {
+            start = token.range.end;
+        } else if is(before, &["begin", "loop", "declare"])
+            || starts && is(before, &["then", "else", "query", "in", "for"])
+        {
+            start = token.range.start;
+        }
+        before = word;
+    }
+    match is(before, &["begin", "loop", "declare"]) {
+        // Nothing follows yet.
+        true => body.len(),
+        false => start,
+    }
 }
 
 fn complete_statement(request: &Request) -> Completions {

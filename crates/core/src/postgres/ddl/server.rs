@@ -26,9 +26,9 @@ impl<'a> Writer<'a> {
             self.privileges(Stage::Last, &default.objects, &default.privileges);
             for (_, step) in &mut self.steps[before..] {
                 // The kind of object stands alone here.
-                step.sql = format!(
+                step.step.sql = format!(
                     "ALTER DEFAULT PRIVILEGES FOR ROLE {role} IN SCHEMA {name} {}",
-                    step.sql
+                    step.step.sql
                 );
             }
         }

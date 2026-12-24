@@ -1,6 +1,6 @@
 //! Tabs to write and run SQL in.
 
-mod completion;
+pub mod completion;
 mod editor;
 mod explain;
 mod files;

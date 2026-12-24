@@ -2,6 +2,10 @@
 //! one. They are skipped, loudly, when OTTERBASE_TEST_URL is not set.
 #![allow(dead_code, reason = "each test file uses some of these")]
 
+pub mod catalogs;
+pub mod server;
+pub mod shop;
+
 use otterbase_core::{
     ConnectError, Connection, ConnectionProfile, Core, Credentials, Prompt, Prompts, Query,
     QueryError, QueryEvent, Rows, Session, parse_url,

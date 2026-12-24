@@ -39,6 +39,7 @@ fn both(server: &Server) -> Catalog {
         Introspect {
             schemas: Schemas::Named(vec![FIRST.into(), SECOND.into()]),
             server_objects: true,
+            dependents: false,
             definitions: true,
             only: None,
         },

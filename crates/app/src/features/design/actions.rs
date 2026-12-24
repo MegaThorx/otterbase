@@ -1,0 +1,330 @@
+//! What the object tree offers for changing objects.
+
+use gpui_kit::{
+    App, SharedString, Window,
+    component::{WindowExt as _, button::Button, h_flex, v_flex},
+    prelude::*,
+    px,
+};
+use otterbase_core::catalog::{DataTypeKind, ObjectKind, ObjectName, ObjectRef, RelationKind};
+use uuid::Uuid;
+
+use super::{execute, objects, table, templates::Template, text};
+use crate::{
+    registry::{Registry, TreeAction, TreeNode},
+    state::State,
+};
+
+pub fn register(registry: &mut Registry) {
+    let mut add = |title, group, applies, run| {
+        registry.tree_action(TreeAction::new(title, group, applies, run));
+    };
+    add(
+        "Design table",
+        "1 open",
+        |node, cx| is(node, cx, is_table),
+        |node, window, cx| {
+            with(node, |id, object| {
+                table::open(id, object.name.clone(), window, cx);
+            });
+        },
+    );
+    add(
+        "Design",
+        "1 open",
+        |node, cx| {
+            is(node, cx, |kind| {
+                matches!(
+                    kind,
+                    ObjectKind::Column
+                        | ObjectKind::Constraint
+                        | ObjectKind::ForeignKey
+                        | ObjectKind::Index
+                        | ObjectKind::Policy
+                )
+            })
+        },
+        |node, window, cx| with(node, |id, object| table::open_part(id, object, window, cx)),
+    );
+    add(
+        "Edit definition",
+        "1 open",
+        |node, cx| is(node, cx, text::has_text),
+        |node, window, cx| {
+            with(node, |id, object| {
+                text::open(id, object.clone(), window, cx);
+            });
+        },
+    );
+    add(
+        "Edit…",
+        "1 open",
+        |node, cx| is(node, cx, objects::can_edit),
+        |node, window, cx| {
+            with(node, |id, object| {
+                objects::edit(id, object.clone(), window, cx)
+            });
+        },
+    );
+    add(
+        "Run…",
+        "1 open",
+        |node, cx| is(node, cx, execute::can_run),
+        |node, window, cx| {
+            with(node, |id, object| {
+                execute::open(id, object.clone(), window, cx)
+            });
+        },
+    );
+
+    let is_schema = |node: &TreeNode, cx: &App| is(node, cx, |kind| kind == ObjectKind::Schema);
+    add("New table", "4 new", is_schema, |node, window, cx| {
+        with(node, |id, object| {
+            table::create(id, &object.name.schema, window, cx);
+        });
+    });
+    add("New…", "4 new", is_schema, |node, window, cx| {
+        with(node, |id, object| {
+            choose(id, object.name.schema.clone(), window, cx)
+        });
+    });
+    let is_connected = |node: &TreeNode, cx: &App| matches!(node, TreeNode::Connection(id) if objects::is_open(*id, cx));
+    add(
+        "New schema…",
+        "4 new",
+        is_connected,
+        |node, window, cx| {
+            objects::new_schema(node.connection(), window, cx);
+        },
+    );
+    add(
+        "New database…",
+        "4 new",
+        is_connected,
+        |node, window, cx| {
+            objects::new_database(node.connection(), window, cx);
+        },
+    );
+    add(
+        "Install extension…",
+        "4 new",
+        is_connected,
+        |node, window, cx| {
+            objects::install_extension(node.connection(), window, cx);
+        },
+    );
+    let has_triggers = |node: &TreeNode, cx: &App| {
+        is(node, cx, |kind| {
+            is_table(kind) || kind == ObjectKind::Relation(RelationKind::View)
+        })
+    };
+    add("New trigger", "4 new", has_triggers, |node, window, cx| {
+        from_template(node, Template::Trigger, window, cx);
+    });
+    add("New rule", "4 new", has_triggers, |node, window, cx| {
+        from_template(node, Template::Rule, window, cx);
+    });
+    let is_divided = |node: &TreeNode, cx: &App| {
+        is(node, cx, |kind| {
+            kind == ObjectKind::Relation(RelationKind::PartitionedTable)
+        })
+    };
+    add(
+        "New partition…",
+        "4 new",
+        is_divided,
+        |node, window, cx| {
+            with(node, |id, object| {
+                objects::add_partition(id, object.name.clone(), false, window, cx);
+            });
+        },
+    );
+    add(
+        "Attach a partition…",
+        "4 new",
+        is_divided,
+        |node, window, cx| {
+            with(node, |id, object| {
+                objects::add_partition(id, object.name.clone(), true, window, cx);
+            });
+        },
+    );
+
+    add("Rename…", "8 edit", can_describe, |node, window, cx| {
+        with(node, |id, object| {
+            objects::describe(id, object.clone(), "name", window, cx)
+        });
+    });
+    add(
+        "Comment and owner…",
+        "8 edit",
+        can_describe,
+        |node, window, cx| {
+            with(node, |id, object| {
+                objects::describe(id, object.clone(), "comment", window, cx)
+            });
+        },
+    );
+    add(
+        "Duplicate…",
+        "8 edit",
+        |node, cx| is(node, cx, is_own_table),
+        |node, window, cx| {
+            with(node, |id, object| {
+                objects::duplicate(id, object.name.clone(), window, cx)
+            });
+        },
+    );
+    add("Detach…", "8 edit", is_partition, |node, window, cx| {
+        with(node, |id, object| {
+            objects::detach_partition(id, object.name.clone(), window, cx);
+        });
+    });
+    add(
+        "Update…",
+        "8 edit",
+        |node, cx| is(node, cx, |kind| kind == ObjectKind::Extension),
+        |node, window, cx| {
+            with(node, |id, object| {
+                objects::update_extension(id, &object.name.name, window, cx);
+            });
+        },
+    );
+    add(
+        "Delete all rows…",
+        "9 remove",
+        |node, cx| is(node, cx, is_own_table),
+        |node, window, cx| {
+            with(node, |id, object| {
+                objects::truncate(id, object.name.clone(), window, cx)
+            });
+        },
+    );
+    add(
+        "Drop…",
+        "9 remove",
+        |node, cx| is(node, cx, objects::can_drop),
+        |node, window, cx| {
+            with(node, |id, object| {
+                objects::drop_object(id, object.clone(), window, cx)
+            });
+        },
+    );
+}
+
+/// Whether it is an object of such a kind, in a database that can be changed
+/// here.
+fn is(node: &TreeNode, cx: &App, matches: fn(ObjectKind) -> bool) -> bool {
+    matches!(node, TreeNode::Object { object, .. } if matches(object.kind))
+        && super::writer(node.connection(), cx).is_some()
+}
+
+fn with(node: &TreeNode, act: impl FnOnce(Uuid, &ObjectRef)) {
+    if let TreeNode::Object { connection, object } = node {
+        act(*connection, object);
+    }
+}
+
+fn is_own_table(kind: ObjectKind) -> bool {
+    matches!(
+        kind,
+        ObjectKind::Relation(RelationKind::Table | RelationKind::PartitionedTable)
+    )
+}
+
+fn is_table(kind: ObjectKind) -> bool {
+    is_own_table(kind) || kind == ObjectKind::Relation(RelationKind::ForeignTable)
+}
+
+fn can_describe(node: &TreeNode, cx: &App) -> bool {
+    is(node, cx, objects::can_describe)
+}
+
+fn is_partition(node: &TreeNode, cx: &App) -> bool {
+    let TreeNode::Object { connection, object } = node else {
+        return false;
+    };
+    let catalog = State::global(cx).catalogs.read(cx).catalog(*connection);
+    let table = catalog.as_ref().and_then(|c| c.relation(&object.name));
+    is(node, cx, is_table) && table.is_some_and(|table| table.partition_of.is_some())
+}
+
+fn from_template(node: &TreeNode, template: Template, window: &mut Window, cx: &mut App) {
+    with(node, |id, object| {
+        text::create(
+            id,
+            template,
+            &object.name.schema,
+            Some(&object.name),
+            window,
+            cx,
+        );
+    });
+}
+
+/// What there is to make in a schema.
+#[derive(Clone, Copy)]
+enum New {
+    Table,
+    Text(Template),
+    Sequence,
+    Type(DataTypeKind),
+}
+
+const NEW: [(&str, New); 10] = [
+    ("Table", New::Table),
+    ("View", New::Text(Template::View)),
+    ("Materialized view", New::Text(Template::MaterializedView)),
+    ("Function", New::Text(Template::Function)),
+    ("Procedure", New::Text(Template::Procedure)),
+    ("Trigger function", New::Text(Template::TriggerFunction)),
+    ("Sequence", New::Sequence),
+    ("Enum", New::Type(DataTypeKind::Enum)),
+    ("Domain", New::Type(DataTypeKind::Domain)),
+    ("Composite type", New::Type(DataTypeKind::Composite)),
+];
+
+fn choose(connection: Uuid, schema: String, window: &mut Window, cx: &mut App) {
+    let title = SharedString::from(format!("New in {schema}"));
+    window.open_dialog(cx, move |dialog, _, _| {
+        let button = |(name, new): (&'static str, New)| {
+            let schema = schema.clone();
+            Button::new(name)
+                .label(name)
+                .outline()
+                .flex_1()
+                .on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    let schema = schema.clone();
+                    window.defer(cx, move |window, cx| {
+                        create(new, connection, &schema, window, cx);
+                    });
+                })
+        };
+        let lines = NEW.chunks(2).map(|pair| {
+            h_flex()
+                .w_full()
+                .gap_2()
+                .children(pair.iter().map(|one| button(*one)))
+        });
+        dialog
+            .title(title.clone())
+            .w(px(420.))
+            .child(v_flex().gap_2().children(lines.collect::<Vec<_>>()))
+    });
+}
+
+fn create(new: New, connection: Uuid, schema: &str, window: &mut Window, cx: &mut App) {
+    match new {
+        New::Table => drop(table::create(connection, schema, window, cx)),
+        New::Text(template) => {
+            // One that would run at once needs a table that is there.
+            let table: Option<&ObjectName> = None;
+            drop(text::create(
+                connection, template, schema, table, window, cx,
+            ));
+        }
+        New::Sequence => objects::new_sequence(connection, schema, window, cx),
+        New::Type(kind) => objects::new_type(connection, schema, kind, window, cx),
+    }
+}

@@ -182,6 +182,11 @@ impl Connection {
         })
     }
 
+    /// The same for work that is on the network threads already.
+    pub(crate) async fn new_session(&self) -> Result<Session, ConnectError> {
+        self.inner.way.open_session().await
+    }
+
     /// Reads parts of the catalog. Dropping the result cancels the queries.
     pub fn introspect(&self, what: Introspect) -> Pending<Result<Catalog, QueryError>> {
         let inner = self.inner.clone();

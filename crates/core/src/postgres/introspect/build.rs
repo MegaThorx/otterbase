@@ -363,7 +363,28 @@ fn index(row: Row<'_>, relation: &Relation) -> Index {
         .collect();
     let keys = row.parse::<usize>(8).unwrap_or(columns.len());
     let included = columns.split_off(keys.min(columns.len()));
+    let filled = |text: &String| Some(text.clone()).filter(|text| !text.is_empty());
+    let (collations, classes) = (array(row.text(17)), array(row.text(18)));
+    let options: Vec<u8> = row
+        .text(19)
+        .split_whitespace()
+        .filter_map(|bits| bits.parse().ok())
+        .collect();
+    let keys = array(row.text(16)).into_iter().enumerate();
+    let keys = keys.map(|(ix, expression)| {
+        let bits = options.get(ix).copied().unwrap_or_default();
+        IndexKey {
+            expression,
+            collation: collations.get(ix).and_then(filled),
+            operator_class: classes.get(ix).and_then(filled),
+            descending: bits & 1 != 0,
+            nulls_first: bits & 2 != 0,
+        }
+    });
     Index {
+        keys: keys.collect(),
+        predicate: row.string(20),
+        nulls_not_distinct: row.bool(21),
         id: row.parse(1).unwrap_or_default(),
         name: row.text(2).to_owned(),
         method: row.text(3).to_owned(),
@@ -504,12 +525,12 @@ fn data_type(row: Row<'_>) -> DataType {
 
 fn server(rows: &Server) -> ServerObjects {
     let databases = rows.databases.iter().map(database);
-    let extensions = rows.extensions.iter().map(|row| Extension {
+    let extension = |row: Row<'_>| Extension {
         name: row.text(0).to_owned(),
         version: row.text(1).to_owned(),
         schema: row.text(2).to_owned(),
         comment: row.string(3),
-    });
+    };
     let foreign_servers = rows.foreign_servers.iter().map(|row| ForeignServer {
         name: row.text(0).to_owned(),
         owner: row.text(1).to_owned(),
@@ -523,7 +544,8 @@ fn server(rows: &Server) -> ServerObjects {
     let current = rows.databases.iter().find(|row| row.bool(12));
     let mut server = ServerObjects {
         databases: databases.collect(),
-        extensions: extensions.collect(),
+        extensions: rows.extensions.iter().map(extension).collect(),
+        available_extensions: rows.available_extensions.iter().map(extension).collect(),
         roles: rows.roles.iter().map(role).collect(),
         foreign_servers: foreign_servers.collect(),
         publications: rows.publications.iter().map(publication).collect(),
@@ -531,6 +553,8 @@ fn server(rows: &Server) -> ServerObjects {
     };
     server.databases.sort_by(|a, b| a.name.cmp(&b.name));
     server.extensions.sort_by(|a, b| a.name.cmp(&b.name));
+    let available = &mut server.available_extensions;
+    available.sort_by(|a, b| a.name.cmp(&b.name));
     server.roles.sort_by(|a, b| a.name.cmp(&b.name));
     server.foreign_servers.sort_by(|a, b| a.name.cmp(&b.name));
     server.publications.sort_by(|a, b| a.name.cmp(&b.name));

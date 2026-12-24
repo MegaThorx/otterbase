@@ -1,0 +1,92 @@
+//! Designs tables, and edits the definitions of everything else.
+//!
+//! What a change takes is worked out by the core, as a plan. All plans are
+//! run by [`runner`], which asks where that is needed, and says what came of
+//! it.
+
+mod actions;
+mod dialog;
+mod execute;
+mod form;
+mod known;
+mod objects;
+mod pane;
+mod runner;
+pub mod table;
+mod templates;
+#[cfg(test)]
+mod tests;
+pub mod text;
+
+use gpui_kit::{App, SharedString};
+use otterbase_core::{ddl::DdlWriter, driver};
+use uuid::Uuid;
+
+use crate::{
+    registry::{Command, Menu, Registry},
+    shell,
+    state::State,
+    ui,
+};
+
+/// Writes the SQL for changes. `None` for databases whose objects can't be
+/// changed here yet: nothing of this is offered for them.
+fn writer(connection: Uuid, cx: &App) -> Option<&'static dyn DdlWriter> {
+    ui::dialect(connection, cx)?
+        .ddl()
+        .filter(|ddl| ddl.can_alter())
+}
+
+/// Says it for tabs that were opened all the same.
+fn unavailable(connection: Uuid, cx: &App) -> Option<SharedString> {
+    if ui::dialect(connection, cx).is_none() || writer(connection, cx).is_some() {
+        return None;
+    }
+    let profile = State::global(cx).connections.read(cx).profile(connection)?;
+    let name = match driver::by_id(&profile.params.driver)? {
+        driver if driver.id() == "mysql" => "MySQL and MariaDB",
+        driver => driver.name(),
+    };
+    Some(format!("Changing objects isn't available for {name} yet.").into())
+}
+
+/// The key context of the designer and of the editor for definitions.
+const CONTEXT: &str = "Design";
+
+pub fn register(registry: &mut Registry) {
+    registry.document::<table::TableDesigner>();
+    registry.document::<text::DefinitionEditor>();
+    actions::register(registry);
+    registry.command(
+        Command::new(
+            "design.save",
+            "Save the design or definition",
+            |window, cx| {
+                if let Some(tab) = shell::active::<table::TableDesigner>(cx) {
+                    tab.update(cx, |tab, cx| tab.save_changes(window, cx));
+                } else if let Some(tab) = shell::active::<text::DefinitionEditor>(cx) {
+                    tab.update(cx, |tab, cx| tab.save_changes(window, cx));
+                }
+            },
+        )
+        .shortcut("secondary-s")
+        .context(CONTEXT)
+        .enabled(|cx| {
+            shell::active::<table::TableDesigner>(cx).is_some()
+                || shell::active::<text::DefinitionEditor>(cx).is_some()
+        }),
+    );
+    registry.command(
+        Command::new("design.new_table", "New table", |window, cx| {
+            let active = State::global(cx).connections.read(cx).active();
+            if let Some(connection) = active {
+                table::create(connection, "public", window, cx);
+            }
+        })
+        .menu(Menu::Connection, "3 new")
+        .enabled(|cx| {
+            let active = State::global(cx).connections.read(cx).active();
+            active.is_some_and(|id| objects::is_open(id, cx))
+        }),
+    );
+}

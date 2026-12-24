@@ -142,6 +142,8 @@ pub struct Domain {
 pub struct ServerObjects {
     pub databases: Vec<Database>,
     pub extensions: Vec<Extension>,
+    /// Those that could be installed, with their newest version.
+    pub available_extensions: Vec<Extension>,
     pub roles: Vec<Role>,
     pub foreign_servers: Vec<ForeignServer>,
     pub publications: Vec<Publication>,

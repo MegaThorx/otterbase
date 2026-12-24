@@ -22,7 +22,7 @@ crates/core/src
   session/     Session: the only way to run a statement; paging, cancel, log
   catalog/     the model of what a database contains, and the search for names in it
   data/        rows as text, files, and SQL; filters; saving changed rows
-  ddl/         DDL written from the catalog
+  ddl/         DDL written from the catalog, comparing catalogs, and running the changes
   admin/       sessions, metrics, plans, roles, maintenance, value search: the trait and its model
   transfer/    export, import, backup, and test data, as jobs that are plain data
   chart/       charts from rows: reading, grouping, axes, shapes, and SVG
@@ -469,6 +469,51 @@ MySQL and MariaDB keep the `sql_mode`, collation, and time zone of whoever creat
 trigger, event, or view. Their scripts set these for each object and restore them at the end. If a
 statement has a `;` in its body, `Script::delimiter` makes the text use `DELIMITER`, which both
 our editor and the `mysql` program understand. Users are written locked, as passwords can't be read.
+
+### Changing a schema
+
+`DdlWriter::alter` compares two catalogs and returns the way from one to the other as a `Plan`,
+or `None` if the database can't do it yet.
+
+```rust
+let plan = ddl.alter(Change { from: &now, to: &wanted, renames: &renames, options: &options })?;
+let apply = ddl::apply(&connection, plan, Some(Baseline { what, catalog }));
+```
+
+- It works for a single table as well as for whole schemas. Nothing but the catalogs counts, so
+  both have to be read with the same `Introspect`, or one be made from the other.
+- A name that is only in `Renames` is a rename. Without it, the old object is dropped and a
+  new one is created.
+- Each `PlanStep` has its warnings: what is lost, rewritten, blocked, or may fail. Ask before a
+  plan with a `Warning::is_serious` runs. `recreated` says what is dropped and made again.
+- `alone` marks what can't run in a transaction. `transactions` groups the other steps.
+- `apply` reads the objects again in its first transaction and stops with `Changed` if somebody
+  else was faster. `Failed` says how many steps are final. Reading lets go of locks after a
+  moment, so it is done again while somebody is busy; the steps themselves wait longer.
+- `act` writes what isn't a difference: copying, emptying, dropping, partitions, extensions,
+  schemas, and databases.
+- `TableDesign` is a table while somebody changes it. Columns go by a key that stays, and
+  `names` holds what they are called. `define_index` and the like write the SQL of a part anew
+  after it has changed. A new part has to set `validated`. `rebase` puts the changes on top of
+  what the server has now. `TypeDesign` does the same for types, and `Changed` for the rest.
+- `save_text` makes a plan from the text of a view, routine, trigger, or rule, and
+  `place_in_text` finds the place of an error in it. `TextPlan::otherwise` drops the object and
+  makes it again with all that depends on it, for when the server refuses to replace it.
+
+The Postgres part is in `postgres/ddl/alter`: `fates.rs` decides what can stay, `tables.rs`,
+`columns.rs`, and `objects.rs` write the steps, and `ddl/order.rs` sorts them. Another database
+implements `DdlWriter`. The interface needs `alter`, `act`, `name`, and `read_name` from it, and
+offers changes only if `can_alter` says so. MySQL and MariaDB can't do it yet.
+
+A new rule needs a case in `crates/core/tests/fixtures/alter.sql`. The test runs each case there
+and back, from nothing and to nothing, and compares the result with the target.
+`OTTERBASE_ALTER_CASE` picks one. The same test makes random pairs: `OTTERBASE_ALTER_PAIRS` says
+how many, and `OTTERBASE_ALTER_SEED` repeats one.
+
+In the app, `features/design` has the tabs (`table`, `text`) and the dialogs (`objects.rs`).
+`Form` shows a model as fields, `ask` is a dialog with a form and the SQL it leads to, and
+`Runner` is the only place that runs a plan. It asks the guard. A tab locks itself from saving
+until it has read the object again, or what is typed meanwhile would be lost.
 
 ### Administration
 
