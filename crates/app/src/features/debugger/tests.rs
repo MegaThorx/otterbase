@@ -385,7 +385,7 @@ fn waits_for_a_trigger(cx: &mut TestAppContext) {
     };
     setup.sql("insert into otter_dbg_waits.river values (1, 'inn') returning id::text");
     let tab = setup.ask("shout", "");
-    setup.app.click_label("Wait for a call");
+    setup.app.press("enter");
     let status = |tab: &Entity<DebuggerTab>, cx: &gpui_kit::App| tab.read(cx).status();
     setup
         .app

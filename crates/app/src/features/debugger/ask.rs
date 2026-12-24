@@ -92,15 +92,19 @@ fn ask_call(
     let title = SharedString::from(format!("Debug {name}"));
     let asked = arguments.clone();
     let (at_first, by_itself) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+    // On the first checkbox, Enter would clear it instead of starting.
+    let rest = cx.focus_handle();
+    let held = rest.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
-        let waits = tab.clone();
+        let waits = (tab.clone(), at_first.clone());
         let wait = Button::new("wait")
             .label("Wait for a call")
             .tooltip(WAITS)
             .on_click(move |_, window, cx| {
                 window.close_dialog(cx);
-                let _ = waits.update(cx, |tab, cx| {
-                    tab.start(Launch::Wait, true, true, window, cx)
+                let (tab, first) = &waits;
+                let _ = tab.update(cx, |tab, cx| {
+                    tab.start(Launch::Wait, first.get(), true, window, cx)
                 });
             });
         let (tab, run) = (tab.clone(), arguments.clone());
@@ -118,6 +122,7 @@ fn ask_call(
             .w(px(600.))
             .child(
                 v_flex()
+                    .track_focus(&held)
                     .gap_3()
                     .child(place(&profile))
                     .child(note(runs, cx))
@@ -144,6 +149,7 @@ fn ask_call(
                 true
             })
     });
+    rest.focus(window, cx);
     asked.focus(window, cx);
     ui::hold_focus(window, cx);
 }
@@ -157,6 +163,9 @@ fn ask_wait(
 ) {
     let title = SharedString::from(format!("Debug {name}"));
     let at_first = Rc::new(Cell::new(true));
+    // On the first checkbox, Enter would clear it instead of starting.
+    let rest = cx.focus_handle();
+    let held = rest.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let (tab, first) = (tab.clone(), at_first.clone());
         dialog
@@ -164,6 +173,7 @@ fn ask_wait(
             .w(px(520.))
             .child(
                 v_flex()
+                    .track_focus(&held)
                     .gap_3()
                     .child(place(&profile))
                     .child(note(TRIGGER, cx))
@@ -181,4 +191,6 @@ fn ask_wait(
                 true
             })
     });
+    rest.focus(window, cx);
+    ui::hold_focus(window, cx);
 }
