@@ -91,6 +91,14 @@ const STRICTLY: (&str, &str) = (
     "set session sql_mode = @otterbase_sql_mode",
 );
 
+const MODE: &str = "sql_mode";
+
+fn is_for_table(sql: &str) -> bool {
+    ["ALTER TABLE ", "CREATE TABLE "]
+        .iter()
+        .any(|word| sql.starts_with(word))
+}
+
 const FEATURES: Features = Features {
     databases: false,
     owners: false,
@@ -326,9 +334,7 @@ impl DdlWriter for MySqlDdl {
     }
 
     fn around(&self, step: &Step) -> Option<(&'static str, &'static str)> {
-        let word = step.sql.split(' ').take(2).collect::<Vec<_>>().join(" ");
-        let is_table = matches!(word.as_str(), "ALTER TABLE" | "CREATE TABLE");
-        is_table.then_some(STRICTLY)
+        is_for_table(&step.sql).then_some(STRICTLY)
     }
 
     fn read_name(&self, sql: &str) -> Option<ObjectName> {
@@ -424,10 +430,12 @@ struct Writer {
 }
 
 /// Puts statements between the steps that set the session to what each of them
-/// needs, and back at the end.
+/// needs, and back at the end. A change of a table never gets the mode of a
+/// routine before it: without strict mode, values would be changed to fit.
 fn with_settings<T>(
     all: Vec<(T, Settings)>,
     object: impl Fn(&T) -> &ObjectRef,
+    sql: impl Fn(&T) -> &str,
     make: impl Fn(ObjectRef, String) -> T,
 ) -> Vec<T> {
     let mut used: Vec<String> = Vec::new();
@@ -447,6 +455,10 @@ fn with_settings<T>(
     let mut current: HashMap<String, String> = HashMap::new();
     for (step, settings) in all {
         let mut changes = Vec::new();
+        let has_mode = settings.iter().any(|(name, _)| name == MODE);
+        if !has_mode && is_for_table(sql(&step)) && current.remove(MODE).is_some() {
+            changes.push(format!("{MODE} = @old_{MODE}"));
+        }
         for (name, value) in settings {
             if current.get(&name) != Some(&value) {
                 changes.push(format!("{name} = {}", literal(&value)));
@@ -506,6 +518,7 @@ impl Writer {
         let steps = with_settings(
             steps.map(|(_, step, settings)| (step, settings)).collect(),
             |step| &step.object,
+            |step| &step.sql,
             |object, sql| Step { object, sql },
         );
         Script {
@@ -1166,6 +1179,36 @@ mod tests {
         for wrong in ["", "a.", "a.b.c", "a b", "'a'", "`a", "a; drop table b"] {
             assert_eq!(read(wrong), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn tables_never_get_the_mode_of_a_routine() {
+        let mode = vec![(MODE.to_owned(), String::new())];
+        let step = |sql: &str| Step {
+            object: ObjectRef::schema("s"),
+            sql: sql.into(),
+        };
+        let steps = vec![
+            (step("CREATE FUNCTION f"), mode.clone()),
+            (step("ALTER TABLE a"), Settings::new()),
+            (step("ALTER TABLE b"), Settings::new()),
+            (step("CREATE FUNCTION g"), mode),
+        ];
+        let make = |object, sql| Step { object, sql };
+        let steps = with_settings(steps, |step| &step.object, |step| &step.sql, make);
+        let sql: Vec<_> = steps.iter().map(|step| step.sql.as_str()).collect();
+        let expected = [
+            "SET @old_sql_mode = @@sql_mode",
+            "SET sql_mode = ''",
+            "CREATE FUNCTION f",
+            "SET sql_mode = @old_sql_mode",
+            "ALTER TABLE a",
+            "ALTER TABLE b",
+            "SET sql_mode = ''",
+            "CREATE FUNCTION g",
+            "SET sql_mode = @old_sql_mode",
+        ];
+        assert_eq!(sql, expected);
     }
 
     #[test]

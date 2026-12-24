@@ -185,6 +185,7 @@ pub fn finish(steps: Vec<(PlanStep, Settings)>) -> Plan {
     let steps = with_settings(
         steps,
         |step| &step.step.object,
+        |step| &step.step.sql,
         |object, sql| PlanStep::new(object, sql).session(),
     );
     let mut plan = Plan {
@@ -680,7 +681,7 @@ impl Alter<'_> {
         if defaults(old) || defaults(new) {
             settings.push((
                 "sql_mode".into(),
-                "ALLOW_INVALID_DATES,NO_ENGINE_SUBSTITUTION".into(),
+                "ALLOW_INVALID_DATES,NO_ENGINE_SUBSTITUTION,STRICT_ALL_TABLES".into(),
             ));
         }
         if old.options.iter().any(|option| option == super::VERSIONED) {
