@@ -279,6 +279,9 @@ fn there_and_back_through_files() {
             "production",
         );
         setup.fails(&["restore", "-c", "Reader", "a.dump"], 4, "read-only");
+        setup.ok(&["backup", "-c", "Test", "-n", "cli_files", "-o", "a.sql"]);
+        let part = ["restore", "-c", "Test", "a.sql", "-t", "cli_files.a"];
+        setup.fails(&part, 2, "as a whole");
         let programs = ["backup", "-c", "Test", "-o", "b.dump", "--programs", "data"];
         setup.fails(&programs, 7, "Install the client programs");
     }

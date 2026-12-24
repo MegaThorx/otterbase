@@ -14,7 +14,7 @@ use otterbase_core::{
         Backup, BackupFormat, Commit, Compression, Content, Control, CsvOptions, ExcelOptions,
         Export, ExportFormat, Generate, IfExists, Import, ImportMode, InsertOptions, Job,
         JsonOptions, JsonShape, Mapping, NewColumn, NewTable, OnError, Restore, RestoreErrors,
-        RunSql, Source, Sql, Target, guess, keep_json, match_columns,
+        RunSql, Source, Sql, Target, guess, is_archive, keep_json, match_columns,
         read::{Encoding, InputFormat, detect, sample},
         tidy_name,
     },
@@ -514,6 +514,10 @@ pub fn restore(
         return Err(Failure::usage(why));
     }
     if !args.table.is_empty() {
+        if !is_archive(&args.file)? {
+            let why = "A backup made of SQL can only be restored as a whole.";
+            return Err(Failure::usage(why));
+        }
         let archive = super::contents(connection.driver(), args, control)?;
         let mut found = Vec::new();
         for table in &args.table {
