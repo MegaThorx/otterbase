@@ -13,7 +13,7 @@ use otterbase_core::{
 use crate::{File, all, common, rebuild::Dice};
 use common::{fetch, place::Place, run};
 
-pub const EVERYTHING: RowChoice = RowChoice {
+const EVERYTHING: RowChoice = RowChoice {
     insert: true,
     update: true,
     delete: true,

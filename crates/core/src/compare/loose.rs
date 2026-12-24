@@ -161,6 +161,34 @@ fn read_moment(text: &str) -> Option<String> {
     Some(format!("{}{fraction}", utc.strftime("%Y-%m-%d %H:%M:%S")))
 }
 
+/// As SQLite's functions want it, in UTC. `infinity` has no zone, and years
+/// before Christ say so at the end.
+fn written_moment(text: &str, zone: bool) -> String {
+    let (local, had_zone) = match text.strip_suffix("+00") {
+        Some(local) => (local, true),
+        None => (text, false),
+    };
+    let is_plain = local.ends_with(|end: char| end.is_ascii_digit());
+    let mut written = without_zeros(local);
+    if had_zone || zone && is_plain {
+        written += "+00:00";
+    }
+    written
+}
+
+/// Without the zeros that some servers add up to the last place of the type.
+/// SQLite compares such values as text.
+fn without_zeros(text: &str) -> String {
+    match text.split_once('.') {
+        Some((whole, places)) if places.bytes().all(|byte| byte.is_ascii_digit()) => {
+            let places = places.trim_end_matches('0');
+            let dot = if places.is_empty() { "" } else { "." };
+            format!("{whole}{dot}{places}")
+        }
+        _ => text.to_owned(),
+    }
+}
+
 /// `+02`, `+02:30`, or `-0230` in minutes.
 fn offset(text: &str) -> Option<i64> {
     let (sign, digits) = text.split_at_checked(1)?;
@@ -252,14 +280,10 @@ pub(super) fn fit_into<'a>(
             let digits = digits.unwrap_or(&text).to_ascii_uppercase();
             known(format!("0x{digits}").into(), Storage::Blob)
         }
-        // As SQLite's functions want it.
-        (None, Shape::Moment { zone: true, .. }) => known(
-            match text.strip_suffix("+00") {
-                Some(rest) => format!("{rest}+00:00").into(),
-                None => text,
-            },
-            Storage::Text,
-        ),
+        (None, Shape::Moment { zone, .. }) => {
+            known(written_moment(&text, *zone).into(), Storage::Text)
+        }
+        (None, Shape::Time { .. }) => known(without_zeros(&text).into(), Storage::Text),
         (None, Shape::Text { padded: true, .. }) => {
             let text = text.trim_end_matches(' ').to_owned();
             known(text.into(), Storage::Text)

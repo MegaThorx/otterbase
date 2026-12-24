@@ -228,7 +228,9 @@ impl RowDialect for SqliteRows {
     fn index_for(&self, definition: &str, table: &ObjectName) -> Option<String> {
         let range = IndexText::read(definition)?.table;
         let mut text = definition.to_owned();
-        text.replace_range(range, &self.index_table(table));
+        if unquoted(&text[range.clone()]) != table.name {
+            text.replace_range(range, &self.index_table(table));
+        }
         Some(text)
     }
 

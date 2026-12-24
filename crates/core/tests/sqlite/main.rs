@@ -7,6 +7,7 @@ mod common;
 mod admin;
 mod assist;
 mod catalog;
+mod compare_copy;
 mod compare_rows;
 mod compare_schemas;
 mod connecting;
