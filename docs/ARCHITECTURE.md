@@ -398,6 +398,8 @@ work differently from Postgres:
   a table without the indexes its columns speak of is done again (`mysql/introspect`).
 - A function and a procedure can have the same name and arguments, so `Schema::routine` wants
   the kind.
+- There is no `Administration` yet. The capabilities that it would serve are off, even though
+  the servers could do it, so that the interface doesn't offer them.
 
 ### Catalog
 
