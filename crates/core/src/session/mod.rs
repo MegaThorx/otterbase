@@ -4,6 +4,7 @@
 //! SQL, from the editor to introspection, goes through [`Session::run`], which
 //! splits the text, enforces read-only mode, and writes the statement log.
 
+mod copy;
 mod log;
 mod output;
 mod query;
@@ -31,6 +32,7 @@ use crate::{
     dialect::{Statement, StatementClass, redact},
 };
 
+pub use copy::{CopyChunk, CopyError, CopyIn, CopyOut, CopySink, CopySource, CopyStep};
 pub use log::{LogEntry, Origin, StatementLog};
 use output::Ending;
 pub use output::{Output, Step};
@@ -270,11 +272,7 @@ impl Inner {
             }
             // What the statements before did can matter as well: a function
             // may have made the session writable.
-            if self.context.read_only && self.status.is_writable() {
-                let error = QueryError::new(
-                    "This connection is read-only, but the session was made writable. \
-                     Connect again to go on.",
-                );
+            if let Some(error) = self.made_writable() {
                 return output.emit(QueryEvent::Failed(error)).await;
             }
             let text = &sql[statement.range.clone()];
@@ -392,6 +390,15 @@ impl Inner {
             let mut error = QueryError::new(message);
             error.offset = Some(statement.body.start);
             Some((statement, error))
+        })
+    }
+
+    fn made_writable(&self) -> Option<QueryError> {
+        (self.context.read_only && self.status.is_writable()).then(|| {
+            QueryError::new(
+                "This connection is read-only, but the session was made writable. \
+                 Connect again to go on.",
+            )
         })
     }
 

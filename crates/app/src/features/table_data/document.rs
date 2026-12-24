@@ -214,7 +214,16 @@ struct Ready {
 }
 
 impl TableData {
-    #[cfg(test)]
+    /// The table with what the user chose to see of it.
+    pub fn source(&self) -> otterbase_core::transfer::Source {
+        otterbase_core::transfer::Source::Table {
+            table: self.place.table.clone(),
+            columns: Vec::new(),
+            filter: self.place.filter.clone(),
+            sort: self.place.sort.clone(),
+        }
+    }
+
     pub fn table(&self) -> &ObjectName {
         &self.place.table
     }

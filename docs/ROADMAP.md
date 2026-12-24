@@ -23,6 +23,13 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Encryption | rustls with aws-lc-rs | Apache-2.0, ISC, MIT, and BSD-3-Clause | TLS in Rust |
 | SSH tunnels | The system's OpenSSH | not shipped | Respects `~/.ssh/config`, agents, hardware keys, and jump hosts |
 | Passwords | System keychain, with oo7 on Linux | MIT | KWallet or GNOME Keyring; Windows and macOS to follow |
+| Excel files | calamine to read, zip to write | MIT | Both row by row |
+| JSON and XML files | serde_json, quick-xml | MIT or Apache-2.0, MIT | Read as a stream, numbers unchanged |
+| Encodings | encoding_rs, chardetng | Apache-2.0, MIT, and BSD-3-Clause | What browsers use to read and to guess them |
+| Compressed files | flate2, zstd | MIT or Apache-2.0, BSD-3-Clause | zstd is the reference library in C |
+| Test data from patterns | regex-syntax | MIT or Apache-2.0 | Understands regular expressions, so text can be made from them |
+| Backups | The system's pg_dump and pg_restore | not shipped | Only they know every version of the server |
+| Command line | clap, rpassword | MIT or Apache-2.0, Apache-2.0 | Help with examples; asks for passwords without showing them |
 
 Planned, not added yet:
 
@@ -109,8 +116,8 @@ Each phase ends with something usable.
 - [x] 4.8 Copy rows as INSERT, CSV, JSON, or Markdown
 - [x] 4.9 Sum, average, and count of selected cells
 - [x] 4.10 Group and count result rows without writing SQL
-- [ ] 6.1 Export to CSV, JSON, SQL, and Excel
-- [ ] 6.2 Import CSV with column mapping
+- [x] 6.1 Export to CSV, JSON, SQL, and Excel
+- [x] 6.2 Import CSV with column mapping
 - [x] 9.2 Command palette
 - [x] 9.3 Customizable keyboard shortcuts
 
@@ -130,7 +137,7 @@ Each phase ends with something usable.
 ### Phase 4: performance and administration
 
 - [x] 2.5 Search for a value across all tables
-- [ ] 6.4 Backup and restore using pg_dump and pg_restore
+- [x] 6.4 Backup and restore using pg_dump and pg_restore
 - [x] 7.1 Visual EXPLAIN plan
 - [x] 7.2 View active sessions and end them
 - [x] 7.3 Server monitoring dashboard
@@ -146,12 +153,12 @@ Each phase ends with something usable.
 - [ ] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
   (what is ticked in phases 1 to 3 works. Of phase 4 only charts do: value search, plans,
   sessions, monitoring, roles, and maintenance are for PostgreSQL only so far)
-- [ ] 6.3 Import Excel, JSON, and XML
+- [x] 6.3 Import Excel, JSON, and XML
 - [ ] 6.5 Compare two schemas and generate a migration
 - [ ] 6.6 Compare and sync data between databases
 - [ ] 6.7 Copy tables between different database types
-- [ ] 6.8 Generate test data
-- [ ] 9.7 Command line mode for scripted exports
+- [x] 6.8 Generate test data
+- [x] 9.7 Command line mode for scripted exports
 
 ### Phase 6: specialist tools
 

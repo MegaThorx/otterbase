@@ -1,6 +1,5 @@
 //! The dialog with everything about one connection.
 
-mod choice;
 mod view;
 
 use gpui_kit::{
@@ -22,8 +21,10 @@ use otterbase_core::{
 use uuid::Uuid;
 
 use super::status::encryption_text;
-use crate::{state::State, ui::ENVIRONMENTS};
-use choice::Choice;
+use crate::{
+    state::State,
+    ui::{Choice, ENVIRONMENTS},
+};
 
 /// What the dialog is for.
 #[derive(Clone, Copy, PartialEq, Eq)]

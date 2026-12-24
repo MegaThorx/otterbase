@@ -1,0 +1,977 @@
+//! The dialogs for backups, and for restoring them.
+
+use std::path::PathBuf;
+
+use gpui_kit::{
+    assets::IconName,
+    component::{Sizable as _, WindowExt as _, h_flex, input::InputState, v_flex},
+    prelude::*,
+    *,
+};
+use otterbase_core::{
+    catalog::ObjectName,
+    driver,
+    transfer::{
+        Archive, Backup, BackupFormat, Content, IfExists, Job, JobError, Restore, RestoreErrors,
+        is_archive,
+    },
+};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{
+    parts::{self, PathEvent, PathField, Pick, PickItem, PickList, home},
+    run,
+};
+use crate::{
+    registry::Setting,
+    state::State,
+    ui::{self, Choice},
+};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    format: BackupFormat,
+    folder: Option<PathBuf>,
+    /// Where the programs are, if not in one of the usual places.
+    programs: Option<PathBuf>,
+    without_owners: bool,
+    without_privileges: bool,
+}
+
+static KEPT: Setting<Option<Kept>> = Setting::new("transfer.backup", None);
+
+const CONTENTS: [(Content, &str); 3] = [
+    (Content::All, "Definitions and rows"),
+    (Content::Definitions, "Definitions only"),
+    (Content::Rows, "Rows only"),
+];
+
+fn choice<T: Clone + PartialEq + 'static, const N: usize>(
+    options: [(T, &'static str); N],
+    selected: T,
+    window: &mut Window,
+    cx: &mut App,
+) -> Choice<T> {
+    let choice = Choice::new(options.map(|(v, t)| (v, t.into())), window, cx);
+    choice.select(selected, window, cx);
+    choice
+}
+
+fn field(
+    text: impl Into<SharedString>,
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    let text = text.into();
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .default_value(text)
+    })
+}
+
+/// A number of jobs, 1 if there is none.
+fn jobs(input: &Entity<InputState>, cx: &App) -> Result<u32, SharedString> {
+    let jobs = parts::text(input, cx).map_or(Ok(1), |text| text.parse());
+    let jobs = jobs.ok().filter(|jobs| (1..=64).contains(jobs));
+    jobs.ok_or_else(|| "The number of jobs must be between 1 and 64.".into())
+}
+
+fn name_of(connection: Uuid, cx: &App) -> String {
+    let connections = State::global(cx).connections.read(cx);
+    let profile = connections.profile(connection);
+    profile.map_or(String::new(), |profile| profile.name.clone())
+}
+
+/// What a backup has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Everything,
+    Schemas,
+    Tables,
+    /// Everything, but only the definitions of these.
+    WithoutRows,
+}
+
+struct BackupForm {
+    connection: Uuid,
+    scope: Choice<Scope>,
+    schemas: Entity<PickList<String>>,
+    tables: Entity<PickList<ObjectName>>,
+    format: Choice<BackupFormat>,
+    content: Choice<Content>,
+    compression: Choice<Option<u8>>,
+    jobs: Entity<InputState>,
+    target: Entity<PathField>,
+    programs: Entity<PathField>,
+    owners: bool,
+    privileges: bool,
+    inserts: bool,
+    clean: bool,
+    create: bool,
+    exists: bool,
+    replace: bool,
+    /// The name that was proposed. It follows the format unless it is changed.
+    named: Option<String>,
+    folder: PathBuf,
+    /// Which program does the work, or what is missing.
+    program: Option<Result<SharedString, SharedString>>,
+    looking: Task<()>,
+    finding: Task<()>,
+    error: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// `schema` or `table` is what the user pointed at.
+pub fn show(
+    connection: Uuid,
+    schema: Option<String>,
+    table: Option<ObjectName>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title = format!("Back up {}", name_of(connection, cx));
+    let form = cx.new(|cx| BackupForm::new(connection, schema, table, window, cx));
+    let start = form.read(cx).target.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let submitted = form.clone();
+        dialog
+            .title(title.clone())
+            .w(px(940.))
+            .overlay_closable(false)
+            .child(form.clone())
+            .footer(ui::dialog_footer("Back up"))
+            .on_ok(move |_, _, cx| submitted.update(cx, BackupForm::submit))
+    });
+    start.update(cx, |path, cx| {
+        path.input().clone().update(cx, |i, cx| i.focus(window, cx))
+    });
+    ui::hold_focus(window, cx);
+}
+
+impl BackupForm {
+    fn new(
+        connection: Uuid,
+        schema: Option<String>,
+        table: Option<ObjectName>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kept = KEPT.get(cx).unwrap_or_default();
+        let catalog = State::global(cx).catalogs.read(cx).catalog(connection);
+        let schemas = cx.new(|cx| PickList::new("Schemas", window, cx));
+        let tables = cx.new(|cx| PickList::new("Tables", window, cx));
+        if let Some(catalog) = &catalog {
+            let users = catalog.schemas.iter().filter(|schema| !schema.system);
+            let items = users.map(|found| PickItem {
+                name: found.name.clone().into(),
+                detail: SharedString::default(),
+                icon: IconName::Layers,
+                picked: schema.as_ref() == Some(&found.name),
+                value: found.name.clone(),
+            });
+            schemas.update(cx, |list, cx| list.set_items(items.collect(), cx));
+            let items = super::tables(catalog).into_iter().map(|name| PickItem {
+                name: name.name.clone().into(),
+                detail: name.schema.clone().into(),
+                icon: IconName::Table2,
+                picked: table.as_ref() == Some(&name),
+                value: name,
+            });
+            tables.update(cx, |list, cx| list.set_items(items.collect(), cx));
+        }
+        let scopes = [
+            (Scope::Everything, "The whole database"),
+            (Scope::Schemas, "Some schemas"),
+            (Scope::Tables, "Some tables"),
+            (Scope::WithoutRows, "All, without the rows of some"),
+        ];
+        let start = match (&schema, &table) {
+            (_, Some(_)) => Scope::Tables,
+            (Some(_), None) => Scope::Schemas,
+            (None, None) => Scope::Everything,
+        };
+        let scope = choice(scopes, start, window, cx);
+        let formats = [
+            (BackupFormat::Custom, "One file, to restore from"),
+            (BackupFormat::Directory, "Folder, written by several jobs"),
+            (BackupFormat::Tar, "Tar file"),
+            (BackupFormat::Sql, "SQL script"),
+        ];
+        let format = choice(formats, kept.format, window, cx);
+        let content = choice(CONTENTS, Content::All, window, cx);
+        let levels = [
+            (None, "As usual for the format"),
+            (Some(0), "None"),
+            (Some(1), "Fast"),
+            (Some(6), "Good"),
+            (Some(9), "Best, but slow"),
+        ];
+        let compression = choice(levels, None, window, cx);
+        let target = cx.new(|cx| PathField::new("File", Pick::Save, "~/backup.dump", window, cx));
+        let programs = cx
+            .new(|cx| PathField::new("Programs", Pick::Folder, "Found automatically", window, cx));
+        if let Some(folder) = &kept.programs {
+            let input = programs.read(cx).input().clone();
+            parts::set(&input, folder.display().to_string(), window, cx);
+        }
+        let mut subscriptions = vec![
+            cx.subscribe(&target, |this, _, event, cx| {
+                this.error = None;
+                if matches!(event, PathEvent::Settled) {
+                    this.look(cx);
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&programs, |this, _, event, cx| {
+                if matches!(event, PathEvent::Settled) {
+                    this.find(cx);
+                }
+            }),
+            cx.observe_in(format.state(), window, |this, _, window, cx| {
+                this.rename(window, cx)
+            }),
+        ];
+        let state = scope.state().clone();
+        subscriptions.push(cx.observe(&state, |_, _, cx| cx.notify()));
+        let mut this = Self {
+            connection,
+            scope,
+            schemas,
+            tables,
+            format,
+            content,
+            compression,
+            jobs: field("4", "1", window, cx),
+            target,
+            programs,
+            owners: !kept.without_owners,
+            privileges: !kept.without_privileges,
+            inserts: false,
+            clean: false,
+            create: false,
+            exists: false,
+            replace: false,
+            named: None,
+            folder: kept.folder.unwrap_or_else(home),
+            program: None,
+            looking: Task::ready(()),
+            finding: Task::ready(()),
+            error: None,
+            _subscriptions: subscriptions,
+        };
+        this.rename(window, cx);
+        this.find(cx);
+        this
+    }
+
+    fn format(&self, cx: &App) -> BackupFormat {
+        self.format.value(cx).unwrap_or_default()
+    }
+
+    fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let format = self.format(cx);
+        self.target.update(cx, |target, cx| {
+            // A folder must not be there yet, so it is a name to save under.
+            target.set_pick(Pick::Save, cx);
+        });
+        let typed = parts::text(self.target.read(cx).input(), cx);
+        if typed.is_some() && typed != self.named {
+            return;
+        }
+        let connections = State::global(cx).connections.read(cx);
+        let profile = connections.profile(self.connection);
+        let database = profile.map_or("", |profile| profile.params.database.as_str());
+        let safe = |c: char| {
+            if c.is_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        };
+        let database: String = match database {
+            "" => "database".into(),
+            name => name.chars().map(safe).collect(),
+        };
+        let extension = match format {
+            BackupFormat::Custom => ".dump",
+            BackupFormat::Directory => "",
+            BackupFormat::Tar => ".tar",
+            BackupFormat::Sql => ".sql",
+        };
+        let today = ui::today();
+        let path = self.folder.join(format!("{database}-{today}{extension}"));
+        self.named = Some(path.display().to_string());
+        self.target
+            .update(cx, |target, cx| target.set_path(&path, window, cx));
+    }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        self.replace = false;
+        let Some(path) = self.target.read(cx).path(cx) else {
+            self.exists = false;
+            return;
+        };
+        let exists = cx.background_spawn(async move { path.exists() });
+        self.looking = cx.spawn(async move |this, cx| {
+            let exists = exists.await;
+            let _ = this.update(cx, |this, cx| {
+                this.exists = exists;
+                cx.notify();
+            });
+        });
+    }
+
+    /// Looks for a program that fits the server.
+    fn find(&mut self, cx: &mut Context<Self>) {
+        self.program = None;
+        let folder = self.programs.read(cx).path(cx);
+        let connections = State::global(cx).connections.clone();
+        let opened = connections.update(cx, |c, cx| c.open(self.connection, cx));
+        self.finding = cx.spawn(async move |this, cx| {
+            let found = async {
+                let closed = || SharedString::from("The connection was closed.");
+                let connection = opened.recv().await.map_err(|_| closed())?;
+                let connection = connection.map_err(|error| error.message)?;
+                parts::background(move |_| {
+                    let missing =
+                        || JobError::invalid("This database has no programs for backups.");
+                    let tools = connection.driver().backup_tools().ok_or_else(missing)?;
+                    let program = tools.find(connection.server().major, folder.as_deref())?;
+                    Ok(SharedString::from(format!(
+                        "Uses version {} in {}",
+                        program.version,
+                        program.path.parent().unwrap_or(&program.path).display()
+                    )))
+                })
+                .await
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.program = Some(found);
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn job(&self, cx: &App) -> Result<Backup, SharedString> {
+        let format = self.format(cx);
+        let scope = self.scope.value(cx).unwrap_or(Scope::Everything);
+        let schemas: Vec<_> = self.schemas.read(cx).picked().cloned().collect();
+        let tables: Vec<_> = self.tables.read(cx).picked().cloned().collect();
+        let is_empty = match scope {
+            Scope::Everything => false,
+            Scope::Schemas => schemas.is_empty(),
+            Scope::Tables | Scope::WithoutRows => tables.is_empty(),
+        };
+        if is_empty {
+            return Err("Tick what to back up, or choose the whole database.".into());
+        }
+        let is_sql = format == BackupFormat::Sql;
+        let job = Backup {
+            format,
+            if_exists: match self.replace {
+                true => IfExists::Replace,
+                false => IfExists::Fail,
+            },
+            schemas: if scope == Scope::Schemas {
+                schemas
+            } else {
+                Vec::new()
+            },
+            tables: match scope {
+                Scope::Tables => tables.clone(),
+                _ => Vec::new(),
+            },
+            exclude_rows: match scope {
+                Scope::WithoutRows => tables,
+                _ => Vec::new(),
+            },
+            content: self.content.value(cx).unwrap_or_default(),
+            owners: self.owners,
+            privileges: self.privileges,
+            inserts: self.inserts && is_sql,
+            clean: self.clean && is_sql,
+            create_database: self.create && is_sql,
+            compression: match format {
+                BackupFormat::Tar | BackupFormat::Sql => None,
+                _ => self.compression.value(cx).flatten(),
+            },
+            jobs: match format {
+                BackupFormat::Directory => jobs(&self.jobs, cx)?,
+                _ => 1,
+            },
+            programs: self.programs.read(cx).path(cx),
+            ..Backup::new(self.target.read(cx).path(cx).unwrap_or_default())
+        };
+        match job.problem() {
+            Some(problem) => Err(problem.into()),
+            None if self.exists && !self.replace => {
+                Err("This exists already. Choose another name, or tick “Replace it”.".into())
+            }
+            None => Ok(job),
+        }
+    }
+
+    /// Whether the dialog can close.
+    fn submit(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        let missing = self.program.as_ref().and_then(|found| found.clone().err());
+        let job = match (missing, self.job(cx)) {
+            // The reason is on show already, further up.
+            (Some(_), _) => Err("Without the program there is no backup.".into()),
+            (None, job) => job,
+        };
+        let job = match job {
+            Ok(job) => job,
+            Err(error) => {
+                self.error = Some(error);
+                return false;
+            }
+        };
+        KEPT.set(
+            Some(Kept {
+                format: job.format,
+                folder: job.target.parent().map(ToOwned::to_owned),
+                programs: job.programs.clone(),
+                without_owners: !job.owners,
+                without_privileges: !job.privileges,
+            }),
+            cx,
+        );
+        let connection = self.connection;
+        cx.defer(move |cx| run::run("Back up", connection, Job::Backup(job), cx));
+        true
+    }
+
+    fn tick(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: bool,
+        change: fn(&mut Self, bool),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        parts::indented(ui::checkbox(id, label).checked(value).on_click(cx.listener(
+            move |this, checked: &bool, _, cx| {
+                change(this, *checked);
+                this.error = None;
+                cx.notify();
+            },
+        )))
+    }
+}
+
+fn program_note(program: Option<&Result<SharedString, SharedString>>, cx: &App) -> Div {
+    match program {
+        None => parts::hint("Looking for pg_dump…", cx),
+        Some(Ok(found)) => parts::hint(found.clone(), cx),
+        Some(Err(missing)) => parts::problem(Some(missing.clone()), cx),
+    }
+}
+
+impl Render for BackupForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let format = self.format(cx);
+        let is_sql = format == BackupFormat::Sql;
+        let left = v_flex()
+            .id("options")
+            .w(px(470.))
+            .flex_shrink_0()
+            .gap_2()
+            .overflow_y_scroll()
+            .child(parts::row("Format", self.format.field("Format").small()))
+            .child(parts::row(
+                if format == BackupFormat::Directory {
+                    "Folder"
+                } else {
+                    "File"
+                },
+                self.target.clone(),
+            ))
+            .when(self.exists, |left| {
+                left.child(self.tick(
+                    "replace",
+                    "This exists. Replace it",
+                    self.replace,
+                    |this, on| this.replace = on,
+                    cx,
+                ))
+            })
+            .child(parts::row("Content", self.content.field("Content").small()))
+            .when(
+                matches!(format, BackupFormat::Custom | BackupFormat::Directory),
+                |left| {
+                    left.child(parts::row(
+                        "Compression",
+                        self.compression.field("Compression").small(),
+                    ))
+                },
+            )
+            .when(format == BackupFormat::Directory, |left| {
+                left.child(parts::input("Jobs", &self.jobs))
+            })
+            .child(self.tick(
+                "owners",
+                "Who owns what",
+                self.owners,
+                |this, on| this.owners = on,
+                cx,
+            ))
+            .child(self.tick(
+                "privileges",
+                "Who may do what",
+                self.privileges,
+                |this, on| this.privileges = on,
+                cx,
+            ))
+            .when(is_sql, |left| {
+                left.child(self.tick(
+                    "inserts",
+                    "INSERT statements, for other databases",
+                    self.inserts,
+                    |this, on| this.inserts = on,
+                    cx,
+                ))
+                .child(self.tick(
+                    "clean",
+                    "Remove what is there first",
+                    self.clean,
+                    |this, on| this.clean = on,
+                    cx,
+                ))
+                .child(self.tick(
+                    "create",
+                    "Create the database",
+                    self.create,
+                    |this, on| this.create = on,
+                    cx,
+                ))
+            })
+            .child(parts::row("pg_dump in", self.programs.clone()))
+            .child(program_note(self.program.as_ref(), cx));
+        let list = match self.scope.value(cx).unwrap_or(Scope::Everything) {
+            Scope::Everything => parts::empty(
+                "Everything in the database is backed up. Roles belong to the server, so they \
+                 aren't in it.",
+                false,
+                cx,
+            )
+            .into_any_element(),
+            Scope::Schemas => self.schemas.clone().into_any_element(),
+            Scope::Tables | Scope::WithoutRows => self.tables.clone().into_any_element(),
+        };
+        let right = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(self.scope.field("What to back up").small()),
+            )
+            .child(div().flex_1().min_h_0().child(list));
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .h(parts::content_height(window).min(px(430.)))
+                    .items_stretch()
+                    .gap_5()
+                    .child(left)
+                    .child(right),
+            )
+            .child(parts::problem(self.error.clone(), cx))
+    }
+}
+
+struct RestoreForm {
+    connection: Uuid,
+    file: Entity<PathField>,
+    /// `None` while there is no file that can be read. An empty one stands for
+    /// SQL, which can only be restored as a whole.
+    archive: Option<Archive>,
+    is_sql: bool,
+    items: Entity<PickList<i32>>,
+    content: Choice<Content>,
+    on_error: Choice<RestoreErrors>,
+    clean: bool,
+    owners: bool,
+    privileges: bool,
+    disable_triggers: bool,
+    jobs: Entity<InputState>,
+    programs: Entity<PathField>,
+    reading: Option<Task<()>>,
+    error: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub fn restore(connection: Uuid, window: &mut Window, cx: &mut App) {
+    let title = format!("Restore into {}", name_of(connection, cx));
+    let form = cx.new(|cx| RestoreForm::new(connection, window, cx));
+    let start = form.read(cx).file.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let submitted = form.clone();
+        dialog
+            .title(title.clone())
+            .w(px(1000.))
+            .overlay_closable(false)
+            .child(form.clone())
+            .footer(ui::dialog_footer("Restore"))
+            .on_ok(move |_, _, cx| submitted.update(cx, RestoreForm::submit))
+    });
+    start.update(cx, |path, cx| {
+        path.input().clone().update(cx, |i, cx| i.focus(window, cx))
+    });
+    ui::hold_focus(window, cx);
+}
+
+fn icon_of(kind: &str) -> IconName {
+    match kind {
+        "TABLE" | "TABLE DATA" | "TABLE ATTACH" => IconName::Table2,
+        "SCHEMA" => IconName::Layers,
+        "VIEW" | "MATERIALIZED VIEW" => IconName::Eye,
+        "INDEX" | "INDEX ATTACH" => IconName::ListTree,
+        kind if kind.contains("CONSTRAINT") => IconName::KeyRound,
+        kind if kind.starts_with("SEQUENCE") => IconName::ListOrdered,
+        _ => IconName::File,
+    }
+}
+
+impl RestoreForm {
+    fn new(connection: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let kept = KEPT.get(cx).unwrap_or_default();
+        let file = cx.new(|cx| PathField::new("Backup", Pick::Open, "~/backup.dump", window, cx));
+        if let Some(folder) = &kept.folder {
+            let input = file.read(cx).input().clone();
+            parts::set(&input, format!("{}/", folder.display()), window, cx);
+        }
+        let programs = cx
+            .new(|cx| PathField::new("Programs", Pick::Folder, "Found automatically", window, cx));
+        if let Some(folder) = &kept.programs {
+            let input = programs.read(cx).input().clone();
+            parts::set(&input, folder.display().to_string(), window, cx);
+        }
+        let errors = [
+            (RestoreErrors::TakeBack, "Take everything back"),
+            (RestoreErrors::Stop, "Stop there"),
+            (RestoreErrors::Skip, "Go on with the rest"),
+        ];
+        let subscriptions = vec![
+            cx.subscribe(&file, |this, _, event, cx| {
+                this.error = None;
+                if matches!(event, PathEvent::Settled) {
+                    this.read(cx);
+                }
+            }),
+            cx.subscribe(&programs, |this, _, event, cx| {
+                if matches!(event, PathEvent::Settled) {
+                    this.read(cx);
+                }
+            }),
+        ];
+        Self {
+            connection,
+            file,
+            archive: None,
+            is_sql: false,
+            items: cx.new(|cx| PickList::new("Objects", window, cx)),
+            content: choice(CONTENTS, Content::All, window, cx),
+            on_error: choice(errors, RestoreErrors::TakeBack, window, cx),
+            clean: false,
+            owners: !kept.without_owners,
+            privileges: !kept.without_privileges,
+            disable_triggers: false,
+            jobs: field("1", "1", window, cx),
+            programs,
+            reading: None,
+            error: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Lists what is in the backup.
+    fn read(&mut self, cx: &mut Context<Self>) {
+        self.reading = None;
+        self.archive = None;
+        self.is_sql = false;
+        cx.notify();
+        let Some(path) = self.file.read(cx).path(cx) else {
+            return;
+        };
+        let folder = self.programs.read(cx).path(cx);
+        let connections = State::global(cx).connections.read(cx);
+        let profile = connections.profile(self.connection);
+        let driver = profile.and_then(|profile| driver::by_id(&profile.params.driver));
+        let Some(tools) = driver.and_then(|driver| driver.backup_tools()) else {
+            self.error = Some("Backups aren't supported here.".into());
+            return;
+        };
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let found = parts::background(move |control| {
+                // While it is still being typed. A folder can be a backup.
+                if !path.is_file() && !path.join("toc.dat").is_file() {
+                    return Ok(None);
+                }
+                if !is_archive(&path)? {
+                    return Ok(Some(None));
+                }
+                tools
+                    .contents(&path, folder.as_deref(), control)
+                    .map(|archive| Some(Some(archive)))
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading = None;
+                match found {
+                    Ok(Some(Some(archive))) => this.take(archive, cx),
+                    Ok(Some(None)) => this.is_sql = true,
+                    Ok(None) => {}
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn take(&mut self, archive: Archive, cx: &mut Context<Self>) {
+        let items = archive.items.iter().map(|item| PickItem {
+            value: item.id,
+            name: match item.schema.is_empty() {
+                true => item.name.clone().into(),
+                false => format!("{}.{}", item.schema, item.name).into(),
+            },
+            detail: item.kind.to_lowercase().into(),
+            icon: icon_of(&item.kind),
+            picked: true,
+        });
+        let items: Vec<_> = items.collect();
+        self.items.update(cx, |list, cx| list.set_items(items, cx));
+        self.archive = Some(archive);
+    }
+
+    fn job(&self, cx: &App) -> Result<Restore, SharedString> {
+        let file = self.file.read(cx).path(cx).ok_or("Choose a backup.")?;
+        if self.reading.is_some() {
+            return Err("The backup is still being looked at.".into());
+        }
+        if self.is_sql {
+            return Ok(Restore {
+                on_error: self.on_error.value(cx).unwrap_or_default(),
+                ..Restore::new(file)
+            });
+        }
+        if self.archive.is_none() {
+            return Err("This isn't a backup that can be read.".into());
+        }
+        let list = self.items.read(cx);
+        let picked: Vec<_> = list.picked().copied().collect();
+        let job = Restore {
+            items: (picked.len() < list.items().len()).then_some(picked),
+            content: self.content.value(cx).unwrap_or_default(),
+            clean: self.clean,
+            owners: self.owners,
+            privileges: self.privileges,
+            on_error: self.on_error.value(cx).unwrap_or_default(),
+            disable_triggers: self.disable_triggers,
+            jobs: jobs(&self.jobs, cx)?,
+            programs: self.programs.read(cx).path(cx),
+            ..Restore::new(file)
+        };
+        match job.problem() {
+            Some(problem) => Err(problem.into()),
+            None => Ok(job),
+        }
+    }
+
+    /// Whether the dialog can close.
+    fn submit(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        match self.job(cx) {
+            Ok(job) => {
+                let connection = self.connection;
+                cx.defer(move |cx| run::run("Restore", connection, Job::Restore(job), cx));
+                true
+            }
+            Err(error) => {
+                self.error = Some(error);
+                false
+            }
+        }
+    }
+
+    fn tick(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: bool,
+        change: fn(&mut Self, bool),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        parts::indented(ui::checkbox(id, label).checked(value).on_click(cx.listener(
+            move |this, checked: &bool, _, cx| {
+                change(this, *checked);
+                this.error = None;
+                cx.notify();
+            },
+        )))
+    }
+}
+
+impl Render for RestoreForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let left = v_flex()
+            .id("options")
+            .w(px(440.))
+            .flex_shrink_0()
+            .gap_2()
+            .overflow_y_scroll()
+            .child(parts::row("Backup", self.file.clone()))
+            .child(parts::row(
+                "After an error",
+                self.on_error.field("After an error").small(),
+            ))
+            .when(!self.is_sql, |left| {
+                left.child(parts::row("Content", self.content.field("Content").small()))
+                    .child(parts::input("Jobs", &self.jobs))
+                    .child(self.tick(
+                        "clean",
+                        "Remove what is there first",
+                        self.clean,
+                        |this, on| this.clean = on,
+                        cx,
+                    ))
+                    .child(self.tick(
+                        "owners",
+                        "Who owns what",
+                        self.owners,
+                        |this, on| this.owners = on,
+                        cx,
+                    ))
+                    .child(self.tick(
+                        "privileges",
+                        "Who may do what",
+                        self.privileges,
+                        |this, on| this.privileges = on,
+                        cx,
+                    ))
+                    .child(self.tick(
+                        "triggers",
+                        "Keep triggers from running",
+                        self.disable_triggers,
+                        |this, on| this.disable_triggers = on,
+                        cx,
+                    ))
+                    .child(parts::row("pg_restore in", self.programs.clone()))
+            })
+            .children(self.archive.as_ref().map(|archive| {
+                let lines = archive
+                    .about
+                    .iter()
+                    .map(|(name, value)| parts::note(format!("{name}: {value}"), cx));
+                v_flex().pt_2().gap_0p5().children(lines)
+            }));
+        let right = match (&self.archive, self.is_sql) {
+            (Some(_), _) => self.items.clone().into_any_element(),
+            (None, true) => parts::empty("This is an SQL script. It is run as a whole.", false, cx)
+                .into_any_element(),
+            (None, false) => parts::empty(
+                "Choose a file that pg_dump wrote, or its folder. What is in it appears here.",
+                self.reading.is_some(),
+                cx,
+            )
+            .into_any_element(),
+        };
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .h(parts::content_height(window).min(px(470.)))
+                    .items_stretch()
+                    .gap_5()
+                    .child(left)
+                    .child(div().flex_1().min_w_0().child(right)),
+            )
+            .child(parts::problem(self.error.clone(), cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use otterbase_store::Store;
+
+    use super::{BackupForm, PathField, RestoreForm};
+    use crate::{
+        features::transfer::run::{
+            EntryState,
+            testing::{execute, finish, outcome, start},
+        },
+        tests::TestApp,
+    };
+
+    fn choose(app: &mut TestApp, field: &Entity<PathField>, path: &std::path::Path) {
+        app.update(|window, cx| {
+            let input = field.read(cx).input().clone();
+            input.update(cx, |input, cx| {
+                input.replace_all(path.display().to_string(), window, cx);
+            });
+        });
+    }
+
+    /// Without programs that fit the server there is nothing to test.
+    #[gpui_kit::test]
+    fn a_schema_comes_back(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let sql = "create table $schema.t (id int); insert into $schema.t values (1), (2)";
+        let Some((id, schema)) = start(&mut app, sql) else {
+            return;
+        };
+        let path = folder.path().join("t.dump");
+        let form = app.update(|window, cx| {
+            cx.new(|cx| BackupForm::new(id, Some(schema.clone()), None, window, cx))
+        });
+        app.wait(|_, cx| form.read(cx).program.is_some());
+        if let Some(Err(missing)) = app.update(|_, cx| form.read(cx).program.clone()) {
+            eprintln!("skipped: {missing}");
+            return finish(&mut app, id, &schema);
+        }
+        // The tree hasn't read the schema, which was made behind its back.
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                let item = super::PickItem {
+                    value: schema.clone(),
+                    name: schema.clone().into(),
+                    detail: "".into(),
+                    icon: super::IconName::Layers,
+                    picked: true,
+                };
+                form.schemas
+                    .update(cx, |list, cx| list.set_items(vec![item], cx));
+                let _ = &window;
+            });
+        });
+        let target = app.update(|_, cx| form.read(cx).target.clone());
+        choose(&mut app, &target, &path);
+        assert!(app.update(|_, cx| form.update(cx, BackupForm::submit)));
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Done(_)), "{done:?}");
+
+        execute(&mut app, id, &format!("drop schema {schema} cascade"));
+        let form = app.update(|window, cx| cx.new(|cx| RestoreForm::new(id, window, cx)));
+        let file = app.update(|_, cx| form.read(cx).file.clone());
+        choose(&mut app, &file, &path);
+        app.wait(|_, cx| form.read(cx).archive.is_some());
+        assert!(app.update(|_, cx| form.update(cx, RestoreForm::submit)));
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Done(_)), "{done:?}");
+        execute(&mut app, id, &format!("insert into {schema}.t values (3)"));
+        finish(&mut app, id, &schema);
+    }
+}

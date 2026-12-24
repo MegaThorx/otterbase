@@ -4,11 +4,12 @@ use super::{
     vocabulary::VOCABULARY,
 };
 use crate::{
-    TypeCategory,
+    QueryError, TypeCategory,
+    catalog::ObjectName,
     ddl::DdlWriter,
     dialect::{
-        Destruction, Dialect, Keyword, LexRules, Risk, Shortened, StatementClass, TokenKind,
-        Vocabulary, tokens,
+        Destruction, Dialect, Keyword, LexRules, Merge, MergeSql, OnConflict, Risk, Shortened,
+        StatementClass, TokenKind, ValueKind, Vocabulary, tokens,
     },
 };
 
@@ -179,6 +180,123 @@ impl Dialect for PostgresDialect {
     /// table than start to read it in the order of an index.
     fn prepare_browsing(&self) -> Option<&'static str> {
         Some("set enable_sort = off")
+    }
+
+    fn bulk_load(&self, table: &str, columns: &[String]) -> Option<String> {
+        let columns = columns.join(", ");
+        Some(format!(
+            "copy {table} ({columns}) from stdin (format text, encoding 'UTF8')"
+        ))
+    }
+
+    fn bulk_row(&self, row: &[Option<&str>], out: &mut Vec<u8>) {
+        for (ix, value) in row.iter().enumerate() {
+            if ix > 0 {
+                out.push(b'\t');
+            }
+            let Some(value) = value else {
+                out.extend_from_slice(b"\\N");
+                continue;
+            };
+            let bytes = value.as_bytes();
+            let mut written = 0;
+            for (ix, byte) in bytes.iter().enumerate() {
+                let escaped = match byte {
+                    b'\\' => b'\\',
+                    b'\n' => b'n',
+                    b'\r' => b'r',
+                    b'\t' => b't',
+                    _ => continue,
+                };
+                out.extend_from_slice(&bytes[written..ix]);
+                out.extend_from_slice(&[b'\\', escaped]);
+                written = ix + 1;
+            }
+            out.extend_from_slice(&bytes[written..]);
+        }
+        out.push(b'\n');
+    }
+
+    fn merge(&self, merge: &Merge) -> Option<MergeSql> {
+        const NUMBER: &str = "\"otterbase row number\"";
+        let table = "pg_temp.\"otterbase_import\"";
+        let names = merge.columns.join(", ");
+        let into = format!("insert into {} ({names})", merge.table);
+        let overriding = match merge.overrides_identity {
+            true => " overriding system value",
+            false => "",
+        };
+        let all = format!("{into}{overriding} select {names} from {table} order by {NUMBER}");
+        let merged = match &merge.on_conflict {
+            OnConflict::Fail => all,
+            OnConflict::Skip => format!("{all} on conflict do nothing"),
+            OnConflict::Update(key) => {
+                let set = merge.columns.iter().filter(|name| !key.contains(name));
+                let set: Vec<_> = set
+                    .map(|name| format!("{name} = excluded.{name}"))
+                    .collect();
+                let action = match set.is_empty() {
+                    true => "nothing".to_owned(),
+                    false => format!("update set {}", set.join(", ")),
+                };
+                let key = key.join(", ");
+                format!(
+                    "{into}{overriding} select distinct on ({key}) {names} from {table} \
+                     order by {key}, {NUMBER} desc on conflict ({key}) do {action}"
+                )
+            }
+        };
+        let mut columns = merge.columns.to_vec();
+        columns.push(NUMBER.to_owned());
+        Some(MergeSql {
+            create: format!(
+                "create temp table \"otterbase_import\" on commit delete rows as \
+                 select {names}, 0::bigint as {NUMBER} from {} with no data",
+                merge.table
+            ),
+            table: table.to_owned(),
+            columns,
+            merge: merged,
+            clear: format!("truncate {table}"),
+        })
+    }
+
+    fn is_row_error(&self, error: &QueryError) -> bool {
+        match error.code.as_deref().unwrap_or_default() {
+            // `RAISE`, and the check of a view.
+            "P0001" | "44000" => true,
+            // A row policy, which has the code of any missing permission.
+            "42501" => error.message.contains("row-level security"),
+            code => code.starts_with("22") || code.starts_with("23"),
+        }
+    }
+
+    fn continue_sequence(&self, table: &ObjectName, name: &str) -> Option<String> {
+        let table = self.qualified_name(&table.schema, &table.name);
+        let column = self.quote_identifier(name);
+        Some(format!(
+            "SELECT pg_catalog.setval(pg_catalog.pg_get_serial_sequence({}, {})::regclass, max({column})) \
+             FROM {table} HAVING max({column}) >= 1",
+            self.quote_literal(&table),
+            self.quote_literal(name),
+        ))
+    }
+
+    fn type_for(&self, kind: ValueKind) -> &'static str {
+        match kind {
+            ValueKind::Boolean => "boolean",
+            ValueKind::Integer => "integer",
+            ValueKind::BigInteger => "bigint",
+            ValueKind::Decimal => "numeric",
+            ValueKind::Float => "double precision",
+            ValueKind::Date => "date",
+            ValueKind::Time => "time",
+            ValueKind::DateTime => "timestamp",
+            ValueKind::DateTimeZone => "timestamptz",
+            ValueKind::Uuid => "uuid",
+            ValueKind::Json => "jsonb",
+            ValueKind::Text => "text",
+        }
     }
 
     fn prepare_saving(&self) -> Option<&'static str> {

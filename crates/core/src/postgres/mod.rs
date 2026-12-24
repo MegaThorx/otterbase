@@ -8,9 +8,13 @@ mod dialect;
 mod effects;
 mod introspect;
 mod keywords;
+#[cfg(unix)]
+mod proxy;
 mod run;
 mod sizes;
 mod tap;
+#[cfg(unix)]
+mod tools;
 mod url;
 mod usages;
 mod vocabulary;
@@ -125,5 +129,10 @@ impl Driver for Postgres {
         table: &ObjectName,
     ) -> Result<Option<TableDetails>, QueryError> {
         introspect::describe_table(session, table).await
+    }
+
+    #[cfg(unix)]
+    fn backup_tools(&self) -> Option<&'static dyn crate::transfer::BackupTools> {
+        Some(&tools::PgTools)
     }
 }

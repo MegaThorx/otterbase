@@ -1,7 +1,6 @@
 use std::{
     io,
-    os::unix::fs::PermissionsExt as _,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -12,7 +11,7 @@ use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt as _, BufReader},
     net::UnixStream,
-    process::{Child, Command},
+    process::Command,
     sync::{mpsc, watch},
     task::AbortHandle,
 };
@@ -20,6 +19,7 @@ use tokio::{
 use super::{super::askpass, messages};
 use crate::{
     Access, ConnectError,
+    process::{Group, die_with_us, private_folder},
     transport::{BoxIo, Endpoint, Target, Transport},
 };
 
@@ -230,53 +230,6 @@ impl Transport for Ssh {
             return Some(messages::failure(&tunnel.said().lines, &self.host).message);
         }
         tunnel.said().channel_problem.take()
-    }
-}
-
-/// Sockets have short names, so not every place will do.
-fn private_folder() -> io::Result<TempDir> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    let places = runtime.into_iter().chain([std::env::temp_dir()]);
-    let mut builder = tempfile::Builder::new();
-    builder
-        .prefix("otterbase-")
-        .permissions(std::fs::Permissions::from_mode(0o700));
-    for place in places {
-        if place.as_os_str().len() < 60
-            && let Ok(folder) = builder.tempdir_in(&place)
-        {
-            return Ok(folder);
-        }
-    }
-    builder.tempdir_in(Path::new("/tmp"))
-}
-
-/// Ends the tunnel even if this process is killed.
-fn die_with_us(command: &mut Command) {
-    #[cfg(target_os = "linux")]
-    // SAFETY: `prctl` with this option only sets a flag of the calling
-    // process, and may be called between fork and exec.
-    unsafe {
-        command.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = command;
-}
-
-/// A process that leads a group of its own, which ends with it.
-struct Group(Child);
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        // Without an id it has ended and been waited for, and the number may
-        // belong to someone else by now.
-        if let Some(id) = self.0.id().and_then(|id| i32::try_from(id).ok()) {
-            // SAFETY: sends a signal to processes we started, nothing more.
-            unsafe { libc::kill(-id, libc::SIGTERM) };
-        }
     }
 }
 

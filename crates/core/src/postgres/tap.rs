@@ -5,7 +5,10 @@
 //! result's column types there, but `tokio-postgres` drops that part, along
 //! with the command tag and the transaction status. [`Tap`] sits under it,
 //! looks at the header of each message going by, and keeps a copy of the few
-//! that hold these. Nothing is sent, delayed, or changed.
+//! that hold these. Nothing is sent, delayed, or changed, with one exception:
+//! a second "ready for query" in a row is left out. Its `copy_in` asks for one
+//! too many if the server refuses before it reads any rows, and it would then
+//! give up the connection.
 
 use std::{
     collections::VecDeque,
@@ -44,6 +47,8 @@ struct Seen {
     ready: u64,
     columns: VecDeque<(u64, Vec<RawColumn>)>,
     tags: VecDeque<(u64, String)>,
+    /// How many errors the server reported.
+    errors: u64,
 }
 
 #[derive(Clone, Default)]
@@ -58,6 +63,21 @@ impl Notes {
     /// from 1.
     pub fn next_columns(&self, query: u64) -> Option<Vec<RawColumn>> {
         next(&mut self.seen().columns, query)
+    }
+
+    /// How many queries the server is done with.
+    pub fn finished(&self) -> u64 {
+        self.seen().ready.saturating_sub(1)
+    }
+
+    /// The last command tag of any query, forgetting all of them.
+    pub fn last_tag(&self) -> Option<String> {
+        self.seen().tags.drain(..).next_back().map(|(_, tag)| tag)
+    }
+
+    /// Grows with each error, for noticing one before it is read.
+    pub fn errors(&self) -> u64 {
+        self.seen().errors
     }
 
     /// The command tag of the next finished statement of query number `query`.
@@ -90,6 +110,8 @@ impl Tap {
             header_len: 0,
             left: 0,
             capture: None,
+            after_ready: false,
+            surplus: false,
             notes: notes.clone(),
             status,
         };
@@ -103,40 +125,76 @@ struct Scanner {
     /// Bytes of the current message still to come.
     left: usize,
     capture: Option<BytesMut>,
+    /// Nothing but unrelated messages came since the last "ready for query".
+    after_ready: bool,
+    /// The current message is to be left out.
+    surplus: bool,
     notes: Notes,
     status: Arc<Status>,
 }
 
 impl Scanner {
-    fn scan(&mut self, mut bytes: &[u8]) {
-        while !bytes.is_empty() {
-            if self.header_len < 5 {
-                // Rows are most of the traffic, and nearly all of their
-                // headers are in one piece.
-                let take = (5 - self.header_len).min(bytes.len());
-                self.header[self.header_len..self.header_len + take]
-                    .copy_from_slice(&bytes[..take]);
-                self.header_len += take;
-                bytes = &bytes[take..];
-                if self.header_len < 5 {
-                    return;
+    /// Reads along, moves what should be passed on to the front, and returns
+    /// how much that is.
+    fn scan(&mut self, bytes: &mut [u8]) -> usize {
+        let (mut read, mut kept) = (0, 0);
+        while read < bytes.len() {
+            let len = self.step(&bytes[read..]);
+            if !self.surplus {
+                if kept != read {
+                    bytes.copy_within(read..read + len, kept);
                 }
+                kept += len;
+            }
+            read += len;
+        }
+        kept
+    }
+
+    /// Takes at most the rest of one header or one message.
+    fn step(&mut self, bytes: &[u8]) -> usize {
+        if self.header_len == 0 {
+            let tag = bytes[0];
+            self.surplus = tag == b'Z' && self.after_ready;
+            // Notices, notifications, and settings can come at any time.
+            if !matches!(tag, b'N' | b'A' | b'S') {
+                self.after_ready = tag == b'Z';
+            }
+            if tag == b'E' {
+                self.notes.seen().errors += 1;
+            }
+        }
+        if self.header_len < 5 {
+            // Rows are most of the traffic, and nearly all of their headers
+            // are in one piece.
+            let take = (5 - self.header_len).min(bytes.len());
+            self.header[self.header_len..self.header_len + take].copy_from_slice(&bytes[..take]);
+            self.header_len += take;
+            if self.header_len == 5 {
                 let [tag, len @ ..] = self.header;
                 self.left = (u32::from_be_bytes(len) as usize).saturating_sub(4);
-                let wanted = matches!(tag, b'T' | b'C' | b'Z' | b'S') && self.left <= MAX_CAPTURE;
+                let wanted = matches!(tag, b'T' | b'C' | b'Z' | b'S')
+                    && self.left <= MAX_CAPTURE
+                    && !self.surplus;
                 self.capture = wanted.then(|| BytesMut::from(&self.header[..]));
+                self.end();
             }
-            let take = self.left.min(bytes.len());
-            if let Some(capture) = &mut self.capture {
-                capture.extend_from_slice(&bytes[..take]);
-            }
-            self.left -= take;
-            bytes = &bytes[take..];
-            if self.left == 0 {
-                self.header_len = 0;
-                if let Some(message) = self.capture.take() {
-                    self.note(message);
-                }
+            return take;
+        }
+        let take = self.left.min(bytes.len());
+        if let Some(capture) = &mut self.capture {
+            capture.extend_from_slice(&bytes[..take]);
+        }
+        self.left -= take;
+        self.end();
+        take
+    }
+
+    fn end(&mut self) {
+        if self.left == 0 {
+            self.header_len = 0;
+            if let Some(message) = self.capture.take() {
+                self.note(message);
             }
         }
     }
@@ -196,9 +254,16 @@ impl AsyncRead for Tap {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let before = buf.filled().len();
-        ready!(Pin::new(&mut self.stream).poll_read(cx, buf))?;
-        self.scanner.scan(&buf.filled()[before..]);
-        Poll::Ready(Ok(()))
+        loop {
+            ready!(Pin::new(&mut self.stream).poll_read(cx, buf))?;
+            let read = buf.filled().len() - before;
+            let kept = self.scanner.scan(&mut buf.filled_mut()[before..]);
+            buf.set_filled(before + kept);
+            // Nothing at all would mean the end.
+            if kept > 0 || read == 0 {
+                return Poll::Ready(Ok(()));
+            }
+        }
     }
 }
 
@@ -259,8 +324,8 @@ mod tests {
         bytes.extend(message(b'Z', b"T"));
         for size in 1..bytes.len() {
             let mut scanner = scanner();
-            for piece in bytes.chunks(size) {
-                scanner.scan(piece);
+            for piece in bytes.clone().chunks_mut(size) {
+                assert_eq!(scanner.scan(piece), piece.len());
             }
             let columns = scanner.notes.next_columns(1).unwrap();
             assert_eq!(
@@ -277,18 +342,37 @@ mod tests {
     #[test]
     fn never_mixes_up_queries() {
         let mut scanner = scanner();
-        scanner.scan(&message(b'Z', b"I"));
-        scanner.scan(&column("late", 1));
-        scanner.scan(&message(b'Z', b"I"));
-        scanner.scan(&column("right", 1));
+        scanner.scan(&mut message(b'Z', b"I"));
+        scanner.scan(&mut column("late", 1));
+        scanner.scan(&mut message(b'Z', b"I"));
+        scanner.scan(&mut column("right", 1));
         assert_eq!(scanner.notes.next_columns(2).unwrap()[0].name, "right");
         assert_eq!(scanner.notes.next_columns(2), None);
     }
 
     #[test]
+    fn leaves_out_a_second_ready() {
+        let (ready, setting) = (message(b'Z', b"I"), message(b'S', b"a\0b\0"));
+        let (error, closed) = (message(b'E', b"\0"), message(b'3', b""));
+        let sent = [&error, &ready, &setting, &ready, &closed, &ready].map(|m| m.as_slice());
+        let wanted = [&error, &ready, &setting, &closed, &ready].map(|m| m.as_slice());
+        for size in 1..sent.concat().len() {
+            let mut scanner = scanner();
+            let mut kept = Vec::new();
+            for piece in sent.concat().chunks_mut(size) {
+                let len = scanner.scan(piece);
+                kept.extend_from_slice(&piece[..len]);
+            }
+            assert_eq!(kept, wanted.concat());
+            assert_eq!(scanner.notes.seen().ready, 2);
+            assert_eq!(scanner.notes.errors(), 1);
+        }
+    }
+
+    #[test]
     fn survives_nonsense() {
         let mut scanner = scanner();
-        scanner.scan(&message(b'T', &[0xff; 9]));
-        scanner.scan(&[b'T', 0, 0, 0, 0, b'C', 0xff, 0xff, 0xff, 0xff, 1, 2, 3]);
+        scanner.scan(&mut message(b'T', &[0xff; 9]));
+        scanner.scan(&mut [b'T', 0, 0, 0, 0, b'C', 0xff, 0xff, 0xff, 0xff, 1, 2, 3]);
     }
 }
