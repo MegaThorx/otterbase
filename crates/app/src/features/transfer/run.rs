@@ -232,8 +232,10 @@ pub fn run_then(
             // What the tree shows is no longer all there is.
             let Some(schema) = &changes else { return };
             let what = match schema.is_empty() {
+                // A restore can bring extensions along.
                 true => Introspect {
                     schemas: Schemas::User,
+                    server_objects: true,
                     ..Introspect::default()
                 },
                 false => Introspect::schema(schema.clone()),
