@@ -104,6 +104,8 @@ mod tests {
                 .unwrap_err()
                 .contains("is a database")
         );
+        assert_eq!(fs::read(&database).unwrap(), b"SQLite format 3\0 and more");
+        fs::remove_file(&database).unwrap();
         fs::write(&path, b"\xff\xfe").unwrap();
         assert!(read(&path).unwrap_err().contains("UTF-8"));
         assert!(changed_meanwhile(&link));
