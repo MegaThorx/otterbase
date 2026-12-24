@@ -7,6 +7,7 @@
 
 mod copy;
 mod dialect;
+mod job;
 mod rows;
 mod schema;
 mod scratch;
@@ -15,6 +16,7 @@ mod value;
 
 pub use copy::*;
 pub use dialect::{KnownDefault, MappedType, Role, RowDialect};
+pub use job::*;
 pub use rows::*;
 pub use schema::*;
 pub use scratch::Scratch;

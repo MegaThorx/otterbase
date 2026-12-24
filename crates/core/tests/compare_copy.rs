@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{fetch, place::Place, run};
+use common::{block_on, fetch, place::Place, run};
 use otterbase_core::{
     catalog::ObjectName,
     compare::{Copied, CopyPlan, CopyTable, CopyTables, IfThere, OnMisfit},
@@ -619,13 +619,11 @@ fn a_cancelled_copy_leaves_nothing() {
         let mut job = one(("copy_cancel", "a"), ("copy_cancel", "b"));
         job.if_there = IfThere::Replace;
         let connection = to.connection.clone();
-        let running = Running::start(move |control| {
+        let mut running = Running::start(move |control| {
             job.plan(&from, &connection, control)?
                 .run(&from, &connection, control)
         });
-        while running.progress().rows == 0 {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        while block_on(running.progress()).unwrap().rows == 0 {}
         running.cancel();
         let error = running.result_blocking().unwrap_err();
         assert_eq!(error.kind, ErrorKind::Cancelled, "{error}");

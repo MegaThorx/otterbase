@@ -260,6 +260,11 @@ impl Scratch {
         all.join(";\n")
     }
 
+    /// The same whenever it is asked, although each has a name of its own.
+    pub(super) fn steady_sql(&self) -> String {
+        self.sql().replace(&self.database, "otterbase_compare")
+    }
+
     /// Makes the database, reads it, and drops it again, whatever happens.
     pub fn run(&self, connection: &Connection, control: &Control) -> Result<Loaded, JobError> {
         control.check()?;

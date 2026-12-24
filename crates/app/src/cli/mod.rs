@@ -18,14 +18,15 @@ use std::{
 use clap::Parser as _;
 use futures_lite::future::{block_on, or};
 use otterbase_core::{
-    Connection, ConnectionProfile, Core, Driver, Environment,
+    Connection, ConnectionProfile, Core, Credentials, Driver, Environment,
+    compare::Other,
     dialect::Risk,
     driver,
     transfer::{Archive, Control, Job, JobError, Report, Running, Sql},
 };
 
 use crate::schedule::{Need, code};
-use args::{Cli, Command, ConnectionArgs, RestoreArgs, When};
+use args::{Cli, Command, CompareArgs, ConnectionArgs, CopyArgs, RestoreArgs, SyncArgs, When};
 
 /// Why it ended early, and with which code.
 #[derive(Debug)]
@@ -101,6 +102,10 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
         Command::Backup(args) => &args.connection,
         Command::Restore(args) => &args.connection,
         Command::Generate(args) => &args.connection,
+        Command::Compare(args) => &args.connection,
+        Command::Sync(args) => &args.connection,
+        Command::Copy(args) => &args.connection,
+        Command::Snapshot(args) => &args.connection,
         Command::Job { connection, .. } => connection,
     };
     // Mistakes in the arguments show before anyone is asked for a password.
@@ -108,6 +113,7 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
         Command::Run(args) => Some(jobs::run(args)?),
         Command::Export(args) => Some(jobs::export(args)?),
         Command::Backup(args) => Some(jobs::backup(args)?),
+        Command::Snapshot(args) => Some(jobs::snapshot(args)?),
         Command::Job { file, .. } => {
             let text = std::fs::read_to_string(file).map_err(|error| {
                 Failure::file(format!("{} can't be read: {error}", file.display()))
@@ -126,6 +132,7 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
         jobs::settle(job, has_format, params.as_ref())?;
         return save(job, path);
     }
+    let from = from(&cli.command, ready.as_mut())?;
     let core = Core::new()
         .map_err(|error| Failure::connection(format!("The network can't be used: {error}")))?;
     let interrupted = core.interrupted();
@@ -135,6 +142,20 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
             jobs::settle(job, has_format, Some(&profile.params))?;
         }
         let opened = connect::open(&core, &profile, credentials)?;
+        let from = match from {
+            Some((profile, credentials)) => {
+                if connection.save_job.is_some() && !is_saved(&cli.command) {
+                    return Err(Failure::usage(
+                        "A saved job needs a saved connection. Name it with --from.",
+                    ));
+                }
+                let mut other = Other::new(profile.id, profile.name.clone());
+                let from = connect::open(&core, &profile, credentials)?;
+                other.give(from.clone());
+                Some((other, from))
+            }
+            None => None,
+        };
         let interrupted = || async {
             let _ = interrupted.recv().await;
         };
@@ -142,8 +163,10 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
             Some(job) => job,
             None => {
                 let (cli, opened) = (cli.clone(), opened.clone());
-                let prepared =
-                    Running::start(move |control| Ok(prepare(&cli.command, &opened, control)));
+                let from = from.clone();
+                let prepared = Running::start(move |control| {
+                    Ok(prepare(&cli.command, &opened, from, control))
+                });
                 let Some(job) = wait(prepared, interrupted())?? else {
                     return Ok(0);
                 };
@@ -152,6 +175,9 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
         };
         if let Some(path) = &connection.save_job {
             return save(&job, path);
+        }
+        if let (Some(other), Some((_, from))) = (job.other(), from) {
+            other.give(from);
         }
         if let Job::RunSql(run) = &mut job {
             // What is checked is what runs, even if the file changes.
@@ -178,13 +204,60 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
     result
 }
 
+/// The connection that is only read from, if the job needs one.
+fn from(
+    command: &Command,
+    ready: Option<&mut Job>,
+) -> Result<Option<(ConnectionProfile, Credentials)>, Failure> {
+    match command {
+        Command::Compare(args) if args.snapshot.is_some() || args.script.is_some() => Ok(None),
+        Command::Compare(CompareArgs { from, .. })
+        | Command::Sync(SyncArgs { from, .. })
+        | Command::Copy(CopyArgs { from, .. }) => connect::choose_from(from),
+        _ => match ready.and_then(Job::other) {
+            Some(other) => connect::choose_id(other.connection).map(Some),
+            None => Ok(None),
+        },
+    }
+}
+
+/// Whether the connection to read from has a name to find it by later.
+fn is_saved(command: &Command) -> bool {
+    match command {
+        Command::Compare(CompareArgs { from, .. })
+        | Command::Sync(SyncArgs { from, .. })
+        | Command::Copy(CopyArgs { from, .. }) => from.from.is_some(),
+        _ => true,
+    }
+}
+
 /// The jobs that need a look at the database first. `None` if that was all.
 fn prepare(
     command: &Command,
     connection: &Connection,
+    from: Option<(Other, Connection)>,
     control: &Control,
 ) -> Result<Option<Job>, Failure> {
     Ok(Some(match command {
+        Command::Compare(args) => jobs::compare(args, from.map(|(other, _)| other))?,
+        Command::Sync(args) => jobs::sync(args, connection, from)?,
+        Command::Copy(args) => {
+            let job = jobs::copy(args, connection, from)?;
+            if let Job::Copy(copy) = &job
+                && args.dry_run
+            {
+                let plan = copy.plan(connection, control)?;
+                for table in &plan.tables {
+                    for note in &table.notes {
+                        eprintln!("{}: {note}", table.to);
+                    }
+                }
+                let sql = plan.statements(connection.dialect()).join(";\n");
+                print(&format!("{sql};\n"))?;
+                return Ok(None);
+            }
+            job
+        }
         Command::Import(args) => jobs::import(args, connection, control)?,
         Command::Restore(args) => jobs::restore(args, connection, control)?,
         Command::Generate(args) => {

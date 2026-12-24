@@ -293,16 +293,20 @@ impl Runner<'_> {
         open: &mut HashMap<Uuid, Connection>,
         log: &mut Log,
     ) -> Result<Report, Broken> {
-        let connection = match open.get(&step.connection) {
-            Some(connection) => connection.clone(),
+        let mut connect = |id: Uuid, name: &str, log: &mut Log| match open.get(&id) {
+            Some(connection) => Ok(connection.clone()),
             None => {
                 log.progress("Connecting");
-                let connection = self.open(step)?;
-                open.insert(step.connection, connection.clone());
-                connection
+                let connection = self.open(id, name)?;
+                open.insert(id, connection.clone());
+                Ok::<_, Broken>(connection)
             }
         };
+        let connection = connect(step.connection, &step.connection_name, log)?;
         let mut job = step.job_at(&jiff::ZonedDateTime::now());
+        if let Some(other) = job.other() {
+            other.give(connect(other.connection, &other.name, log)?);
+        }
         // Rows that nobody asked for would end up in the system's journal.
         if let Job::RunSql(job) = &mut job
             && job.target == Target::Stdout
@@ -409,15 +413,12 @@ impl Runner<'_> {
     }
 
     /// Connects without ever asking anybody.
-    fn open(&self, step: &Step) -> Result<Connection, Broken> {
+    fn open(&self, id: Uuid, name: &str) -> Result<Connection, Broken> {
         let profiles = self.store.connections().list();
         let profiles = profiles.recv_blocking().map_err(file_error)?;
-        let profile = profiles.into_iter().find(|p| p.id == step.connection);
+        let profile = profiles.into_iter().find(|p| p.id == id);
         let profile = profile.ok_or_else(|| {
-            Broken::new(
-                code::USAGE,
-                format!("The connection “{}” was deleted.", step.connection_name),
-            )
+            Broken::new(code::USAGE, format!("The connection “{name}” was deleted."))
         })?;
         let known = self
             .vault

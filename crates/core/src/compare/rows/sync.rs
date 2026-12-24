@@ -9,6 +9,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap},
+    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use super::{
     pair::rows,
     prepare,
     read::{Side, Stream, describe as describe_key},
-    spool::{RowDiff, RowState},
+    spool::{RowDiff, RowState, Writer},
 };
 use crate::{
     Connection, Dialect, Session,
@@ -667,6 +668,54 @@ impl Sync {
                 statements.extend([stop, start]);
             }
             statements.push(step.change(dialect, rows));
+        }
+        Ok(statements)
+    }
+
+    /// The same for tables that nobody has compared yet, whatever the rows are.
+    pub fn templates(
+        pairs: Vec<Paired>,
+        choice: &RowChoice,
+        options: &SyncOptions,
+        dialect: &dyn Dialect,
+    ) -> Result<Vec<String>, JobError> {
+        let rows = rows(dialect)?;
+        let details = TableDetails::default();
+        let mut statements = Vec::new();
+        for pair in pairs {
+            let table = TableSync {
+                diff: TableDiff {
+                    alike: Vec::new(),
+                    pair: Arc::new(pair),
+                    rows: Arc::new(Writer::new()?.finish()?),
+                    now: 0,
+                    wanted: 0,
+                    same: 0,
+                },
+                choice: choice.clone(),
+            };
+            let all = table.diff.pair.columns.len();
+            for state in [RowState::Extra, RowState::Missing, RowState::Different] {
+                let step = Step {
+                    table: &table,
+                    details: &details,
+                    state,
+                    count: 0,
+                    columns: (0..all).collect(),
+                    stage: rows.stage(&table.diff.pair.now, statements.len()),
+                };
+                let is_empty = state == RowState::Different && all == table.diff.pair.keys;
+                if !choice.has(state) || is_empty {
+                    continue;
+                }
+                if options.without_triggers
+                    && let Some((stop, start)) = rows.pause_triggers(&step.table(dialect))
+                    && !statements.contains(&stop)
+                {
+                    statements.extend([stop, start]);
+                }
+                statements.push(step.change(dialect, rows));
+            }
         }
         Ok(statements)
     }
