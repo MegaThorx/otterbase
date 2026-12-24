@@ -252,7 +252,7 @@ impl Panel {
             Some(NewValue::Text(text)) => text.clone(),
             _ => String::new(),
         };
-        if category == TypeCategory::Binary && (text.is_empty() || text.starts_with("\\x")) {
+        if category == TypeCategory::Binary && (text.is_empty() || values::is_hex(&text)) {
             self.modes = vec![Mode::Hex];
             self.mode = Mode::Hex;
             if self.value.as_ref().and_then(NewValue::text).is_some() {
@@ -611,7 +611,6 @@ impl Panel {
     }
 
     fn load_file(&mut self, cx: &mut Context<Self>) {
-        let is_binary = self.category() == TypeCategory::Binary;
         let at = self.at;
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -626,8 +625,23 @@ impl Panel {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
+            let _ = this.update(cx, |this, cx| {
+                if this.at == at {
+                    this.load(path, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let at = self.at;
+        let source = self.source.as_ref();
+        let prefix = source.map_or("\\x", |source| source.dialect.bytes_prefix());
+        let prefix = (self.category() == TypeCategory::Binary).then_some(prefix);
+        cx.spawn(async move |this, cx| {
             let read = cx
-                .background_spawn(async move { read_file(path, is_binary) })
+                .background_spawn(async move { read_file(path, prefix) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match read {
@@ -1170,7 +1184,9 @@ impl Panel {
         let is_null = !matches!(self.value, Some(NewValue::Text(_)));
         let size = match (&self.shown, &self.value) {
             (Shown::Bytes { bytes, .. }, _) => values::size(bytes.len()),
-            (_, Some(NewValue::Text(_))) if is_binary => "Reading…".into(),
+            (_, Some(NewValue::Text(_))) if is_binary && self.mode == Mode::Hex => {
+                "Reading…".into()
+            }
             (_, Some(NewValue::Text(text))) => {
                 ui::count(text.chars().count(), "character", "characters")
             }
@@ -1373,6 +1389,14 @@ impl Panel {
     }
 
     #[cfg(test)]
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match &self.shown {
+            Shown::Bytes { bytes, .. } => Some(bytes),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
     pub fn editor(&self) -> Entity<EditorState> {
         self.editor.clone()
     }
@@ -1399,8 +1423,8 @@ fn is_long(text: &str) -> bool {
     text.len() > 200 || text.contains(char::is_control)
 }
 
-/// A file as the text of a value.
-fn read_file(path: PathBuf, is_binary: bool) -> Result<String, String> {
+/// A file as the text of a value. Bytes are written as hex, after `prefix`.
+fn read_file(path: PathBuf, prefix: Option<&str>) -> Result<String, String> {
     let fail = |error: std::io::Error| format!("The file can't be read: {error}.");
     let size = std::fs::metadata(&path).map_err(fail)?.len();
     if size > MAX_FILE {
@@ -1410,9 +1434,9 @@ fn read_file(path: PathBuf, is_binary: bool) -> Result<String, String> {
         ));
     }
     let bytes = std::fs::read(&path).map_err(fail)?;
-    match is_binary {
-        true => Ok(values::encode(&bytes)),
-        false => String::from_utf8(bytes).map_err(|_| "The file isn't text in UTF-8.".to_owned()),
+    match prefix {
+        Some(prefix) => Ok(values::encode(&bytes, prefix)),
+        None => String::from_utf8(bytes).map_err(|_| "The file isn't text in UTF-8.".to_owned()),
     }
 }
 
@@ -1493,13 +1517,9 @@ mod tests {
     fn reads_files_as_values() {
         let path = std::env::temp_dir().join(format!("otterbase-{}", std::process::id()));
         std::fs::write(&path, [0, 255]).unwrap();
-        assert_eq!(read_file(path.clone(), true).unwrap(), "\\x00ff");
-        assert!(
-            read_file(path.clone(), false)
-                .unwrap_err()
-                .contains("UTF-8")
-        );
+        assert_eq!(read_file(path.clone(), Some("\\x")).unwrap(), "\\x00ff");
+        assert!(read_file(path.clone(), None).unwrap_err().contains("UTF-8"));
         std::fs::remove_file(&path).unwrap();
-        assert!(read_file(path, true).is_err());
+        assert!(read_file(path, Some("\\x")).is_err());
     }
 }

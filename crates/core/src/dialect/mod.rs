@@ -56,6 +56,11 @@ pub trait Dialect: Send + Sync + 'static {
         format!("cast({expression} as char)")
     }
 
+    /// What comes before the digits when bytes are written as hex.
+    fn bytes_prefix(&self) -> &'static str {
+        "\\x"
+    }
+
     /// Whether what is [`printed`](Self::printed) is exactly this text, down to
     /// upper and lower case.
     fn prints(&self, expression: &str, type_name: &str, text: &str) -> String {

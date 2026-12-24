@@ -170,6 +170,10 @@ impl Dialect for MySqlDialect {
         }
     }
 
+    fn bytes_prefix(&self) -> &'static str {
+        "0x"
+    }
+
     fn printed(&self, expression: &str, type_name: &str) -> String {
         let (base, rest) = base_type(type_name);
         match base.as_str() {
