@@ -56,7 +56,7 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// Opens the dialog to put a job on a schedule.
-pub fn add(connection: Uuid, job: Job, cx: &mut App) {
+pub fn add(connection: Uuid, mut job: Job, cx: &mut App) {
     let connections = State::global(cx).connections.read(cx);
     let profile = connections.profile(connection);
     // Those are known only to this window.
@@ -69,6 +69,12 @@ pub fn add(connection: Uuid, job: Job, cx: &mut App) {
             "A job can only use a connection from the list. Save one to this database first.",
             cx,
         );
+    }
+    if let Job::Import(import) = &mut job
+        && let Some(new) = &mut import.create
+    {
+        // Only the first run finds no table.
+        new.if_missing = true;
     }
     let mut step = Step {
         id: Uuid::new_v4(),

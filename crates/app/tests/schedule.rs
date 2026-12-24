@@ -12,10 +12,14 @@ use std::{
 
 use otterbase_core::{
     ConnectionProfile, Environment, Remember,
+    catalog::ObjectName,
     mail::{MailSecurity, MailServer},
     parse_url,
     schedule::{Attach, Clock, MailRule, MailWhen, Plan, Step, When, fingerprint},
-    transfer::{Export, ExportFormat, IfExists, Job, RunSql, Source, Sql, Target},
+    transfer::{
+        ColumnPlan, Export, ExportFormat, Generate, Generator, IfExists, Import, ImportMode, Job,
+        Mapping, NewColumn, NewTable, RunSql, Source, Sql, Target, read,
+    },
 };
 use otterbase_store::{RunState, Schedule, ScheduleRun, Store};
 use tempfile::TempDir;
@@ -220,6 +224,65 @@ fn steps_run_in_order_until_one_fails() {
     let error = String::from_utf8_lossy(&sync.stderr).into_owned();
     assert!(error.contains("systemd isn't running"), "{error}");
     assert!(!setup.path("config").exists());
+}
+
+#[test]
+fn imports_and_test_data_can_run_again() {
+    let Some(setup) = setup() else { return };
+    let prepare = "drop schema if exists jobs_again cascade; create schema jobs_again;
+        create table jobs_again.made (id uuid primary key)";
+    setup.run(&setup.save(vec![sql(&setup.test, prepare)]), 0);
+    fs::write(setup.path("new.csv"), "id,name\n1,a\n2,b\n").unwrap();
+    let import = Job::Import(Import {
+        file: setup.path("new.csv"),
+        format: read::InputFormat::Csv(Default::default()),
+        values: Default::default(),
+        table: ObjectName::new("jobs_again", "new"),
+        create: Some(NewTable {
+            columns: ["id", "name"]
+                .map(|name| NewColumn {
+                    name: name.into(),
+                    type_name: "text".into(),
+                })
+                .into(),
+            primary_key: Vec::new(),
+            if_missing: true,
+        }),
+        columns: ["id", "name"]
+            .map(|name| Mapping {
+                from: name.into(),
+                to: name.into(),
+            })
+            .into(),
+        mode: ImportMode::Insert,
+        truncate: false,
+        commit: Default::default(),
+        on_error: Default::default(),
+    });
+    let made = Job::Generate(Generate {
+        table: ObjectName::new("jobs_again", "made"),
+        rows: 10,
+        seed: 1,
+        columns: vec![ColumnPlan {
+            column: "id".into(),
+            generator: Generator::Uuid,
+            nulls: 0,
+        }],
+        truncate: false,
+        commit: Default::default(),
+    });
+    let step = |job| Step {
+        job,
+        ..sql(&setup.test, "")
+    };
+    let job = setup.save(vec![step(import), step(made)]);
+    setup.run(&job, 0);
+    // The rows depend on the second in which they are made.
+    sleep(Duration::from_millis(1100));
+    setup.run(&job, 0);
+    let count = "select 1 / (count(*) = 4)::int from jobs_again.new;
+        select 1 / (count(*) = 20)::int from jobs_again.made; drop schema jobs_again cascade";
+    setup.run(&setup.save(vec![sql(&setup.test, count)]), 0);
 }
 
 #[test]

@@ -832,6 +832,12 @@ impl JobForm {
             .border_color(border)
             .rounded(radius)
             .child(header)
+            .children(form.step.details().map(|details| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(details)
+            }))
             .children(form.sql.as_ref().map(|sql| self.sql_fields(sql, cx)))
             .when(form.has_target(cx), |this| {
                 this.child(target_fields(form, ix, cx))

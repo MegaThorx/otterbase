@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::When;
 use crate::{
     ConnectionParams,
-    transfer::{Job, Target},
+    transfer::{ImportMode, Job, Target},
 };
 
 /// The most files that can be kept.
@@ -133,9 +133,40 @@ impl Step {
 
     /// The job with the names of its files as they are at this moment.
     pub fn job_at(&self, now: &ZonedDateTime) -> Job {
-        match self.target() {
+        let mut job = match self.target() {
             Some(target) => with_target(self.job.clone(), fill_name(target, now)),
             None => self.job.clone(),
+        };
+        // The same rows again would clash with those of the run before.
+        if let Job::Generate(job) = &mut job
+            && !job.truncate
+        {
+            job.seed = job.seed.wrapping_add(now.timestamp().as_second() as u64);
+        }
+        job
+    }
+
+    /// What it reads or adds, if the title doesn't say it and there is
+    /// nothing to change about it.
+    pub fn details(&self) -> Option<String> {
+        match &self.job {
+            Job::Import(job) => {
+                let rows = match (job.truncate, &job.mode) {
+                    (true, _) => "Each run empties the table and fills it again.",
+                    (_, ImportMode::Insert) => "Each run adds all rows of the file.",
+                    (_, ImportMode::Skip) => "Each run adds the rows that aren't there yet.",
+                    (_, ImportMode::Update { .. }) => {
+                        "Each run changes the rows that are there, and adds the others."
+                    }
+                };
+                Some(format!("Reads {}. {rows}", job.file.display()))
+            }
+            Job::Restore(job) => Some(format!("Reads {}.", job.file.display())),
+            Job::Generate(job) => Some(match job.truncate {
+                true => format!("Each run empties the table and adds {} rows.", job.rows),
+                false => format!("Each run adds {} other rows.", job.rows),
+            }),
+            Job::RunSql(_) | Job::Export(_) | Job::Backup(_) => None,
         }
     }
 

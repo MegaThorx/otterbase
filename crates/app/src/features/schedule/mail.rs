@@ -290,7 +290,9 @@ impl MailForm {
                 this.working = None;
                 cx.notify();
                 // Without a user there is no password that has to be kept.
-                let needs_it = server.as_ref().is_some_and(|server| !server.user.is_empty());
+                let needs_it = server
+                    .as_ref()
+                    .is_some_and(|server| !server.user.is_empty());
                 if let (Err(error), true) = (kept, needs_it) {
                     this.error = Some(format!("The password can't be kept. {error}").into());
                     return;

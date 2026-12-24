@@ -264,6 +264,7 @@ pub fn import(
         let mut new = NewTable {
             columns: Vec::new(),
             primary_key: args.primary_key.clone(),
+            if_missing: false,
         };
         let mapped = !columns.is_empty();
         for column in &guessed.columns {
