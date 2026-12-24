@@ -9,6 +9,7 @@ rust-version.workspace = true
 otterbase-core.workspace = true
 otterbase-store.workspace = true
 gpui-kit.workspace = true
+alacritty_terminal = "0.26"
 anyhow = "1"
 async-channel.workspace = true
 futures-lite = "2"

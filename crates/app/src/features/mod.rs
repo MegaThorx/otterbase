@@ -20,6 +20,7 @@ pub mod sizes;
 pub mod snippets;
 pub mod statement_log;
 pub mod table_data;
+pub mod terminal;
 pub mod usages;
 pub mod value_search;
 
@@ -45,6 +46,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     snippets::register,
     statement_log::register,
     table_data::register,
+    terminal::register,
     usages::register,
     value_search::register,
 ];

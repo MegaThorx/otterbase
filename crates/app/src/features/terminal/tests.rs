@@ -1,0 +1,205 @@
+use std::time::Duration;
+
+use gpui_kit::{ClipboardItem, Entity, Focusable as _, TestAppContext};
+use otterbase_store::Store;
+
+use super::{Terminals, open, session::Session, session::State, view::TerminalView};
+use crate::{
+    registry::commands,
+    shell,
+    tests::{TestApp, connect},
+};
+
+fn start_shell(app: &mut TestApp) -> Entity<TerminalView> {
+    app.update(|window, cx| open(None, window, cx));
+    let view = shown(app);
+    let session = app.update(|_, cx| view.read(cx).session.clone());
+    app.wait(|_, cx| session.read(cx).state == State::Running);
+    app.wait(|_, cx| session.read(cx).text().trim() == "$");
+    view
+}
+
+fn shown(app: &mut TestApp) -> Entity<TerminalView> {
+    app.update(|_, cx| shell::tool::<Terminals>(cx).unwrap().read(cx).shown())
+        .unwrap()
+}
+
+fn text(app: &mut TestApp) -> String {
+    let view = shown(app);
+    app.update(|_, cx| view.read(cx).session.read(cx).text())
+}
+
+#[track_caller]
+fn wait_for(app: &mut TestApp, wanted: &str) {
+    let view = shown(app);
+    app.wait(|_, cx| view.read(cx).session.read(cx).text().contains(wanted));
+}
+
+#[gpui_kit::test]
+fn a_shell_runs(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let view = start_shell(&mut app);
+    app.input("echo $((6 * 7)) $TERM");
+    app.press("enter");
+    wait_for(&mut app, "42 xterm-256color");
+    // Its size is that of the panel, not what it started with.
+    app.input("stty size\r");
+    let screen = app.update(|_, cx| view.read(cx).session.read(cx).screen.clone());
+    let size = {
+        use alacritty_terminal::grid::Dimensions as _;
+        let screen = screen.lock();
+        format!("{} {}", screen.screen_lines(), screen.columns())
+    };
+    assert_ne!(size, "24 80");
+    wait_for(&mut app, &size);
+    // Leaving it closes the terminal.
+    app.press("ctrl-d");
+    app.wait(|_, cx| {
+        let tool = shell::tool::<Terminals>(cx).unwrap();
+        tool.read(cx).shown().is_none()
+    });
+}
+
+/// `ctrl-w` closes a tab everywhere else, and `ctrl-p` opens a dialog.
+#[gpui_kit::test]
+fn the_shell_gets_its_keys_and_the_app_the_rest(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.press("ctrl-t");
+    let tabs = |app: &mut TestApp| app.update(|_, cx| shell::contents(cx).len());
+    let view = start_shell(&mut app);
+    app.input("cat -v");
+    app.press("enter");
+    wait_for(&mut app, "cat -v");
+    // The terminal shows them by itself until the line is sent.
+    for keys in ["ctrl-t", "ctrl-p", "ctrl-e", "ctrl-b", "up", "f5"] {
+        app.press(keys);
+    }
+    app.press("enter");
+    wait_for(&mut app, "^T^P^E^B^[[A^[[15~");
+    assert_eq!(tabs(&mut app), 1);
+    app.press("ctrl-c");
+    // These lead out and back in.
+    app.press("ctrl-`");
+    let is_focused = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        view.focus_handle(cx).is_focused(window)
+    };
+    assert!(!app.update(is_focused));
+    app.input("select 1");
+    app.press("ctrl-`");
+    assert!(app.update(is_focused));
+    app.press("ctrl-shift-p");
+    app.input("New query");
+    app.pass(Duration::from_millis(300));
+    app.press("enter");
+    app.pass(Duration::from_millis(1000));
+    assert_eq!(tabs(&mut app), 2);
+}
+
+#[gpui_kit::test]
+fn copies_and_pastes(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let view = start_shell(&mut app);
+    app.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("echo one\necho two\n".into()));
+    });
+    app.press("ctrl-shift-v");
+    wait_for(&mut app, "one\n");
+    app.press("enter");
+    wait_for(&mut app, "two\n");
+    app.update(|_, cx| view.update(cx, |view, cx| view.select_all(cx)));
+    app.press("ctrl-shift-c");
+    let copied = app.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert!(copied.unwrap().contains("echo one"));
+}
+
+#[gpui_kit::test]
+fn finds_links_and_scrolls_back(cx: &mut TestAppContext) {
+    use alacritty_terminal::{
+        grid::Scroll,
+        index::{Column, Line, Point},
+    };
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let view = start_shell(&mut app);
+    app.input("clear; echo see https://otterbase.dev/a.\r");
+    wait_for(&mut app, "see https://otterbase.dev/a.\n");
+    let session = app.update(|_, cx| view.read(cx).session.clone());
+    app.update(|_, cx| {
+        let link = |column| {
+            let at = Point::new(Line(0), Column(column));
+            session.read(cx).link_at(at).map(|(uri, ..)| uri)
+        };
+        assert_eq!(link(8).unwrap(), "https://otterbase.dev/a");
+        assert_eq!(link(1), None);
+    });
+    app.input("i=0; while [ $i -lt 300 ]; do i=$((i+1)); echo line $i; done\r");
+    wait_for(&mut app, "line 300");
+    let offset = |session: &Entity<Session>, cx: &gpui_kit::App| {
+        session.read(cx).screen.lock().grid().display_offset()
+    };
+    app.press("shift-pageup");
+    assert!(app.update(|_, cx| offset(&session, cx)) > 0);
+    app.update(|_, cx| session.update(cx, |session, cx| session.scroll(Scroll::Top, cx)));
+    assert!(app.update(|_, cx| offset(&session, cx)) > 250);
+    // Typing goes back to where it can be seen.
+    app.input("x");
+    assert_eq!(app.update(|_, cx| offset(&session, cx)), 0);
+}
+
+#[gpui_kit::test]
+fn a_program_that_fails_says_so(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let view = start_shell(&mut app);
+    app.input("exit 3\r");
+    let session = app.update(|_, cx| view.read(cx).session.clone());
+    app.wait(|_, cx| session.read(cx).state == State::Ended(Some(3)));
+    assert_eq!(shown(&mut app), view);
+}
+
+#[gpui_kit::test]
+fn psql_connects_and_a_missing_one_is_explained(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let Some(id) = connect(&mut app) else { return };
+    app.update(|_, cx| super::PROGRAMS.set("/nowhere".into(), cx));
+    app.update(|_, cx| {
+        let connections = crate::state::State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| connections.set_active(id, cx));
+    });
+    app.update(|window, cx| commands::run("terminal.client", window, cx));
+    let session = shown(&mut app);
+    let session = app.update(|_, cx| session.read(cx).session.clone());
+    app.wait(|_, cx| matches!(&session.read(cx).state, State::Failed(_)));
+    app.update(|_, cx| {
+        let State::Failed(why) = session.read(cx).state.clone() else {
+            unreachable!()
+        };
+        assert_eq!(why, "psql wasn't found in /nowhere.");
+    });
+
+    app.update(|_, cx| super::PROGRAMS.set(String::new(), cx));
+    app.update(|window, cx| open(Some(id), window, cx));
+    let session = shown(&mut app);
+    let session = app.update(|_, cx| session.read(cx).session.clone());
+    app.wait(|_, cx| session.read(cx).state != State::Starting);
+    if let State::Failed(why) = app.update(|_, cx| session.read(cx).state.clone()) {
+        eprintln!("SKIPPED: {why}");
+        return;
+    }
+    wait_for(&mut app, "=# ");
+    app.input("\\pset pager off\r");
+    app.input("select 40 + 2 as answer;\r");
+    wait_for(&mut app, "42");
+    assert!(text(&mut app).contains("answer"));
+}
+
+/// Nothing starts by itself when the app comes back.
+#[gpui_kit::test]
+fn a_restored_panel_waits(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    start_shell(&mut app);
+    let store = app.quit();
+    let mut app = TestApp::start(store, &mut cx.new_app());
+    app.update(|_, cx| {
+        let tool = shell::tool::<Terminals>(cx).expect("the panel is back");
+        assert!(tool.read(cx).shown().is_none());
+    });
+}
