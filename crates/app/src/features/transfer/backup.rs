@@ -41,7 +41,7 @@ struct Kept {
     folder: Option<PathBuf>,
     /// Where the programs are, if not in one of the usual places, by the name
     /// of the one that writes backups.
-    programs: BTreeMap<String, PathBuf>,
+    program_folders: BTreeMap<String, PathBuf>,
     without_owners: bool,
     without_privileges: bool,
 }
@@ -146,10 +146,10 @@ fn keep_folder(kept: &mut Kept, terms: &BackupTerms, folder: Option<&PathBuf>) {
     match folder {
         Some(folder) => {
             let folder = folder.clone();
-            kept.programs.insert(terms.dump.to_owned(), folder);
+            kept.program_folders.insert(terms.dump.to_owned(), folder);
         }
         None => {
-            kept.programs.remove(terms.dump);
+            kept.program_folders.remove(terms.dump);
         }
     }
 }
@@ -300,7 +300,7 @@ impl BackupForm {
         let target = cx.new(|cx| PathField::new("File", Pick::Save, "~/backup.dump", window, cx));
         let programs = cx
             .new(|cx| PathField::new("Programs", Pick::Folder, "Found automatically", window, cx));
-        if let Some(folder) = kept.programs.get(terms.dump) {
+        if let Some(folder) = kept.program_folders.get(terms.dump) {
             let input = programs.read(cx).input().clone();
             parts::set(&input, folder.display().to_string(), window, cx);
         }
@@ -755,7 +755,7 @@ impl RestoreForm {
         }
         let programs = cx
             .new(|cx| PathField::new("Programs", Pick::Folder, "Found automatically", window, cx));
-        if let Some(folder) = kept.programs.get(terms.dump) {
+        if let Some(folder) = kept.program_folders.get(terms.dump) {
             let input = programs.read(cx).input().clone();
             parts::set(&input, folder.display().to_string(), window, cx);
         }

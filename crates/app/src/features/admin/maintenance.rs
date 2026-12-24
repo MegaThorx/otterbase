@@ -119,8 +119,13 @@ impl Record for TableHealth {
             .number(|table| Some(table.changed_rows)),
             RecordColumn::new("Last vacuum", 130., |table: &Self| ago(table.vacuumed))
                 .number(|table| Some(table.vacuumed.unwrap_or(f64::MAX))),
-            RecordColumn::new("Last analyze", 130., |table: &Self| ago(table.analyzed))
-                .number(|table| Some(table.analyzed.unwrap_or(f64::MAX))),
+            RecordColumn::new("Last analyze", 130., |table: &Self| {
+                match table.hides_analyze {
+                    true => "unknown".into(),
+                    false => ago(table.analyzed),
+                }
+            })
+            .number(|table| Some(table.analyzed.unwrap_or(f64::MAX))),
         ]
     }
 }

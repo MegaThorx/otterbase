@@ -686,7 +686,14 @@ fn read(line: &str) -> Line {
         let known = error.split_once(": ").and_then(|(what, message)| {
             let (_, place) = what.split_once(" at line ")?;
             let number = place.split(' ').next()?;
-            Some(format!("Line {number}: {message}"))
+            let hint = match what.starts_with("1050 ") {
+                true => {
+                    ". Restore into an empty database, or make a backup that removes what is \
+                     there first"
+                }
+                false => "",
+            };
+            Some(format!("Line {number}: {message}{hint}"))
         });
         return Line::Error(known.unwrap_or_else(|| error.to_owned()));
     }
@@ -899,7 +906,10 @@ mod tests {
         for (line, wanted) in [
             (
                 "ERROR 1050 (42S01) at line 22: Table 'a' already exists",
-                error("Line 22: Table 'a' already exists"),
+                error(
+                    "Line 22: Table 'a' already exists. Restore into an empty database, or make a \
+                     backup that removes what is there first",
+                ),
             ),
             (
                 "/usr/bin/mysqldump: Got error: 1049: Unknown database 'x' when selecting it",

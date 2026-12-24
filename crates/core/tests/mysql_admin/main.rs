@@ -441,6 +441,8 @@ fn maintenance_and_what_needs_it() {
             (table("T").engine.as_str(), table("T").can_repair),
             ("InnoDB", false)
         );
+        // Only InnoDB notes when that was.
+        assert!(table("old").hides_analyze && !table("old").needs_analyze());
         assert!(table("old").can_repair && table("T").bytes.unwrap() > 0.);
 
         run(session, "select * from `T` where a = 1");

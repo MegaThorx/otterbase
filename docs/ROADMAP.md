@@ -157,8 +157,9 @@ Each phase ends with something usable.
 ### Phase 5: MySQL, comparing, and moving data
 
 - [ ] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
-  (phases 1, 2, and 4 work on MySQL 8.4 and MariaDB 11. Of phase 3, renaming, the table
-  designer, the editors for definitions, and checks by the server are for PostgreSQL only so far)
+  (phases 1, 2, and 4 work on MySQL 8.4 and MariaDB 11. Of phase 3, renaming, the
+  terminal, the table designer, the editors for definitions, and checks by the server are for
+  PostgreSQL only so far)
 - [x] 6.3 Import Excel, JSON, and XML
 - [ ] 6.5 Compare two schemas and generate a migration
 - [ ] 6.6 Compare and sync data between databases

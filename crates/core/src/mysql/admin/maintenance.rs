@@ -44,14 +44,15 @@ pub async fn tables(session: &Session) -> Result<Vec<TableHealth>, QueryError> {
         .await;
     fresh.end(session).await?;
     let rows = rows?;
+    // Only InnoDB notes when that was, where not everybody may read it.
     let tables = rows.iter().map(|row| {
         let name = ObjectName::new(row.text(0), row.text(1));
         let engine = row.text(2).to_owned();
         let bytes: Option<f64> = row.parse(3);
+        let analyzed = analyzed.get(&(name.schema.clone(), name.name.to_lowercase()));
         TableHealth {
-            analyzed: analyzed
-                .get(&(name.schema.clone(), name.name.to_lowercase()))
-                .copied(),
+            analyzed: analyzed.copied(),
+            hides_analyze: analyzed.is_none(),
             can_repair: REPAIRABLE.contains(&engine.to_lowercase().as_str()),
             bytes,
             index_bytes: row.parse(4),

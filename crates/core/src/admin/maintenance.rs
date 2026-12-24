@@ -22,6 +22,8 @@ pub struct TableHealth {
     /// Seconds ago, by hand or automatically.
     pub vacuumed: Option<f64>,
     pub analyzed: Option<f64>,
+    /// The server doesn't tell when, so no time doesn't mean never.
+    pub hides_analyze: bool,
     /// The index that its rows were last ordered by.
     pub clustered_on: Option<String>,
     /// It has an index that allows refreshing without blocking readers.
@@ -56,7 +58,8 @@ impl TableHealth {
     /// Whether the planner works with old or no statistics.
     pub fn needs_analyze(&self) -> bool {
         self.live_rows >= 1_000.
-            && (self.analyzed.is_none() || self.changed_rows >= self.live_rows * 0.2)
+            && ((self.analyzed.is_none() && !self.hides_analyze)
+                || self.changed_rows >= self.live_rows * 0.2)
     }
 }
 
@@ -223,6 +226,11 @@ mod tests {
             ..table(1e6, 0.)
         };
         assert!(never.needs_analyze());
+        let unknown = TableHealth {
+            hides_analyze: true,
+            ..never
+        };
+        assert!(!unknown.needs_analyze());
         assert_eq!(table(0., 0.).dead_share(), 0.);
         let bloated = TableHealth {
             bytes: Some(40e6),
