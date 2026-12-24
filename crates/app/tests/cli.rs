@@ -324,6 +324,30 @@ fn an_interrupt_leaves_nothing() {
 }
 
 #[test]
+fn an_interrupt_stops_the_server_too() {
+    let Some(setup) = setup() else { return };
+    let mark = "cli_interrupt";
+    let sql = format!("select pg_sleep(60) as {mark}");
+    let count = format!(
+        "select count(*) from pg_stat_activity where state = 'active' \
+         and query like '%as {mark}%' and pid <> pg_backend_pid()"
+    );
+    let running = || setup.ok(&["run", "-c", "Test", "-e", &count]) == "count\n1\n";
+    let args = ["run", "-c", "Test", "-e", &sql];
+    let child = setup.command(&args).stderr(Stdio::piped()).spawn().unwrap();
+    let started = Instant::now();
+    while !running() {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let id = child.id().to_string();
+    let kill = Command::new("kill").args(["-INT", &id]).status().unwrap();
+    assert!(kill.success());
+    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(130));
+    assert!(!running());
+}
+
+#[test]
 fn full_and_forbidden_places() {
     let Some(setup) = setup() else { return };
     let query = "select repeat('x', 100) from generate_series(1, 100000)";

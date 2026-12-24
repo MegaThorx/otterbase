@@ -14,6 +14,8 @@ pub struct Core {
     log: StatementLog,
     /// Turns true when the app quits. Every tunnel watches it.
     stop: watch::Sender<bool>,
+    /// Every session listens to it while it runs something.
+    busy: watch::Sender<()>,
 }
 
 impl Core {
@@ -27,6 +29,7 @@ impl Core {
             runtime,
             log: StatementLog::default(),
             stop: watch::Sender::new(false),
+            busy: watch::Sender::new(()),
         })
     }
 
@@ -67,6 +70,7 @@ impl Core {
             self.log.clone(),
             self.runtime.handle().clone(),
             self.stop.clone(),
+            self.busy.clone(),
         ))
     }
 
@@ -99,11 +103,12 @@ impl Core {
         rx
     }
 
-    /// Ends every SSH process, and waits for that for a moment. Call it when
-    /// the app quits.
+    /// Waits for a moment until servers know which queries were given up, and
+    /// then until every SSH process has ended. Call it when the app quits.
     pub fn shut_down(&self) {
-        self.stop.send_replace(true);
         self.runtime.block_on(async {
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.busy.closed()).await;
+            self.stop.send_replace(true);
             let _ = tokio::time::timeout(Duration::from_secs(1), self.stop.closed()).await;
         });
     }
@@ -112,12 +117,12 @@ impl Core {
     pub fn connect(&self, url: &str) -> Pending<Result<Session, ConnectError>> {
         let parsed = parse_url(url);
         let (handle, log) = (self.runtime.handle().clone(), self.log.clone());
-        let stop = self.stop.clone();
+        let (stop, busy) = (self.stop.clone(), self.busy.clone());
         self.spawn(async move {
             let (params, credentials) = parsed?;
             let profile = ConnectionProfile::new(params);
             let access = Access::new(profile.id, credentials, None);
-            let way = Way::new(profile, access, log, handle, stop)?;
+            let way = Way::new(profile, access, log, handle, stop, busy)?;
             Arc::new(way).open_session().await
         })
     }

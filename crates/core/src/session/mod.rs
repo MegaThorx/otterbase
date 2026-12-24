@@ -22,7 +22,7 @@ use std::{
 use futures_util::{FutureExt as _, future::BoxFuture};
 use tokio::{
     runtime::Handle,
-    sync::{Mutex, OwnedMutexGuard},
+    sync::{Mutex, OwnedMutexGuard, watch},
 };
 use uuid::Uuid;
 
@@ -49,6 +49,8 @@ pub(crate) struct Context {
     pub read_only: bool,
     pub log: StatementLog,
     pub handle: Handle,
+    /// Listened to for as long as something runs. See [`crate::Core::shut_down`].
+    pub busy: watch::Sender<()>,
     /// Leads to a session that can look something up in the catalog while this
     /// one is busy. `None` for that session itself.
     pub way: Option<Arc<Way>>,
@@ -161,7 +163,9 @@ impl Session {
     pub fn run(&self, request: Request) -> Query {
         let (query, output) = query::channel(request.page);
         let inner = self.inner.clone();
+        let busy = self.inner.context.busy.subscribe();
         self.inner.context.handle.spawn(async move {
+            let _busy = busy;
             // Held until the server is done with this query, including any
             // cancel request, so a late cancel can never hit the next query.
             let connection = inner.connection.clone();
