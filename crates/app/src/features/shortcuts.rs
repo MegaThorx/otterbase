@@ -312,7 +312,10 @@ impl Shortcuts {
             Some(refused) => {
                 let (text, can_use) = match &refused.reason {
                     Reason::Typing => (
-                        "is needed for typing. Try it with Ctrl or Alt.".into(),
+                        match cfg!(target_os = "macos") {
+                            true => "is needed for typing. Try it with Cmd or Ctrl.".into(),
+                            false => "is needed for typing. Try it with Ctrl or Alt.".into(),
+                        },
                         false,
                     ),
                     Reason::Fixed(fixed) => {

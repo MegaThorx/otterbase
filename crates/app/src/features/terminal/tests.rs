@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use gpui_kit::{ClipboardItem, Entity, Focusable as _, TestAppContext};
+#[cfg(unix)]
+use gpui_kit::{ClipboardItem, Focusable as _};
+use gpui_kit::{Entity, TestAppContext};
 use otterbase_core::{ConnectionProfile, parse_url};
 use otterbase_store::Store;
 
@@ -11,6 +13,7 @@ use crate::{
     tests::{TestApp, connect, connect_to},
 };
 
+#[cfg(unix)]
 fn start_shell(app: &mut TestApp) -> Entity<TerminalView> {
     app.update(|window, cx| open(None, window, cx));
     let view = shown(app);
@@ -36,6 +39,7 @@ fn wait_for(app: &mut TestApp, wanted: &str) {
     app.wait(|_, cx| view.read(cx).session.read(cx).text().contains(wanted));
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_shell_runs(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
@@ -62,6 +66,7 @@ fn a_shell_runs(cx: &mut TestAppContext) {
 }
 
 /// `ctrl-w` closes a tab everywhere else, and `ctrl-p` opens a dialog.
+#[cfg(unix)]
 #[gpui_kit::test]
 fn the_shell_gets_its_keys_and_the_app_the_rest(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
@@ -96,6 +101,7 @@ fn the_shell_gets_its_keys_and_the_app_the_rest(cx: &mut TestAppContext) {
     assert_eq!(tabs(&mut app), 2);
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn copies_and_pastes(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
@@ -113,6 +119,7 @@ fn copies_and_pastes(cx: &mut TestAppContext) {
     assert!(copied.unwrap().contains("echo one"));
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn finds_links_and_scrolls_back(cx: &mut TestAppContext) {
     use alacritty_terminal::{
@@ -150,6 +157,7 @@ fn finds_links_and_scrolls_back(cx: &mut TestAppContext) {
     assert_eq!(app.update(|_, cx| offset(&session, cx)), 0);
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_program_that_fails_says_so(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
@@ -222,6 +230,7 @@ fn mysql_and_mariadb_connect(cx: &mut TestAppContext) {
 }
 
 /// Nothing starts by itself when the app comes back.
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_restored_panel_waits(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
@@ -272,4 +281,33 @@ fn a_connection_made_read_only_gives_a_read_only_session(cx: &mut TestAppContext
     wait_for(&mut app, "=#");
     app.input("select 'read-only ' || current_setting('transaction_read_only');\r");
     wait_for(&mut app, "read-only on");
+}
+
+/// In a folder with a space, and without what it must not see.
+#[cfg(windows)]
+#[gpui_kit::test]
+fn programs_get_only_what_they_should(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let folder = tempfile::Builder::new().prefix("a b").tempdir().unwrap();
+    let program = folder.path().join("cmd.exe");
+    std::fs::copy(std::env::var_os("COMSPEC").unwrap(), &program).unwrap();
+    assert!(std::env::var_os("PATHEXT").is_some());
+    let session = app.update(|_, cx| {
+        let start = super::session::Start {
+            program: Some((
+                program,
+                ["/d", "/c", "echo", "[%PATHEXT%][%OURS%]&pause"]
+                    .map(Into::into)
+                    .into(),
+            )),
+            environment: [("OURS".to_owned(), "yes".to_owned())].into(),
+            without: vec!["PATHEXT".into()],
+            keep: None,
+        };
+        cx.new(|cx| Session::new(async { Ok(start) }, cx))
+    });
+    app.wait(|_, cx| session.read(cx).text().contains("[%PATHEXT%][yes]"));
+    assert!(std::env::var_os("PATHEXT").is_some());
 }
