@@ -106,7 +106,15 @@ fn turn() -> MutexGuard<'static, ()> {
 impl Setup {
     fn start(schema: &'static str, cx: &mut TestAppContext) -> Option<Self> {
         let url = url()?;
-        Some(Self::start_at(&url, schema, Environment::default(), cx))
+        let setup = Self::start_at(&url, schema, Environment::default(), cx);
+        setup.add_extension();
+        Some(setup)
+    }
+
+    /// The server may be new.
+    fn add_extension(&self) {
+        let sql = "create extension if not exists pldbgapi";
+        block_on(self.session.fetch(sql)).unwrap();
     }
 
     fn start_at(
@@ -443,6 +451,7 @@ fn asks_on_production(cx: &mut TestAppContext) {
         return;
     };
     let mut setup = Setup::start_at(&url, "otter_dbg_live", Environment::Production, cx);
+    setup.add_extension();
     let tab = setup.ask("add", "integer, text");
     setup.app.input("5");
     setup.app.click_label("Debug");
