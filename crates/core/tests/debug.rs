@@ -846,9 +846,9 @@ fn gives_its_place_back() {
     server.assert_clean(1);
 }
 
-/// Whoever looks at a stopped call hears at once that it is gone.
+/// A stopped session only notices that it was ended when it goes on.
 #[test]
-fn notices_that_the_call_was_ended() {
+fn says_that_the_call_was_ended() {
     let _one = one_at_a_time();
     for server in servers() {
         let mut debugged = server.call("inner_f", "select otter_debug.inner_f(1)");
@@ -858,8 +858,8 @@ fn notices_that_the_call_was_ended() {
             "select pg_terminate_backend(pid) from pg_stat_activity \
              where application_name = 'otter-debugged' and query like '%inner_f(1)%'",
         );
-        assert!(debugged.end().error.is_some());
-        debugged.ended();
+        debugged.send(Command::Continue);
+        assert!(debugged.ended().is_some());
         server.assert_clean(1);
     }
 }

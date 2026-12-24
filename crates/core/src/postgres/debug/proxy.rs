@@ -232,8 +232,8 @@ impl Proxy {
 
     /// Where the target stopped first.
     pub async fn first_stop(&self) -> Result<Breakpoint, QueryError> {
-        self.place(&format!("pldbg_wait_for_breakpoint({})", self.listener))
-            .await
+        let call = format!("pldbg_wait_for_breakpoint({})", self.listener);
+        self.place_after_all(&call).await
     }
 
     /// Lets the target go on, and waits until it stops again.
@@ -243,8 +243,13 @@ impl Proxy {
             Move::Over => "pldbg_step_over",
             Move::Continue => "pldbg_continue",
         };
-        let result = self.place(&format!("{function}({})", self.listener)).await;
-        match result {
+        self.place_after_all(&format!("{function}({})", self.listener))
+            .await
+    }
+
+    /// Any signal, such as an old timer, interrupts the wait for the target.
+    async fn place_after_all(&self, call: &str) -> Result<Breakpoint, QueryError> {
+        match self.place(call).await {
             Err(error) if was_interrupted(&error) => self.recover().await,
             result => result,
         }
