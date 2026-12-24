@@ -120,6 +120,37 @@ fn a_schema_becomes_like_another(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_script_that_stops_halfway_says_so(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let server = "OTTERBASE_TEST_MYSQL_URL";
+    let old = "create table $schema.a (id int primary key); \
+               create table $schema.b (id int primary key, size int); \
+               insert into $schema.b values (1, 999)";
+    let Some((id, now)) = start_on(server, &mut app, old) else {
+        return;
+    };
+    let new = "create table $schema.a (id int primary key, name text); \
+               create table $schema.b (id int primary key, size tinyint)";
+    let (other, wanted) = start_on(server, &mut app, new).unwrap();
+    refresh(&mut app, &[(id, &now), (other, &wanted)]);
+    let page: Entity<SchemasPage> = app.update(|window, cx| {
+        let kept = schemas::Kept::new(on(id, &now), on(other, &wanted));
+        shell::open::<SchemasPage>(kept.saved(), window, cx)
+    });
+    app.update(|_, cx| page.update(cx, |page, cx| page.compare(cx)));
+    app.wait(|_, cx| page.read(cx).is_written() && page.read(cx).left().len() == 2);
+    app.update(|window, cx| page.update(cx, |page, cx| page.run(window, cx)));
+    agree(&mut app);
+    // Compared again, as one table is done, and still saying what went wrong.
+    app.wait(|_, cx| page.read(cx).is_written() && page.read(cx).left().len() == 1);
+    let failure = app.update(|_, cx| page.read(cx).failure(cx));
+    let failure = failure.expect("a message");
+    assert!(failure.contains("This is done and stays:"), "{failure}");
+    finish(&mut app, other, &wanted);
+    finish(&mut app, id, &now);
+}
+
+#[gpui_kit::test]
 fn rows_become_like_others(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     let table = "create table $schema.t (id int primary key, n numeric(9,3), note text); \

@@ -143,7 +143,10 @@ impl Document for SchemasPage {
         let tree = cx.new(|cx| DiffTree::new(window, cx));
         cx.subscribe(&tree, |this, _, event, cx| match event {
             DiffTreeEvent::Selected => this.show_texts(cx),
-            DiffTreeEvent::Ticked => this.write(cx),
+            DiffTreeEvent::Ticked => {
+                this.runner.update(cx, Runner::clear);
+                this.write(cx);
+            }
             DiffTreeEvent::Rejected(object, column) => {
                 let (object, column) = (object.clone(), column.clone());
                 this.rename(move |diff| diff.reject(&object, column.as_deref()), cx);
@@ -337,6 +340,7 @@ impl SchemasPage {
         let Some(compared) = &self.compared else {
             return;
         };
+        self.runner.update(cx, Runner::clear);
         let mut diff = (*compared.diff).clone();
         let work = cx.background_spawn(async move {
             change(&mut diff);
@@ -378,7 +382,6 @@ impl SchemasPage {
 
     /// Writes the script for what is ticked.
     fn write(&mut self, cx: &mut Context<Self>) {
-        self.runner.update(cx, Runner::clear);
         self.ready = None;
         cx.notify();
         let Some(compared) = &self.compared else {
@@ -674,7 +677,10 @@ impl SchemasPage {
                             .small()
                             .primary()
                             .disabled(is_running)
-                            .on_click(cx.listener(|this, _, _, cx| this.compare(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.runner.update(cx, Runner::clear);
+                                this.compare(cx);
+                            })),
                     }),
             )
     }
@@ -1111,6 +1117,10 @@ impl SchemasPage {
     /// Whether there is a script for all that is ticked.
     pub fn is_written(&self) -> bool {
         self.comparing.is_none() && self.writing.is_none() && self.compared.is_some()
+    }
+
+    pub fn failure(&self, cx: &App) -> Option<SharedString> {
+        self.runner.read(cx).error().cloned()
     }
 
     /// The names of what may have been renamed.
