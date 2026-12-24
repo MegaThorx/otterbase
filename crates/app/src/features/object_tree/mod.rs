@@ -36,7 +36,7 @@ use crate::{
 use memory::Memory;
 use rows::{Built, Entry, Row, Source, View, Want};
 
-pub use actions::selected;
+pub use actions::{database, selected};
 pub use contents::icon_of;
 pub use view::activate;
 

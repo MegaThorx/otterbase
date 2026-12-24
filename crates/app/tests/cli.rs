@@ -1,0 +1,336 @@
+//! The program as scripts use it: without a display, a session bus, or
+//! anything else in its environment.
+#![cfg(unix)]
+
+use std::{
+    fs,
+    io::Write as _,
+    path::Path,
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+use otterbase_core::{ConnectionProfile, Environment, parse_url};
+use otterbase_store::Store;
+use tempfile::TempDir;
+
+struct Setup {
+    folder: TempDir,
+    url: String,
+}
+
+fn setup() -> Option<Setup> {
+    let Ok(url) = std::env::var("OTTERBASE_TEST_URL") else {
+        eprintln!("SKIPPED: OTTERBASE_TEST_URL is not set");
+        return None;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let (store, opened) = Store::open(Some(folder.path().join("data")));
+    opened.recv_blocking().unwrap();
+    for (name, environment, read_only) in [
+        ("Test", Environment::Test, false),
+        ("Live", Environment::Production, false),
+        ("Reader", Environment::Unspecified, true),
+    ] {
+        let mut profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+        profile.name = name.into();
+        profile.environment = environment;
+        profile.params.read_only = read_only;
+        store.connections().save(&profile).recv_blocking().unwrap();
+    }
+    Some(Setup { folder, url })
+}
+
+impl Setup {
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_otterbase"));
+        command
+            .env_clear()
+            .env("OTTERBASE_DATA_DIR", self.folder.path().join("data"))
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .current_dir(self.folder.path())
+            .stdin(Stdio::null())
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// What it writes, if it works.
+    #[track_caller]
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {error}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[track_caller]
+    fn fails(&self, args: &[&str], code: i32, says: &str) {
+        let output = self.run(args);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {error}");
+        assert!(error.contains(says), "{args:?}: {error}");
+        assert_eq!(output.stdout, b"", "{args:?}");
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.folder.path().join(name)
+    }
+}
+
+fn parts(folder: &Path) -> usize {
+    let entries = fs::read_dir(folder).unwrap().flatten();
+    let is_part = |name: &str| name.starts_with(".otterbase-");
+    entries
+        .filter(|entry| is_part(&entry.file_name().to_string_lossy()))
+        .count()
+}
+
+#[test]
+fn runs_sql_with_stable_exit_codes() {
+    let Some(setup) = setup() else { return };
+    let run = |sql: &str| setup.ok(&["run", "-c", "test", "-e", sql]);
+    assert_eq!(run("select 1 as a, null as b, '' as c"), "a,b,c\n1,,\"\"\n");
+    assert_eq!(run("select 1 a; select 2 b"), "a\n1\n\nb\n2\n");
+    let json = ["run", "-c", "Test", "-f", "jsonl", "-e", "select 1.10 a"];
+    assert_eq!(setup.ok(&json), "{\"a\": 1.10}\n");
+
+    setup.fails(&["run", "-c", "Test", "-e", "select x"], 1, "Line 1: ");
+    setup.fails(&["run", "-c", "Test"], 2, "");
+    setup.fails(&["run", "-c", "Nobody", "-e", "select 1"], 2, "no saved");
+    setup.fails(&["run", "-e", "select 1"], 2, "OTTERBASE_URL");
+    let nowhere = [
+        "run",
+        "--url",
+        "postgres://a@127.0.0.1:1/a",
+        "-e",
+        "select 1",
+    ];
+    setup.fails(&nowhere, 3, "");
+    let secret = "postgres://a:geheim@127.0.0.1:1/a";
+    let output = setup.run(&["run", "--url", secret, "-e", "select 1"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("geheim"));
+    setup.fails(&["run", "-c", "Test", "missing.sql"], 5, "doesn't exist");
+
+    // From the environment, and from standard input.
+    let mut child = setup
+        .command(&["run", "-"])
+        .env("OTTERBASE_URL", &setup.url)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"select 5 n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.stdout, b"n\n5\n");
+}
+
+#[test]
+fn protects_production() {
+    let Some(setup) = setup() else { return };
+    setup.ok(&["run", "-c", "Live", "-e", "select 1"]);
+    let create = "create temp table a (b int)";
+    setup.fails(
+        &["run", "-c", "Live", "-e", create],
+        4,
+        "--allow-production",
+    );
+    let allowed = ["run", "-c", "Live", "--allow-production", "-e"];
+    setup.ok(&[&allowed[..], &[create]].concat());
+    let drop = "create temp table a (b int); drop table a";
+    setup.fails(&[&allowed[..], &[drop]].concat(), 4, "--allow-destructive");
+    setup.ok(&[&allowed[..], &[drop, "--allow-destructive"]].concat());
+    let create = ["run", "-c", "Reader", "-e", "create table a (b int)"];
+    setup.fails(&create, 4, "read-only");
+    fs::write(setup.path("a.csv"), "id\n1\n").unwrap();
+    let import = ["import", "-c", "Live", "a.csv", "nothing", "--create"];
+    setup.fails(&import, 4, "--allow-production");
+}
+
+#[test]
+fn there_and_back_through_files() {
+    let Some(setup) = setup() else { return };
+    let run = |sql: &str| setup.ok(&["run", "-q", "-c", "Test", "-e", sql]);
+    run(
+        "drop schema if exists cli_files cascade; create schema cli_files; \
+         create table cli_files.a (id int primary key, name text, data jsonb); \
+         insert into cli_files.a select n, 'name ' || n, '{\"a\": {\"b\": 1}}' \
+         from generate_series(1, 500) n; create table cli_files.b (like cli_files.a including all)",
+    );
+    let sum = |table: &str| {
+        run(&format!(
+            "select md5(string_agg(t::text, '' order by id)) from cli_files.{table} t"
+        ))
+    };
+    for name in ["a.csv", "a.tsv.gz", "a.json", "a.jsonl.zst", "a.xlsx"] {
+        setup.ok(&["export", "-c", "Test", "cli_files.a", "-o", name]);
+        let export = ["export", "-c", "Test", "cli_files.a", "-o", name];
+        setup.fails(&export, 5, "exists already");
+        setup.ok(&["import", "-c", "Test", name, "cli_files.b", "--truncate"]);
+        assert_eq!(sum("a"), sum("b"), "{name}");
+    }
+    let sql = setup.ok(&[
+        "export",
+        "-c",
+        "Test",
+        "cli_files.a",
+        "-f",
+        "sql",
+        "--definitions",
+    ]);
+    assert!(sql.contains("CREATE TABLE cli_files.a"));
+    setup.ok(&[
+        "import",
+        "-c",
+        "Test",
+        "a.csv",
+        "cli_files.new",
+        "--create",
+        "--primary-key",
+        "id",
+    ]);
+    assert_eq!(run("select count(*) from cli_files.new"), "count\n500\n");
+
+    // Errors that were allowed are not quite success.
+    fs::write(setup.path("bad.csv"), "id,name\n1,x\n900,y\nz,z\n").unwrap();
+    let import = ["import", "-c", "Test", "bad.csv", "cli_files.b"];
+    setup.fails(&import, 6, "Line 2");
+    let more = [
+        "--on-conflict",
+        "update",
+        "--key",
+        "id",
+        "--skip-errors",
+        "--rejects",
+        "rest.csv",
+    ];
+    setup.fails(&[&import[..], &more].concat(), 8, "Line 4");
+    assert!(
+        fs::read_to_string(setup.path("rest.csv"))
+            .unwrap()
+            .contains("4,")
+    );
+
+    // A job is data that runs again.
+    let job = [
+        "export",
+        "-c",
+        "Test",
+        "cli_files.b",
+        "-o",
+        "b.csv",
+        "--save-job",
+        "job.json",
+    ];
+    setup.ok(&job);
+    assert!(!setup.path("b.csv").exists());
+    setup.ok(&["job", "-c", "Test", "job.json"]);
+    assert!(setup.path("b.csv").exists());
+
+    let preview = [
+        "generate",
+        "-c",
+        "Test",
+        "cli_files.a",
+        "-r",
+        "3",
+        "--preview",
+    ];
+    let preview = setup.ok(&preview);
+    assert!(preview.starts_with("id,name,data\n501,"), "{preview}");
+    setup.ok(&["generate", "-c", "Test", "cli_files.a", "-r", "300"]);
+    assert_eq!(run("select count(*) from cli_files.a"), "count\n800\n");
+
+    let has_programs = Command::new("pg_dump").arg("--version").output().is_ok();
+    if has_programs {
+        let before = sum("a");
+        setup.ok(&["backup", "-c", "Test", "-n", "cli_files", "-o", "a.dump"]);
+        let list = setup.ok(&["restore", "--list", "a.dump"]);
+        assert!(
+            list.contains("TABLE DATA            cli_files.a\n"),
+            "{list}"
+        );
+        run("truncate cli_files.a");
+        let rows = [
+            "restore",
+            "-c",
+            "Test",
+            "a.dump",
+            "-t",
+            "cli_files.a",
+            "--rows-only",
+        ];
+        setup.ok(&rows);
+        assert_eq!(sum("a"), before);
+        setup.fails(
+            &["restore", "-c", "Live", "a.dump", "--clean"],
+            4,
+            "production",
+        );
+        setup.fails(&["restore", "-c", "Reader", "a.dump"], 4, "read-only");
+        let programs = ["backup", "-c", "Test", "-o", "b.dump", "--programs", "data"];
+        setup.fails(&programs, 7, "Install the client programs");
+    }
+    run("drop schema cli_files cascade");
+}
+
+#[test]
+fn an_interrupt_leaves_nothing() {
+    let Some(setup) = setup() else { return };
+    fs::write(setup.path("a.csv"), "old").unwrap();
+    let args = [
+        "export",
+        "-c",
+        "Test",
+        "--overwrite",
+        "--progress",
+        "always",
+        "-o",
+        "a.csv",
+        "--query",
+        "select generate_series(1, 1000000000) n",
+    ];
+    let child = setup.command(&args).stderr(Stdio::piped()).spawn().unwrap();
+    let started = Instant::now();
+    while parts(setup.folder.path()) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let id = child.id().to_string();
+    let kill = Command::new("kill").args(["-INT", &id]).status().unwrap();
+    assert!(kill.success());
+    let output = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(130), "{said}");
+    assert!(said.contains(" rows"), "{said}");
+    assert!(said.ends_with("Cancelled.\n"), "{said}");
+    assert_eq!(parts(setup.folder.path()), 0);
+    assert_eq!(fs::read_to_string(setup.path("a.csv")).unwrap(), "old");
+}
+
+#[test]
+fn full_and_forbidden_places() {
+    let Some(setup) = setup() else { return };
+    let query = "select repeat('x', 100) from generate_series(1, 100000)";
+    let to = |place: &str| {
+        let args = [
+            "export", "-c", "Test", "--query", query, "-f", "csv", "-o", place,
+        ];
+        setup.run(&args)
+    };
+    let output = to("/dev/full");
+    assert_eq!(output.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no space left"));
+    let output = to("missing/a.csv");
+    assert_eq!(output.status.code(), Some(5));
+}

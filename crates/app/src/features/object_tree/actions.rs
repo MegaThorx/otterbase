@@ -80,7 +80,7 @@ fn is_kind(node: &TreeNode, matches: fn(ObjectKind) -> bool) -> bool {
 }
 
 /// The connection to the database of this row.
-fn database(node: &TreeNode, cx: &mut App) -> Option<uuid::Uuid> {
+pub fn database(node: &TreeNode, cx: &mut App) -> Option<uuid::Uuid> {
     let TreeNode::Object { connection, object } = node else {
         return None;
     };

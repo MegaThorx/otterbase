@@ -888,6 +888,16 @@ impl Outcome {
         }
     }
 
+    /// The result on show: its title, its statement, and its rows.
+    pub fn on_show(&self) -> Option<(SharedString, SharedString, Entity<Results>)> {
+        let Shown::Set(id) = self.shown else {
+            return None;
+        };
+        let set = self.sets.iter().find(|set| set.id == id)?;
+        let title = set.name.clone().unwrap_or(set.title.clone());
+        Some((title, set.sql.clone(), set.view.clone()))
+    }
+
     #[cfg(test)]
     pub fn titles(&self) -> Vec<String> {
         let sets = self.sets.iter();

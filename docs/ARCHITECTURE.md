@@ -24,6 +24,7 @@ crates/core/src
   data/        rows as text, files, and SQL; filters; saving changed rows
   ddl/         DDL written from the catalog
   admin/       sessions, metrics, plans, roles, maintenance, value search: the trait and its model
+  transfer/    export, import, backup, and test data, as jobs that are plain data
   chart/       charts from rows: reading, grouping, axes, shapes, and SVG
   sql/         understanding SQL without a server: analysis, completion, format, parameters
   transport/   byte streams: direct, through SSH, encrypted with TLS
@@ -39,6 +40,7 @@ crates/app/src
   shell/       window, dock, tabs, saving and restoring
   ui/          views and helpers that several features use
   guard.rs     asks before SQL changes production
+  cli/         the command line mode, which opens no window
 ```
 
 ## How a statement runs
@@ -258,6 +260,48 @@ text, `suggest` picks columns, `prepare` groups, adds up, or samples them into a
 and again, such as sessions. Implement `Record`, whose key keeps the selection on the same
 entry after a refresh.
 
+## Moving many rows
+
+`otterbase_core::transfer` exports, imports, backs up, restores, and makes test data. A `Job` is
+plain data: it can be saved as JSON and run by the window, the command line, or a schedule. It
+never holds a password.
+
+```rust
+let mut running = Job::Export(export).start(connection);
+while let Some(progress) = running.progress().await { .. }
+let report = running.result().await?;
+```
+
+- A job runs on a thread of its own and may block there. It waits only through
+  `Control::wait`, which ends when the job is cancelled, and tells how far it is with
+  `Control::progress`. Dropping `Running` cancels it. `stop_all` is for the end of the program.
+- `Job::sql` is what the guard asks about. Always pass it on before a job starts.
+- Files are written under another name next to the target and renamed at the end, by `Output`.
+  Nothing that fails or is cancelled leaves half a file, or harms the one that was there.
+- `transfer::read` reads CSV, Excel, JSON, and XML row by row. `sample`, `guess`, and `convert`
+  are what the preview of an import uses.
+- Rows go in with `Session::copy_in`, which goes through the same gate as every statement, so
+  read-only connections hold. `COPY` can't skip or update rows, so for that they go to a
+  temporary table first. A driver without `COPY` leaves `copy_in` and `copy_out` alone.
+
+### Backups
+
+`Driver::backup_tools` returns a `BackupTools`. For PostgreSQL that is `postgres/tools.rs`, which
+picks the oldest installed `pg_dump` or `pg_restore` that fits the server. The programs never
+see how to reach it: `Door` in the same file opens a socket in a private folder (`postgres/proxy.rs`)
+whose other side goes through the connection's SSH tunnel and TLS. It also holds the environment
+for them and a password file that only the user can read. Never put a password into arguments.
+
+### Command line
+
+`cli/args.rs` has the arguments, `cli/jobs.rs` turns them into a `Job`. It runs before anything
+that needs a display. Results go to standard output, everything else to standard error. The exit
+codes are part of the interface: scripts rely on them, so never change one. They are listed in
+`otterbase --help`.
+
+In the app, `features/transfer/run.rs` runs any `Job` with the guard, progress, and a notice, and
+keeps what became of it for the panel “Transfers”.
+
 ## App-wide state
 
 `State::global(cx)` has these entities. Subscribe to them instead of polling.
@@ -340,8 +384,8 @@ Open streams only through `transport::for_params`, and use `Transport::reopen` f
 request, so that both take the same way. Values are passed on as the server's own text.
 Names for messages come from `ConnectionParams`, never from the URL, which can hold a password.
 
-`COPY` data needs a
-new method on `DriverConnection`.
+`copy_in` and `copy_out` move many rows at once, and `Driver::backup_tools` knows the programs for
+backups. Both are optional.
 
 ### Encryption and SSH
 
@@ -433,6 +477,8 @@ let resolver = Resolver { analysis: &analysis, catalog: &catalog, search_path: &
   from `scripts/test-admin`. They are skipped without `OTTERBASE_TEST_ADMIN`.
 - Encryption and SSH: `crates/core/tests/tls.rs` and `ssh.rs`, against the servers from
   `scripts/test-conn`. They are skipped, and say so, without `OTTERBASE_TEST_CONN`.
+- A million rows: `crates/core/tests/million.rs` also checks the memory of its process. It takes
+  about a minute in a debug build.
 - Store: `crates/store/tests`, on a temporary folder or `Store::in_memory()`.
   The keychain is tested on a mock with a bus of its own, never on the user's.
 - The app: `TestApp` in `crates/app/src/tests` runs all of it in a window without a screen.

@@ -1,6 +1,6 @@
 //! What a program that uses `libpq` needs to connect like we do.
 
-use std::{ffi::OsString, fs, io::Write as _, path::Path};
+use std::{ffi::OsString, fmt, fs, io, io::Write as _, path::Path};
 
 use tempfile::TempDir;
 
@@ -8,7 +8,48 @@ use super::{
     proxy::{PORT, Proxy},
     url::{APPLICATION_NAME, OPTIONS},
 };
-use crate::{Connection, client::ClientError, process};
+use crate::{Connection, client::ClientError, error::ConnectError, process};
+
+#[derive(Debug)]
+pub enum DoorError {
+    Connection(ConnectError),
+    /// It can't be written to the file that `libpq` reads.
+    Password,
+    File(io::Error),
+}
+
+impl fmt::Display for DoorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connection(error) => error.fmt(f),
+            Self::Password => {
+                f.write_str("The PostgreSQL programs can't use a password with a line break.")
+            }
+            Self::File(error) => write!(
+                f,
+                "A private file for the PostgreSQL programs can't be made: {error}."
+            ),
+        }
+    }
+}
+
+impl From<ConnectError> for DoorError {
+    fn from(error: ConnectError) -> Self {
+        Self::Connection(error)
+    }
+}
+
+impl From<io::Error> for DoorError {
+    fn from(error: io::Error) -> Self {
+        Self::File(error)
+    }
+}
+
+impl From<DoorError> for ClientError {
+    fn from(error: DoorError) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
 
 /// The private way to the server. It is open until this is dropped.
 pub struct Door {
@@ -19,10 +60,9 @@ pub struct Door {
 }
 
 impl Door {
-    pub async fn open(connection: &Connection) -> Result<Self, ClientError> {
-        let proxy = Proxy::open(connection).await;
-        let proxy = proxy.map_err(|error| ClientError::Failed(error.message))?;
-        let folder = process::private_folder().map_err(|error| unusable(&error))?;
+    pub async fn open(connection: &Connection) -> Result<Self, DoorError> {
+        let proxy = Proxy::open(connection).await?;
+        let folder = process::private_folder()?;
         let mut door = Self {
             proxy,
             folder,
@@ -58,10 +98,15 @@ impl Door {
             let host = door.proxy.folder().to_string_lossy().into_owned();
             let line = pass_line(&host, &params.user, password.reveal())?;
             let file = door.folder.path().join("pass");
-            write_private(&file, line.as_bytes()).map_err(|error| unusable(&error))?;
+            write_private(&file, line.as_bytes())?;
             door.set("PGPASSFILE", file);
         }
         Ok(door)
+    }
+
+    /// A private place that is gone when this is dropped.
+    pub fn folder(&self) -> &Path {
+        self.folder.path()
     }
 
     fn set(&mut self, name: &str, value: impl Into<OsString>) {
@@ -75,11 +120,9 @@ pub fn foreign_variables() -> Vec<String> {
     names.filter(|name| name.starts_with("PG")).collect()
 }
 
-fn pass_line(host: &str, user: &str, password: &str) -> Result<String, ClientError> {
+fn pass_line(host: &str, user: &str, password: &str) -> Result<String, DoorError> {
     if password.contains(['\n', '\r', '\0']) {
-        return Err(ClientError::Failed(
-            "The PostgreSQL programs can't use a password with a line break.".into(),
-        ));
+        return Err(DoorError::Password);
     }
     let escape = |text: &str| text.replace('\\', "\\\\").replace(':', "\\:");
     let user = match user {
@@ -90,17 +133,12 @@ fn pass_line(host: &str, user: &str, password: &str) -> Result<String, ClientErr
     Ok(format!("{host}:*:*:{user}:{password}\n"))
 }
 
-fn write_private(path: &Path, content: &[u8]) -> std::io::Result<()> {
+/// Writes a new file that nobody else can read.
+pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
     options.open(path)?.write_all(content)
-}
-
-fn unusable(error: &std::io::Error) -> ClientError {
-    ClientError::Failed(format!(
-        "A private file for the PostgreSQL programs can't be made: {error}."
-    ))
 }
 
 #[cfg(test)]

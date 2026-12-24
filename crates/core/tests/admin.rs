@@ -665,7 +665,8 @@ fn grants_of_every_kind() {
             session,
             "reset search_path; drop schema \"Grants\" cascade; drop server granted_server cascade",
         );
-        run(session, "drop role granted");
+        // What other tests made meanwhile has its default privileges, too.
+        run(session, "drop owned by granted; drop role granted");
     });
 }
 

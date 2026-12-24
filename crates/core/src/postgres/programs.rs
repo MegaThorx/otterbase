@@ -6,11 +6,7 @@ use std::{
     process::Command,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Program {
-    pub path: PathBuf,
-    pub major: u32,
-}
+use crate::transfer::Program;
 
 /// Every version of a program that is installed, the user's favorite first.
 /// This starts each of them, so it doesn't belong on the interface thread.
@@ -30,17 +26,26 @@ pub fn installed(name: &str, folder: Option<&Path>) -> Vec<Program> {
         let Some(output) = output.ok().filter(|output| output.status.success()) else {
             continue;
         };
-        let major = major(&String::from_utf8_lossy(&output.stdout));
-        if major > 0 {
-            found.push(Program { path, major });
+        let text = String::from_utf8_lossy(&output.stdout);
+        let version = version(&text);
+        if major(version) > 0 {
+            found.push(Program {
+                path,
+                version: version.to_owned(),
+                major: major(version),
+            });
         }
     }
     found
 }
 
-/// The first number in `psql (PostgreSQL) 18.1 (Debian 18.1-1)`.
-fn major(text: &str) -> u32 {
+/// The number in `psql (PostgreSQL) 18.1 (Debian 18.1-1)`.
+fn version(text: &str) -> &str {
     let version = text.split(") ").nth(1).unwrap_or_default();
+    version.split_whitespace().next().unwrap_or_default()
+}
+
+pub fn major(version: &str) -> u32 {
     let digits = version.split(|c: char| !c.is_ascii_digit()).next();
     digits.and_then(|digits| digits.parse().ok()).unwrap_or(0)
 }
@@ -110,9 +115,11 @@ mod tests {
 
     #[test]
     fn reads_versions() {
-        assert_eq!(major("psql (PostgreSQL) 18.1 (Debian 18.1-1)\n"), 18);
-        assert_eq!(major("psql (PostgreSQL) 19beta1\n"), 19);
-        assert_eq!(major("something else"), 0);
+        let version_of = |text| (version(text), major(version(text)));
+        let debian = version_of("psql (PostgreSQL) 18.1 (Debian 18.1-1)\n");
+        assert_eq!(debian, ("18.1", 18));
+        assert_eq!(version_of("psql (PostgreSQL) 19beta1\n"), ("19beta1", 19));
+        assert_eq!(version_of("something else"), ("", 0));
     }
 
     #[test]
