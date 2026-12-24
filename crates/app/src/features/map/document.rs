@@ -455,14 +455,14 @@ impl MapDocument {
     }
 
     /// From the middle of the map, in pixels.
-    fn from_middle(&self, position: Point<Pixels>) -> Spot {
+    fn off_middle(&self, position: Point<Pixels>) -> Spot {
         let from = position - self.bounds.borrow().center();
         Spot::new(f32::from(from.x).into(), f32::from(from.y).into())
     }
 
     fn at(&self, position: Point<Pixels>) -> Option<usize> {
         let camera = self.camera?;
-        let place = camera.to_map(self.from_middle(position));
+        let place = camera.to_map(self.off_middle(position));
         self.sketch
             .at(place, (REACH + f64::from(DOT) / 2.) / camera.scale)
     }
@@ -567,6 +567,7 @@ fn world() -> &'static [Option<Geometry>] {
 
 // How it looks.
 impl MapDocument {
+    #[allow(clippy::too_many_arguments)]
     fn choice(
         &self,
         id: &'static str,
@@ -639,9 +640,9 @@ impl MapDocument {
             })
             .child(self.choice(
                 "color",
-                "Color",
+                "Color by",
                 color,
-                Some("one"),
+                Some("nothing"),
                 others,
                 |this, name, cx| {
                     this.color = name;
@@ -811,7 +812,7 @@ impl MapDocument {
         };
         let license = tiles::license(cx).filter(|_| has_tiles);
         let place = self.pointer.zip(self.camera).map(|(pointer, camera)| {
-            let at = shapes.place.back(camera.to_map(self.from_middle(pointer)));
+            let at = shapes.place.back(camera.to_map(self.off_middle(pointer)));
             match shapes.place {
                 Place::Plain => format!("{:.3}, {:.3}", at.x, at.y),
                 _ => format!(
@@ -970,7 +971,7 @@ impl MapDocument {
             )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let turned = f32::from(event.delta.pixel_delta(px(40.)).y);
-                let at = this.from_middle(event.position);
+                let at = this.off_middle(event.position);
                 this.zoom((f64::from(turned) / 200.).exp2(), at, cx);
                 cx.stop_propagation();
             }))

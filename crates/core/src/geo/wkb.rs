@@ -22,7 +22,9 @@ pub(super) fn read_hex(text: &str) -> Result<Geometry, String> {
     }
     let digit = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
     let bytes: Option<Vec<u8>> = hex
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
         .collect();
     let bytes = bytes.ok_or("This isn't a shape.")?;
