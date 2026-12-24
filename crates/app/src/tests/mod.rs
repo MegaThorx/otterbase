@@ -21,7 +21,13 @@ pub fn connect(app: &mut TestApp) -> Option<uuid::Uuid> {
         eprintln!("skipped: OTTERBASE_TEST_URL is not set");
         return None;
     };
-    let profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+    Some(connect_to(
+        app,
+        ConnectionProfile::new(parse_url(&url).unwrap().0),
+    ))
+}
+
+pub fn connect_to(app: &mut TestApp, profile: ConnectionProfile) -> uuid::Uuid {
     let id = profile.id;
     let (connections, catalogs) = app.update(|_, cx| {
         let state = State::global(cx);
@@ -37,7 +43,7 @@ pub fn connect(app: &mut TestApp) -> Option<uuid::Uuid> {
         let catalog = catalogs.read(cx).catalog(id);
         catalog.is_some_and(|catalog| !catalog.schemas.is_empty())
     });
-    Some(id)
+    id
 }
 
 /// The app with a store that is only kept in memory.

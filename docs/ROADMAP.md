@@ -129,17 +129,17 @@ Each phase ends with something usable.
 
 ### Phase 4: performance and administration
 
-- [ ] 2.5 Search for a value across all tables
+- [x] 2.5 Search for a value across all tables
 - [ ] 6.4 Backup and restore using pg_dump and pg_restore
-- [ ] 7.1 Visual EXPLAIN plan
-- [ ] 7.2 View active sessions and end them
-- [ ] 7.3 Server monitoring dashboard
-- [ ] 7.4 Manage users, roles, and privileges
-- [ ] 7.5 Maintenance: vacuum, analyze, reindex
-- [ ] 7.7 Lock viewer showing who blocks whom
-- [ ] 7.8 Slowest queries from pg_stat_statements
-- [ ] 7.9 Plan tips, such as missing indexes
-- [ ] 8.3 Charts from query results
+- [x] 7.1 Visual EXPLAIN plan
+- [x] 7.2 View active sessions and end them
+- [x] 7.3 Server monitoring dashboard
+- [x] 7.4 Manage users, roles, and privileges
+- [x] 7.5 Maintenance: vacuum, analyze, reindex
+- [x] 7.7 Lock viewer showing who blocks whom
+- [x] 7.8 Slowest queries from pg_stat_statements
+- [x] 7.9 Plan tips, such as missing indexes
+- [x] 8.3 Charts from query results
 
 ### Phase 5: MySQL, comparing, and moving data
 

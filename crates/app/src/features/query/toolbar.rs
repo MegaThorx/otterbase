@@ -73,6 +73,29 @@ impl QueryEditor {
                     ))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
+            .when(self.can_explain(cx), |bar| {
+                bar.child(
+                    Button::new("explain")
+                        .icon(IconName::Workflow)
+                        .ghost()
+                        .small()
+                        .tooltip("Show how the server runs this statement")
+                        .dropdown_menu({
+                            let this = cx.weak_entity();
+                            move |menu, _, _| {
+                                let item = |label: &'static str, analyze: bool| {
+                                    let this = this.clone();
+                                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                        let _ =
+                                            this.update(cx, |this, cx| this.explain(analyze, cx));
+                                    })
+                                };
+                                menu.item(item("Explain", false))
+                                    .item(item("Run and measure", true))
+                            }
+                        }),
+                )
+            })
             .child(
                 Button::new("format")
                     .icon(IconName::TextAlignStart)

@@ -47,9 +47,10 @@ fn an_object_opens_even_if_enter_comes_early(cx: &mut TestAppContext) {
         return;
     }
     app.press("ctrl-p");
-    // The names have to be there, but not the result.
+    // The names have to be there, but not the result. Even an empty server has
+    // more than ten roles.
     let names = app.update(|_, cx| Names::global(cx));
-    app.wait(|_, cx| names.read(cx).len() > 100 && !names.read(cx).is_reading(cx));
+    app.wait(|_, cx| names.read(cx).len() > 10 && !names.read(cx).is_reading(cx));
     app.input("pg_monitor");
     app.press("enter");
     app.wait(|_, cx| shell::active::<ObjectTab>(cx).is_some());

@@ -1,0 +1,35 @@
+#!/bin/sh
+# scripts/test-admin up|down: one throwaway server for each supported version of
+# PostgreSQL, for tests that end sessions, change roles, and reset statistics.
+# Prints their URLs. Nobody else may use these servers.
+set -eu
+versions="15:15-alpine 16:16 17:17 18:18.1-bookworm"
+case "${1:-}" in
+up)
+    urls=
+    for version in $versions; do
+        major=${version%%:*}
+        name=otterbase-admin-$major
+        # From 18 on, the image keeps its data one level higher.
+        data=/var/lib/postgresql/data
+        [ "$major" -ge 18 ] && data=/var/lib/postgresql
+        docker inspect "$name" >/dev/null 2>&1 || docker run -d --rm --name "$name" \
+            --cpuset-cpus 0-3 -p "127.0.0.1:556$major:5432" \
+            -e POSTGRES_HOST_AUTH_METHOD=trust --tmpfs "$data" "postgres:${version#*:}" \
+            -c shared_preload_libraries=pg_stat_statements -c track_io_timing=on >/dev/null
+        until docker exec "$name" pg_isready -h 127.0.0.1 -q; do sleep 0.3; done
+        # One role has to log in with its password, to see that a new one works.
+        docker exec -u postgres "$name" sh -c 'grep -q otterbase_scram "$PGDATA/pg_hba.conf" ||
+            { sed -i "1i host all otterbase_scram all scram-sha-256" "$PGDATA/pg_hba.conf"
+              pg_ctl reload >/dev/null; }'
+        urls="$urls postgres://postgres@127.0.0.1:556$major/postgres"
+    done
+    echo "${urls# }"
+    ;;
+down)
+    for version in $versions; do
+        docker stop "otterbase-admin-${version%%:*}" >/dev/null 2>&1 || true
+    done
+    ;;
+*) echo "usage: scripts/test-admin up|down" >&2; exit 2 ;;
+esac

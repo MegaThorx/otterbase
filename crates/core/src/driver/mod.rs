@@ -11,6 +11,7 @@ use async_trait::async_trait;
 
 use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, QueryError,
+    admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     data::TableDetails,
     dialect::Dialect,
@@ -61,6 +62,11 @@ pub trait Driver: Send + Sync + 'static {
     /// lets a password go to a server that can't prove who it is without
     /// encryption. `None` if a login never needs that.
     fn trust_option(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// What it can do for looking after a server, if anything.
+    fn administration(&self) -> Option<&'static dyn Administration> {
         None
     }
 

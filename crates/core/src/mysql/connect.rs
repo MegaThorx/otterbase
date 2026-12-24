@@ -363,7 +363,7 @@ fn server_info(version: &str) -> ServerInfo {
             read_only_sessions: true,
             transactions: true,
             transactional_ddl: false,
-            explain: true,
+            explain: false,
             materialized_views: false,
             partitions: true,
             functions: true,
@@ -374,9 +374,15 @@ fn server_info(version: &str) -> ServerInfo {
             domains: false,
             extensions: false,
             row_policies: false,
-            roles: is_maria || major >= 8,
             copy: false,
-            sessions: true,
+            // The server could do these, but there is no `Administration` for
+            // it yet, which is what the interface offers them for.
+            roles: false,
+            sessions: false,
+            monitoring: false,
+            statement_statistics: false,
+            maintenance: false,
+            value_search: false,
         },
         encryption: None,
     }

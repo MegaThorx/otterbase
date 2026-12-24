@@ -2,6 +2,7 @@
 
 mod completion;
 mod editor;
+mod explain;
 mod files;
 #[cfg(test)]
 mod mysql_tests;
@@ -77,6 +78,22 @@ pub fn register(registry: &mut Registry) {
         .menu(Menu::Query, "1 run")
         .shortcut("secondary-shift-enter")
         .enabled(has_editor),
+    );
+    registry.command(
+        Command::new("query.explain", "Explain", |_, cx| {
+            with_active(cx, |editor, cx| editor.explain(false, cx));
+        })
+        .menu(Menu::Query, "2 plan")
+        .shortcut("secondary-e")
+        .enabled(can_explain),
+    );
+    registry.command(
+        Command::new("query.explain_analyze", "Run and measure", |_, cx| {
+            with_active(cx, |editor, cx| editor.explain(true, cx));
+        })
+        .menu(Menu::Query, "2 plan")
+        .shortcut("secondary-alt-e")
+        .enabled(can_explain),
     );
     register_text(registry);
     register_transaction(registry);
@@ -245,6 +262,12 @@ fn register_settings(registry: &mut Registry) {
             },
         )
     });
+}
+
+/// Without a connection it stays possible, and asks for one.
+fn can_explain(cx: &App) -> bool {
+    let editor = shell::active::<QueryEditor>(cx);
+    editor.is_some_and(|editor| editor.read(cx).can_explain(cx))
 }
 
 fn has_editor(cx: &App) -> bool {
