@@ -259,6 +259,7 @@ impl MailForm {
         if self.working.is_some() {
             return;
         }
+        (self.error, self.sent) = (None, None);
         let is_empty = parts::text(&self.host, cx).is_none();
         let server = match (is_empty, self.server(cx)) {
             // Without a server, nothing is sent any more.
@@ -288,8 +289,9 @@ impl MailForm {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.working = None;
                 cx.notify();
-                // Removing one that can't be there is no problem.
-                if let (Err(error), Some(_)) = (kept, &server) {
+                // Without a user there is no password that has to be kept.
+                let needs_it = server.as_ref().is_some_and(|server| !server.user.is_empty());
+                if let (Err(error), true) = (kept, needs_it) {
                     this.error = Some(format!("The password can't be kept. {error}").into());
                     return;
                 }
