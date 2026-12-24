@@ -312,6 +312,7 @@ impl Sheet {
                         cell.text_color(theme.muted_foreground)
                     })
                     .child(match name.is_empty() {
+                        true if model.has().unnamed_constraints => "No name".to_owned(),
                         true => "No name yet".to_owned(),
                         false => name,
                     }),
