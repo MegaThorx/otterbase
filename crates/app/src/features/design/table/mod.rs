@@ -24,6 +24,8 @@ use crate::{
     shell,
     state::{State, catalogs::CatalogEvent, connections::ConnectionsEvent},
 };
+#[cfg(test)]
+pub use fields::Model as TestModel;
 use fields::{Model, fields};
 pub use fields::{Page, condition};
 
@@ -320,13 +322,19 @@ impl TableDesigner {
         let name = part.short_name().to_owned();
         let at = form.update(cx, |form, cx| {
             let table = &form.model.design.table;
+            let is_primary = table.primary_key().is_some_and(|key| key.name == name);
+            let own_keys = form.model.has().unique_constraints;
             let page = match part.kind {
+                ObjectKind::Constraint | ObjectKind::Index if is_primary && !own_keys => {
+                    Page::Columns
+                }
                 ObjectKind::ForeignKey => Page::ForeignKeys,
                 ObjectKind::Index => Page::Indexes,
                 ObjectKind::Policy => Page::Policies,
                 ObjectKind::Constraint => {
                     let mut all = table.constraints.iter();
                     match all.any(|c| c.name == name && fields::is_key(c.kind)) {
+                        true if !own_keys => Page::Indexes,
                         true => Page::Keys,
                         false => Page::Checks,
                     }
@@ -359,7 +367,10 @@ impl TableDesigner {
         let schema = form.read(cx).model.design.name.schema.clone();
         let is_new = !Arc::ptr_eq(&known, &form.read(cx).model.known);
         if is_new {
+            // Only now it is sure which server this is.
+            let ddl = super::writer(connection, cx);
             form.update(cx, |form, cx| {
+                form.model.ddl = ddl.unwrap_or(form.model.ddl);
                 form.model.known = known;
                 form.refresh(window, cx);
             });
@@ -370,7 +381,20 @@ impl TableDesigner {
         });
     }
 
-    /// Reads the table, or looks whether it is still the same.
+    /// What it is busy with, for tests that wait in vain.
+    #[cfg(test)]
+    pub fn doing(&self, cx: &App) -> String {
+        let reading = match &self.reading {
+            Reading::Offline => "offline",
+            Reading::Now(_) => "reading",
+            Reading::Failed(error) => error,
+            Reading::Done => "read",
+        };
+        let (changed, stale) = (self.is_changed, self.is_stale);
+        let running = self.runner.read(cx).is_running();
+        format!("{reading}; changed: {changed}, stale: {stale}, saving: {running}")
+    }
+
     /// Why there is nothing to work with.
     #[cfg(test)]
     pub fn problem(&self) -> Option<SharedString> {
@@ -380,6 +404,7 @@ impl TableDesigner {
         }
     }
 
+    /// Reads the table, or looks whether it is still the same.
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.connection.and_then(|id| super::unavailable(id, cx)) {
             self.reading = Reading::Failed(text);

@@ -7,7 +7,7 @@ mod scope;
 
 pub(super) use build::{relation_kind, routine_kind, type_kind};
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::{
     QueryError, Rows, Session, TransactionState,
@@ -19,6 +19,8 @@ use scope::Scope;
 const MAX_ATTEMPTS: u32 = 20;
 /// Longer after each attempt.
 const PAUSE: Duration = Duration::from_millis(5);
+/// How long the server waits for a lock in each attempt, see [`prepare`].
+const LOCK_WAIT: Duration = Duration::from_millis(50);
 /// How long to try if somebody has something locked.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -170,7 +172,9 @@ async fn contents(session: &Session, scope: &Scope) -> Result<Contents, QueryErr
 /// query has found, so they fail if somebody else drops a table at that moment.
 /// It also tries again if somebody has something locked, see [`prepare`].
 pub(super) async fn read(session: &Session, sql: &str) -> Result<Rows, QueryError> {
-    let started = Instant::now();
+    // Only the time spent on locks. A clock would also count the time in which
+    // it waits for its turn behind other queries of this session.
+    let mut waited = Duration::ZERO;
     let mut dropped = 0;
     let mut locked = 0;
     loop {
@@ -180,8 +184,10 @@ pub(super) async fn read(session: &Session, sql: &str) -> Result<Rows, QueryErro
             Err(error) if session.transaction() != TransactionState::None => return Err(error),
             Err(error) => error,
         };
-        let attempts = if is_about_a_lock(&error) {
-            if started.elapsed() > PATIENCE {
+        let is_locked = is_about_a_lock(&error);
+        let attempts = if is_locked {
+            waited += LOCK_WAIT;
+            if waited > PATIENCE {
                 return Err(QueryError {
                     message: "Somebody has changed a table here and not committed it yet, or \
                               is still changing it. Try again when that is done."
@@ -196,7 +202,11 @@ pub(super) async fn read(session: &Session, sql: &str) -> Result<Rows, QueryErro
             return Err(error);
         };
         *attempts += 1;
-        tokio::time::sleep(PAUSE * (*attempts).min(MAX_ATTEMPTS)).await;
+        let pause = PAUSE * (*attempts).min(MAX_ATTEMPTS);
+        if is_locked {
+            waited += pause;
+        }
+        tokio::time::sleep(pause).await;
     }
 }
 

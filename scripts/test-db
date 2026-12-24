@@ -10,7 +10,7 @@ mysql | mariadb) name="otterbase-$server" ;;
 esac
 # Small enough for a test server, and nothing in it has to survive a crash.
 # What is stored counts towards the memory as well.
-tuning="--performance-schema=OFF --skip-log-bin --innodb-file-per-table=OFF
+tuning="--performance-schema=OFF --skip-log-bin --innodb-file-per-table=ON
     --innodb-buffer-pool-size=128M --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=OFF
     --log-bin-trust-function-creators=ON --event-scheduler=OFF"
 case "${1:-}" in

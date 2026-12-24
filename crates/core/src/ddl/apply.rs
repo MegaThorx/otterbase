@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Plan, design::same_objects};
+use super::{DdlWriter, Plan, Rescue, design::same_objects};
 use crate::{
     ConnectError, Connection, Query, QueryError, QueryEvent, Session, TransactionState,
     catalog::{Catalog, Introspect},
@@ -44,10 +44,14 @@ pub enum ApplyError {
         /// The step that failed. `None` if it wasn't any of them, as when the
         /// server finds something wrong at the very end of a transaction.
         step: Option<usize>,
-        error: QueryError,
+        error: Box<QueryError>,
         /// The connection broke at a moment when the server may have finished
         /// the steps after those or not.
         uncertain: bool,
+        /// Steps before the one that failed had taken something away, and this
+        /// is how putting it back went. If it worked, `applied` doesn't count
+        /// them.
+        restored: Option<Result<(), QueryError>>,
     },
 }
 
@@ -109,8 +113,9 @@ impl Apply {
         Err(ApplyError::Failed {
             applied: 0,
             step: None,
-            error: QueryError::new("The connection was closed."),
+            error: QueryError::new("The connection was closed.").into(),
             uncertain: true,
+            restored: None,
         })
     }
 }
@@ -130,6 +135,8 @@ pub fn apply(connection: &Connection, plan: Plan, baseline: Option<Baseline>) ->
             Err(error) => Err(ApplyError::Connect(error)),
             Ok(session) => {
                 let work = Work {
+                    ddl: owned.dialect().ddl_for(session.server()),
+                    connection: owned.clone(),
                     session,
                     plan,
                     events: tx.clone(),
@@ -145,6 +152,8 @@ pub fn apply(connection: &Connection, plan: Plan, baseline: Option<Baseline>) ->
 }
 
 struct Work {
+    connection: Connection,
+    ddl: Option<&'static dyn DdlWriter>,
     session: Session,
     plan: Plan,
     events: async_channel::Sender<ApplyEvent>,
@@ -155,6 +164,9 @@ struct Work {
 impl Work {
     async fn run(mut self, baseline: Option<Baseline>) -> Result<Applied, ApplyError> {
         let mut baseline = baseline;
+        if let Some(sql) = self.for_session() {
+            self.own(sql).await?;
+        }
         for group in self.plan.transactions() {
             if self.plan.steps[group.start].alone {
                 if let Some(baseline) = baseline.take() {
@@ -162,8 +174,18 @@ impl Work {
                     self.compare(&baseline).await?;
                     self.commit(self.applied).await?;
                 }
+                let around = self.ddl.and_then(|ddl| {
+                    let step = &self.plan.steps[group.start].step;
+                    ddl.around(step)
+                });
+                if let Some((before, _)) = around {
+                    self.own(before).await?;
+                }
                 self.step(group.start).await?;
                 self.applied = group.end;
+                if let Some((_, after)) = around {
+                    self.own(after).await?;
+                }
                 continue;
             }
             self.begin().await?;
@@ -178,9 +200,18 @@ impl Work {
         Ok(Applied)
     }
 
+    /// Set if no step can be taken back, so that transactions are only for
+    /// reading.
+    fn for_session(&self) -> Option<&'static str> {
+        self.ddl.and_then(|ddl| ddl.for_session())
+    }
+
     async fn begin(&self) -> Result<(), ApplyError> {
         self.own("begin").await?;
-        if let Some(prepare) = self.session.driver().dialect().prepare_saving() {
+        if let (Some(prepare), None) = (
+            self.session.driver().dialect().prepare_saving(),
+            self.for_session(),
+        ) {
             self.own(prepare).await?;
         }
         Ok(())
@@ -194,8 +225,9 @@ impl Work {
             return Err(ApplyError::Failed {
                 applied: self.applied,
                 step: None,
-                error,
+                error: error.into(),
                 uncertain,
+                restored: None,
             });
         }
         self.applied = applied;
@@ -230,7 +262,7 @@ impl Work {
         }
         // What somebody wrote can use names without their schema.
         let dialect = self.session.driver().dialect();
-        if let Some(sql) = dialect.ddl().and_then(|ddl| ddl.usual_names()) {
+        if let Some(sql) = self.ddl.and_then(|ddl| ddl.usual_names()) {
             self.own(sql).await?;
             // That was undone too.
             if let Some(prepare) = dialect.prepare_saving() {
@@ -250,7 +282,7 @@ impl Work {
         &self,
         baseline: &Baseline,
     ) -> Result<Result<(bool, Catalog), QueryError>, ApplyError> {
-        let ddl = self.session.driver().dialect().ddl();
+        let ddl = self.ddl;
         let lock = baseline.what.only.as_ref();
         let lock = lock.and_then(|object| ddl?.lock(object));
         let mut is_gone = false;
@@ -313,14 +345,49 @@ impl Work {
     async fn failed(&self, step: Option<usize>, error: QueryError) -> ApplyError {
         // Alone, a step is final the moment the server has finished it.
         let alone = step.is_some_and(|ix| self.plan.steps[ix].alone);
-        let uncertain = alone && self.session.is_closed();
+        let mut uncertain = alone && self.session.is_closed();
         self.undo().await;
+        let mut applied = self.applied;
+        let rescue = step.and_then(|ix| self.plan.steps[ix].rescue.as_ref());
+        let restored = match rescue {
+            None => None,
+            Some(rescue) => {
+                let result = self.restore(rescue).await;
+                if result.is_ok() {
+                    // What was in doubt couldn't be put back if it were there.
+                    uncertain = false;
+                    let mut left = rescue.steps;
+                    while left > 0 && applied > 0 {
+                        applied -= 1;
+                        left -= usize::from(!self.plan.steps[applied].session);
+                    }
+                }
+                Some(result)
+            }
+        };
         ApplyError::Failed {
-            applied: self.applied,
+            applied,
             step,
-            error,
+            error: error.into(),
             uncertain,
+            restored,
         }
+    }
+
+    /// On another connection if this one is gone.
+    async fn restore(&self, rescue: &Rescue) -> Result<(), QueryError> {
+        let fresh = match self.session.is_closed() {
+            false => None,
+            true => {
+                let session = self.connection.new_session().await;
+                Some(session.map_err(|error| QueryError::new(error.to_string()))?)
+            }
+        };
+        let session = fresh.as_ref().unwrap_or(&self.session);
+        for sql in &rescue.sql {
+            session.fetch(sql).await?;
+        }
+        Ok(())
     }
 
     async fn undo(&self) {

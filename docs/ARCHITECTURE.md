@@ -573,13 +573,30 @@ let apply = ddl::apply(&connection, plan, Some(Baseline { what, catalog }));
 
 The Postgres part is in `postgres/ddl/alter`: `fates.rs` decides what can stay, `tables.rs`,
 `columns.rs`, and `objects.rs` write the steps, and `ddl/order.rs` sorts them. Another database
-implements `DdlWriter`. The interface needs `alter`, `act`, `name`, and `read_name` from it, and
-offers changes only if `can_alter` says so. MySQL and MariaDB can't do it yet.
+implements `DdlWriter`. The interface needs `alter`, `act`, `name`, and `read_name` from it, offers
+changes only if `can_alter` says so, and shows only what `features` says there is.
+
+MySQL and MariaDB share `mysql/ddl`. `Connection::ddl` gives the writer for the server at hand, as
+they differ in much. `table.rs` joins the changes of a table into one ALTER TABLE and says which
+of them copy it or block others, `alter.rs` puts the steps in order, and `objects.rs` writes the
+rest. What is different there:
+
+- Every step is final, so all are `alone`. Settings of the session are marked `session` and don't
+  count as steps.
+- MySQL can't replace routines, triggers, and events. The new one is made under another name first,
+  or the step has a `Rescue`, which puts the old one back if the new one fails. `restored` in
+  `Failed` says how that went. Definer, `sql_mode`, character set, and grants stay.
+- MariaDB leaves the old table behind if one statement copies and renames it, so renaming is a
+  statement of its own there.
+- MySQL gives expressions and some bodies in a broken encoding. `mysql/introspect/repair.rs` reads
+  them right.
 
 A new rule needs a case in `crates/core/tests/fixtures/alter.sql`. The test runs each case there
 and back, from nothing and to nothing, and compares the result with the target.
 `OTTERBASE_ALTER_CASE` picks one. The same test makes random pairs: `OTTERBASE_ALTER_PAIRS` says
-how many, and `OTTERBASE_ALTER_SEED` repeats one.
+how many, and `OTTERBASE_ALTER_SEED` repeats one. `alter_mysql.sql`, `mysql/alter.rs`, and
+`mysql/random.rs` do the same for MySQL and MariaDB, and also measure whether a step copies the
+table or blocks others as it says.
 
 In the app, `features/design` has the tabs (`table`, `text`) and the dialogs (`objects.rs`).
 `Form` shows a model as fields, `ask` is a dialog with a form and the SQL it leads to, and
@@ -669,7 +686,7 @@ and `Dialect::rename` writes the statement. `features/rename.rs` shows all of it
 - Encryption and SSH: `crates/core/tests/tls.rs` and `ssh.rs`, against the servers from
   `scripts/test-conn`. They are skipped, and say so, without `OTTERBASE_TEST_CONN`.
 - MySQL and MariaDB: `crates/core/tests/mysql`, where each test runs on both, and
-  `mysql_tests.rs` next to the features of the app. Backups need the programs of both in
+  `mysql_tests.rs` or `tests/mysql.rs` next to the features of the app. Backups need the programs of both in
   `OTTERBASE_TEST_MYSQL_TOOLS`.
 - A million rows: `crates/core/tests/million.rs` also checks the memory of its process. It takes
   about a minute in a debug build.

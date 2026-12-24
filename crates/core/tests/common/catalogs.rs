@@ -24,7 +24,7 @@ pub fn everything(connection: &Connection) -> Catalog {
 }
 
 pub fn writer(connection: &Connection) -> &'static dyn DdlWriter {
-    connection.dialect().ddl().unwrap()
+    connection.ddl().unwrap()
 }
 
 /// Leaves out what differs from one database to the next, whatever is in it.

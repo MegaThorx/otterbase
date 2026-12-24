@@ -122,7 +122,7 @@ fn a_new_table_is_made() {
         let label = design.add_column(2);
         design.names[2] = "label".into();
         design.table.columns[2].type_name = "text".into();
-        assert!(design.move_column(2, 1));
+        assert!(design.move_column(shop.ddl, 2, 1));
         let id = design.table.columns[0].name.clone();
         design.table.constraints.push(Constraint {
             kind: ConstraintKind::PrimaryKey,
@@ -343,12 +343,14 @@ fn a_failure_says_how_far_it_got() {
                 step("create table shop.orders ()"),
                 step("create table shop.three ()"),
             ],
+            delimiter: None,
         };
         let Err(ApplyError::Failed {
             applied,
             step: at,
             error,
             uncertain,
+            ..
         }) = shop.run(plan, None)
         else {
             panic!()
@@ -366,6 +368,7 @@ fn a_failure_says_how_far_it_got() {
         );
         let plan = Plan {
             steps: vec![step("insert into shop.late values (1, 7)")],
+            delimiter: None,
         };
         let failed = shop.run(plan, None);
         assert!(
@@ -387,6 +390,7 @@ fn a_failure_says_how_far_it_got() {
                 step("create table shop.four ()"),
                 step("select pg_sleep(30)"),
             ],
+            delimiter: None,
         };
         let work = apply(&server.databases[0].0, plan, None);
         std::thread::sleep(std::time::Duration::from_millis(400));

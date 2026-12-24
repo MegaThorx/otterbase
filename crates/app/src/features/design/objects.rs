@@ -6,7 +6,10 @@ use std::{rc::Rc, sync::Arc};
 use gpui_kit::{App, SharedString, Window, assets::IconName};
 use otterbase_core::{
     catalog::*,
-    ddl::{Action, Baseline, Bound, ChangeOptions, Changed, DdlWriter, Plan, TypeDesign, TypePart},
+    ddl::{
+        Action, Baseline, Bound, ChangeOptions, Changed, DdlWriter, Features, Plan, TypeDesign,
+        TypePart,
+    },
 };
 use uuid::Uuid;
 
@@ -27,6 +30,7 @@ type Step = Vec<otterbase_core::ddl::PlanStep>;
 struct Place {
     connection: Uuid,
     ddl: &'static dyn DdlWriter,
+    has: Features,
     /// What the app knows of the connection, for suggestions.
     known: Arc<Catalog>,
     major: u32,
@@ -36,9 +40,11 @@ impl Place {
     fn new(connection: Uuid, cx: &App) -> Option<Self> {
         let state = State::global(cx);
         let open = state.connections.read(cx).connection(connection)?;
+        let ddl = super::writer(connection, cx)?;
         Some(Self {
             connection,
-            ddl: super::writer(connection, cx)?,
+            ddl,
+            has: ddl.features(),
             known: state.catalogs.read(cx).catalog(connection)?,
             major: open.server().major,
         })
@@ -60,7 +66,10 @@ impl Place {
         let steps: Step = self.ddl.act(action);
         match steps.is_empty() {
             true => Err("This database can't do that.".into()),
-            false => Ok(Plan { steps }),
+            false => Ok(Plan {
+                steps,
+                delimiter: None,
+            }),
         }
     }
 
@@ -156,6 +165,9 @@ fn about_fields(about: &About) -> Vec<Field<About>> {
         |about: &About| about.name.clone(),
         |about, text| about.name = text,
     )];
+    if !about.place.ddl.can_rename(kind) {
+        fields.clear();
+    }
     if kind.is_in_schema() && !kind.is_part() {
         fields.push(Field::choice(
             "schema",
@@ -165,7 +177,7 @@ fn about_fields(about: &About) -> Vec<Field<About>> {
             |about, text| about.schema = text,
         ));
     }
-    if !kind.is_part() {
+    if !kind.is_part() && about.place.has.owners {
         fields.push(
             Field::text(
                 "owner",
@@ -176,12 +188,14 @@ fn about_fields(about: &About) -> Vec<Field<About>> {
             .suggest(|about| known::roles(&about.place.known)),
         );
     }
-    fields.push(Field::text(
-        "comment",
-        "Comment",
-        |about: &About| about.comment.clone(),
-        |about, text| about.comment = text,
-    ));
+    if about.place.ddl.has_comment(kind) {
+        fields.push(Field::text(
+            "comment",
+            "Comment",
+            |about: &About| about.comment.clone(),
+            |about, text| about.comment = text,
+        ));
+    }
     fields
 }
 
@@ -208,6 +222,10 @@ fn described(catalog: &Catalog, object: &ObjectRef) -> Option<(String, Option<St
         ObjectKind::Sequence => {
             let sequence = schema.sequence(name)?;
             (sequence.owner.clone(), sequence.comment.clone())
+        }
+        ObjectKind::Event => {
+            let event = schema.event(name)?;
+            (event.owner.clone(), event.comment.clone())
         }
         ObjectKind::Type(_) => {
             let found = schema.data_type(name)?;
@@ -287,7 +305,8 @@ fn describe_plan(from: &Catalog, about: &About) -> Result<Plan, String> {
         return Err("It needs a name.".into());
     }
     let gone = || "It isn't there any longer.".to_owned();
-    let owner = (!object.kind.is_part()).then_some(about.owner.trim());
+    let has_owner = about.place.has.owners && !object.kind.is_part();
+    let owner = has_owner.then_some(about.owner.trim());
     let owner = owner.filter(|owner| !owner.is_empty());
     let changed = Changed::describe(from, object, owner, Some(some(&about.comment)));
     let mut changed = changed.ok_or_else(gone)?;
@@ -364,7 +383,10 @@ fn describe_database(
                     to: &about.name,
                 }));
             }
-            Ok(Plan { steps })
+            Ok(Plan {
+                steps,
+                delimiter: None,
+            })
         });
     ask(
         Ask {
@@ -380,6 +402,7 @@ fn describe_database(
 
 struct Drop {
     object: ObjectRef,
+    has: Features,
     needed_by: Vec<ObjectRef>,
     cascade: bool,
     is_current: bool,
@@ -415,10 +438,12 @@ fn drop_fields(model: &Drop) -> Vec<Field<Drop>> {
         let text = format!("These need it: {}.", names.join(", "));
         fields.push(Field::note("needed", text));
     }
-    if !matches!(
-        kind,
-        ObjectKind::Policy | ObjectKind::Trigger | ObjectKind::Rule
-    ) {
+    if model.has.cascade
+        && !matches!(
+            kind,
+            ObjectKind::Policy | ObjectKind::Trigger | ObjectKind::Rule
+        )
+    {
         fields.push(Field::flag(
             "cascade",
             "Also drop everything that needs it",
@@ -459,6 +484,7 @@ pub fn drop_object(connection: Uuid, object: ObjectRef, window: &mut Window, cx:
                 let title = format!("Drop the {} {}?", object.kind.label(), full_name(&object));
                 let model = Drop {
                     object,
+                    has: place.has,
                     needed_by,
                     cascade: false,
                     is_current,
@@ -491,6 +517,7 @@ pub fn drop_object(connection: Uuid, object: ObjectRef, window: &mut Window, cx:
 
 struct Truncate {
     table: ObjectName,
+    has: Features,
     restart: bool,
     cascade: bool,
 }
@@ -503,10 +530,15 @@ pub fn truncate(connection: Uuid, table: ObjectName, window: &mut Window, cx: &m
     let title = format!("Delete all rows of {table}?");
     let model = Truncate {
         table,
+        has: place.has,
         restart: false,
         cascade: false,
     };
-    let fields = |_: &Truncate| {
+    let fields = |model: &Truncate| {
+        if !model.has.cascade {
+            let text = "Numbers that count up start again. Triggers don't run.";
+            return vec![Field::note("note", text)];
+        }
         vec![
             Field::flag(
                 "restart",
@@ -854,6 +886,7 @@ pub fn detach_partition(connection: Uuid, table: ObjectName, window: &mut Window
 // --- Schemas, databases, and extensions ---
 
 struct Named {
+    has: Features,
     known: Arc<Catalog>,
     name: String,
     owner: String,
@@ -864,6 +897,7 @@ struct Named {
 impl Named {
     fn new(place: &Place) -> Self {
         Self {
+            has: place.has,
             known: place.known.clone(),
             name: String::new(),
             owner: String::new(),
@@ -873,8 +907,9 @@ impl Named {
     }
 }
 
-fn named_fields(_: &Named) -> Vec<Field<Named>> {
-    vec![
+fn named_fields(model: &Named) -> Vec<Field<Named>> {
+    let collations = model.has.collations;
+    let mut fields = vec![
         Field::text(
             "name",
             "Name",
@@ -889,7 +924,18 @@ fn named_fields(_: &Named) -> Vec<Field<Named>> {
         )
         .placeholder("You")
         .suggest(|model| known::roles(&model.known)),
-    ]
+    ];
+    if !model.has.databases {
+        fields[1] = Field::text(
+            "collation",
+            "Collation",
+            |model: &Named| model.encoding.clone(),
+            |model, text| model.encoding = text,
+        )
+        .placeholder("As in the server")
+        .suggest(move |_| collations.iter().map(|name| (*name).into()).collect());
+    }
+    fields
 }
 
 pub fn new_schema(connection: Uuid, window: &mut Window, cx: &mut App) {
@@ -899,6 +945,12 @@ pub fn new_schema(connection: Uuid, window: &mut Window, cx: &mut App) {
     let here = place.clone();
     let make = move |model: &Named| match model.name.is_empty() {
         true => Err("The schema needs a name.".into()),
+        false if !here.has.databases => here.act(&Action::CreateDatabase {
+            name: &model.name,
+            owner: "",
+            template: "",
+            encoding: &model.encoding,
+        }),
         false => here.act(&Action::CreateSchema {
             name: &model.name,
             owner: &model.owner,
@@ -1088,12 +1140,13 @@ pub fn update_extension(connection: Uuid, name: &str, window: &mut Window, cx: &
 // --- Sequences ---
 
 struct SequenceForm {
+    has: Features,
     known: Arc<Catalog>,
     schema: String,
     sequence: Sequence,
 }
 
-fn sequence_fields(_: &SequenceForm) -> Vec<Field<SequenceForm>> {
+fn sequence_fields(model: &SequenceForm) -> Vec<Field<SequenceForm>> {
     type Number = fn(&mut Sequence) -> &mut i64;
     let number = |id: &'static str, label: &'static str, of: Number| {
         Field::text(
@@ -1108,7 +1161,7 @@ fn sequence_fields(_: &SequenceForm) -> Vec<Field<SequenceForm>> {
         )
         .mono()
     };
-    vec![
+    let mut fields = vec![
         Field::text(
             "name",
             "Name",
@@ -1125,18 +1178,17 @@ fn sequence_fields(_: &SequenceForm) -> Vec<Field<SequenceForm>> {
         Field::choice(
             "type",
             "Type",
-            |_: &SequenceForm| {
-                ["smallint", "integer", "bigint"]
-                    .map(|name| (name.into(), name.into()))
-                    .to_vec()
+            |model: &SequenceForm| {
+                let types = model.has.sequences.iter();
+                types.map(|name| ((*name).into(), (*name).into())).collect()
             },
             |model| model.sequence.type_name.clone(),
             |model, text| {
                 let sequence = &mut model.sequence;
-                let was_full = sequence.max == limit(&sequence.type_name);
+                let was_full = sequence.max == limit(&sequence.type_name, &model.has);
                 sequence.max = match was_full {
-                    true => limit(&text),
-                    false => sequence.max.min(limit(&text)),
+                    true => limit(&text, &model.has),
+                    false => sequence.max.min(limit(&text, &model.has)),
                 };
                 sequence.type_name = text;
             },
@@ -1166,15 +1218,24 @@ fn sequence_fields(_: &SequenceForm) -> Vec<Field<SequenceForm>> {
             |model: &SequenceForm| model.sequence.comment.clone().unwrap_or_default(),
             |model, text| model.sequence.comment = some(&text),
         ),
-    ]
+    ];
+    if !model.has.owners {
+        fields.retain(|field| field.id != "owner");
+    }
+    fields
 }
 
-fn limit(type_name: &str) -> i64 {
-    match type_name {
-        "smallint" => i16::MAX.into(),
-        "integer" => i32::MAX.into(),
-        _ => i64::MAX,
-    }
+fn limit(type_name: &str, has: &Features) -> i64 {
+    let bits = match type_name {
+        "tinyint" => 8,
+        "smallint" => 16,
+        "mediumint" => 24,
+        "integer" | "int" => 32,
+        _ => return has.largest_number,
+    };
+    let full = (1 << (bits - 1)) - 1;
+    // MariaDB keeps the last one for itself, whatever the type.
+    full - (i64::MAX - has.largest_number)
 }
 
 fn sequence_dialog(
@@ -1190,6 +1251,7 @@ fn sequence_dialog(
         None => ("New sequence".into(), "Create"),
     };
     let model = SequenceForm {
+        has: place.has,
         known: place.known.clone(),
         schema: schema.to_owned(),
         sequence,
@@ -1226,7 +1288,7 @@ pub fn new_sequence(connection: Uuid, schema: &str, window: &mut Window, cx: &mu
             type_name: "bigint".into(),
             start: 1,
             min: 1,
-            max: i64::MAX,
+            max: place.has.largest_number,
             increment: 1,
             cache: 1,
             ..Sequence::default()

@@ -3,7 +3,10 @@ use std::{
     sync::Arc,
 };
 
-use super::{Answers, Contents, Roles};
+use super::{
+    Answers, Contents, Roles,
+    repair::{Repaired, decoded},
+};
 use crate::{
     Dialect as _, Row, Rows,
     catalog::*,
@@ -34,7 +37,7 @@ pub(super) fn catalog(answers: &Answers, wanted: &Schemas) -> Catalog {
     });
     let mut schemas: Vec<_> = schemas.collect();
     schemas.sort_by(|a, b| a.name.cmp(&b.name));
-    if let Some(contents) = &answers.contents {
+    for contents in &answers.contents {
         fill(&mut schemas, contents, answers.is_maria);
     }
     Catalog {
@@ -143,16 +146,29 @@ fn fill(schemas: &mut [Schema], contents: &Contents, is_maria: bool) {
         let routine = (row.text(0), row.text(1), row.text(2));
         parameters.entry(routine).or_default().push(row);
     }
+    let mut granted: HashMap<_, Vec<Grant>> = HashMap::new();
+    for row in contents.routine_privileges.iter().flat_map(Rows::iter) {
+        // These don't keep the case of the name.
+        let routine = (row.text(0), row.text(1).to_lowercase(), row.text(2));
+        granted.entry(routine).or_default().extend(rights(row));
+    }
     for row in contents.routines.iter() {
         if let Some(schema) = find(schemas, row.text(0)) {
             let key = (row.text(0), row.text(1), row.text(2));
             let parameters = parameters.get(&key).map_or(&[][..], Vec::as_slice);
-            schema.routines.push(routine(row, parameters));
+            let mut routine = routine(row, parameters, &contents.repaired);
+            let key = (row.text(0), row.text(1).to_lowercase(), row.text(2));
+            routine.privileges = Privileges {
+                granted: granted.remove(&key).unwrap_or_default(),
+                unread: contents.routine_privileges.is_none(),
+                ..Privileges::default()
+            };
+            schema.routines.push(routine);
         }
     }
     for row in contents.events.iter() {
         if let Some(schema) = find(schemas, row.text(0)) {
-            schema.events.push(event(row));
+            schema.events.push(event(row, &contents.repaired));
         }
     }
     let types: HashMap<_, _> = contents
@@ -255,20 +271,26 @@ fn tables(contents: &Contents, is_maria: bool) -> Tables<'_> {
         table.columns.push(column);
     });
     each(&mut tables, &contents.checks, |table, row| {
-        // This is how MariaDB stores its JSON columns.
-        let (name, condition) = (row.text(2), row.text(3));
-        let column = table.columns.iter_mut().find(|column| column.name == name);
-        if let Some(column) = column
-            && is_maria
-            && column.type_name == "longtext"
-            && condition == format!("json_valid({})", quoted(name))
-        {
-            column.type_name = "json".into();
-            column.category = MySqlDialect.type_category("json");
-            column.collation = None;
-            return;
+        let mut check = check(row, is_maria);
+        // One that was written with a column.
+        if row.bool(5) {
+            let name = checked_column(table, row);
+            let condition = expression(row.text(3), is_maria);
+            let mut columns = table.columns.iter_mut();
+            let column = columns.find(|column| column.name == name);
+            if let Some(column) = column
+                && column.type_name == "longtext"
+                && condition == format!("json_valid({})", quoted(&name))
+            {
+                column.type_name = "json".into();
+                column.category = MySqlDialect.type_category("json");
+                column.collation = None;
+                return;
+            }
+            check.columns = vec![name.clone()];
+            check.name = name;
         }
-        table.constraints.push(check(row, is_maria));
+        table.constraints.push(check);
     });
     for rows in groups(&contents.partitions, 2) {
         if let Some(table) = tables.get_mut(&(rows[0].text(0), rows[0].text(1))) {
@@ -287,7 +309,7 @@ fn tables(contents: &Contents, is_maria: bool) -> Tables<'_> {
         }
     });
     each(&mut tables, &contents.triggers, |table, row| {
-        table.triggers.push(trigger(row));
+        table.triggers.push(trigger(row, &contents.repaired));
     });
 
     for rows in groups(&contents.indexes, 3) {
@@ -333,9 +355,15 @@ fn filled(row: Row<'_>, cell: usize) -> Option<String> {
     row.string(cell).filter(|text| !text.is_empty())
 }
 
-/// MySQL returns expressions as they would stand inside a string.
+/// MySQL returns expressions as they would stand inside a string, in the wrong
+/// encoding.
 fn expression(text: &str, is_maria: bool) -> String {
-    if is_maria || !text.contains('\\') {
+    if is_maria {
+        return text.to_owned();
+    }
+    let decoded = decoded(text);
+    let text = decoded.as_deref().unwrap_or(text);
+    if !text.contains('\\') {
         return text.to_owned();
     }
     let mut plain = String::with_capacity(text.len());
@@ -510,6 +538,21 @@ fn index(rows: &[Row<'_>], is_maria: bool) -> Index {
         valid: used,
         comment,
         columns: rows.iter().map(|row| row.string(4)).collect(),
+        keys: rows
+            .iter()
+            .map(|row| {
+                let part = index_part(*row, is_maria);
+                let descending = row.text(6) == "D";
+                IndexKey {
+                    expression: match descending {
+                        true => part.trim_end_matches(" DESC").to_owned(),
+                        false => part,
+                    },
+                    descending,
+                    ..IndexKey::default()
+                }
+            })
+            .collect(),
         definition,
         ..Index::default()
     }
@@ -534,6 +577,20 @@ fn unique(index: &Index, rows: &[Row<'_>], is_maria: bool) -> Constraint {
     }
 }
 
+/// The column whose check this is. It has the name of the column, but MariaDB
+/// doesn't notice if somebody renames that.
+fn checked_column(table: &Relation, row: Row<'_>) -> String {
+    let (listed, condition) = (row.text(2), row.text(3));
+    let is_there = |name: &str| table.columns.iter().any(|column| column.name == name);
+    let mut others = table.columns.iter().map(|column| &column.name);
+    let found = match is_there(listed) {
+        // Another column can have the old name by now.
+        true => others.find(|name| condition == format!("json_valid({})", quoted(name))),
+        false => others.find(|name| condition.contains(&quoted(name))),
+    };
+    found.map_or(listed, String::as_str).to_owned()
+}
+
 fn check(row: Row<'_>, is_maria: bool) -> Constraint {
     let condition = expression(row.text(3), is_maria);
     let enforced = row.text(4) == "YES";
@@ -548,11 +605,6 @@ fn check(row: Row<'_>, is_maria: bool) -> Constraint {
         name: row.text(2).to_owned(),
         kind: ConstraintKind::Check,
         definition,
-        // One that was written with a column has the name of the column.
-        columns: match row.bool(5) {
-            true => vec![row.text(2).to_owned()],
-            false => Vec::new(),
-        },
         validated: enforced,
         ..Constraint::default()
     }
@@ -682,7 +734,13 @@ fn collation_clause(row: Row<'_>, [set, collation]: [usize; 2]) -> Option<String
     Some(format!(" CHARACTER SET {set} COLLATE {collation}"))
 }
 
-fn trigger(row: Row<'_>) -> Trigger {
+/// The text in a cell, or what it should have been.
+fn body<'a>(row: Row<'a>, cell: usize, repaired: &'a Repaired) -> &'a str {
+    let text = row.text(cell);
+    repaired.get(text).map_or(text, String::as_str)
+}
+
+fn trigger(row: Row<'_>, repaired: &Repaired) -> Trigger {
     let name = row.text(2);
     let definition = format!(
         "CREATE {}TRIGGER {} {} {} ON {} FOR EACH ROW\n{}",
@@ -691,7 +749,7 @@ fn trigger(row: Row<'_>) -> Trigger {
         row.text(3),
         row.text(4),
         MySqlDialect.qualified_name(row.text(0), row.text(1)),
-        row.text(5),
+        body(row, 5, repaired),
     );
     Trigger {
         name: name.to_owned(),
@@ -705,7 +763,7 @@ fn trigger(row: Row<'_>) -> Trigger {
     }
 }
 
-fn routine(row: Row<'_>, parameters: &[Row<'_>]) -> Routine {
+fn routine(row: Row<'_>, parameters: &[Row<'_>], repaired: &Repaired) -> Routine {
     let kind = match row.text(2) {
         "PROCEDURE" => RoutineKind::Procedure,
         _ => RoutineKind::Function,
@@ -729,7 +787,7 @@ fn routine(row: Row<'_>, parameters: &[Row<'_>]) -> Routine {
     let returns = filled(row, 3).filter(|_| kind == RoutineKind::Function);
     let comment = filled(row, 5);
     let name = row.text(1);
-    let definition = filled(row, 9).map(|body| {
+    let definition = filled(row, 9).map(|_| {
         let mut lines = vec![format!(
             "CREATE {}{} {}({})",
             definer(row.text(4)),
@@ -755,7 +813,7 @@ fn routine(row: Row<'_>, parameters: &[Row<'_>]) -> Routine {
         }
         let comment = comment.as_deref();
         lines.extend(comment.map(|text| format!("COMMENT {}", MySqlDialect.quote_literal(text))));
-        lines.push(body);
+        lines.push(body(row, 9, repaired).to_owned());
         lines.join("\n")
     });
     Routine {
@@ -776,7 +834,7 @@ fn routine(row: Row<'_>, parameters: &[Row<'_>]) -> Routine {
     }
 }
 
-fn event(row: Row<'_>) -> Event {
+fn event(row: Row<'_>, repaired: &Repaired) -> Event {
     let literal = |cell: usize| row.get(cell).map(|text| MySqlDialect.quote_literal(text));
     let schedule = match literal(4) {
         Some(at) => format!("AT {at}"),
@@ -816,7 +874,7 @@ fn event(row: Row<'_>) -> Event {
             MySqlDialect.quote_literal(comment)
         ));
     }
-    definition.push_str(&format!("\nDO {}", row.text(12)));
+    definition.push_str(&format!("\nDO {}", body(row, 12, repaired)));
     Event {
         name: row.text(1).to_owned(),
         owner: row.text(2).to_owned(),
@@ -858,6 +916,26 @@ fn grant(row: Row<'_>) -> Grant {
         privilege: row.text(4).to_owned(),
         grantable: row.bool(5),
     }
+}
+
+/// Those of a routine come as one list, such as `Execute,Grant`.
+fn rights(row: Row<'_>) -> Vec<Grant> {
+    let list: Vec<_> = row.text(5).split(',').collect();
+    let role = match row.text(4).is_empty() {
+        true => row.text(3).to_owned(),
+        false => format!("{}@{}", row.text(3), row.text(4)),
+    };
+    let grantable = list.contains(&"Grant");
+    let rights = list.iter().filter(|right| !matches!(**right, "Grant" | ""));
+    let mut rights: Vec<_> = rights
+        .map(|right| Grant {
+            role: Some(role.clone()),
+            privilege: right.to_uppercase(),
+            grantable,
+        })
+        .collect();
+    rights.sort();
+    rights
 }
 
 /// `'root'@'%'` as it is in the list of roles.
@@ -911,7 +989,7 @@ fn roles(rows: &Roles) -> Vec<Role> {
                 memberships: memberships.collect(),
                 privileges: Privileges {
                     granted: granted.remove(&name).unwrap_or_default(),
-                    revoked: Vec::new(),
+                    ..Privileges::default()
                 },
                 can_login: row.bool(2),
                 superuser: row.bool(3),

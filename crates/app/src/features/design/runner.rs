@@ -168,7 +168,7 @@ impl Runner {
                 Some(Err(_)) => 0,
                 None => plan.steps.len(),
             };
-            if applied > 0 {
+            if plan.count(applied) > 0 {
                 cx.update(|cx| refresh(connection, &plan, cx));
             }
             let _ = this.update(cx, |this, cx| this.finished(&plan, result, cx));
@@ -197,8 +197,9 @@ impl Runner {
             None => ApplyError::Failed {
                 applied: 0,
                 step: None,
-                error: QueryError::new("The connection was closed."),
+                error: QueryError::new("The connection was closed.").into(),
                 uncertain: true,
+                restored: None,
             },
         };
         let text = explain(plan, &error);
@@ -208,13 +209,14 @@ impl Runner {
             step,
             error,
             uncertain,
+            ..
         } = error
         {
             let sql = step.and_then(|step| Some(plan.steps.get(step)?.step.sql.clone()));
             let failure = Failure {
                 sql,
-                error,
-                partly: applied > 0 || uncertain,
+                error: *error,
+                partly: plan.count(applied) > 0 || uncertain,
             };
             cx.emit(RunnerEvent::Failed(Rc::new(failure)));
         }
@@ -240,6 +242,7 @@ fn explain(plan: &Plan, error: &ApplyError) -> String {
         step,
         error,
         uncertain,
+        restored,
     } = error
     else {
         return format!("{error}\nNothing was changed.");
@@ -250,11 +253,26 @@ fn explain(plan: &Plan, error: &ApplyError) -> String {
     {
         text += &format!("\nThis failed: {}", quote(&step.step.sql));
     }
+    let rescue = step.and_then(|step| plan.steps.get(step)?.rescue.as_ref());
+    match (restored, rescue) {
+        (Some(Ok(())), _) => text += "\nWhat had to go for it was put back.",
+        (Some(Err(error)), Some(rescue)) => {
+            text += &format!(
+                "\nWhat had to go for it couldn't be put back: {}\nIt {} until you run \
+                 this:\n{}",
+                error.message,
+                if *uncertain { "may be gone" } else { "is gone" },
+                rescue.sql.join(";\n")
+            );
+        }
+        _ => {}
+    }
     let done = plan.steps[..*applied].iter();
     let done: Vec<_> = done
+        .filter(|step| !step.session)
         .map(|step| format!("\n• {}", quote(&step.step.sql)))
         .collect();
-    let rest = match (uncertain, applied) {
+    let rest = match (uncertain, done.len()) {
         (true, 0) => {
             "\nThe connection broke at a moment when the server may have finished this or not. \
              Refresh to see what is there."
@@ -382,7 +400,7 @@ mod tests {
     use otterbase_core::{
         QueryError,
         catalog::ObjectRef,
-        ddl::{ApplyError, Plan, PlanStep},
+        ddl::{ApplyError, Plan, PlanStep, Rescue},
     };
 
     use super::explain;
@@ -396,9 +414,10 @@ mod tests {
                 step("create two"),
                 step("create\n  three"),
             ],
+            delimiter: None,
         };
         let failed = |applied, step, uncertain| {
-            let error = QueryError::new("No.");
+            let error = QueryError::new("No.").into();
             explain(
                 &plan,
                 &ApplyError::Failed {
@@ -406,6 +425,7 @@ mod tests {
                     step,
                     error,
                     uncertain,
+                    restored: None,
                 },
             )
         };
@@ -419,5 +439,34 @@ mod tests {
              not changed."
         );
         assert!(failed(0, None, true).contains("may have finished"));
+
+        let mut plan = plan;
+        plan.steps[0].session = true;
+        plan.steps[2].rescue = Some(Rescue {
+            steps: 1,
+            sql: vec!["create old".into()],
+        });
+        let failed = |applied, restored| {
+            let error = ApplyError::Failed {
+                applied,
+                step: Some(2),
+                error: QueryError::new("No.").into(),
+                uncertain: false,
+                restored: Some(restored),
+            };
+            explain(&plan, &error)
+        };
+        assert_eq!(
+            failed(1, Ok(())),
+            "No.\nThis failed: create three\nWhat had to go for it was put back.\nNothing was \
+             changed."
+        );
+        let text = failed(2, Err(QueryError::new("Gone.")));
+        assert_eq!(
+            text,
+            "No.\nThis failed: create three\nWhat had to go for it couldn't be put back: \
+             Gone.\nIt is gone until you run this:\ncreate old\nThis is done and stays:\n\
+             • create two\nThe rest was not changed."
+        );
     }
 }
