@@ -287,7 +287,7 @@ pub struct SyncArgs {
     #[arg(long, requires = "delete")]
     pub cascade: bool,
 
-    /// Keeps triggers from running
+    /// Keeps triggers from running, which only PostgreSQL can
     #[arg(long)]
     pub without_triggers: bool,
 }
@@ -321,7 +321,7 @@ pub struct CopyArgs {
     #[arg(required = true)]
     pub tables: Vec<String>,
 
-    /// The schema or database that the tables go to
+    /// The schema or database that the tables go to. An SQLite file is “main”
     #[arg(long, value_name = "SCHEMA")]
     pub to_schema: Option<String>,
 

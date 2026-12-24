@@ -611,3 +611,169 @@ fn compares_syncs_and_copies() {
     setup.fails(&["copy", "-c", "Test", &table], 2, "--from");
     run(&format!("drop schema {a} cascade; drop schema {b} cascade"));
 }
+
+/// The same with files, which need no server unless one of them is asked to
+/// take or give something.
+#[test]
+fn compares_syncs_and_copies_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let setup = Setup {
+        url: String::new(),
+        folder,
+    };
+    let query = |file: &str, sql: &str| setup.ok(&["run", "--url", file, "-e", sql]);
+    let make = |file: &str, sql: &str| {
+        fs::write(setup.path(file), "").unwrap();
+        setup.ok(&["run", "-q", "--url", file, "-e", sql]);
+    };
+    let says = |args: &[&str]| {
+        let output = setup.run(args);
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{args:?}: {text}");
+        text
+    };
+    let definition = "create table t (id integer primary key, v text, n numeric not null default 0);\
+         create index by_v on t (v);";
+    make(
+        "now.db",
+        "create table t (id integer primary key, v, old int); create table gone (id int); \
+         insert into t values (1, 'same', 1), (2, 'other', 1), (9, 'mine', 1)",
+    );
+    make(
+        "wanted.db",
+        &format!(
+            "{definition} insert into t values (1, 'same', 0), (2, 'changed', 1.5), \
+             (3, 'new', 9007199254740993), (4, '007', 1)"
+        ),
+    );
+    let compare = ["compare", "--url", "now.db", "--from-url", "wanted.db"];
+    let with = |more: &[&'static str]| [&compare[..], more].concat();
+    let text = says(&compare);
+    assert!(text.contains("main.t is different."), "{text}");
+    assert!(text.contains("main.gone is only here."), "{text}");
+    setup.fails(&with(&["--apply"]), 4, "nothing was changed");
+    says(&with(&["-o", "migration.sql"]));
+    fs::copy(setup.path("now.db"), setup.path("copy.db")).unwrap();
+    says(&["run", "--url", "copy.db", "migration.sql"]);
+    says(&with(&["--apply", "--lose-data", "--drop"]));
+    assert!(says(&compare).contains("No differences."));
+    let args = ["compare", "--url", "copy.db", "--from-url", "wanted.db"];
+    let text = says(&args);
+    assert!(text.contains("1 difference."), "{text}");
+
+    // Against a snapshot and a script. Neither may be taken for the other, nor
+    // a database for one of them.
+    says(&["snapshot", "--url", "wanted.db", "-o", "wanted.json"]);
+    fs::write(setup.path("wanted.sql"), definition).unwrap();
+    for wanted in [["--snapshot", "wanted.json"], ["--script", "wanted.sql"]] {
+        let text = says(&[&["compare", "--url", "now.db"], &wanted[..]].concat());
+        assert!(text.contains("No differences."), "{text}");
+    }
+    let before = fs::read(setup.path("wanted.db")).unwrap();
+    for wrong in ["--snapshot", "--script"] {
+        let args = ["compare", "--url", "now.db", wrong, "wanted.db"];
+        setup.fails(&args, 2, "is an SQLite database");
+    }
+    let over = [
+        "snapshot",
+        "--url",
+        "now.db",
+        "-o",
+        "wanted.db",
+        "--overwrite",
+    ];
+    setup.fails(&over, 5, "is a database");
+    let over = [
+        "export",
+        "--url",
+        "now.db",
+        "t",
+        "-f",
+        "csv",
+        "-o",
+        "wanted.db",
+        "--overwrite",
+    ];
+    setup.fails(&over, 5, "is a database");
+    assert_eq!(fs::read(setup.path("wanted.db")).unwrap(), before);
+
+    // Rows.
+    let sync = ["sync", "--url", "now.db", "--from-url", "wanted.db", "t"];
+    let text = says(&sync);
+    assert!(
+        text.contains("2 missing, 1 different, 1 only here"),
+        "{text}"
+    );
+    let no_triggers = [&sync[..], &["--apply", "--without-triggers"]].concat();
+    setup.fails(&no_triggers, 2, "can't keep triggers from running");
+    says(&[&sync[..], &["-o", "rows.sql"]].concat());
+    let text = says(&[&sync[..], &["--apply", "--delete"]].concat());
+    assert!(text.contains("2 added, 1 changed, 1 deleted"), "{text}");
+    assert!(says(&sync).contains("No differences"));
+    let kinds = "select group_concat(typeof(n) || n || typeof(v), ' ') r from t";
+    assert_eq!(query("now.db", kinds), query("wanted.db", kinds));
+
+    // Copies.
+    let copy = ["copy", "--url", "new.db", "--from-url", "wanted.db", "t=u"];
+    setup.fails(&copy, 3, "");
+    assert!(!setup.path("new.db").exists());
+    make("new.db", "select 1");
+    let sql = setup.ok(&[&copy[..], &["--dry-run"]].concat());
+    assert!(sql.starts_with("CREATE TABLE u"), "{sql}");
+    assert!(says(&copy).contains("4 rows copied."));
+    setup.fails(&copy, 2, "is there already");
+    assert_eq!(
+        query("new.db", &kinds.replace("from t", "from u")),
+        query("wanted.db", kinds)
+    );
+    let itself = [
+        "copy",
+        "--url",
+        "new.db",
+        "--from-url",
+        "./new.db",
+        "u",
+        "--if-exists",
+        "replace",
+    ];
+    setup.fails(&itself, 2, "onto itself");
+    let again = [&copy[..], &["--if-exists", "replace"]].concat();
+    assert!(says(&again).contains("4 rows copied."));
+
+    // To a server and back.
+    let Ok(url) = std::env::var("OTTERBASE_TEST_URL") else {
+        return;
+    };
+    let schema = format!("cli_file_{}", std::process::id());
+    let run = |sql: &str| {
+        let mut command = setup.command(&["run", "-e", sql]);
+        let output = command.env("OTTERBASE_URL", &url).output().unwrap();
+        assert!(output.status.success(), "{sql}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let with_server = |args: &[&str]| {
+        let output = setup
+            .command(args)
+            .env("OTTERBASE_URL", &url)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{args:?}: {text}");
+        text
+    };
+    run(&format!("create schema {schema}"));
+    let there = [
+        "copy",
+        "--from-url",
+        "wanted.db",
+        "t",
+        "--to-schema",
+        &schema,
+    ];
+    assert!(with_server(&there).contains("4 rows copied."));
+    let rows = format!("select n from {schema}.t order by id");
+    assert_eq!(run(&rows), "n\n0\n1.5\n9007199254740993\n1\n");
+    let text = with_server(&["sync", "--from-url", "wanted.db", &format!("{schema}.t=t")]);
+    assert!(text.contains("No differences"), "{text}");
+    run(&format!("drop schema {schema} cascade"));
+}

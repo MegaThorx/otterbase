@@ -155,6 +155,19 @@ impl CopyTables {
             server: to.server().clone(),
         };
         for table in &self.tables {
+            let schema = &table.from.schema;
+            let here = to.same_file(from, schema);
+            let here = here.or_else(|| from.is(to).then(|| schema.clone()));
+            let is_itself = here.is_some_and(|schema| {
+                planner.folded(&schema, &table.from.name)
+                    == planner.folded(&table.to.schema, &table.to.name)
+            });
+            if is_itself {
+                return Err(JobError::invalid(format!(
+                    "{} can't be copied onto itself.",
+                    table.from
+                )));
+            }
             let planned = planner.table(table, to, control);
             let (planned, sequences) = planned.map_err(|error| error.during(&table.from))?;
             let schema = &planned.to.schema;
@@ -344,7 +357,7 @@ impl Planner<'_> {
                 Generated::Stored(_) | Generated::Virtual(_)
             ) {
                 notes.push(format!(
-                    "{} isn't copied, as the server computes it.",
+                    "{} isn't copied, as the database computes it.",
                     there.name
                 ));
                 continue;
@@ -717,10 +730,10 @@ impl Planner<'_> {
                 let other = self.to.1.common_collation(&plain);
                 notes.push(match &other {
                     Some(other) => format!(
-                        "{what} is sorted by {other}, as the other server doesn't know {plain}."
+                        "{what} is sorted by {other}, as the other database doesn't know {plain}."
                     ),
                     None => format!(
-                        "{what} is sorted in the usual way, as the other server doesn't know {plain}."
+                        "{what} is sorted in the usual way, as the other database doesn't know {plain}."
                     ),
                 });
                 other

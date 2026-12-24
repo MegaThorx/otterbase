@@ -44,6 +44,13 @@ pub fn by_url(url: &str) -> Option<&'static dyn Driver> {
     ALL.iter().copied().find(|driver| driver.recognizes(url))
 }
 
+/// Whether writing over a file would destroy a database. Somebody may even have
+/// it open.
+pub fn is_database(path: &Path) -> bool {
+    let is_empty = path.metadata().is_ok_and(|found| found.len() == 0);
+    !is_empty && by_file(path).is_some()
+}
+
 /// The driver for a file on the disk, by its first bytes or by its name if it
 /// is empty. Reads the disk.
 pub fn by_file(path: &Path) -> Option<&'static dyn Driver> {
@@ -125,10 +132,15 @@ pub trait Driver: Send + Sync + 'static {
         None
     }
 
-    /// Whether two connections are to the same file, where nobody else can
-    /// read while one of them writes.
-    fn is_same_file(&self, _a: &ConnectionParams, _b: &ConnectionParams) -> bool {
-        false
+    /// What `params` calls a schema of `other`, if both are the same file,
+    /// where nobody else can read while one of them writes.
+    fn same_file(
+        &self,
+        _params: &ConnectionParams,
+        _other: &ConnectionParams,
+        _schema: &str,
+    ) -> Option<String> {
+        None
     }
 
     /// Notices what others do to a database that is a file. Servers would have

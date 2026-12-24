@@ -7,6 +7,8 @@ use std::{
     path::Path,
 };
 
+use otterbase_core::driver;
+
 /// Larger files are for a tool that doesn't load them whole.
 const MAX_BYTES: u64 = 50_000_000;
 
@@ -45,6 +47,9 @@ pub fn write(path: &Path, text: &str) -> Result<FileLink, String> {
     let error = |error: io::Error| format!("{} can't be saved: {error}", path.display());
     // Through links, so that they stay links.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    if driver::is_database(&target) {
+        return Err(format!("{} is a database.", path.display()));
+    }
     let mut name = target.file_name().unwrap_or_default().to_owned();
     name.push(".otterbase-new");
     let new = target.with_file_name(name);
@@ -92,6 +97,13 @@ mod tests {
         fs::write(&path, "\u{feff}select 1;\r\nselect 2;").unwrap();
         assert_eq!(read(&path).unwrap(), "select 1;\nselect 2;");
         assert!(changed_meanwhile(&link));
+        let database = dir.join("shop");
+        fs::write(&database, b"SQLite format 3\0 and more").unwrap();
+        assert!(
+            write(&database, "select 1")
+                .unwrap_err()
+                .contains("is a database")
+        );
         fs::write(&path, b"\xff\xfe").unwrap();
         assert!(read(&path).unwrap_err().contains("UTF-8"));
         assert!(changed_meanwhile(&link));

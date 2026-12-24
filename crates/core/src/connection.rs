@@ -188,12 +188,11 @@ impl Connection {
         self.inner.metadata.driver()
     }
 
-    /// See [`Driver::is_same_file`].
-    pub(crate) fn is_same_file(&self, other: &Self) -> bool {
-        self.driver().id() == other.driver().id()
-            && self
-                .driver()
-                .is_same_file(&self.inner.way.params, &other.inner.way.params)
+    /// See [`Driver::same_file`].
+    pub(crate) fn same_file(&self, other: &Self, schema: &str) -> Option<String> {
+        let (own, others) = (&self.inner.way.params, &other.inner.way.params);
+        let is_same = self.driver().id() == other.driver().id();
+        is_same.then(|| self.driver().same_file(own, others, schema))?
     }
 
     /// Whether this is the same connection.

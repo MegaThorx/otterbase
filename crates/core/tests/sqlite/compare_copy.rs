@@ -179,6 +179,33 @@ fn tables_in_memory_and_attached_files_are_copied() {
         2
     );
     assert_eq!(all(&first.session(), count), [["2"]]);
+    // Rows are read before a table is replaced or emptied, also through a view.
+    run(
+        &first.session(),
+        "create view w as select * from b where id = 2",
+    );
+    let mut narrow = tables(&[(("main", "w"), ("main", "b"))]);
+    for if_there in [IfThere::Empty, IfThere::Replace] {
+        narrow.if_there = if_there;
+        let done = copy(&first.connection, &first.connection, &narrow);
+        let left = one(&first.session(), "select count(*) from b");
+        match done {
+            Ok(done) => assert_eq!((done.rows, &*left), (1, "1")),
+            Err(error) => assert_eq!(left, "2", "{error}"),
+        }
+        run(&first.session(), "insert or ignore into b values (1, '1')");
+    }
+    for (from, to, connection) in [
+        (("main", "A"), ("main", "a"), &first.connection),
+        (("x", "b"), ("main", "b"), &second.connection),
+    ] {
+        let mut itself = tables(&[(from, to)]);
+        for if_there in [IfThere::Replace, IfThere::Empty, IfThere::Append] {
+            itself.if_there = if_there;
+            let error = plan(&first.connection, connection, &itself).unwrap_err();
+            assert!(error.message.contains("onto itself"), "{error}");
+        }
+    }
     // One connection holds a file that the other one opened itself.
     let again = tables(&[(("x", "b"), ("main", "c"))]);
     assert_eq!(

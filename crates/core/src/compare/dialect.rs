@@ -105,6 +105,10 @@ pub trait RowDialect: Send + Sync {
         None
     }
 
+    fn pauses_triggers(&self) -> bool {
+        self.pause_triggers("").is_some()
+    }
+
     /// For databases that check foreign keys row by row and never wait until
     /// a statement is done: stops that, and starts it again. Whoever uses this
     /// checks the keys.

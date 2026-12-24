@@ -110,6 +110,12 @@ impl Output {
         if old.is_some() && if_exists == IfExists::Fail {
             return Err(exists(path));
         }
+        if crate::driver::is_database(&target) {
+            return Err(JobError::new(
+                super::ErrorKind::File,
+                format!("{} is a database, which stays as it is.", path.display()),
+            ));
+        }
         let folder = match target.parent() {
             Some(folder) if !folder.as_os_str().is_empty() => folder,
             _ => Path::new("."),

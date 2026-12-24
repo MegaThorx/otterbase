@@ -91,12 +91,25 @@ impl Driver for Sqlite {
         Some((params, Box::new(connection)))
     }
 
-    fn is_same_file(&self, a: &ConnectionParams, b: &ConnectionParams) -> bool {
-        let name = |params: &ConnectionParams| params.options.get(open::MEMORY_NAME).cloned();
-        match (name(a), name(b)) {
-            (None, None) => watch::is_same_file(&a.file, &b.file),
-            (a, b) => a == b,
+    fn same_file(
+        &self,
+        params: &ConnectionParams,
+        other: &ConnectionParams,
+        schema: &str,
+    ) -> Option<String> {
+        // Databases in memory have names instead of files.
+        fn files(params: &ConnectionParams) -> impl Iterator<Item = (&str, Option<&str>, &str)> {
+            let memory = params.options.get(open::MEMORY_NAME).map(String::as_str);
+            let attached = place::attached(params).map(|(name, file)| (name, None, file));
+            std::iter::once(("main", memory, params.file.as_str())).chain(attached)
         }
+        let (_, memory, file) =
+            files(other).find(|(name, ..)| name.eq_ignore_ascii_case(schema))?;
+        let found = files(params).find(|(_, own, path)| match (memory, own) {
+            (None, None) => watch::is_same_file(file, path),
+            (memory, own) => memory == *own,
+        });
+        found.map(|(name, ..)| name.to_owned())
     }
 
     fn dialect(&self) -> &'static dyn Dialect {

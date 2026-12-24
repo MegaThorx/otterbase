@@ -81,6 +81,18 @@ pub struct SyncOptions {
     pub without_triggers: bool,
 }
 
+impl SyncOptions {
+    /// What was asked for is never left out without a word.
+    fn check(&self, rows: &dyn RowDialect) -> Result<(), JobError> {
+        match self.without_triggers && !rows.pauses_triggers() {
+            true => Err(JobError::invalid(
+                "This database can't keep triggers from running.",
+            )),
+            false => Ok(()),
+        }
+    }
+}
+
 /// A table with the differences to make.
 #[derive(Debug, Clone)]
 pub struct TableSync {
@@ -328,7 +340,7 @@ impl Work<'_> {
     fn count(&self, sql: &str) -> Result<u64, JobError> {
         let rows = self.control.wait(self.session.fetch(sql))??;
         let count = rows.iter().next().and_then(|row| row.get(0)?.parse().ok());
-        count.ok_or_else(|| JobError::data("The server didn't count."))
+        count.ok_or_else(|| JobError::data("The database didn't count the rows."))
     }
 
     /// Fills the temporary table, and makes sure that it holds what it should.
@@ -425,7 +437,7 @@ impl Work<'_> {
         let sql = step.read(&step.columns, true, self.dialect, self.rows);
         self.check(step, sql, &step.columns, |row| {
             Err(JobError::data(format!(
-                "The server changed values of {} for {} on the way, so nothing was changed.",
+                "The database changed values of {} for {} on the way, so nothing was changed.",
                 step.name(),
                 step.row(row)
             )))
@@ -630,6 +642,7 @@ impl Sync {
         details: &'a [TableDetails],
         rows: &dyn RowDialect,
     ) -> Result<Vec<Step<'a>>, JobError> {
+        self.options.check(rows)?;
         let sorted = self.sorted(details);
         let mut steps = Vec::new();
         // Deleting goes first, as a new row can have a value that must be
@@ -690,6 +703,7 @@ impl Sync {
         dialect: &dyn Dialect,
     ) -> Result<Vec<String>, JobError> {
         let rows = rows(dialect)?;
+        options.check(rows)?;
         let details = TableDetails::default();
         let mut statements = Vec::new();
         for pair in pairs {

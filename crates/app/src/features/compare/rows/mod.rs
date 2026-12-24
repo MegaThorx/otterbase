@@ -32,6 +32,7 @@ use otterbase_core::{
         Comparison, Other, RowChoice, RowState, Sync, SyncOptions, SyncRows, Synced, TableDiff,
         TablePair, TableSync, Then,
     },
+    driver,
     transfer::{Control, ErrorKind, Job, JobError, Report, Running},
 };
 use serde::{Deserialize, Serialize};
@@ -450,7 +451,7 @@ impl RowsPage {
     }
 
     /// The chosen differences of the ticked tables.
-    fn sync(&self) -> Sync {
+    fn sync(&self, cx: &App) -> Sync {
         let entries = self.entries.iter().filter(|entry| entry.is_on);
         let tables = entries.filter_map(|entry| match &entry.progress {
             Progress::Done { diff, except } if !diff.is_same() => Some(TableSync {
@@ -464,7 +465,28 @@ impl RowsPage {
         });
         Sync {
             tables: tables.collect(),
-            options: self.options.clone(),
+            options: self.options(cx),
+        }
+    }
+
+    /// Whether the side that changes can keep triggers from running.
+    fn pauses_triggers(&self, cx: &App) -> bool {
+        let connections = State::global(cx).connections.read(cx);
+        let now = self.now.read(cx).connection(cx);
+        let driver = now
+            .and_then(|id| connections.profile(id))
+            .and_then(|profile| driver::by_id(&profile.params.driver));
+        driver
+            .and_then(|driver| driver.dialect().rows())
+            .is_some_and(|rows| rows.pauses_triggers())
+    }
+
+    /// Without what the database can't do, as another one may have been chosen
+    /// since.
+    fn options(&self, cx: &App) -> SyncOptions {
+        SyncOptions {
+            without_triggers: self.options.without_triggers && self.pauses_triggers(cx),
+            ..self.options.clone()
         }
     }
 
@@ -479,7 +501,7 @@ impl RowsPage {
         let Some(id) = self.now.read(cx).connection(cx) else {
             return;
         };
-        let sync = self.sync();
+        let sync = self.sync(cx);
         let counts = self.counts();
         let place = self.now.read(cx).name(cx);
         self.preparing = Some(cx.spawn(async move |this, cx| {
@@ -586,7 +608,7 @@ impl RowsPage {
         let Some(id) = self.now.read(cx).connection(cx) else {
             return;
         };
-        let sync = self.sync();
+        let sync = self.sync(cx);
         let ask = AskFile {
             title: "Save the script".into(),
             name: format!("rows-{}.sql", ui::today()),
@@ -628,7 +650,7 @@ impl RowsPage {
             from: Other::new(wanted, connection_name(wanted, cx)),
             tables: entries.map(|entry| entry.pair.clone()).collect(),
             choice: self.choice.clone(),
-            options: self.options.clone(),
+            options: self.options(cx),
             then: match makes_changes {
                 true => Then::Run,
                 false => Then::Report,
@@ -1238,6 +1260,7 @@ impl RowsPage {
             });
         let switches: Vec<_> = switches.collect();
         let options = self.options.clone();
+        let pauses_triggers = self.pauses_triggers(cx);
         let (page, scheduled) = (cx.weak_entity(), cx.weak_entity());
         h_flex()
             .flex_shrink_0()
@@ -1266,17 +1289,19 @@ impl RowsPage {
                                     });
                                 }),
                         )
-                        .item(
-                            PopupMenuItem::new("Keep triggers from running")
-                                .checked(options.without_triggers)
-                                .on_click(move |_, _, cx| {
-                                    let _ = triggers.update(cx, |this, cx| {
-                                        this.options.without_triggers ^= true;
-                                        cx.emit(DocumentEvent::Changed);
-                                        cx.notify();
-                                    });
-                                }),
-                        )
+                        .when(pauses_triggers, |menu| {
+                            menu.item(
+                                PopupMenuItem::new("Keep triggers from running")
+                                    .checked(options.without_triggers)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = triggers.update(cx, |this, cx| {
+                                            this.options.without_triggers ^= true;
+                                            cx.emit(DocumentEvent::Changed);
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        })
                     }),
             )
             .child(div().flex_1())

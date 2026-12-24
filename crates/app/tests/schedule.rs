@@ -13,7 +13,10 @@ use std::{
 use otterbase_core::{
     ConnectionProfile, Environment, Remember,
     catalog::ObjectName,
-    compare::{CompareSchemas, Other, SchemaPair, SyncRows, TablePair, Then, Wanted},
+    compare::{
+        CompareSchemas, Copy, CopyTable, CopyTables, IfThere, Other, SchemaPair, SyncRows,
+        TablePair, Then, Wanted,
+    },
     mail::{MailSecurity, MailServer},
     parse_url,
     schedule::{Attach, Clock, MailRule, MailWhen, Plan, Step, When, fingerprint},
@@ -699,4 +702,79 @@ fn a_database_file_is_backed_up() {
     assert_eq!(run.state, RunState::Failed);
     assert!(run.summary.contains("no file"), "{run:?}");
     assert!(!file.exists());
+}
+
+/// Needs no server.
+#[test]
+fn a_database_file_follows_another_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, opened) = Store::open(Some(folder.path().join("data")));
+    opened.recv_blocking().unwrap();
+    let [now, wanted] = [("Now", "now.db"), ("Wanted", "wanted.db")].map(|(name, file)| {
+        let file = folder.path().join(file);
+        std::fs::write(&file, "").unwrap();
+        let mut profile = ConnectionProfile::new(parse_url(file.to_str().unwrap()).unwrap().0);
+        profile.name = name.into();
+        store.connections().save(&profile).recv_blocking().unwrap();
+        profile
+    });
+    let setup = Setup {
+        folder,
+        store,
+        test: now.clone(),
+        live: wanted.clone(),
+    };
+    setup.run(
+        &setup.save(vec![
+            sql(
+                &now,
+                "create table a (id integer primary key); insert into a values (1), (2); \
+                 create table own (id)",
+            ),
+            sql(
+                &wanted,
+                "create table a (id integer primary key, name); \
+                 insert into a values (2, 'two'), (3, 3)",
+            ),
+        ]),
+        0,
+    );
+    let other = || Other::new(wanted.id, "Wanted");
+    let mut schemas = CompareSchemas::new(Wanted::Connection(other()));
+    schemas.then = Then::Run;
+    let table = |name| ObjectName::new("main", name);
+    let rows = SyncRows {
+        from: other(),
+        tables: vec![TablePair::new(table("a"), table("a"))],
+        choice: Default::default(),
+        options: Default::default(),
+        then: Then::Run,
+    };
+    let copy = CopyTables {
+        if_there: IfThere::Replace,
+        ..CopyTables::new(vec![CopyTable::new(table("a"), table("copy"))])
+    };
+    let jobs = [
+        Job::CompareSchemas(schemas),
+        Job::SyncRows(rows),
+        Job::Copy(Copy::new(other(), copy)),
+    ];
+    let job = setup.save(
+        jobs.map(|job| Step {
+            job,
+            ..sql(&now, "")
+        })
+        .into(),
+    );
+    for _ in 0..2 {
+        let run = setup.run(&job, 0);
+        assert_eq!(run.state, RunState::Done, "{run:?}");
+        // Fails unless all is as it should be.
+        let check = "create temp table t (x check (x)); insert into t values
+            ((select group_concat(id || ifnull(typeof(name), '-'), ' ') from a)
+                = '1null 2text 3integer'),
+            ((select count(*) from (select * from copy except select * from a)) = 0),
+            ((select count(*) from copy) = 2), ((select count(*) from own) = 0)";
+        setup.run(&setup.save(vec![sql(&now, check)]), 0);
+    }
 }

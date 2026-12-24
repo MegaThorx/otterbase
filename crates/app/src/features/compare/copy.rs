@@ -633,7 +633,7 @@ impl CopyPage {
                 .text_color(muted)
                 .child(div().max_w(px(480.)).child(
                     "Copies tables with their rows, keys, and indexes to another schema or \
-                     another database, also from PostgreSQL to MySQL or MariaDB and back.",
+                     another database, also of another kind.",
                 ))
                 .into_any_element();
         };
@@ -661,7 +661,7 @@ impl CopyPage {
                 columns.find(|column| column.from == line.column)
             });
             let warning = match column {
-                Some(column) if !column.is_copied => Some("The server there computes it."),
+                Some(column) if !column.is_copied => Some("The database there computes it."),
                 Some(column) if column.is_narrower => Some("Not every value fits."),
                 _ => None,
             };
