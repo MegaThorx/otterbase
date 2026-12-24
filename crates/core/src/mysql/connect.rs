@@ -57,6 +57,8 @@ struct WayIn {
     /// Nobody in between can pretend to be the server, or the user accepts
     /// that.
     trusts_key: bool,
+    /// What another program wants to speak, if this isn't for us.
+    wire: Option<CapabilityFlags>,
 }
 
 /// What was agreed on with the server.
@@ -90,6 +92,47 @@ pub(super) async fn connect(
     access: &Access,
     transport: Arc<dyn Transport>,
 ) -> Result<MySqlConnection, ConnectError> {
+    let entered = enter(params, access, &transport, None).await?;
+    let Entered {
+        channel,
+        agreed,
+        route,
+        greeting,
+    } = entered;
+    let status = Arc::new(Status::default());
+    let (packets, writer) = channel.split(status.clone());
+    let read_only = params.read_only;
+    Ok(MySqlConnection::new(
+        packets, writer, agreed, route, status, greeting, read_only,
+    ))
+}
+
+/// The bare stream after the login, for a program that speaks with these
+/// capabilities.
+pub(super) async fn stream(
+    params: &ConnectionParams,
+    access: &Access,
+    transport: &Arc<dyn Transport>,
+    wire: CapabilityFlags,
+) -> Result<BoxIo, ConnectError> {
+    let entered = enter(params, access, transport, Some(wire)).await?;
+    Ok(entered.channel.into_inner().0)
+}
+
+/// Somebody who got in.
+struct Entered {
+    channel: Channel,
+    agreed: Agreed,
+    route: Route,
+    greeting: Greeting,
+}
+
+async fn enter(
+    params: &ConnectionParams,
+    access: &Access,
+    transport: &Arc<dyn Transport>,
+    wire: Option<CapabilityFlags>,
+) -> Result<Entered, ConnectError> {
     let tls = match params.tls.mode {
         TlsMode::Disable => None,
         // Nothing to read along on this machine, and no name to check.
@@ -101,8 +144,9 @@ pub(super) async fn connect(
         let door = Door {
             params,
             access,
-            transport: &transport,
+            transport,
             target: target(host, port),
+            wire,
             host,
             tls: tls.as_ref().filter(|_| !is_socket(host)),
         };
@@ -137,11 +181,12 @@ struct Door<'a> {
     target: Target,
     host: &'a str,
     tls: Option<&'a Tls>,
+    wire: Option<CapabilityFlags>,
 }
 
 impl Door<'_> {
     /// Asks for the password until it is right or the user gives up.
-    async fn enter(&self) -> Result<MySqlConnection, ConnectError> {
+    async fn enter(&self) -> Result<Entered, ConnectError> {
         let limit = self.params.connect_timeout();
         let user = match self.params.user.is_empty() {
             true => system_user(),
@@ -175,7 +220,7 @@ impl Door<'_> {
         &self,
         user: &str,
         password: Option<&Password>,
-    ) -> Result<MySqlConnection, ConnectError> {
+    ) -> Result<Entered, ConnectError> {
         let (endpoint, stream) = self.open().await?;
         let option = self.params.options.get(FETCH_KEY);
         let mut way_in = WayIn {
@@ -185,6 +230,7 @@ impl Door<'_> {
             password: password.cloned(),
             is_socket: is_socket(self.host),
             trusts_key: is_private(&endpoint) || option.is_some_and(|value| value == "true"),
+            wire: self.wire,
         };
         let database = &self.params.database;
         let preferred = self.params.tls.mode == TlsMode::Prefer;
@@ -203,8 +249,7 @@ impl Door<'_> {
             agreed,
             encryption,
         } = login;
-        let read_only = self.params.read_only;
-        let mut greeting = set_up(&mut channel, agreed, read_only).await?;
+        let mut greeting = set_up(&mut channel, agreed, self.params.read_only).await?;
         if encryption.is_none() {
             way_in.tls = None;
         }
@@ -214,11 +259,12 @@ impl Door<'_> {
             endpoint,
             way_in,
         };
-        let status = Arc::new(Status::default());
-        let (packets, writer) = channel.split(status.clone());
-        Ok(MySqlConnection::new(
-            packets, writer, agreed, route, status, greeting, read_only,
-        ))
+        Ok(Entered {
+            channel,
+            agreed,
+            route,
+            greeting,
+        })
     }
 
     async fn open(&self) -> Result<(Endpoint, BoxIo), ConnectError> {
@@ -490,7 +536,16 @@ impl WayIn {
         if !capabilities.contains(CapabilityFlags::CLIENT_PROTOCOL_41) {
             return Err(ConnectError::unsupported("This server is too old.").into());
         }
-        let extras = match is_maria {
+        if let Some(wire) = self.wire {
+            const LOGIN: CapabilityFlags = CapabilityFlags::CLIENT_PROTOCOL_41
+                .union(CapabilityFlags::CLIENT_SECURE_CONNECTION)
+                .union(CapabilityFlags::CLIENT_PLUGIN_AUTH)
+                .union(CapabilityFlags::CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA)
+                .union(CapabilityFlags::CLIENT_CONNECT_ATTRS);
+            capabilities = (wire | LOGIN) & offered;
+        }
+        let extras = match is_maria && self.wire.is_none() {
+            false if is_maria => MariadbCapabilities::empty(),
             true => {
                 greeting.mariadb_ext_capabilities()
                     & MariadbCapabilities::MARIADB_CLIENT_EXTENDED_METADATA
@@ -721,6 +776,7 @@ mod tests {
             password: Some(Password::new("hunter2")),
             is_socket: false,
             trusts_key,
+            wire: None,
         };
         let packet = |sequence: u8, body: &[u8]| {
             let length = u8::try_from(body.len()).unwrap();

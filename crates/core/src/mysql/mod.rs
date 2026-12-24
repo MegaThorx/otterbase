@@ -10,6 +10,8 @@ mod columns;
 mod connect;
 mod ddl;
 mod dialect;
+#[cfg(unix)]
+mod door;
 mod introspect;
 mod keywords;
 mod packets;
@@ -18,6 +20,8 @@ mod run;
 mod sizes;
 mod split;
 mod stream;
+#[cfg(unix)]
+mod tools;
 mod url;
 mod usages;
 mod vocabulary;
@@ -135,5 +139,10 @@ impl Driver for MySql {
         columns: &mut [ColumnInfo],
     ) -> Result<(), QueryError> {
         columns::resolve(session, columns).await
+    }
+
+    #[cfg(unix)]
+    fn backup_tools(&self) -> Option<&'static dyn crate::transfer::BackupTools> {
+        Some(&tools::MySqlTools)
     }
 }

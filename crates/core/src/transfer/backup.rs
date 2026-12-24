@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{Control, IfExists, JobError, Running};
-use crate::{Connection, Dialect, catalog::ObjectName};
+use crate::{Connection, Dialect, ServerInfo, catalog::ObjectName};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Backup {
@@ -209,8 +209,13 @@ impl Restore {
                 "This connection is read-only, so nothing can be restored.",
             ));
         }
-        match is_archive(&self.file)? {
-            true => tools(connection)?.restore(self, connection, control),
+        let is_archive = is_archive(&self.file)?;
+        let tools = connection.driver().backup_tools();
+        if let Some(tools) = tools.filter(|tools| is_archive || tools.terms().runs_scripts) {
+            return tools.restore(self, connection, control);
+        }
+        match is_archive {
+            true => Err(unsupported(connection)),
             false => super::plain::restore(self, connection, control),
         }
     }
@@ -271,7 +276,14 @@ impl Backup {
         if let Some(problem) = self.problem() {
             return Err(JobError::invalid(problem));
         }
-        tools(connection)?.backup(self, connection, control)
+        let tools = tools(connection)?;
+        if !tools.terms().formats.contains(&self.format) {
+            return Err(JobError::invalid(format!(
+                "{} only writes SQL scripts. Choose that format.",
+                tools.terms().dump
+            )));
+        }
+        tools.backup(self, connection, control)
     }
 }
 
@@ -303,10 +315,42 @@ pub struct ArchiveItem {
     pub owner: String,
 }
 
+/// What the backups of a database have, in its own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackupTerms {
+    /// The program that writes backups, and the one that restores them.
+    pub dump: &'static str,
+    pub restore: &'static str,
+    /// The usual one first.
+    pub formats: &'static [BackupFormat],
+    /// What schemas are called.
+    pub schemas: &'static str,
+    /// What [`Backup::owners`] keeps.
+    pub owners: &'static str,
+    /// Whether backups say who may do what.
+    pub has_privileges: bool,
+    /// What [`Backup::inserts`] does.
+    pub inserts: &'static str,
+    /// What is never in a backup.
+    pub left_out: &'static str,
+    /// Whether restoring can be all or nothing.
+    pub takes_back: bool,
+    /// Whether scripts are for the program as well. If not, Otterbase runs
+    /// them itself.
+    pub runs_scripts: bool,
+}
+
 /// The programs of one kind of database.
 pub trait BackupTools: Send + Sync {
+    fn terms(&self) -> BackupTerms;
+
     /// The program that would back up such a server, or what is missing.
     fn find(&self, server_major: u32, folder: Option<&Path>) -> Result<Program, JobError>;
+
+    /// The same for databases where the version isn't all that counts.
+    fn find_for(&self, server: &ServerInfo, folder: Option<&Path>) -> Result<Program, JobError> {
+        self.find(server.major, folder)
+    }
 
     fn backup(
         &self,
@@ -331,10 +375,13 @@ pub trait BackupTools: Send + Sync {
 }
 
 pub(crate) fn tools(connection: &Connection) -> Result<&'static dyn BackupTools, JobError> {
-    connection.driver().backup_tools().ok_or_else(|| {
-        let name = connection.driver().name();
-        JobError::invalid(format!("Backups aren't supported for {name} here."))
-    })
+    let tools = connection.driver().backup_tools();
+    tools.ok_or_else(|| unsupported(connection))
+}
+
+fn unsupported(connection: &Connection) -> JobError {
+    let name = connection.driver().name();
+    JobError::invalid(format!("Backups aren't supported for {name} here."))
 }
 
 /// Whether it is for the programs. If not, it can only be a file with
