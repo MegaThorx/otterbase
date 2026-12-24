@@ -1,0 +1,38 @@
+#!/bin/sh
+# scripts/test-debugger up|down: one throwaway server with the debugger extension
+# (pldebugger) for each supported version of PostgreSQL. Prints their URLs, which
+# tests expect in OTTERBASE_TEST_DEBUGGER. The extension comes from the packages of
+# the PostgreSQL project and is only ever used on these servers.
+set -eu
+versions="15:15 16:16 17:17 18:18.1-bookworm"
+case "${1:-}" in
+up)
+    urls=
+    for version in $versions; do
+        major=${version%%:*}
+        name=otterbase-debugger-$major
+        # From 18 on, the image keeps its data one level higher.
+        data=/var/lib/postgresql/data
+        [ "$major" -ge 18 ] && data=/var/lib/postgresql
+        if ! docker container inspect "$name" >/dev/null 2>&1; then
+            docker build -q --cpuset-cpus 0-3 -t "$name" - >/dev/null <<END
+FROM postgres:${version#*:}
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-$major-pldebugger \
+    && rm -rf /var/lib/apt/lists/*
+END
+            docker run -d --rm --init --name "$name" --cpuset-cpus 0-3 --tmpfs "$data" \
+                -p "127.0.0.1:559$major:5432" -e POSTGRES_HOST_AUTH_METHOD=trust "$name" \
+                -c shared_preload_libraries=plugin_debugger >/dev/null
+        fi
+        until docker exec "$name" pg_isready -h 127.0.0.1 -q; do sleep 0.3; done
+        urls="$urls postgres://postgres@127.0.0.1:559$major/postgres"
+    done
+    echo "${urls# }"
+    ;;
+down)
+    for version in $versions; do
+        docker stop "otterbase-debugger-${version%%:*}" >/dev/null 2>&1 || true
+    done
+    ;;
+*) echo "usage: scripts/test-debugger up|down" >&2; exit 2 ;;
+esac
