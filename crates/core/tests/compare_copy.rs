@@ -141,15 +141,11 @@ const MYSQL_ONLY: &[(&str, &str, &str)] = &[
     ("doc", "'\"\\\\u0000\"'", "ERROR: unsupported"),
 ];
 
-/// The first is the key.
-fn own_types(
-    place: &Place,
-) -> (
-    &'static str,
-    &'static [&'static str],
-    &'static [(&'static str, &'static str, &'static str)],
-    &'static str,
-) {
+/// A column, a value, and what becomes of it elsewhere.
+type Hard = &'static [(&'static str, &'static str, &'static str)];
+
+/// Types, values, values that only this server has, and the name of the key.
+fn own_types(place: &Place) -> (&'static str, &'static [&'static str], Hard, &'static str) {
     match place.is_postgres() {
         true => (
             POSTGRES_TYPES,

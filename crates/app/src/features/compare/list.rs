@@ -66,6 +66,7 @@ fn row<T: TableList>(this: &T, ix: usize, cx: &mut Context<T>) -> AnyElement {
     let label = this.label(ix);
     let muted = cx.theme().muted_foreground;
     ListItem::new(ix)
+        .w_full()
         .px_1()
         .py_0()
         .selected(this.selected_ix() == Some(ix))

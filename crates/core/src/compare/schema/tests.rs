@@ -164,6 +164,43 @@ fn choosing_draws_in_what_is_needed() {
     );
 }
 
+/// A job does the same again and again, so it comes back after it has worked.
+#[test]
+fn renames_happen_only_once() {
+    let old = [("id", "integer"), ("name", "text")];
+    let new = [("id", "integer"), ("title", "text")];
+    let of = |name: &str| ObjectName::new("s", name);
+    let kind = RelationKind::Table;
+    let mut renames = Renames::default();
+    for (old, new) in [("a", "b"), ("b", "c")] {
+        renames.objects.push((object(kind, old), of(new)));
+    }
+    renames
+        .columns
+        .push((of("a"), "name".into(), "title".into()));
+    let wanted = || catalog("s", vec![table("b", &new), table("c", &old)]);
+    let mut first = diff(
+        catalog("s", vec![table("a", &old), table("b", &old)]),
+        wanted(),
+    );
+    first.set_renames(renames.clone());
+    assert_eq!(*first.renames(), renames);
+    assert!(first.items().iter().all(|item| item.state != State::Extra));
+
+    let mut again = diff(wanted(), wanted());
+    again.set_renames(renames);
+    assert!(again.renames().is_empty());
+    assert!(again.is_same());
+
+    // Nobody can say whether these two have changed places already.
+    let mut circle = Renames::default();
+    for (old, new) in [("b", "c"), ("c", "b")] {
+        circle.objects.push((object(kind, old), of(new)));
+    }
+    again.set_renames(circle);
+    assert!(again.renames().is_empty() && again.is_same());
+}
+
 #[test]
 fn renames_are_only_suggested() {
     let columns = [

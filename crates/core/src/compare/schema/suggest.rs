@@ -35,10 +35,10 @@ fn alike(a: &str, b: &str) -> f32 {
     2. * a.intersection(&b).count() as f32 / (a.len() + b.len()) as f32
 }
 
-fn share(common: usize, a: usize, b: usize) -> f32 {
+fn share(common: f32, a: usize, b: usize) -> f32 {
     match a.max(b) {
         0 => 0.,
-        most => common as f32 / most as f32,
+        most => common / most as f32,
     }
 }
 
@@ -49,15 +49,17 @@ fn likeness(a: &Entry, b: &Entry, names: f32) -> f32 {
             if a.definition.is_some() && a.definition == b.definition {
                 return 1.;
             }
-            let same = a.columns.iter().filter(|column| {
-                let other = b.column(&column.name);
-                other.is_some_and(|other| other.type_name == column.type_name)
+            let same = a.columns.iter().map(|column| match b.column(&column.name) {
+                Some(other) if other.type_name == column.type_name => 1.,
+                // The type may have changed along with the name.
+                Some(_) => 0.7,
+                None => 0.,
             });
-            let columns = share(same.count(), a.columns.len(), b.columns.len());
+            let columns = share(same.sum(), a.columns.len(), b.columns.len());
             // Many small tables have nothing but an id and a name.
             match a.columns.len().max(b.columns.len()) {
                 0..=3 => columns * (0.5 + names / 2.),
-                _ => columns * (0.8 + names / 5.),
+                _ => columns * (0.85 + names * 0.15),
             }
         }
         (Entry::Type(a), Entry::Type(b)) if a.kind == b.kind => {

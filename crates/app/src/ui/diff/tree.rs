@@ -533,6 +533,7 @@ impl DiffTree {
             }));
         let state = state.map_or(String::new(), |state| format!(", {}", title(state)));
         ListItem::new(ix)
+            .w_full()
             .px_1()
             .py_0()
             .selected(self.selected.as_ref() == Some(&row.place))

@@ -1,6 +1,10 @@
 //! Reads both sides of a comparison of definitions.
 
-use std::{io::Read as _, path::PathBuf, sync::Arc};
+use std::{
+    io::Read as _,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui_kit::*;
 use otterbase_core::{
@@ -113,7 +117,7 @@ pub async fn watch<T: Send + 'static>(
     running.result().await
 }
 
-fn read_script(path: &PathBuf) -> Result<String, JobError> {
+fn read_script(path: &Path) -> Result<String, JobError> {
     let mut text = String::new();
     let read = open_input(path)?.reader.read_to_string(&mut text);
     read.map_err(|error| JobError::data(format!("{} can't be read: {error}", path.display())))?;
@@ -313,9 +317,11 @@ fn pair_up(
 
 #[cfg(test)]
 mod tests {
-    use otterbase_core::catalog::Schema;
+    use std::sync::Arc;
 
-    use super::*;
+    use otterbase_core::catalog::{Catalog, Schema};
+
+    use super::pair_up;
 
     fn catalog(names: &[&str]) -> Catalog {
         let schemas = names.iter().map(|name| {

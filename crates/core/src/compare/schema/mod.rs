@@ -252,6 +252,64 @@ fn entries(catalog: &Catalog) -> BTreeMap<Key, (ObjectRef, Entry<'_>)> {
     found
 }
 
+/// The pairs whose old name is there and whose new one is free, or becomes so
+/// by the others. Names that go round in a circle can't be told from ones that
+/// have done so, and are left out as well.
+fn possible<T: Clone + PartialEq>(pairs: &[(T, T)], is_there: impl Fn(&T) -> bool) -> Vec<bool> {
+    let mut found = vec![false; pairs.len()];
+    loop {
+        let mut has_more = false;
+        for (ix, (old, new)) in pairs.iter().enumerate() {
+            let is_free = |name: &T| {
+                let mut others = pairs.iter().zip(&found);
+                !is_there(name) || others.any(|((other, _), found)| *found && other == name)
+            };
+            if !found[ix] && old != new && is_there(old) && is_free(new) {
+                found[ix] = true;
+                has_more = true;
+            }
+        }
+        if !has_more {
+            return found;
+        }
+    }
+}
+
+fn still_to_do(now: &Catalog, mut renames: Renames) -> Renames {
+    let there = entries(now);
+    let objects = renames.objects.iter();
+    let objects: Vec<_> = objects
+        .map(|(old, new)| {
+            let renamed = ObjectRef {
+                name: new.clone(),
+                ..old.clone()
+            };
+            (key_of(old), key_of(&renamed))
+        })
+        .collect();
+    let mut found = possible(&objects, |key| there.contains_key(key)).into_iter();
+    renames.objects.retain(|_| found.next() == Some(true));
+
+    let data_type = |name: &ObjectName| now.schema(&name.schema)?.data_type(&name.name);
+    let part = |(of, old, new): &(ObjectName, String, String)| {
+        ((of.clone(), old.clone()), (of.clone(), new.clone()))
+    };
+    let columns: Vec<_> = renames.columns.iter().map(part).collect();
+    let mut found = possible(&columns, |(of, name)| match now.relation(of) {
+        Some(table) => table.column(name).is_some(),
+        None => data_type(of).is_some_and(|t| t.fields.iter().any(|field| field.name == *name)),
+    })
+    .into_iter();
+    renames.columns.retain(|_| found.next() == Some(true));
+    let labels: Vec<_> = renames.labels.iter().map(part).collect();
+    let mut found = possible(&labels, |(of, name)| {
+        data_type(of).is_some_and(|data_type| data_type.labels.contains(name))
+    })
+    .into_iter();
+    renames.labels.retain(|_| found.next() == Some(true));
+    renames
+}
+
 impl SchemaDiff {
     /// Compares the schemas of `pairs`. `include` says whether owners,
     /// privileges, and comments count.
@@ -305,7 +363,12 @@ impl SchemaDiff {
 
     /// Compares again, with these taken for the same objects under new names.
     /// The names are those of the side that changes.
+    ///
+    /// Those that have happened already are left out. A comparison may be
+    /// repeated, and must not take what has got its new name for something
+    /// that stands in its way.
     pub fn set_renames(&mut self, renames: Renames) {
+        let renames = still_to_do(&self.now, renames);
         self.renamed = match self.writer() {
             Some(ddl) if !renames.is_empty() => sorted(ddl.rename(&self.now, &renames)),
             _ => self.now.clone(),
