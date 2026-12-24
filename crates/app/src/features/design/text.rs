@@ -111,11 +111,13 @@ impl Kept {
 
 pub struct DefinitionEditor {
     connection: Option<Uuid>,
-    object: Option<ObjectRef>,
+    pub(super) object: Option<ObjectRef>,
     baseline: Option<Arc<Catalog>>,
     opened: SharedString,
     pub editor: Entity<EditorState>,
-    is_changed: bool,
+    pub(super) is_changed: bool,
+    /// Saved, but not read again yet.
+    is_stale: bool,
     /// Shows the SQL that saving would run.
     preview: bool,
     pane: Entity<Pane>,
@@ -124,7 +126,7 @@ pub struct DefinitionEditor {
     otherwise: Option<Plan>,
     /// What the running plan leaves behind.
     target: Option<ObjectRef>,
-    theirs: Option<Arc<Catalog>>,
+    pub(super) theirs: Option<Arc<Catalog>>,
     reading: Reading,
     planning: Option<Task<()>>,
     _events: Vec<Subscription>,
@@ -186,6 +188,7 @@ impl Document for DefinitionEditor {
             object: kept.object,
             baseline: kept.baseline,
             is_changed: is_kept && opened != saved.text,
+            is_stale: false,
             opened,
             editor,
             preview: false,
@@ -325,6 +328,7 @@ impl DefinitionEditor {
             return;
         };
         self.theirs = None;
+        self.is_stale = false;
         self.baseline = Some(now);
         self.opened = text.into();
         self.is_changed = false;
@@ -375,10 +379,14 @@ impl DefinitionEditor {
         }));
     }
 
+    /// Nothing can be typed while it is being saved, nor until it has been
+    /// read again, which would replace it.
+    pub(super) fn is_locked(&self, cx: &App) -> bool {
+        self.is_stale || self.planning.is_some() || self.runner.read(cx).is_running()
+    }
+
     fn is_busy(&self, cx: &App) -> bool {
-        self.planning.is_some()
-            || self.runner.read(cx).is_running()
-            || matches!(self.reading, Reading::Now(_))
+        self.is_locked(cx) || matches!(self.reading, Reading::Now(_))
     }
 
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -461,6 +469,7 @@ impl DefinitionEditor {
             RunnerEvent::Done => {
                 self.object = self.target.take().or_else(|| self.object.clone());
                 self.is_changed = false;
+                self.is_stale = true;
                 self.preview = false;
                 // As the server has it now, which may be another way to write it.
                 self.read(window, cx);
@@ -516,7 +525,7 @@ impl DefinitionEditor {
         });
     }
 
-    fn keep_mine(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn keep_mine(&mut self, cx: &mut Context<Self>) {
         if let Some(now) = self.theirs.take() {
             let object = self.object.clone();
             let dialect = self.dialect(cx);
@@ -757,6 +766,7 @@ impl Render for DefinitionEditor {
         let news = (runner.is_running() || runner.error().is_some())
             .then(|| line().child(self.runner.clone()));
         let editor = Editor::new(&self.editor)
+            .readonly(self.is_locked(cx))
             .h(relative(1.))
             .bordered(false)
             .aria_label("Definition");

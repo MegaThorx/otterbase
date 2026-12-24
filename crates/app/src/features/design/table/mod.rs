@@ -25,7 +25,8 @@ use crate::{
     state::{State, catalogs::CatalogEvent, connections::ConnectionsEvent},
     ui,
 };
-use fields::{Model, Page, fields};
+pub use fields::Page;
+use fields::{Model, fields};
 
 /// A pause in typing after which the SQL is written again.
 const PAUSE: Duration = Duration::from_millis(80);
@@ -99,19 +100,21 @@ pub struct TableDesigner {
     /// `None` for a new one.
     table: Option<ObjectName>,
     /// Once there is something to design.
-    form: Option<Entity<Form<Model>>>,
+    pub(super) form: Option<Entity<Form<Model>>>,
     reading: Reading,
-    pane: Entity<Pane>,
-    runner: Entity<Runner>,
+    pub(super) pane: Entity<Pane>,
+    pub(super) runner: Entity<Runner>,
     undo: Vec<TableDesign>,
     redo: Vec<TableDesign>,
     /// The design before the last change, and the field that change was in.
     last: Option<TableDesign>,
     last_field: SharedString,
-    is_changed: bool,
+    pub(super) is_changed: bool,
+    /// Saved, but not read again yet.
+    is_stale: bool,
     concurrently: bool,
     /// What somebody else has made of the table meanwhile.
-    theirs: Option<Arc<Catalog>>,
+    pub(super) theirs: Option<Arc<Catalog>>,
     planning: Option<Task<()>>,
     /// Run the plan as soon as it is there.
     save_next: bool,
@@ -154,7 +157,7 @@ impl Document for TableDesigner {
                 }
             }),
             cx.subscribe_in(&runner, window, Self::ran),
-            cx.observe(&runner, |_, _, cx| cx.notify()),
+            cx.observe(&runner, |this, _, cx| this.lock(cx)),
         ];
         let mut this = Self {
             connection: saved.connection,
@@ -168,6 +171,7 @@ impl Document for TableDesigner {
             last: None,
             last_field: SharedString::default(),
             is_changed: false,
+            is_stale: false,
             concurrently: false,
             theirs: None,
             planning: None,
@@ -376,7 +380,7 @@ impl TableDesigner {
                     Ok(Err(error)) => this.reading = Reading::Failed(error.message.into()),
                     Err(_) => this.reading = Reading::Offline,
                 }
-                cx.notify();
+                this.lock(cx);
             });
         });
         self.reading = Reading::Now(work);
@@ -400,6 +404,7 @@ impl TableDesigner {
         }
         match TableDesign::open(now, table) {
             Some(design) => {
+                self.is_stale = false;
                 self.undo.clear();
                 self.redo.clear();
                 self.theirs = None;
@@ -438,7 +443,10 @@ impl TableDesigner {
         cx.notify();
     }
 
-    fn step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_locked(cx) {
+            return;
+        }
         let (from, to) = match back {
             true => (&mut self.undo, &mut self.redo),
             false => (&mut self.redo, &mut self.undo),
@@ -532,8 +540,22 @@ impl TableDesigner {
         cx.notify();
     }
 
+    /// Nothing can be changed while it is being saved, nor until it has been
+    /// read again. What one did would be lost, or compared with the past.
+    fn lock(&mut self, cx: &mut Context<Self>) {
+        let locked = self.is_locked(cx);
+        if let Some(form) = &self.form {
+            form.update(cx, |form, cx| form.lock(locked, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn is_locked(&self, cx: &App) -> bool {
+        self.is_stale || self.runner.read(cx).is_running()
+    }
+
     fn is_busy(&self, cx: &App) -> bool {
-        self.runner.read(cx).is_running() || matches!(self.reading, Reading::Now(_))
+        self.is_locked(cx) || matches!(self.reading, Reading::Now(_))
     }
 
     /// Runs the SQL that is shown.
@@ -598,6 +620,7 @@ impl TableDesigner {
             RunnerEvent::Done => {
                 self.table = self.design(cx).map(|design| design.name.clone());
                 self.is_changed = false;
+                self.is_stale = true;
                 self.read(window, cx);
                 cx.emit(DocumentEvent::Changed);
             }
@@ -606,7 +629,7 @@ impl TableDesigner {
             RunnerEvent::Failed(failure) if failure.partly => self.continue_from_now(window, cx),
             RunnerEvent::Failed(_) => {}
         }
-        cx.notify();
+        self.lock(cx);
     }
 
     fn continue_from_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -675,13 +698,13 @@ impl TableDesigner {
         }
     }
 
-    fn keep_mine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn keep_mine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(now) = self.theirs.clone() {
             self.go_on(now, window, cx);
         }
     }
 
-    fn take_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn take_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(now), Some(table)) = (self.theirs.take(), self.table.clone()) else {
             return;
         };

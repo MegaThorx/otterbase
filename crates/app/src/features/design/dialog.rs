@@ -74,7 +74,12 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
             this.ran(event, window, cx);
         })
         .detach();
-        cx.observe(&runner, |_, _, cx| cx.notify()).detach();
+        cx.observe(&runner, |this: &mut Asked<M>, runner, cx| {
+            let running = runner.read(cx).is_running();
+            this.form.update(cx, |form, cx| form.lock(running, cx));
+            cx.notify();
+        })
+        .detach();
         let mut asked = Asked {
             ask: Ask {
                 title: ask.title,

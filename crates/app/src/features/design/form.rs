@@ -247,6 +247,8 @@ pub struct Form<M: 'static> {
     /// What stands in it isn't touched, even if the model would write it in
     /// another way.
     typing: Option<SharedString>,
+    /// While what is in it is being saved, nothing can be changed.
+    locked: bool,
 }
 
 impl<M: 'static> EventEmitter<FormChanged> for Form<M> {}
@@ -265,6 +267,7 @@ impl<M: 'static> Form<M> {
             controls: HashMap::new(),
             suggestions: None,
             typing: None,
+            locked: false,
         };
         this.refresh(window, cx);
         this
@@ -413,7 +416,7 @@ impl<M: 'static> Form<M> {
     }
 
     fn accept(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(found) = self.suggestions.take() else {
+        let Some(found) = self.suggestions.take().filter(|_| !self.locked) else {
             return;
         };
         let (Some(text), Some(Control::Input(input, _))) =
@@ -437,6 +440,13 @@ impl<M: 'static> Form<M> {
         cx.emit(FormChanged(id.clone()));
     }
 
+    pub fn lock(&mut self, locked: bool, cx: &mut Context<Self>) {
+        if self.locked != locked {
+            self.locked = locked;
+            cx.notify();
+        }
+    }
+
     /// Changes the model as if the user had done it.
     pub fn change(
         &mut self,
@@ -445,6 +455,9 @@ impl<M: 'static> Form<M> {
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut M),
     ) {
+        if self.locked {
+            return;
+        }
         act(&mut self.model);
         self.suggestions = None;
         self.changed(&id.into(), window, cx);
@@ -526,6 +539,7 @@ impl<M: 'static> Form<M> {
                     .child(
                         Input::new(input)
                             .small()
+                            .readonly(self.locked)
                             .aria_label(label)
                             .when(*mono, |input| input.font_family(font)),
                     )
@@ -542,6 +556,7 @@ impl<M: 'static> Form<M> {
                     Editor::new(editor)
                         .h(px(lines * 20. + 10.))
                         .bordered(false)
+                        .readonly(self.locked)
                         .aria_label(label),
                 )
                 .into_any_element(),
