@@ -139,6 +139,9 @@ pub struct CopyPage {
     planning: Option<Task<()>>,
     /// Why there is no plan.
     trouble: Option<SharedString>,
+    /// Whether the tables have just been copied, so that it's no wonder when
+    /// they are there already.
+    is_copied: bool,
     list: ListPlace,
     focus: FocusHandle,
     _changes: Vec<Subscription>,
@@ -210,6 +213,7 @@ impl Document for CopyPage {
             planned: None,
             planning: None,
             trouble: None,
+            is_copied: false,
             list: ListPlace::new(cx),
             focus: cx.focus_handle(),
             _changes: changes,
@@ -412,6 +416,7 @@ impl CopyPage {
     fn plan(&mut self, cx: &mut Context<Self>) {
         self.planned = None;
         self.trouble = None;
+        self.is_copied = false;
         self.planning = None;
         let (from, to) = (
             self.from.read(cx).connection(cx),
@@ -494,13 +499,14 @@ impl CopyPage {
                 move |to| {
                     Running::start(move |control| Ok(plan.run(&from, &to, control)?.report(&plan)))
                 },
-                move |_, cx| {
+                move |is_done, cx| {
                     let catalogs = State::global(cx).catalogs.clone();
                     catalogs.update(cx, |catalogs, cx| {
                         catalogs.read(id, Introspect::schema(schema), cx);
                     });
                     let _ = page.update(cx, |this, cx| {
                         this.plan(cx);
+                        this.is_copied = is_done;
                         cx.notify();
                     });
                 },
@@ -995,7 +1001,11 @@ impl Render for CopyPage {
             .track_focus(&self.focus)
             .child(self.header(cx))
             .child(self.options(cx))
-            .children(self.trouble.clone().map(|e| ui::banner(e, true, cx)))
+            .children(
+                self.trouble
+                    .clone()
+                    .map(|e| ui::banner(e, !self.is_copied, cx)),
+            )
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("copy-panels")
