@@ -17,7 +17,10 @@ use otterbase_core::{
 };
 use uuid::Uuid;
 
-use super::side::{Chosen, Kind, names};
+use super::{
+    dialogs::{Review, review},
+    side::{Chosen, Kind, names},
+};
 use crate::{guard, state::State};
 
 pub const INCLUDE: Options = Options {
@@ -185,9 +188,7 @@ pub async fn compare(
     });
     let scripts: Vec<_> = scripts.collect();
     if let Some((id, _)) = &server
-        && !cx
-            .update(|cx| guard::allows(*id, &scripts.join(";\n"), cx))
-            .await
+        && !may_try(*id, scripts.join(";\n"), cx).await
     {
         return Err(cancelled());
     }
@@ -209,6 +210,41 @@ pub async fn compare(
         finish(ask, now, wanted, control)
     });
     watch(work, tell).await
+}
+
+/// Asks whether a script may be built on a server. The guard alone would only
+/// say that a database is dropped, and not that it is one made for this.
+async fn may_try(server: Uuid, sql: String, cx: &mut AsyncApp) -> bool {
+    let (tell, told) = async_channel::bounded(1);
+    cx.update(|cx| {
+        let question = Review {
+            title: "Build the script to read it?".into(),
+            ok: "Build",
+            is_serious: false,
+            connection: server,
+            lines: vec![(
+                false,
+                "Only the server can say what the script means. So it runs there, in a new and \
+                 empty database, which is dropped right after. The other databases stay as they \
+                 are."
+                    .into(),
+            )],
+            sql: sql.clone(),
+        };
+        let agreed = move |seen: bool, _: &mut App| {
+            let _ = tell.try_send(seen);
+        };
+        review(question, agreed, cx);
+    });
+    // Closing the dialog drops the other end.
+    let Ok(seen) = told.recv().await else {
+        return false;
+    };
+    let allowed = cx.update(|cx| match seen {
+        true => guard::allows_seen(server, &sql, cx),
+        false => guard::allows(server, &sql, cx),
+    });
+    allowed.await
 }
 
 fn finish(ask: Ask, now: Loaded, wanted: Loaded, control: &Control) -> Result<Compared, JobError> {

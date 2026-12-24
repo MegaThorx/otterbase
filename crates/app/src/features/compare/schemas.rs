@@ -91,6 +91,8 @@ struct Ready {
 }
 
 pub struct SchemasPage {
+    /// Of the side that changes.
+    connection: Option<Uuid>,
     now: Entity<Side>,
     wanted: Entity<Side>,
     server: Choice<Option<Uuid>>,
@@ -123,11 +125,13 @@ impl Document for SchemasPage {
     fn open(saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let kept: Kept = serde_json::from_value(saved.state).unwrap_or_default();
         let takes = Takes::Definitions;
+        let connection = kept.now.connection;
         let now = cx.new(|cx| Side::new("Change", takes, kept.now, window, cx));
         let wanted = cx.new(|cx| Side::new("to be like", takes, kept.wanted, window, cx));
         for side in [&now, &wanted] {
             cx.subscribe(side, |this, _, _: &SideChanged, cx| {
                 this.by_hand.clear();
+                this.connection = this.now.read(cx).chosen(cx).connection;
                 this.forget(cx);
                 cx.emit(DocumentEvent::Changed);
             })
@@ -164,6 +168,7 @@ impl Document for SchemasPage {
         })
         .detach();
         Self {
+            connection,
             now,
             wanted,
             server,
@@ -215,7 +220,7 @@ impl Document for SchemasPage {
     }
 
     fn connection(&self) -> Option<Uuid> {
-        self.asked.as_ref()?.now.connection
+        self.connection
     }
 }
 
