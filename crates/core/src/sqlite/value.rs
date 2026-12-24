@@ -10,7 +10,7 @@ use crate::Storage;
 /// What a column does to the values it is given. See "Type affinity" on
 /// sqlite.org.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Affinity {
+pub enum Affinity {
     Text,
     Numeric,
     Integer,
@@ -40,10 +40,47 @@ impl Affinity {
     pub fn is_number(self) -> bool {
         matches!(self, Self::Numeric | Self::Integer | Self::Real)
     }
+
+    /// What a column makes of a value that is written to it. `None` if that
+    /// would be another one: `007` as a number, or too many digits.
+    pub fn store(self, text: &str, storage: Storage) -> Option<(Cow<'_, str>, Storage)> {
+        let same = Some((Cow::Borrowed(text), storage));
+        let whole = |number: f64| {
+            let whole = number as i64;
+            let is_whole = whole as f64 == number && whole != i64::MIN && whole != i64::MAX;
+            is_whole.then_some(whole)
+        };
+        match (self, storage) {
+            (Self::None, _) | (_, Storage::Blob | Storage::BrokenText) => same,
+            (Self::Text, _) => Some((Cow::Borrowed(text), Storage::Text)),
+            (_, Storage::Text) if !looks_like_number(text) => same,
+            (Self::Real, Storage::Text) => {
+                is_plain_real(text).then_some((Cow::Borrowed(text), Storage::Real))
+            }
+            (_, Storage::Text) if is_plain_integer(text) => {
+                Some((Cow::Borrowed(text), Storage::Integer))
+            }
+            (_, Storage::Text) => {
+                let is_kept = is_plain_real(text) && whole(text.parse().ok()?).is_none();
+                is_kept.then_some((Cow::Borrowed(text), Storage::Real))
+            }
+            (Self::Real, Storage::Integer) => {
+                let exact: i64 = text.parse().ok()?;
+                let number = exact as f64;
+                (number as i128 == i128::from(exact))
+                    .then(|| (Cow::Owned(real(number)), Storage::Real))
+            }
+            (Self::Real, Storage::Real) | (_, Storage::Integer) => same,
+            (_, Storage::Real) => match text.parse().ok().and_then(whole) {
+                Some(number) => Some((Cow::Owned(number.to_string()), Storage::Integer)),
+                None => same,
+            },
+        }
+    }
 }
 
 /// A value as it is shown. `None` for NULL.
-pub(super) fn show(value: ValueRef<'_>) -> Option<(Cow<'_, str>, Storage)> {
+pub(crate) fn show(value: ValueRef<'_>) -> Option<(Cow<'_, str>, Storage)> {
     Some(match value {
         ValueRef::Null => return None,
         ValueRef::Integer(number) => (number.to_string().into(), Storage::Integer),
@@ -59,7 +96,7 @@ pub(super) fn show(value: ValueRef<'_>) -> Option<(Cow<'_, str>, Storage)> {
 /// The shortest text that is exactly this number again, in the form that
 /// SQLite uses: always with a point, and with an exponent if it is very large
 /// or small.
-pub(super) fn real(number: f64) -> String {
+pub(crate) fn real(number: f64) -> String {
     if number.is_infinite() {
         return if number > 0. { "Inf" } else { "-Inf" }.into();
     }
@@ -114,6 +151,28 @@ pub(super) fn is_plain_integer(text: &str) -> bool {
 pub(super) fn is_plain_real(text: &str) -> bool {
     let has_digits = text.bytes().any(|byte| byte.is_ascii_digit());
     has_digits && text.parse::<f64>().is_ok_and(|number| real(number) == text)
+}
+
+/// Whether a column for numbers takes a text for one, with spaces around it.
+fn looks_like_number(text: &str) -> bool {
+    // It reads no further than there, and forgets the rest.
+    let text = text.split('\0').next().unwrap_or_default();
+    let text = text.trim_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    let text = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => {
+            let digits = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
+            (mantissa, digits)
+        }
+        None => (text, "0"),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let is_plain = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    is_plain(whole)
+        && is_plain(fraction)
+        && !(whole.is_empty() && fraction.is_empty())
+        && is_plain(exponent)
+        && !exponent.is_empty()
 }
 
 /// Whether a column for numbers would keep all of a number, however it is
@@ -217,6 +276,161 @@ mod tests {
         ] {
             assert_eq!(Affinity::of(name), affinity, "{name}");
         }
+    }
+
+    #[test]
+    fn stores_what_sqlite_stores() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let types = [
+            ("text", Affinity::Text),
+            ("numeric", Affinity::Numeric),
+            ("integer", Affinity::Integer),
+            ("real", Affinity::Real),
+            ("", Affinity::None),
+        ];
+        let columns = types.iter().enumerate();
+        let columns: Vec<_> = columns
+            .map(|(ix, (name, _))| format!("c{ix} {name}"))
+            .collect();
+        db.execute_batch(&format!("create table t ({})", columns.join(", ")))
+            .unwrap();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        for text in [
+            "",
+            " ",
+            "7",
+            "007",
+            " 7",
+            "7 ",
+            "7\u{a0}",
+            "\x0b7",
+            "+7",
+            "-7",
+            "-0",
+            "7.0",
+            "1.5",
+            "1.50",
+            ".5",
+            "5.",
+            ".",
+            "1e3",
+            "1e",
+            "1e+",
+            "e5",
+            "1.0e+17",
+            "1.0e+300",
+            "1e999",
+            "1e99999999999999999999",
+            "Inf",
+            "NaN",
+            "0x10",
+            "abc",
+            "7\0",
+            "7\0abc",
+            "7\0\0",
+            "7 \0",
+            "7\0 ",
+            "a\0",
+            "2020-01-01",
+            "10:00",
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "9007199254740993",
+            "0.1",
+            "0.30000000000000004",
+            "0.12345678901234567890",
+            "1_000",
+            "1 2",
+            "--1",
+            "ä",
+            "4503599627370497.5",
+            "10000000000000000.0",
+            "true",
+        ] {
+            values.push(text.to_owned().into());
+        }
+        for number in [
+            0,
+            1,
+            -7,
+            i64::MAX,
+            i64::MIN,
+            (1 << 53) + 1,
+            1 << 53,
+            i64::MAX - 1,
+        ] {
+            values.push(number.into());
+        }
+        let mut reals = vec![
+            0.0,
+            -0.0,
+            1.0,
+            1.5,
+            -2.0,
+            1e15,
+            1e18,
+            9.2e18,
+            9.3e18,
+            1e300,
+            0.1 + 0.2,
+            5e-324,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -9223372036854775808.0,
+            9223372036854775807.0,
+            9007199254740993.0,
+            2251799813685248.0,
+            4503599627370496.0,
+        ];
+        let mut seed = 11_u64;
+        for _ in 0..3000 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            reals.push(f64::from_bits(seed));
+            reals.push((seed >> 40) as f64 / 8.0);
+            reals.push((seed >> (seed % 60)) as f64);
+        }
+        values.extend(reals.into_iter().filter(|r| !r.is_nan()).map(Into::into));
+        values.push(vec![b'7'].into());
+        let mut refused = 0;
+        for value in values {
+            for (ix, (name, affinity)) in types.iter().enumerate() {
+                db.execute("delete from t", []).unwrap();
+                db.execute(&format!("insert into t (c{ix}) values (?)"), [&value])
+                    .unwrap();
+                let read = |sql: &str| {
+                    db.query_row(sql, [], |row| {
+                        let (text, storage) = show(row.get_ref(0)?).unwrap();
+                        Ok((text.into_owned(), storage))
+                    })
+                    .unwrap()
+                };
+                let kept = read(&format!("select c{ix} from t"));
+                let (text, storage) = show((&value).into()).unwrap();
+                match affinity.store(&text, storage) {
+                    // SQLite would round, or write other digits.
+                    None => {
+                        refused += 1;
+                        assert_ne!(
+                            kept,
+                            (text.clone().into_owned(), storage),
+                            "{text} in {name}"
+                        );
+                    }
+                    // Its own text of a number can have fewer digits, so that
+                    // is never left to it.
+                    Some(stored) if *affinity == Affinity::Text && storage == Storage::Real => {
+                        assert_eq!(stored, (text.clone(), Storage::Text));
+                    }
+                    Some((stored, kind)) => {
+                        assert_eq!((stored.into_owned(), kind), kept, "{text} in {name}");
+                    }
+                }
+            }
+        }
+        assert!(refused > 20);
     }
 
     #[test]

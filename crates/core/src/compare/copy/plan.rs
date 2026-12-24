@@ -725,8 +725,9 @@ impl Planner<'_> {
         }
         let mut known = known?;
         if let KnownDefault::Value(text) = &mut known {
-            *text = fit(text, &pair.from_shape, &pair.to_shape)
+            *text = fit(text.as_str(), &pair.from_shape, &pair.to_shape)
                 .ok()?
+                .text
                 .into_owned();
         }
         self.to
@@ -1204,6 +1205,13 @@ fn is_narrower(from: &Shape, to: &Shape) -> bool {
     };
     match (from, to) {
         (Boolean, Whole { min, max }) => *min > 0 || *max < 1,
+        // Rather too few warnings than one for every column.
+        (Loose { .. }, to) => is_narrower(from.meant(), to),
+        (from, Loose { affinity, .. }) => match from {
+            Decimal { size, .. } => affinity.is_number() && size.is_none_or(|(a, b)| a + b > 15),
+            Whole { max, .. } => affinity.is_number() && *max > i128::from(i64::MAX),
+            _ => false,
+        },
         (Boolean, _) | (_, Own { .. }) => false,
         (Whole { .. }, Boolean) => true,
         (Whole { min, max }, Whole { min: a, max: b }) => a > min || b < max,

@@ -4,11 +4,11 @@ use std::{borrow::Cow, cmp::Ordering};
 
 use super::pair::Paired;
 use crate::{
-    Dialect, Origin, Query, QueryEvent, Request, RowBatch, Session,
+    Cell, Dialect, Origin, Query, QueryEvent, Request, RowBatch, Session, Stored,
     catalog::ObjectName,
     compare::{
         dialect::RowDialect,
-        value::{Meaning, Shape},
+        value::{Meaning, Shape, Value},
     },
     transfer::{Control, JobError, closed},
 };
@@ -61,10 +61,21 @@ impl Stream {
 
     /// `None` for NULL, and if there is no row.
     pub fn cell(&self, column: usize) -> Option<&str> {
+        self.value(column).text
+    }
+
+    /// The same with its kind, if the column doesn't say that.
+    pub fn value(&self, column: usize) -> Cell<'_> {
         if self.row >= self.batch.rows() {
-            return None;
+            return Cell::default();
         }
-        self.batch.cell(self.row, column)
+        match self.batch.cell(self.row, column) {
+            None => Cell::default(),
+            text => Cell {
+                text,
+                storage: self.batch.storage(self.row, column),
+            },
+        }
     }
 }
 
@@ -125,13 +136,13 @@ pub(super) struct Reader<'a> {
     side: Side,
     stream: Stream,
     /// The key of the row that is up, if there is one.
-    key: Option<Vec<Option<String>>>,
-    before: Vec<Option<String>>,
+    key: Option<Vec<Option<Stored>>>,
+    before: Vec<Option<Stored>>,
     pub rows: u64,
 }
 
 /// `None` if they can't be put in order.
-pub(super) fn order(pair: &Paired, a: &[Option<String>], b: &[Option<String>]) -> Option<Ordering> {
+pub(super) fn order(pair: &Paired, a: &[Option<Stored>], b: &[Option<Stored>]) -> Option<Ordering> {
     for ((a, b), column) in a.iter().zip(b).zip(pair.key()) {
         let order = match (a, b) {
             (Some(a), Some(b)) => column.meaning.order(a, b)?,
@@ -165,18 +176,21 @@ impl<'a> Reader<'a> {
         Ok(reader)
     }
 
-    pub fn key(&self) -> Option<&[Option<String>]> {
+    pub fn key(&self) -> Option<&[Option<Stored>]> {
         self.key.as_deref()
     }
 
-    pub fn cell(&self, column: usize) -> Option<&str> {
-        self.stream.cell(column)
+    pub fn cell(&self, column: usize) -> Cell<'_> {
+        self.stream.value(column)
     }
 
-    pub fn cells(&self) -> Vec<Option<String>> {
+    pub fn cells(&self) -> Vec<Option<Stored>> {
         let cells = 0..self.pair.columns.len();
         cells
-            .map(|column| self.cell(column).map(str::to_owned))
+            .map(|column| {
+                let cell = self.cell(column);
+                Some(Stored::new(cell.text?, cell.storage))
+            })
             .collect()
     }
 
@@ -190,8 +204,8 @@ impl<'a> Reader<'a> {
         }
         self.rows += 1;
         let key = self.pair.key().iter().enumerate().map(|(ix, column)| {
-            let text = self.stream.cell(ix)?;
-            Some(column.meaning.canonical(text).into_owned())
+            let value = Value::of(self.stream.value(ix))?;
+            Some(column.meaning.canonical(value).into_stored())
         });
         let key: Vec<_> = key.collect();
         if !is_first {
@@ -220,7 +234,7 @@ impl<'a> Reader<'a> {
 }
 
 /// `id = 3, name = a` for a message.
-pub(super) fn describe(pair: &Paired, side: Side, key: &[Option<String>]) -> String {
+pub(super) fn describe(pair: &Paired, side: Side, key: &[Option<Stored>]) -> String {
     let parts = pair.key().iter().zip(key).map(|(column, value)| {
         let name = match side {
             Side::Now => &column.now,
@@ -231,7 +245,7 @@ pub(super) fn describe(pair: &Paired, side: Side, key: &[Option<String>]) -> Str
             Some(text) if text.chars().count() > 60 => {
                 format!("{}…", text.chars().take(60).collect::<String>()).into()
             }
-            Some(text) => text.as_str().into(),
+            Some(text) => text.text.as_str().into(),
         };
         format!("{name} = {value}")
     });

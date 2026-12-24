@@ -7,7 +7,6 @@
 //! transaction.
 
 use std::{
-    borrow::Cow,
     collections::{BTreeSet, HashMap, hash_map::Entry},
     sync::Arc,
 };
@@ -22,12 +21,15 @@ use super::{
     spool::{RowDiff, RowState, Writer},
 };
 use crate::{
-    Connection, Dialect, Session,
+    Cell, Connection, Dialect, Session, Stored,
     catalog::{
         ForeignKey, ForeignKeyAction, Generated, Introspect, ObjectKind, ObjectName, ObjectRef,
         RelationKind,
     },
-    compare::{dialect::RowDialect, value::fit},
+    compare::{
+        dialect::RowDialect,
+        value::{Value, fit},
+    },
     data::TableDetails,
     dialect::Isolation,
     transfer::{
@@ -165,7 +167,7 @@ fn value<'a>(
     column: &PairedColumn,
     row: &'a RowDiff,
     ix: usize,
-) -> Result<Option<Cow<'a, str>>, String> {
+) -> Result<Option<Value<'a>>, String> {
     let is_new = match row.state {
         RowState::Missing => true,
         RowState::Different => row.changed[ix] && !column.is_key,
@@ -179,6 +181,10 @@ fn value<'a>(
         None => Ok(None),
         Some(text) => fit(text, shape, &column.now_shape).map(Some),
     }
+}
+
+fn cell(value: &Option<Stored>) -> Cell<'_> {
+    value.as_ref().map_or_else(Cell::default, Cell::from)
 }
 
 /// `t.a`, with quotes.
@@ -372,7 +378,8 @@ impl Work<'_> {
             let mut problem = None;
             for ix in &step.columns {
                 match value(&columns[*ix], &row, *ix) {
-                    Ok(value) => batch.cell(value.as_deref()),
+                    Ok(None) => batch.cell(None),
+                    Ok(Some(value)) => batch.stored_cell(value.cell()),
                     Err(why) => {
                         problem = Some(format!("{} {why}", columns[*ix].now));
                         break;
@@ -445,11 +452,10 @@ impl Work<'_> {
             let is_same = columns.iter().enumerate().all(|(place, ix)| {
                 let column = &step.pair().columns[*ix];
                 let meaning = column.now_shape.meaning(&column.now_shape);
-                match (value(column, &row, *ix), stream.cell(place + 1)) {
+                match (value(column, &row, *ix), Value::of(stream.value(place + 1))) {
                     (Ok(None), None) => true,
                     (Ok(Some(wanted)), Some(found)) => {
-                        wanted == found
-                            || meaning.is_some_and(|meaning| meaning.same(&wanted, found))
+                        wanted == found || meaning.is_some_and(|m| m.same(wanted, found))
                     }
                     _ => false,
                 }
@@ -503,7 +509,7 @@ impl Work<'_> {
             let is_same = found == Some(number)
                 && all
                     .iter()
-                    .all(|ix| stream.cell(ix + 1) == row.now[*ix].as_deref());
+                    .all(|ix| stream.value(ix + 1) == cell(&row.now[*ix]));
             if !is_same {
                 return Err(changed(&row));
             }

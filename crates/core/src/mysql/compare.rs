@@ -241,6 +241,7 @@ impl RowDialect for MySqlRows {
             _ => "longtext".into(),
         };
         mapped.name = match shape {
+            Shape::Loose { .. } => return self.type_for(shape.meant(), labels, role),
             Shape::Boolean => "tinyint(1)".into(),
             Shape::Whole { min, max } => {
                 let unsigned = if *min >= 0 && *max > i128::from(i64::MAX) {

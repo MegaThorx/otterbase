@@ -261,6 +261,7 @@ impl RowDialect for PostgresRows {
         };
         let mut note = None;
         let name = match shape {
+            Shape::Loose { .. } => return self.type_for(shape.meant(), labels, role),
             Shape::Boolean => "boolean".into(),
             Shape::Whole { min, max } => {
                 let fits = |bits: u32| *min >= -(1 << (bits - 1)) && *max < 1 << (bits - 1);

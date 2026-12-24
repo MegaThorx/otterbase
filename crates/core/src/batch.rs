@@ -28,6 +28,11 @@ impl Storage {
         Self::BrokenText,
     ];
 
+    /// The one that was written as this number.
+    pub(crate) fn read(number: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(number)).copied()
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Integer => "integer",
@@ -267,7 +272,7 @@ impl RowBatch {
     /// NULL.
     pub fn storage(&self, row: usize, column: usize) -> Option<Storage> {
         let storage = self.storage.get(row * self.columns + column)?;
-        Storage::ALL.get(usize::from(*storage)).copied()
+        Storage::read(*storage)
     }
 
     /// Puts the batch away, for [`RowBatch::take_from`].

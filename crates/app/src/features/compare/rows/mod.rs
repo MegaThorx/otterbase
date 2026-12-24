@@ -26,6 +26,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
+    Stored,
     catalog::{Catalog, ObjectName, RelationKind},
     compare::{
         Comparison, Other, RowChoice, RowState, Sync, SyncOptions, SyncRows, Synced, TableDiff,
@@ -958,7 +959,8 @@ impl RowsPage {
         let pair = rows.pair()?;
         let theme = cx.theme();
         let (border, muted) = (theme.border, theme.muted_foreground);
-        let value = |values: &[Option<String>], ix: usize, color: Option<Hsla>| {
+        let value = |values: &[Option<Stored>], ix: usize, side: usize, color: Option<Hsla>| {
+            let kind = row.kinds(ix).and_then(|kinds| kinds[side]);
             let cell = div().flex_1().flex_basis(px(0.)).min_w_0().px_2().py_1();
             let Some(value) = values.get(ix) else {
                 return cell;
@@ -967,8 +969,12 @@ impl RowsPage {
                 .as_ref()
                 .map(|text| match text.char_indices().nth(LONGEST) {
                     Some((end, _)) => format!("{}…", &text[..end]),
-                    None => text.clone(),
+                    None => text.text.clone(),
                 });
+            let text = text.map(|text| match kind {
+                Some(kind) => format!("{text} ({kind})"),
+                None => text,
+            });
             cell.when_some(color, |cell, color| cell.bg(color.opacity(0.14)))
                 .when(text.is_none(), |cell| cell.italic().text_color(muted))
                 .child(text.unwrap_or("NULL".into()))
@@ -993,8 +999,13 @@ impl RowsPage {
                         .text_color(muted)
                         .child(name),
                 )
-                .child(value(&row.now, ix, is_changed.then_some(theme.danger)))
-                .child(value(&row.wanted, ix, is_changed.then_some(theme.success)))
+                .child(value(&row.now, ix, 0, is_changed.then_some(theme.danger)))
+                .child(value(
+                    &row.wanted,
+                    ix,
+                    1,
+                    is_changed.then_some(theme.success),
+                ))
         });
         let title = |text: String, is_there: bool| {
             let text = match is_there {

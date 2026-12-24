@@ -26,7 +26,7 @@ mod sizes;
 mod split;
 mod spool;
 mod usages;
-mod value;
+pub(crate) mod value;
 mod vocabulary;
 mod watch;
 mod worker;

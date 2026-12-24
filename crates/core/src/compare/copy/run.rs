@@ -9,7 +9,7 @@ use crate::{
     compare::{
         dialect::RowDialect,
         rows::{Stream, TablePair, compare, open, orphans, prepare, rows},
-        value::fit,
+        value::{Value, fit},
     },
     data::TableDetails,
     dialect::Isolation,
@@ -154,10 +154,10 @@ impl Work<'_> {
             };
             let mut problem = None;
             for (ix, column) in columns.iter().enumerate() {
-                match stream.cell(ix) {
+                match Value::of(stream.value(ix)) {
                     None => batch.cell(None),
-                    Some(text) => match fit(text, &column.from_shape, &column.to_shape) {
-                        Ok(value) => batch.cell(Some(&value)),
+                    Some(value) => match fit(value, &column.from_shape, &column.to_shape) {
+                        Ok(value) => batch.stored_cell(value.cell()),
                         Err(why) => {
                             problem = Some(format!("{} {why}", column.from));
                             break;
