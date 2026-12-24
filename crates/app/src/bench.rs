@@ -6,13 +6,15 @@ use std::time::{Duration, Instant};
 use gpui_kit::{component::input::Rope, *};
 use lsp_types::{CompletionContext, CompletionResponse, CompletionTriggerKind};
 use otterbase_core::catalog::{
-    Catalog, Column, KindFilter, NameQuery, ObjectName, Relation, Schema,
+    Catalog, Column, ForeignKey, KindFilter, NameQuery, ObjectName, Relation, Schema,
 };
+use otterbase_core::diagram::Contents;
 use uuid::Uuid;
 
 use crate::{
     features::{
         design::table,
+        diagram::{self, DiagramDocument},
         finder::Names,
         object_tree,
         query::{PAGE_ROWS, QueryEditor},
@@ -160,9 +162,10 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
     })
     .await?;
 
-    let connection = cx.update(|_, cx| view.read(cx).connection())?;
+        let connection = cx.update(|_, cx| view.read(cx).connection())?;
     let connection = connection.ok_or_else(|| anyhow::anyhow!("no connection"))?;
     designer(connection, cx).await?;
+    diagram(connection, cx).await?;
     let (all, filtered) = cx.update(|_, cx| tree(connection, cx))?;
     println!("tree of {TABLES} tables     {:>8.1} ms", ms(all));
     println!("the same, filtered       {:>8.1} ms", ms(filtered));
@@ -237,6 +240,93 @@ async fn designer(connection: Uuid, cx: &mut AsyncWindowContext) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// From the click until 500 tables are drawn, and how smooth they are.
+async fn diagram(connection: Uuid, cx: &mut AsyncWindowContext) -> Result<()> {
+    const TABLES: usize = 500;
+    let key = |from: usize, column: usize, to: usize| ForeignKey {
+        name: format!("table_{from}_{column}"),
+        columns: vec![format!("column_{column}")],
+        references: ObjectName::new("bench", format!("table_{to:03}")),
+        referenced_columns: vec!["column_0".into()],
+        ..ForeignKey::default()
+    };
+    // Names in a catalog are in order.
+    let relations = (0..TABLES).map(|ix| {
+        // Half of them refer to a table near them, and many to a few others.
+        let near = (ix % 4 != 0).then(|| key(ix, 1, ix - ix % 4));
+        let far = (ix % 2 == 1).then(|| key(ix, 2, ix * 7919 % 25));
+        let columns = (0..4 + ix % 17).map(|column| Column {
+            name: format!("column_{column}"),
+            type_name: "integer".into(),
+            ..Column::default()
+        });
+        Relation {
+            name: format!("table_{ix:03}"),
+            columns: columns.collect(),
+            foreign_keys: near.into_iter().chain(far).collect(),
+            ..Relation::default()
+        }
+    });
+    let catalog = Catalog {
+        schemas: vec![
+            Schema {
+                name: "bench".into(),
+                loaded: true,
+                relations: relations.collect(),
+                ..Schema::default()
+            }
+            .into(),
+        ],
+        ..Catalog::default()
+    };
+    let started = Instant::now();
+    cx.update(|window, cx| {
+        let catalogs = State::global(cx).catalogs.clone();
+        catalogs.update(cx, |catalogs, cx| catalogs.put(connection, catalog, cx));
+        diagram::open(connection, Contents::schema("bench"), window, cx);
+    })?;
+    let tab = |cx: &App| {
+        let tab = shell::active::<DiagramDocument>(cx)?;
+        let view = tab.read(cx).view.clone();
+        (view.read(cx).graph().tables.len() == TABLES).then_some(view)
+    };
+    let mut longest = Duration::ZERO;
+    let view = loop {
+        let frame = Instant::now();
+        next_frame(cx).await;
+        longest = longest.max(frame.elapsed());
+        if let Some(view) = cx.update(|_, cx| tab(cx))? {
+            break view;
+        }
+        if started.elapsed() > Duration::from_secs(30) {
+            return Err(anyhow::anyhow!("the diagram was never drawn"));
+        }
+    };
+    println!(
+        "diagram of {TABLES} tables    {:>8.1} ms, longest frame {:.1} ms",
+        ms(started.elapsed()),
+        ms(longest)
+    );
+    let table = |name: usize| ObjectName::new("bench", format!("table_{name:03}"));
+    frames("diagram, all in view", cx, |_, _, _| {}).await?;
+    cx.update(|_, cx| view.update(cx, |view, cx| view.reveal(&table(0), cx)))?;
+    frames("diagram, moving a hub", cx, |ix, _, cx| {
+        let step = if ix % 40 < 20 { 8. } else { -8. };
+        view.update(cx, |view, cx| view.move_selected(step, step, cx));
+    })
+    .await?;
+    frames("diagram, going around", cx, |ix, _, cx| {
+        let table = table(ix * 7 % TABLES);
+        view.update(cx, |view, cx| view.reveal(&table, cx));
+    })
+    .await?;
+    frames("diagram, zooming", cx, |ix, _, cx| {
+        let by = if ix % 80 < 40 { 0.95 } else { 1. / 0.95 };
+        view.update(cx, |view, cx| view.zoom(by, None, cx));
+    })
+    .await
 }
 
 /// From typing until the names are found, in all tables and columns.

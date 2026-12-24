@@ -541,8 +541,6 @@ impl DiagramView {
             Press::Move(tables) => {
                 let (tables, scale) = (tables.clone(), self.camera().scale);
                 let (x, y) = (f32::from(step.x) / scale, f32::from(step.y) / scale);
-                // The others must not move only to keep everything in view.
-                self.look.camera = Some(self.camera());
                 self.move_tables(&tables, x, y);
             }
             Press::Draw(..) => self.hover = self.at(event.position),
@@ -551,7 +549,15 @@ impl DiagramView {
         cx.notify();
     }
 
+    /// Moves what is selected as the pointer does, until it is put down.
+    pub fn move_selected(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.move_tables(&self.selected_places(), x, y);
+        cx.notify();
+    }
+
     fn move_tables(&mut self, tables: &[usize], x: f32, y: f32) {
+        // The others must not move only to keep everything in view.
+        self.look.camera = Some(self.camera());
         // The place at the time counts, not that of a layout still going on.
         self.work = None;
         let drawing = Arc::make_mut(&mut self.drawing);
@@ -747,7 +753,7 @@ impl DiagramView {
             match modifiers.alt {
                 true => {
                     let tables = self.selected_places();
-                    self.move_tables(&tables, x * 20., y * 20.);
+                    self.move_selected(x * 20., y * 20., cx);
                     self.put_down(&tables, cx);
                 }
                 false => self.go(x, y, cx),

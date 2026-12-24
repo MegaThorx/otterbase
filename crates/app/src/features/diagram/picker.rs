@@ -29,6 +29,8 @@ struct Picker {
     chosen: BTreeSet<ObjectName>,
     filter: Entity<InputState>,
     rows: Vec<ObjectName>,
+    /// Whether the user tried to add nothing.
+    is_missing: bool,
     _changes: [Subscription; 2],
 }
 
@@ -54,6 +56,7 @@ pub fn choose(
             present,
             chosen: BTreeSet::new(),
             rows: Vec::new(),
+            is_missing: false,
             _changes: [
                 cx.subscribe(&filter, |this: &mut Picker, _, event, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -77,10 +80,16 @@ pub fn choose(
             .child(picker.clone())
             .footer(ui::dialog_footer("Add"))
             .on_ok(move |_, window, cx| {
-                let chosen = chosen.read(cx).chosen.clone();
-                if !chosen.is_empty() {
-                    done(chosen, window, cx);
+                let tables = chosen.read(cx).chosen.clone();
+                if tables.is_empty() {
+                    // Enter in the search doesn't say which of them.
+                    chosen.update(cx, |picker, cx| {
+                        picker.is_missing = true;
+                        cx.notify();
+                    });
+                    return false;
                 }
+                done(tables, window, cx);
                 true
             })
     });
@@ -165,7 +174,12 @@ impl Render for Picker {
                     false => "There are no other tables with this name.",
                 })
         });
+        let color = match self.is_missing && self.chosen.is_empty() {
+            true => cx.theme().danger,
+            false => muted,
+        };
         let count = match self.chosen.len() {
+            0 if self.is_missing => "Choose at least one table".to_owned(),
             0 => "None chosen".to_owned(),
             count => format!("{} chosen", ui::count(count, "table", "tables")),
         };
@@ -190,6 +204,6 @@ impl Render for Picker {
                     .size_full(),
                 ),
             )
-            .child(div().text_xs().text_color(muted).child(count))
+            .child(div().text_xs().text_color(color).child(count))
     }
 }

@@ -211,7 +211,7 @@ fn new(window: &mut Window, cx: &mut App) {
         };
         open_kept(connection, kept, window, cx);
     };
-    ui::ask_text("New diagram", "", "Create", done, window, cx);
+    ui::ask_text("Name of the new diagram", "", "Create", done, window, cx);
 }
 
 fn open_table(connection: Uuid, table: ObjectName, window: &mut Window, cx: &mut App) {
