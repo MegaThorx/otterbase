@@ -43,8 +43,9 @@ fn main() -> ExitCode {
     let core = match Core::new() {
         Ok(core) => core,
         Err(error) => {
-            eprintln!("Otterbase couldn't start its network threads: {error}");
-            return ExitCode::FAILURE;
+            fail(&format!(
+                "Otterbase couldn't start its network threads: {error}"
+            ));
         }
     };
     let bench = std::env::args().any(|arg| arg == "--bench");
@@ -99,7 +100,7 @@ fn main() -> ExitCode {
                 icon: icon(),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
                 let workspace = cx.new(|cx| Workspace::new(window, cx));
                 if bench {
@@ -108,10 +109,36 @@ fn main() -> ExitCode {
                 }
                 shell::start(opened, window, cx);
                 workspace
+            });
+            cx.spawn(async move |_| {
+                if let Err(error) = window.await {
+                    fail(&format!("Otterbase couldn't open its window: {error:#}"));
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
         });
     ExitCode::SUCCESS
+}
+
+/// Ends the program, as nothing would be left of it to see.
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let (text, title) = (wide(message), wide("Otterbase"));
+        // SAFETY: both end with a zero and outlive the call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_ICONERROR,
+            )
+        };
+    }
+    std::process::exit(1)
 }
 
 /// For X11, which gets it from the program itself.
