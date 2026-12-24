@@ -127,6 +127,9 @@ impl Setup {
             // Without this, the keychain of whoever runs the tests is found.
             .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
             .env("OTTERBASE_DATA_DIR", self.folder.path().join("data"))
+            // The same for systemd.
+            .env("XDG_RUNTIME_DIR", "/nonexistent")
+            .env("XDG_CONFIG_HOME", self.folder.path().join("config"))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .stdin(Stdio::null())
             .arg("schedule")
@@ -211,6 +214,12 @@ fn steps_run_in_order_until_one_fails() {
     let list = setup.command(&["list", "--json"]).output().unwrap();
     let list: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
     assert_eq!(list[0]["last"]["state"], "done");
+    assert_eq!(list[0]["next"], serde_json::Value::Null);
+    let sync = setup.command(&["sync"]).output().unwrap();
+    assert_code(&sync, 7);
+    let error = String::from_utf8_lossy(&sync.stderr).into_owned();
+    assert!(error.contains("systemd isn't running"), "{error}");
+    assert!(!setup.path("config").exists());
 }
 
 #[test]

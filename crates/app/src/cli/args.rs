@@ -119,6 +119,9 @@ pub enum ScheduleCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Tells the system again when to start each job, for example after the
+    /// program was moved
+    Sync,
     /// Runs a job now. It never asks for anything
     Run {
         /// The name of the job, or its id

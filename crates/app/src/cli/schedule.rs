@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{Failure, args::ScheduleCommand, print};
 use crate::{
-    schedule::{Runner, lock_folder, next_run},
+    schedule::{Runner, code, lock_folder, system},
     ui,
 };
 
@@ -22,6 +22,21 @@ pub fn execute(command: &ScheduleCommand, quiet: bool) -> Result<u8, Failure> {
         ScheduleCommand::List { json } => {
             let runs = store.schedules().last_runs().recv_blocking();
             show(&list, &runs.map_err(failed)?, *json)
+        }
+        ScheduleCommand::Sync => {
+            let known = store.schedules().ids().recv_blocking().map_err(failed)?;
+            let system = system::native();
+            if let Some(problem) = system.problem() {
+                return Err(Failure::new(code::PROGRAM, problem));
+            }
+            system::sync(&*system, &list, &known)
+                .map_err(|problem| Failure::new(code::PROGRAM, problem))?;
+            if !quiet {
+                let active = list.iter().filter(|job| !job.is_paused).count();
+                let active = ui::count(active, "job starts", "jobs start");
+                eprintln!("{active} by themselves.");
+            }
+            Ok(0)
         }
         ScheduleCommand::Run { job, by_timer } => {
             let id = find(&list, job)?;
@@ -87,7 +102,9 @@ fn show(list: &[Schedule], runs: &[ScheduleRun], json: bool) -> Result<u8, Failu
         let since = time.duration_since(SystemTime::UNIX_EPOCH);
         since.map_or(0, |since| since.as_secs())
     };
-    let next = |job: &Schedule| next_run(&job.plan).filter(|_| !job.is_paused);
+    // Only the system knows whether it will really start them.
+    let starts = system::native().next_runs().unwrap_or_default();
+    let next = |job: &Schedule| starts.get(&job.id).copied().filter(|_| !job.is_paused);
     let mut out = String::new();
     if json {
         let list: Vec<_> = list
@@ -117,7 +134,7 @@ fn show(list: &[Schedule], runs: &[ScheduleRun], json: bool) -> Result<u8, Failu
             let next = match (job.is_paused, next(job)) {
                 (true, _) => "paused".into(),
                 (false, Some(next)) => format!("next {}", ui::moment(next)),
-                (false, None) => "never".into(),
+                (false, None) => "doesn't start by itself".into(),
             };
             let last = last(job).map_or("not run yet".into(), |run| {
                 format!(

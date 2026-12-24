@@ -88,6 +88,17 @@ impl Schedules<'_> {
         })
     }
 
+    /// All of them, also those that a newer version made and this one can't
+    /// read.
+    pub fn ids(&self) -> Reply<Vec<Uuid>> {
+        self.0.run(|db| {
+            let mut statement = db.prepare("select id from schedules")?;
+            let ids = statement.query_map([], |row| row.get::<_, String>(0))?;
+            let ids: Vec<_> = ids.collect::<Result<_, _>>()?;
+            Ok(ids.iter().filter_map(|id| id.parse().ok()).collect())
+        })
+    }
+
     pub fn get(&self, id: Uuid) -> Reply<Option<Schedule>> {
         self.0.run(move |db| {
             let mut statement =
