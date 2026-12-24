@@ -161,6 +161,10 @@ fn members_get_what_their_roles_have() {
         new.member_of = vec![member("mb_a", true, true), member("mb_b", false, false)];
         let mut user = save(session, None, &new, &set("pw"));
         assert_eq!(user.member_of, new.member_of);
+        // One sees one's own without a look at the accounts, too.
+        let roles = read(&server.session_as("mb_user:pw"));
+        assert!(roles.note.is_some());
+        assert_eq!(roles.roles[0].member_of, new.member_of);
         let active = |expected: &str| {
             let own = server.session_as("mb_user:pw");
             let rows = fetch(&own, "select current_role()").unwrap();

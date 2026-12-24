@@ -108,6 +108,30 @@ order by e.from_user, e.from_host"
     }
 }
 
+/// The roles of the user who asks, for those who may not read the accounts.
+async fn own_roles(session: &Session, version: Version) -> Vec<Membership> {
+    let sql = match version.is_maria {
+        true => {
+            "select role_name, '', is_grantable, is_default = 'YES'
+from information_schema.applicable_roles where grantee = current_user()"
+        }
+        false => {
+            "select role_name, role_host, is_grantable, is_default = 'YES'
+from information_schema.applicable_roles
+where concat(grantee, '@', grantee_host) = current_user() order by 1, 2"
+        }
+    };
+    // Servers from before 8.0.19 don't have it.
+    let rows = session.fetch(sql).await.unwrap_or_default();
+    let roles = rows.iter().map(|row| Membership {
+        role: full_name(row.text(0), row.text(1)),
+        admin: row.text(2) == "YES",
+        inherit: Some(row.bool(3)),
+        ..Membership::default()
+    });
+    roles.collect()
+}
+
 pub async fn read(session: &Session) -> Result<Roles, QueryError> {
     let version = Version::of(session.server());
     let current = session.fetch("select current_user()").await?;
@@ -121,10 +145,11 @@ pub async fn read(session: &Session) -> Result<Roles, QueryError> {
     let can_create = everywhere
         .flat_map(|grant| &grant.privileges)
         .any(|(name, _)| name == "CREATE USER");
-    let alone = |current: String| Roles {
+    let alone = |current: String, member_of| Roles {
         roles: vec![RoleDetails {
             name: current.clone(),
             is_limited: !can_create,
+            member_of,
             ..RoleDetails::default()
         }],
         current,
@@ -137,10 +162,12 @@ pub async fn read(session: &Session) -> Result<Roles, QueryError> {
         ),
     };
     let Some(users) = if_allowed(session, &users_query(version)).await? else {
-        return Ok(alone(current));
+        let member_of = own_roles(session, version).await;
+        return Ok(alone(current, member_of));
     };
     let Some(members) = if_allowed(session, members_query(version)).await? else {
-        return Ok(alone(current));
+        let member_of = own_roles(session, version).await;
+        return Ok(alone(current, member_of));
     };
     let mut roles: Vec<_> = users
         .iter()
