@@ -23,6 +23,7 @@ mod postgres;
 mod process;
 mod result;
 mod runtime;
+pub mod schedule;
 mod session;
 pub mod sql;
 pub mod transfer;
