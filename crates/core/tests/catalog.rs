@@ -265,7 +265,8 @@ fn waits_a_while_for_what_is_locked() {
     std::thread::sleep(std::time::Duration::from_millis(700));
     run(&session, "rollback");
     let catalog = waiting.recv_blocking().unwrap().unwrap();
-    assert_eq!(catalog.schemas[0].relations.len(), 2);
+    let schema = catalog.schema("catalog_locked").unwrap();
+    assert_eq!(schema.relations.len(), 2);
     run(&session, "drop schema catalog_locked cascade");
 }
 
@@ -275,6 +276,7 @@ fn reads_while_others_create_and_drop() {
     let Some((_core, connection)) = open(|_| {}) else {
         return;
     };
+    let names: Vec<_> = (0..2).map(|ix| format!("come_and_go_{ix}")).collect();
     let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
         for ix in 0..2 {
@@ -301,7 +303,8 @@ fn reads_while_others_create_and_drop() {
         let results: Vec<_> = (0..60)
             .map(|ix| {
                 let what = Introspect {
-                    schemas: Schemas::User,
+                    // Another test keeps something locked.
+                    schemas: Schemas::Named(names.clone()),
                     definitions: ix % 2 == 0,
                     ..Introspect::default()
                 };
