@@ -1,4 +1,4 @@
-use std::{sync::Arc, task::Poll, time::Duration};
+use std::{sync::Arc, task::Poll};
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
@@ -60,9 +60,6 @@ impl PgConnection {
     }
 }
 
-/// How long to wait for a cancelled statement to end before asking again.
-const CANCEL_AGAIN: Duration = Duration::from_secs(1);
-
 /// What comes from the server while a statement runs.
 enum Said {
     Message(Result<SimpleQueryMessage, tokio_postgres::Error>),
@@ -104,20 +101,8 @@ impl DriverConnection for PgConnection {
         });
         let mut outcome = Outcome::default();
         let mut failed = None;
-        let mut again: Option<tokio::time::Interval> = None;
         loop {
-            let step = match &mut again {
-                None => output.next(&mut said).await,
-                Some(again) => tokio::select! {
-                    biased;
-                    step = output.next(&mut said) => step,
-                    _ = again.tick() => {
-                        cancel(&self.client, &self.route).await;
-                        continue;
-                    }
-                },
-            };
-            let message = match step {
+            let message = match output.next(&mut said).await {
                 Step::Message(Some(Said::Notice(notice))) => {
                     output.notice(notice).await;
                     continue;
@@ -125,13 +110,7 @@ impl DriverConnection for PgConnection {
                 Step::Message(Some(Said::Message(message))) => Some(message),
                 Step::Message(None) => None,
                 Step::Cancel => {
-                    // No rows come after this, so nothing gets lost when the
-                    // wait for the next message is given up.
-                    output.flush().await;
                     cancel(&self.client, &self.route).await;
-                    // It may have been faster than the statement.
-                    let first = tokio::time::Instant::now() + CANCEL_AGAIN;
-                    again = Some(tokio::time::interval_at(first, CANCEL_AGAIN));
                     continue;
                 }
             };
