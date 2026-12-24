@@ -460,8 +460,8 @@ impl DefinitionEditor {
             plan.clone(),
             window,
             cx,
-            move |_, cx| {
-                let _ = this.update(cx, |this, cx| this.run(&plan, true, cx));
+            move |seen, cx| {
+                let _ = this.update(cx, |this, cx| this.run(&plan, seen, cx));
             },
         );
     }

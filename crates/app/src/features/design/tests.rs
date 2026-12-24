@@ -669,6 +669,133 @@ fn production_asks_before_anything_runs(cx: &mut TestAppContext) {
     setup.finish();
 }
 
+/// Whoever agrees to SQL that was cut off hasn't seen what runs.
+#[gpui_kit::test]
+fn sql_that_was_cut_off_is_asked_about_again(cx: &mut TestAppContext) {
+    let sql = "create table $s.book (id int primary key, title text, note text)";
+    let Some(mut setup) = Setup::start_as(Environment::Staging, "long", sql, cx) else {
+        return;
+    };
+    let tab = setup.design("book");
+    let drop_column = |setup: &mut Setup, name: &str, comment: String| {
+        setup.app.wait(|_, cx| !tab.read(cx).is_locked(cx));
+        setup.app.update(|window, cx| {
+            let form = tab.read(cx).form.clone().unwrap();
+            form.update(cx, |form, cx| {
+                form.change("test", window, cx, |model| {
+                    let columns = &model.design.table.columns;
+                    model.selected = columns.iter().position(|c| c.name == name).unwrap();
+                    model.page = table::Page::Columns;
+                    model.remove();
+                    model.design.table.comment = Some(comment);
+                });
+            });
+        });
+        setup.plan(&tab, &format!("DROP COLUMN {name}"));
+        setup.app.press("secondary-s");
+        setup.wait_for_dialog(true);
+    };
+    drop_column(&mut setup, "note", "Short".into());
+    setup.agree();
+    setup.app.wait(|_, cx| !tab.read(cx).is_changed);
+
+    drop_column(&mut setup, "title", "Long".repeat(60_000));
+    setup.click("ok");
+    setup
+        .app
+        .wait(|window, _| window.try_find("run-anyway").is_some());
+    let comment = "select length(obj_description('$s.book'::regclass))::text";
+    assert_eq!(setup.sql(comment).as_deref(), Some("5"));
+    setup.click("run-anyway");
+    setup.app.wait(|_, cx| !tab.read(cx).is_changed);
+    assert_eq!(setup.sql(comment).as_deref(), Some("240000"));
+    setup.finish();
+}
+
+/// Quitting would stop a save. And if the table can't be read afterwards, one
+/// can still try again.
+#[gpui_kit::test]
+fn a_save_can_take_a_while(cx: &mut TestAppContext) {
+    let sql = "create table $s.book (id int primary key, title text); \
+               create view $s.titles as select title from $s.book";
+    let Some(mut setup) = Setup::start("slow", sql, cx) else {
+        return;
+    };
+    let tab = setup.design("book");
+    setup.fill(&tab, "name title", "heading");
+    setup.plan(&tab, "heading");
+    let another = |setup: &mut Setup| {
+        let id = setup.id;
+        let opened = setup.app.update(|_, cx| {
+            let connections = State::global(cx).connections.read(cx);
+            connections.connection(id).unwrap().open_session()
+        });
+        opened.recv_blocking().unwrap().unwrap()
+    };
+    let (first, second) = (another(&mut setup), another(&mut setup));
+    let book = format!("{}.book", setup.schema);
+    let lock = |mode: &str| format!("lock table {book} in {mode} mode");
+    // Reading goes on under this one, but not renaming.
+    block_on(first.fetch("begin")).unwrap();
+    block_on(first.fetch(&lock("row exclusive"))).unwrap();
+    setup.app.press("secondary-s");
+    let waiting = "select count(*)::text from pg_locks \
+                   where relation = '$s.book'::regclass and not granted";
+    let wait_for = |setup: &mut Setup, count: &str| {
+        for _ in 0..500 {
+            setup.app.update(|_, _| {});
+            if setup.sql(waiting).as_deref() == Some(count) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("nobody waits");
+    };
+    wait_for(&mut setup, "1");
+
+    setup.app.update(|window, cx| {
+        assert!(!tab.read(cx).is_kept(cx));
+        let closing = tab.read(cx).closing(cx).unwrap();
+        assert!(closing.contains("still being saved"), "{closing}");
+        commands::run("app.quit", window, cx);
+    });
+    // It asks instead.
+    setup.wait_for_dialog(true);
+    setup.app.press("escape");
+    setup.wait_for_dialog(false);
+
+    // Somebody else is next in the queue, before the table is read again.
+    let sql = lock("access exclusive");
+    let next = std::thread::spawn(move || {
+        block_on(second.fetch("begin")).unwrap();
+        block_on(second.fetch(&sql)).unwrap();
+        second
+    });
+    wait_for(&mut setup, "2");
+    block_on(first.fetch("commit")).unwrap();
+    let second = next.join().unwrap();
+    setup.app.wait(|_, cx| !tab.read(cx).is_changed);
+    // That long it tries by itself.
+    std::thread::sleep(Duration::from_secs(5));
+    setup.app.wait(|_, cx| tab.read(cx).problem().is_some());
+    setup.app.update(|_, cx| {
+        let tab = tab.read(cx);
+        assert!(tab.is_kept(cx) && tab.closing(cx).is_none());
+        // What one types now would be compared with the old table.
+        assert!(tab.is_locked(cx));
+    });
+    block_on(second.fetch("rollback")).unwrap();
+    setup.click("refresh");
+    setup.app.wait(|_, cx| !tab.read(cx).is_locked(cx));
+    setup.app.update(|_, cx| {
+        let tab = tab.read(cx);
+        assert!(tab.problem().is_none());
+        let design = tab.design(cx).unwrap();
+        assert!(design.names.iter().any(|name| name == "heading"));
+    });
+    setup.finish();
+}
+
 /// There is no designer for them yet. Nothing may lead there, as it would write
 /// SQL for Postgres.
 fn offers_no_changes(variable: &str, cx: &mut TestAppContext) {

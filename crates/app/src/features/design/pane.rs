@@ -225,7 +225,7 @@ pub fn review(
     plan: Rc<Plan>,
     window: &mut Window,
     cx: &mut App,
-    yes: impl Fn(&mut Window, &mut App) + 'static,
+    yes: impl Fn(bool, &mut App) + 'static,
 ) {
     let environment = connection.and_then(|id| {
         let connections = State::global(cx).connections.read(cx);
@@ -234,7 +234,7 @@ pub fn review(
     let pane = with_plan(plan, window, cx);
     let yes = Rc::new(yes);
     window.open_dialog(cx, move |dialog, _, cx| {
-        let yes = yes.clone();
+        let (yes, shown) = (yes.clone(), pane.clone());
         dialog
             .title(title.clone())
             .w(px(760.))
@@ -249,8 +249,8 @@ pub fn review(
                     .child(framed(&pane, cx)),
             )
             .footer(ui::dialog_footer(ok))
-            .on_ok(move |_, window, cx| {
-                yes(window, cx);
+            .on_ok(move |_, _, cx| {
+                yes(shown.read(cx).is_whole, cx);
                 true
             })
     });

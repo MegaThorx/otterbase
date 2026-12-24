@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::{
     dialog::{Ask, ask},
     form::Field,
-    known,
+    known, table,
 };
 use crate::{
     features::object::full_name,
@@ -1432,17 +1432,20 @@ fn domain_fields(model: &TypeForm) -> Vec<Field<TypeForm>> {
                 let checks = of(model).checks;
                 checks
                     .get(ix)
-                    .map(|(_, sql)| sql.clone())
+                    .map(|(_, sql)| table::condition(sql).unwrap_or(sql).to_owned())
                     .unwrap_or_default()
             },
             move |model, text| {
                 let domain = model.design.data_type.domain.get_or_insert_default();
                 if let Some((_, sql)) = domain.checks.get_mut(ix) {
-                    *sql = text;
+                    *sql = match text.trim_start().get(..5) {
+                        Some(word) if word.eq_ignore_ascii_case("check") => text,
+                        _ => format!("CHECK ({text})"),
+                    };
                 }
             },
         )
-        .placeholder("CHECK (VALUE > 0)")
+        .placeholder("VALUE > 0")
         .mono()
         .beside()
         .action(IconName::X, "Remove", move |model| {

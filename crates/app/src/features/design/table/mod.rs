@@ -24,8 +24,8 @@ use crate::{
     shell,
     state::{State, catalogs::CatalogEvent, connections::ConnectionsEvent},
 };
-pub use fields::Page;
 use fields::{Model, fields};
+pub use fields::{Page, condition};
 
 /// A pause in typing after which the SQL is written again.
 const PAUSE: Duration = Duration::from_millis(80);
@@ -618,8 +618,8 @@ impl TableDesigner {
             plan.clone(),
             window,
             cx,
-            move |_, cx| {
-                let _ = this.update(cx, |this, cx| this.run(&plan, true, cx));
+            move |seen, cx| {
+                let _ = this.update(cx, |this, cx| this.run(&plan, seen, cx));
             },
         );
     }

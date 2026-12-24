@@ -356,7 +356,7 @@ fn command(policy: &Policy) -> &str {
 }
 
 /// What stands in `CHECK (…)`, if there is nothing else.
-fn condition(definition: &str) -> Option<&str> {
+pub fn condition(definition: &str) -> Option<&str> {
     let text = definition.strip_prefix("CHECK (")?.strip_suffix(')')?;
     is_whole(text).then(|| inner(text))
 }
