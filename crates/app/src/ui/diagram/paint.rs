@@ -151,31 +151,34 @@ pub fn paint(
         .flat_map(|ix| [drawing.graph.links[ix].from, drawing.graph.links[ix].to])
         .collect();
     let mut texts = Texts::new(window);
-    for (ix, card) in drawing.cards.iter().enumerate() {
-        if card.rect.overlaps(&near) {
-            let look = CardLook {
-                is_selected: marks.selected.contains(&ix),
-                is_near: neighbors.contains(&ix),
-                is_found: marks.found.contains(&ix),
-                is_hovered: marks.hover == Some(ix),
-                column: marks.column.filter(|(table, _)| *table == ix).map(|c| c.1),
-                color: marks.colors.get(ix).copied().flatten(),
-                linked: marks
-                    .link
-                    .map(|link| &drawing.graph.links[link])
-                    .map_or_else(Vec::new, |link| {
-                        let own = |table: usize, columns: &[String]| match table == ix {
-                            true => columns.to_vec(),
-                            false => Vec::new(),
-                        };
-                        let mut linked = own(link.from, &link.columns);
-                        linked.extend(own(link.to, &link.referenced_columns));
-                        linked
-                    }),
-            };
-            let table = &drawing.graph.tables[ix];
-            paint_card(table, card, &look, &brush, near, &mut texts, window, cx);
-        }
+    // What is moved lies on top, as one could lose it otherwise.
+    let cards = drawing.cards.iter().enumerate();
+    let (top, below): (Vec<_>, Vec<_>) = cards
+        .filter(|(_, card)| card.rect.overlaps(&near))
+        .partition(|(ix, _)| marks.selected.contains(ix));
+    for (ix, card) in below.into_iter().chain(top) {
+        let look = CardLook {
+            is_selected: marks.selected.contains(&ix),
+            is_near: neighbors.contains(&ix),
+            is_found: marks.found.contains(&ix),
+            is_hovered: marks.hover == Some(ix),
+            column: marks.column.filter(|(table, _)| *table == ix).map(|c| c.1),
+            color: marks.colors.get(ix).copied().flatten(),
+            linked: marks
+                .link
+                .map(|link| &drawing.graph.links[link])
+                .map_or_else(Vec::new, |link| {
+                    let own = |table: usize, columns: &[String]| match table == ix {
+                        true => columns.to_vec(),
+                        false => Vec::new(),
+                    };
+                    let mut linked = own(link.from, &link.columns);
+                    linked.extend(own(link.to, &link.referenced_columns));
+                    linked
+                }),
+        };
+        let table = &drawing.graph.tables[ix];
+        paint_card(table, card, &look, &brush, near, &mut texts, window, cx);
     }
     let primary = cx.theme().primary;
     if let Some((from, to)) = marks.draft {

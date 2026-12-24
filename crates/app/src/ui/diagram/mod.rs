@@ -363,7 +363,10 @@ impl DiagramView {
         let (at, scale) = (self.place(position), self.camera().scale);
         let near = PORT / scale.max(0.5);
         // The circles at the edge are half outside.
-        let table = self.drawing.table_at(at).or_else(|| {
+        // Those that are selected lie on top.
+        let mut selected = self.selected_places().into_iter().rev();
+        let on_top = selected.find(|ix| self.drawing.cards[*ix].rect.has(at));
+        let table = on_top.or_else(|| self.drawing.table_at(at)).or_else(|| {
             let mut cards = self.drawing.cards.iter();
             cards.rposition(|card| {
                 let rect = card.rect;
@@ -538,6 +541,8 @@ impl DiagramView {
             Press::Move(tables) => {
                 let (tables, scale) = (tables.clone(), self.camera().scale);
                 let (x, y) = (f32::from(step.x) / scale, f32::from(step.y) / scale);
+                // The others must not move only to keep everything in view.
+                self.look.camera = Some(self.camera());
                 self.move_tables(&tables, x, y);
             }
             Press::Draw(..) => self.hover = self.at(event.position),
