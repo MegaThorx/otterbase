@@ -2,6 +2,7 @@
 //! belong into its own module and can use [`TestApp`] as well.
 
 mod connections;
+mod notices;
 mod restart;
 mod server;
 mod shell;

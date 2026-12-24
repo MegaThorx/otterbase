@@ -8,7 +8,6 @@ use gpui_kit::{
         dock::{DockSkin, PanelStyle},
         h_flex,
         menu::AppMenuBar,
-        notification::{Notification, NotificationType},
         v_flex,
     },
     prelude::*,
@@ -20,10 +19,7 @@ use super::{
 };
 use crate::{
     registry::{Registry, RunCommand, commands},
-    state::{
-        State,
-        notices::{Level, Notice},
-    },
+    state::{State, connections::ConnectionsEvent},
     ui,
 };
 
@@ -72,12 +68,17 @@ impl Workspace {
         let (jobs, notices) = (state.jobs.clone(), state.notices.clone());
         // Menus and the status bar show parts of these.
         cx.subscribe(&documents, |_, _, _, cx| cx.notify()).detach();
-        cx.subscribe(&connections, |_, _, _, cx| cx.notify())
-            .detach();
+        cx.subscribe_in(&connections, window, |_, _, event, window, cx| {
+            if let ConnectionsEvent::Opened(id) = event {
+                super::notices::end_trouble(*id, window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         cx.subscribe(&catalogs, |_, _, _, cx| cx.notify()).detach();
         cx.subscribe(&jobs, |_, _, _, cx| cx.notify()).detach();
         cx.subscribe_in(&notices, window, |_, _, notice, window, cx| {
-            window.push_notification(notification(notice), cx);
+            super::notices::show(notice, window, cx);
         })
         .detach();
         // Shortcuts only reach the window's handler from inside it.
@@ -168,22 +169,6 @@ fn save_everything(cx: &mut App) {
     }
     // The only place where waiting for the disk is right.
     let _ = State::global(cx).store.flush().recv_blocking();
-}
-
-fn notification(notice: &Notice) -> Notification {
-    let kind = match notice.level {
-        Level::Info => NotificationType::Info,
-        Level::Error => NotificationType::Error,
-    };
-    Notification::new()
-        .with_type(kind)
-        .title(notice.title.clone())
-        // An empty one would still take up a line.
-        .when(!notice.message.is_empty(), |it| {
-            it.message(notice.message.clone())
-        })
-        // An error may take longer to read than the usual few seconds.
-        .autohide(notice.level != Level::Error)
 }
 
 impl Render for Workspace {

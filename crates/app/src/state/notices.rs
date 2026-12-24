@@ -1,34 +1,48 @@
 //! Messages for the user that belong to no particular view.
 
-use gpui_kit::{App, Context, EventEmitter, SharedString};
+use std::{collections::VecDeque, rc::Rc, time::SystemTime};
+
+use gpui_kit::{App, Context, EventEmitter, SharedString, Window};
 use otterbase_store::Reply;
+use uuid::Uuid;
 
 use super::State;
 
-#[allow(dead_code, reason = "nothing has good news to tell yet")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     Info,
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Notice {
     pub level: Level,
     pub title: SharedString,
     /// Must not hold a password.
     pub message: SharedString,
+    pub at: SystemTime,
+    /// The connection whose trouble it is about. Once that is open again, the
+    /// notice has nothing left to say.
+    pub trouble_of: Option<Uuid>,
+    /// Lets the user do it once more, differently.
+    pub again: Option<Again>,
 }
+
+/// Opens a dialog again, with everything as the user had it.
+pub type Again = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The oldest go first.
+const KEPT: usize = 50;
 
 /// The window shows each notice it emits.
 #[derive(Default)]
 pub struct Notices {
+    recent: VecDeque<Notice>,
     last_store_error: Option<String>,
 }
 
 impl EventEmitter<Notice> for Notices {}
 
-#[allow(dead_code, reason = "nothing has good news to tell yet")]
 pub fn info(title: impl Into<SharedString>, message: impl Into<SharedString>, cx: &mut App) {
     show(Level::Info, title.into(), message.into(), cx);
 }
@@ -37,14 +51,55 @@ pub fn error(title: impl Into<SharedString>, message: impl Into<SharedString>, c
     show(Level::Error, title.into(), message.into(), cx);
 }
 
+/// An error that is over as soon as this connection is open.
+pub fn trouble(
+    connection: Uuid,
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+    cx: &mut App,
+) {
+    let notice = Notice::new(Level::Error, title.into(), message.into());
+    let trouble_of = Some(connection);
+    tell(
+        Notice {
+            trouble_of,
+            ..notice
+        },
+        cx,
+    );
+}
+
+/// An error, and a way to do the same once more.
+pub fn error_again(
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+    again: Option<Again>,
+    cx: &mut App,
+) {
+    let notice = Notice::new(Level::Error, title.into(), message.into());
+    tell(Notice { again, ..notice }, cx);
+}
+
 fn show(level: Level, title: SharedString, message: SharedString, cx: &mut App) {
-    let notice = Notice {
-        level,
-        title,
-        message,
-    };
+    tell(Notice::new(level, title, message), cx);
+}
+
+fn tell(notice: Notice, cx: &mut App) {
     let notices = State::global(cx).notices.clone();
-    notices.update(cx, |_, cx| cx.emit(notice));
+    notices.update(cx, |notices, cx| notices.tell(notice, cx));
+}
+
+impl Notice {
+    fn new(level: Level, title: SharedString, message: SharedString) -> Self {
+        Self {
+            level,
+            title,
+            message,
+            at: SystemTime::now(),
+            trouble_of: None,
+            again: None,
+        }
+    }
 }
 
 /// Waits for something to be saved, and tells the user if that fails.
@@ -62,14 +117,25 @@ pub fn report<T: 'static>(reply: Reply<T>, cx: &mut App) {
 }
 
 impl Notices {
+    /// The latest ones, the newest first, for whoever missed one.
+    pub fn recent(&self) -> impl Iterator<Item = &Notice> {
+        self.recent.iter().rev()
+    }
+
+    fn tell(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        if self.recent.len() == KEPT {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(notice.clone());
+        cx.emit(notice);
+    }
+
     /// A full disk fails every write, so the same error is only shown once.
     fn store_failed(&mut self, error: String, cx: &mut Context<Self>) {
         if self.last_store_error.as_ref() != Some(&error) {
-            cx.emit(Notice {
-                level: Level::Error,
-                title: "Your work can't be saved".into(),
-                message: error.clone().into(),
-            });
+            let title = "Your work can't be saved".into();
+            let notice = Notice::new(Level::Error, title, error.clone().into());
+            self.tell(notice, cx);
             self.last_store_error = Some(error);
         }
     }
