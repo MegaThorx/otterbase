@@ -150,12 +150,10 @@ fn is_read(window: &Window, cx: &App) -> bool {
         })
 }
 
-/// What was wrong with this connection is over.
-pub(super) fn end_trouble(connection: Uuid, window: &mut Window, cx: &mut App) {
+/// What was wrong with this connection or transfer is over.
+pub(super) fn end_trouble(of: Uuid, window: &mut Window, cx: &mut App) {
     let cards = &cx.default_global::<Cards>().all;
-    let over = cards
-        .iter()
-        .filter(|card| card.trouble_of == Some(connection));
+    let over = cards.iter().filter(|card| card.trouble_of == Some(of));
     for id in over.map(|card| card.id).collect::<Vec<_>>() {
         window.remove_notification1::<Card>(id, cx);
     }

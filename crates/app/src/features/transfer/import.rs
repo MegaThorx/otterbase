@@ -1440,7 +1440,12 @@ mod tests {
         // corrected file has a number where it had text.
         std::fs::write(&path, "id,name,note\n1,a,x\n2,b,y\n").unwrap();
         app.pass(Duration::from_millis(500));
-        app.click_label("Try again…");
+        // As the panel does it, which has to take the notice along.
+        let log = app.update(|_, cx| run::log(cx));
+        let again = app.update(|_, cx| log.read(cx).entries[0].again().unwrap());
+        assert_eq!(app.update(|window, cx| window.notifications(cx).len()), 1);
+        app.update(|window, cx| again(window, cx));
+        app.wait(|window, cx| window.notifications(cx).is_empty());
         app.wait(|window, cx| window.has_active_dialog(cx) && form.read(cx).reading.is_none());
         app.update(|_, cx| {
             form.update(cx, |form, cx| {
@@ -1453,7 +1458,6 @@ mod tests {
         });
         let done = outcome(&mut app);
         assert!(matches!(done, EntryState::Done(_)), "{done:?}");
-        let log = app.update(|_, cx| run::log(cx));
         let left = app.update(|_, cx| log.read(cx).entries[1].again().is_some());
         assert!(!left, "nothing is wrong any more");
 

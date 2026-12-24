@@ -19,7 +19,11 @@ use super::{
 };
 use crate::{
     registry::{Registry, RunCommand, commands},
-    state::{State, connections::ConnectionsEvent},
+    state::{
+        State,
+        connections::ConnectionsEvent,
+        notices::{Notice, Over},
+    },
     ui,
 };
 
@@ -77,8 +81,12 @@ impl Workspace {
         .detach();
         cx.subscribe(&catalogs, |_, _, _, cx| cx.notify()).detach();
         cx.subscribe(&jobs, |_, _, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&notices, window, |_, _, notice, window, cx| {
+        cx.subscribe_in(&notices, window, |_, _, notice: &Notice, window, cx| {
             super::notices::show(notice, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&notices, window, |_, _, over: &Over, window, cx| {
+            super::notices::end_trouble(over.0, window, cx);
         })
         .detach();
         // Shortcuts only reach the window's handler from inside it.

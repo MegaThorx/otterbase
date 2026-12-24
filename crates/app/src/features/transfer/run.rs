@@ -45,6 +45,8 @@ pub struct Entry {
     pub state: EntryState,
     /// What programs said, and what the user should know.
     pub lines: Vec<SharedString>,
+    /// Names the notice about it.
+    trouble: Uuid,
     again: Option<Again>,
 }
 
@@ -134,6 +136,7 @@ impl Log {
             started: SystemTime::now(),
             state: EntryState::Running("Starting".into()),
             lines: Vec::new(),
+            trouble: Uuid::new_v4(),
             again,
         });
         cx.notify();
@@ -165,8 +168,9 @@ impl Entry {
             EntryState::Cancelled => SharedString::default(),
             _ => return None,
         };
-        let again = self.again.clone()?;
+        let (again, trouble) = (self.again.clone()?, self.trouble);
         Some(Rc::new(move |window, cx| {
+            notices::over(trouble, cx);
             again(problem.clone(), window, cx);
         }))
     }
@@ -470,11 +474,11 @@ fn finish(id: u64, title: &SharedString, result: Result<Report, JobError>, cx: &
         };
         let log = log(cx);
         let again = log.update(cx, |log, cx| {
-            let mut again = None;
+            let mut again = (Uuid::nil(), None);
             log.change(id, cx, |entry| {
                 entry.state = state.clone();
                 entry.say(notes.clone());
-                again = entry.again();
+                again = (entry.trouble, entry.again());
                 if matches!(state, EntryState::Done(_) | EntryState::Partial(_)) {
                     entry.again = None;
                 }
@@ -491,7 +495,8 @@ fn finish(id: u64, title: &SharedString, result: Result<Report, JobError>, cx: &
                 notices::info(title, with_notes(summary), cx);
             }
             EntryState::Failed(summary) => {
-                notices::error_again(title, with_notes(summary), again, cx);
+                let (trouble, again) = again;
+                notices::error_again(trouble, title, with_notes(summary), again, cx);
             }
             EntryState::Running(_) | EntryState::Cancelled => {}
         }

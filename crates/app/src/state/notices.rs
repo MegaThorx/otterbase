@@ -21,8 +21,8 @@ pub struct Notice {
     /// Must not hold a password.
     pub message: SharedString,
     pub at: SystemTime,
-    /// The connection whose trouble it is about. Once that is open again, the
-    /// notice has nothing left to say.
+    /// The connection or transfer whose trouble it is about. Once that is
+    /// `Over`, the notice has nothing left to say.
     pub trouble_of: Option<Uuid>,
     /// Lets the user do it once more, differently.
     pub again: Option<Again>,
@@ -42,6 +42,11 @@ pub struct Notices {
 }
 
 impl EventEmitter<Notice> for Notices {}
+
+/// The trouble of this connection or transfer has ended.
+pub struct Over(pub Uuid);
+
+impl EventEmitter<Over> for Notices {}
 
 pub fn info(title: impl Into<SharedString>, message: impl Into<SharedString>, cx: &mut App) {
     show(Level::Info, title.into(), message.into(), cx);
@@ -69,15 +74,30 @@ pub fn trouble(
     );
 }
 
+/// Takes away what is still shown about the trouble of this.
+pub fn over(trouble_of: Uuid, cx: &mut App) {
+    let notices = State::global(cx).notices.clone();
+    notices.update(cx, |_, cx| cx.emit(Over(trouble_of)));
+}
+
 /// An error, and a way to do the same once more.
 pub fn error_again(
+    trouble_of: Uuid,
     title: impl Into<SharedString>,
     message: impl Into<SharedString>,
     again: Option<Again>,
     cx: &mut App,
 ) {
     let notice = Notice::new(Level::Error, title.into(), message.into());
-    tell(Notice { again, ..notice }, cx);
+    let trouble_of = Some(trouble_of);
+    tell(
+        Notice {
+            trouble_of,
+            again,
+            ..notice
+        },
+        cx,
+    );
 }
 
 fn show(level: Level, title: SharedString, message: SharedString, cx: &mut App) {
