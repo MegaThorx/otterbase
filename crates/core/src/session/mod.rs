@@ -28,6 +28,7 @@ use uuid::Uuid;
 use crate::{
     Driver, DriverConnection, Outcome, QueryError, QueryEvent, ServerInfo, StatementSummary,
     dialect::{Statement, StatementClass, redact},
+    runtime::Pending,
 };
 
 pub use copy::{CopyChunk, CopyError, CopyIn, CopyOut, CopySink, CopySource, CopyStep};
@@ -164,6 +165,19 @@ impl Session {
     /// Runs statements of the app itself and collects every row.
     pub async fn fetch(&self, sql: &str) -> Result<Rows, QueryError> {
         collect(self.run(app_request(sql))).await
+    }
+
+    /// Lets the server read one statement without running it, to find mistakes.
+    /// `None` if the driver can't do that. Only for a session of its own: in an
+    /// open transaction, a mistake would break it.
+    ///
+    /// Nothing is logged, as nothing runs.
+    pub fn examine(&self, statement: &str) -> Pending<Option<Result<(), QueryError>>> {
+        let (inner, statement) = (self.inner.clone(), statement.to_owned());
+        Pending::spawn(&self.inner.context.handle, async move {
+            let mut connection = inner.connection.lock().await;
+            connection.examine(&statement).await
+        })
     }
 
     /// Waits until the session is free, then keeps it for several statements,

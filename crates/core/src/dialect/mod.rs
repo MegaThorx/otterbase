@@ -225,6 +225,19 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Asks any session where a new one would look for such names, one per row,
+    /// without changing anything.
+    fn default_search_path_query(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Asks which schemas, tables, and functions with these names there are
+    /// now. Each row has `schema`, `relation`, or `routine`, then the schema,
+    /// the name, and for relations the columns with a comma between them.
+    fn names_query(&self, _names: &[&str]) -> Option<String> {
+        None
+    }
+
     /// `schema.name`, always quoted.
     fn qualified_name(&self, schema: &str, name: &str) -> String {
         let name = self.quote_identifier(name);

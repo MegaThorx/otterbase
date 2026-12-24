@@ -348,6 +348,38 @@ impl Dialect for PostgresDialect {
         )
     }
 
+    fn default_search_path_query(&self) -> Option<&'static str> {
+        // The change ends with the statement. The case makes sure that it comes
+        // before the question.
+        Some(
+            "select path.name from (select set_config('search_path', reset_val, true) as set \
+             from pg_catalog.pg_settings where name = 'search_path' offset 0) as changed, \
+             lateral unnest(case when changed.set is null then null \
+             else pg_catalog.current_schemas(true) end) with ordinality as path (name, place) \
+             order by path.place",
+        )
+    }
+
+    fn names_query(&self, names: &[&str]) -> Option<String> {
+        let names: Vec<_> = names.iter().map(|name| self.quote_literal(name)).collect();
+        let names = names.join(", ");
+        Some(format!(
+            "\
+select 'schema', nspname, '', '' from pg_catalog.pg_namespace
+where nspname in ({names}) and nspname !~ '^pg_(toast|temp)'
+union all
+select 'relation', n.nspname, c.relname,
+       (select string_agg(a.attname, ',' order by a.attnum) from pg_catalog.pg_attribute a
+        where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped)
+from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+where c.relname in ({names}) and c.relkind in ('r', 'p', 'v', 'm', 'f')
+union all
+select distinct 'routine', n.nspname, p.proname, ''
+from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+where p.proname in ({names})"
+        ))
+    }
+
     fn classify(&self, statement: &str) -> StatementClass {
         let words = Words::of(statement);
         match words.at(0) {

@@ -11,7 +11,7 @@ use otterbase_core::{
     Connection, Dialect,
     catalog::{Catalog, Introspect, ObjectKind, ObjectName, ObjectRef, RelationKind, Schemas},
     dialect::tokens,
-    sql::check::{Known, Problem, Touched, check, understands},
+    sql::check::{Known, Problem, Touched, check, names, outdated, understands},
 };
 
 const FIXTURE: &str = include_str!("fixtures/checks.sql");
@@ -247,4 +247,51 @@ fn the_server_agrees_with_every_error() {
     eprintln!("{tried} tried, {found} of {unknown} unknown names found");
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
     assert!(found * 10 > unknown * 8);
+}
+
+#[test]
+fn notices_that_the_catalog_is_out_of_date() {
+    let Some(url) = url() else { return };
+    let (_core, connection) = open_url(&url, |_| {});
+    let session = connection.metadata();
+    run(
+        session,
+        "drop schema if exists checks_fresh cascade; create schema checks_fresh; \
+         create table checks_fresh.fresh_otters (id int, name text); \
+         create function checks_fresh.fresh_feed() returns int language sql as 'select 1'",
+    );
+    let what = Introspect {
+        schemas: Schemas::Named(vec!["checks_fresh".into(), "pg_catalog".into()]),
+        ..Introspect::default()
+    };
+    let catalog = connection.introspect(what).recv_blocking().unwrap();
+    let catalog = catalog.unwrap();
+    let dialect = connection.dialect();
+    let ask = |sql: &str| {
+        let names = names(sql, dialect).unwrap();
+        let list: Vec<_> = names.iter().map(String::as_str).collect();
+        let rows = fetch(session, &dialect.names_query(&list).unwrap()).unwrap();
+        let outdated = outdated(&catalog, &names, &rows);
+        outdated.into_iter().collect::<Vec<_>>()
+    };
+    let statements = [
+        "select nme from checks_fresh.fresh_otters",
+        "select fresh_feed(), lower('A'), * from fresh_rivers, pg_class",
+        "select * from checks_newer.t",
+    ];
+    for sql in statements {
+        assert!(ask(sql).is_empty(), "{sql}");
+    }
+    run(
+        session,
+        "alter table checks_fresh.fresh_otters add nme text; \
+         create view checks_fresh.fresh_rivers as select 1 as id",
+    );
+    assert_eq!(ask(statements[0]), ["checks_fresh"]);
+    assert_eq!(ask(statements[1]), ["checks_fresh"]);
+    assert!(ask("select 1 from pg_class").is_empty());
+    run(session, "drop function checks_fresh.fresh_feed()");
+    assert_eq!(ask("select fresh_feed()"), ["checks_fresh"]);
+    run(session, "drop schema checks_fresh cascade");
+    assert_eq!(ask("select checks_fresh.x()"), ["checks_fresh"]);
 }

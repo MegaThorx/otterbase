@@ -7,6 +7,7 @@
 
 mod bind;
 mod fixes;
+mod fresh;
 mod parse;
 mod syntax;
 #[cfg(test)]
@@ -19,6 +20,7 @@ use std::{collections::HashSet, ops::Range};
 use crate::{catalog::Catalog, dialect::Dialect};
 
 pub use fixes::closest;
+pub use fresh::{names, outdated};
 pub use touched::Touched;
 
 /// What the checks have to know about the SQL of a database. All in lower case.
@@ -130,6 +132,19 @@ impl ProblemKind {
             Self::NullComparison => Check::NullComparison,
             Self::UnusedCte => Check::UnusedCte,
         }
+    }
+
+    /// Whether a catalog that is out of date can be the reason.
+    pub fn needs_catalog(self) -> bool {
+        !matches!(
+            self,
+            Self::Syntax
+                | Self::CartesianProduct
+                | Self::JoinCondition
+                | Self::MissingWhere
+                | Self::NullComparison
+                | Self::UnusedCte
+        )
     }
 
     /// Whether the statement can't run at all. The others are warnings.

@@ -139,6 +139,13 @@ pub trait DriverConnection: Send {
     /// can leak into the next statement.
     async fn run(&mut self, statement: &str, output: &mut Output) -> Result<Outcome, QueryError>;
 
+    /// Lets the server read a statement without running it. `None` if there is
+    /// no way to do that without any effect. An error counts its offset within
+    /// the statement.
+    async fn examine(&mut self, _statement: &str) -> Option<Result<(), QueryError>> {
+        None
+    }
+
     /// Runs one statement that reads rows from the client, and returns once
     /// the server is done, like [`run`](DriverConnection::run). Rows of a
     /// source that aborts must not be kept.
