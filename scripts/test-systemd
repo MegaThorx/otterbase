@@ -1,0 +1,43 @@
+#!/bin/sh
+# scripts/test-systemd up|down: a container with a systemd of its own, to see
+# timers really start jobs without touching the one of this computer. Limited
+# to CPU cores 0-3. `up` prints its name, which tests expect in
+# OTTERBASE_TEST_SYSTEMD. It sees the built program at /otterbase, and the
+# folder target/test-systemd at the same path as here. It has no privileges.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+target=${CARGO_TARGET_DIR:-$here/../target}
+name=otterbase-jobs-systemd
+
+case "${1:-}" in
+up)
+    mkdir -p "$target/debug" "$target/test-systemd"
+    target=$(cd "$target" && pwd)
+    if ! docker container inspect $name >/dev/null 2>&1; then
+        docker build -q --cpuset-cpus 0-3 --build-arg "USER_ID=$(id -u)" -t $name "$here/test-systemd.d" >/dev/null
+        docker run -d --rm --name $name --cpuset-cpus 0-3 --cgroupns private \
+            --security-opt writable-cgroups=true --tmpfs /run --tmpfs /tmp \
+            -v "$target/debug:/otterbase:ro" -v "$target/test-systemd:$target/test-systemd" $name >/dev/null
+    fi
+    tries=0
+    until docker exec $name systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do
+        tries=$((tries + 1))
+        [ $tries -lt 100 ] || { docker logs $name >&2; exit 1; }
+        sleep 0.2
+    done
+    docker exec $name loginctl enable-linger otter
+    tries=0
+    until docker exec -u otter -e "XDG_RUNTIME_DIR=/run/user/$(id -u)" $name \
+        systemctl --user is-system-running 2>/dev/null | grep -qE 'running|degraded'; do
+        tries=$((tries + 1))
+        [ $tries -lt 100 ] || { docker exec $name journalctl -n 50 >&2; exit 1; }
+        sleep 0.2
+    done
+    echo $name
+    ;;
+down)
+    docker stop $name >/dev/null 2>&1 || true
+    while docker container inspect $name >/dev/null 2>&1; do sleep 0.2; done
+    ;;
+*) echo "usage: scripts/test-systemd up|down" >&2; exit 2 ;;
+esac

@@ -6,6 +6,7 @@
 mod args;
 mod connect;
 mod jobs;
+mod schedule;
 
 use std::{
     io::{IsTerminal as _, Write as _},
@@ -20,9 +21,10 @@ use otterbase_core::{
     Connection, ConnectionProfile, Core, Driver, Environment,
     dialect::Risk,
     driver,
-    transfer::{Archive, Control, ErrorKind, Job, JobError, Report, Running, Sql},
+    transfer::{Archive, Control, Job, JobError, Report, Running, Sql},
 };
 
+use crate::schedule::{Need, code};
 use args::{Cli, Command, ConnectionArgs, RestoreArgs, When};
 
 /// Why it ended early, and with which code.
@@ -31,9 +33,6 @@ pub struct Failure {
     code: u8,
     message: String,
 }
-
-const PARTIAL: u8 = 8;
-const CANCELLED: u8 = 130;
 
 impl Failure {
     fn new(code: u8, message: impl Into<String>) -> Self {
@@ -44,43 +43,33 @@ impl Failure {
     }
 
     fn database(message: impl Into<String>) -> Self {
-        Self::new(1, message)
+        Self::new(code::DATABASE, message)
     }
 
     fn usage(message: impl Into<String>) -> Self {
-        Self::new(2, message)
+        Self::new(code::USAGE, message)
     }
 
     fn connection(message: impl Into<String>) -> Self {
-        Self::new(3, message)
+        Self::new(code::CONNECTION, message)
     }
 
     fn refused(message: impl Into<String>) -> Self {
-        Self::new(4, message)
+        Self::new(code::REFUSED, message)
     }
 
     fn file(message: impl Into<String>) -> Self {
-        Self::new(5, message)
+        Self::new(code::FILE, message)
     }
 
     fn cancelled() -> Self {
-        Self::new(CANCELLED, "Cancelled.")
+        Self::new(code::CANCELLED, "Cancelled.")
     }
 }
 
 impl From<JobError> for Failure {
     fn from(error: JobError) -> Self {
-        let code = match error.kind {
-            ErrorKind::Database => 1,
-            ErrorKind::Invalid => 2,
-            ErrorKind::Connection => 3,
-            ErrorKind::Refused => 4,
-            ErrorKind::File => 5,
-            ErrorKind::Data => 6,
-            ErrorKind::Program => 7,
-            ErrorKind::Cancelled => CANCELLED,
-        };
-        Self::new(code, error.message)
+        Self::new(code::of(error.kind), error.message)
     }
 }
 
@@ -105,6 +94,7 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
     let connection = match &cli.command {
         Command::Connections { json } => return list_connections(*json),
         Command::Restore(args) if args.list => return list_contents(args),
+        Command::Schedule { command } => return schedule::execute(command, cli.quiet),
         Command::Run(args) => &args.connection,
         Command::Export(args) => &args.connection,
         Command::Import(args) => &args.connection,
@@ -182,7 +172,7 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
             }
             eprintln!("{}.", report.summary);
         }
-        Ok(if report.is_partial { PARTIAL } else { 0 })
+        Ok(if report.is_partial { code::PARTIAL } else { 0 })
     })();
     core.shut_down();
     result
@@ -244,39 +234,20 @@ fn save(job: &Job, path: &std::path::Path) -> Result<u8, Failure> {
 
 /// The same rules as in the window, with a flag in place of a dialog.
 fn check(profile: &ConnectionProfile, args: &ConnectionArgs, risk: Risk) -> Result<(), Failure> {
-    if profile.params.read_only {
-        // The session would refuse it as well.
-        return match risk {
-            Risk::Reads => Ok(()),
-            _ => Err(Failure::refused(format!(
-                "“{}” is a read-only connection.",
-                profile.name
-            ))),
-        };
+    let name = &profile.name;
+    let refused = |message| Err(Failure::refused(message));
+    match Need::of(profile, risk) {
+        Some(Need::ReadOnly) => refused(format!("“{name}” is a read-only connection.")),
+        Some(Need::Destroys(place, what)) if !args.allow_destructive => refused(format!(
+            "“{name}” is a {place} connection. {what} Use --allow-destructive if you mean it."
+        )),
+        Some(_) if profile.environment == Environment::Production && !args.allow_production => {
+            refused(format!(
+                "“{name}” is a production connection. Use --allow-production to change something."
+            ))
+        }
+        _ => Ok(()),
     }
-    let place = match profile.environment {
-        Environment::Production => "production",
-        Environment::Staging => "staging",
-        _ => return Ok(()),
-    };
-    if let Risk::Destroys(what) = risk
-        && !args.allow_destructive
-    {
-        return Err(Failure::refused(format!(
-            "“{}” is a {place} connection. {what} Use --allow-destructive if you mean it.",
-            profile.name
-        )));
-    }
-    if risk != Risk::Reads
-        && profile.environment == Environment::Production
-        && !args.allow_production
-    {
-        return Err(Failure::refused(format!(
-            "“{}” is a production connection. Use --allow-production to change something.",
-            profile.name
-        )));
-    }
-    Ok(())
 }
 
 fn wait<T: Send + 'static>(

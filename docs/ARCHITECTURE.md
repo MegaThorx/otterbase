@@ -25,7 +25,10 @@ crates/core/src
   ddl/         DDL written from the catalog, comparing catalogs, and running the changes
   admin/       sessions, metrics, plans, roles, maintenance, value search: the trait and its model
   transfer/    export, import, backup, and test data, as jobs that are plain data
+  schedule/    when a job runs, what it does, and which of its files may go
+  mail.rs      mail over SMTP
   chart/       charts from rows: reading, grouping, axes, shapes, and SVG
+  geo/         shapes on a map: reading, places, drawing, borders, and tiles
   sql/         understanding SQL without a server: analysis, checks, names, completion, format
   rename.rs    which functions and scripts name an object, and their text with another name
   client.rs    the database's own command line program, ready to start
@@ -44,6 +47,7 @@ crates/app/src
   ui/          views and helpers that several features use
   guard.rs     asks before SQL changes production
   cli/         the command line mode, which opens no window
+  schedule/    runs scheduled jobs without a window, and tells the system about them
 ```
 
 ## How a statement runs
@@ -263,6 +267,25 @@ text, `suggest` picks columns, `prepare` groups, adds up, or samples them into a
 `Plot::svg` is the export. `Chart` carries the notes that say what was left out or summed up.
 `ui::ChartView` draws one. The dashboard uses the same parts as charts from results.
 
+### Maps
+
+`otterbase_core::geo` works without an interface, too. `Geometry::read` takes the text of a value:
+the hex of PostGIS, or what MySQL sends. Everything is then kept in meters of the web's map
+(`Place`), or as it is if nobody knows where that would be. SRID 4326 and 3857 are computed here,
+`to_degrees` asks PostGIS for all others. `sketch` leaves out what is too small to see at a scale,
+which keeps thousands of shapes quick, and `Sketch::at` finds the one under the pointer.
+
+`features/map` draws them. It never does more than draw and look up on the interface thread:
+reading, coloring, and sketching happen in the background. A map follows a grid by its `RowId`s,
+so it stays right when rows are sorted, filtered, or changed, and moves on to the next result of
+the same editor. Tables show long values cut off, so it reads those shapes again as a whole.
+
+The outline of the world, `geo/world.bin`, comes from Natural Earth and is made by
+`scripts/world-outline`. `geo::tiles` fetches pictures of maps, but only if the user turned that
+on. It keeps to the rules of OpenStreetMap: its own name in the requests, a cache that respects
+what the server says, few connections at once, and nothing in advance. Never fetch from a real
+tile server in tests.
+
 ### Lists that aren't results
 
 `ui::record_table` and `ui::record_view` show a sortable list of structs that is read again
@@ -323,6 +346,31 @@ codes are part of the interface: scripts rely on them, so never change one. They
 
 In the app, `features/transfer/run.rs` runs any `Job` with the guard, progress, and a notice, and
 keeps what became of it for the panel “Transfers”.
+
+### Scheduled jobs
+
+A `Schedule` in the store holds a `Plan`: when it runs (`When`), its steps, and who gets a mail.
+Each `Step` is a `Job` with a connection. `otterbase schedule run ID` does the work, for “Run now”
+as well as for the system, so both do the same. All that the system knows is the number of the job.
+
+- `schedule/system` makes the system start jobs. `System` is the trait for it, `systemd.rs` writes
+  user timers. For launchd or the Task Scheduler, implement it next to that and return it from
+  `native()`. Tests and the hidden display use a fake, `scripts/test-systemd` a real systemd in a
+  container. Never try it on the user's own.
+- Nobody can answer a question while a job runs. So `unattended_keychain()` fails at once if the
+  keychain is locked, and nothing else may ask either.
+- What needs a question in the window needs an agreement here. `Work::read` finds out what a step
+  is about to do, and `fingerprint` stands for the job, the server, and the SQL. The editor asks
+  and keeps that. If it isn't the same any more when the job runs, the step is refused.
+- A lock on a file keeps a job from running twice. It goes away with the process.
+- `keep` deletes old files, but only those that this very step wrote and nobody changed since:
+  the store has their checksums.
+- A job has to work again and again. `features/schedule::add` lets an import create its table only
+  if it is missing, and change the rows it knows if the new table has a key. `Step::job_at` and
+  `Generate::go_on` give each run of test data other rows, with numbers that count on.
+
+`mail::send` is the only thing that sends mail. It runs only for a job whose plan says so, or for
+the button in the settings.
 
 ## App-wide state
 

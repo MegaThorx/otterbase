@@ -2,7 +2,11 @@
 
 use std::time::{Instant, SystemTime};
 
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{
+    component::{WindowExt as _, button::Button},
+    prelude::*,
+    *,
+};
 use otterbase_core::{
     Connection,
     catalog::{Introspect, Schemas},
@@ -11,6 +15,7 @@ use otterbase_core::{
 use uuid::Uuid;
 
 use crate::{
+    features::schedule,
     guard, shell,
     state::{State, jobs, jobs::JobHandle, notices},
     ui,
@@ -128,8 +133,42 @@ impl Entry {
     }
 }
 
+/// The next job goes on a schedule instead of running.
+struct Scheduled;
+
+impl Global for Scheduled {}
+
+/// The buttons of a dialog whose `submit` ends in [`run`]. One of them puts
+/// the same job on a schedule.
+pub fn footer(
+    ok: &'static str,
+    submit: impl Fn(&mut App) -> bool + 'static,
+) -> gpui_kit::component::dialog::DialogFooter {
+    let schedule = Button::new("schedule")
+        .label("Schedule…")
+        .tooltip("Do this by itself at certain times")
+        .on_click(move |_, window, cx| {
+            cx.set_global(Scheduled);
+            if submit(cx) {
+                window.close_dialog(cx);
+            } else {
+                cx.remove_global::<Scheduled>();
+            }
+        });
+    ui::dialog_footer_with(schedule, ok)
+}
+
+/// Whether the dialog is asked for a job to put on a schedule.
+pub fn is_scheduled(cx: &App) -> bool {
+    cx.has_global::<Scheduled>()
+}
+
 /// Runs a job once the user agrees, and tells how it went.
 pub fn run(title: impl Into<SharedString>, connection: Uuid, job: Job, cx: &mut App) {
+    if is_scheduled(cx) {
+        cx.remove_global::<Scheduled>();
+        return schedule::add(connection, job, cx);
+    }
     let shows_output = matches!(job, Job::Backup(_) | Job::Restore(_));
     let changes = match &job {
         Job::Import(job) => Some(job.table.schema.clone()),

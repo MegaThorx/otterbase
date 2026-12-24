@@ -31,6 +31,9 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Backups | The system's pg_dump and pg_restore | not shipped | Only they know every version of the server |
 | Terminal | alacritty_terminal | Apache-2.0 | The emulator of Alacritty and Zed; we only draw it |
 | Command line | clap, rpassword | MIT or Apache-2.0, Apache-2.0 | Help with examples; asks for passwords without showing them |
+| Mail | lettre | MIT | SMTP with rustls, so no second TLS |
+| Map tiles | ureq | MIT or Apache-2.0 | Small, uses our rustls; only runs if tiles are turned on |
+| Borders on maps | Natural Earth 1:50m | Public domain | 200 kB, so maps work without the internet |
 
 Planned, not added yet:
 
@@ -169,11 +172,11 @@ Each phase ends with something usable.
 
 ### Phase 6: specialist tools
 
-- [ ] 4.11 Map view for PostGIS data
+- [x] 4.11 Map view for PostGIS data
 - [ ] 5.5 Visual data modeling, with SQL generated from the model
 - [ ] 7.6 PL/pgSQL debugger
-- [ ] 8.1 Scheduled jobs for queries, backups, and exports
-- [ ] 8.2 Email notifications for jobs
+- [x] 8.1 Scheduled jobs for queries, backups, and exports (on Linux with systemd)
+- [x] 8.2 Email notifications for jobs
 
 ### Later
 
@@ -187,8 +190,9 @@ Each phase ends with something usable.
 - 7.8 needs `pg_stat_statements` preloaded and enabled on the server, and for MySQL and MariaDB
   the performance schema, which MariaDB has off by default.
 - 6.7 needs a second database type, so it can't come before MySQL.
-- 8.1 has to run while the app is closed. The plan is systemd user timers that call the
-  command line mode, so 9.7 comes first.
+- 8.1 runs through systemd user timers, which call the command line mode. They only run while the
+  user is signed in, unless `loginctl enable-linger` was used. Without systemd, jobs can be
+  kept and run by hand.
 - 6.5 builds on the schema model and DDL generation from phase 3.
 
 ## Not selected

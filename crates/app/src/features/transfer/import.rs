@@ -148,13 +148,15 @@ pub fn show(
     let form = cx.new(|cx| ImportForm::new(connection, &schema, table, window, cx));
     let start = form.read(cx).file.clone();
     window.open_dialog(cx, move |dialog, _, _| {
-        let submitted = form.clone();
+        let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title("Import")
             .w(px(1080.))
             .overlay_closable(false)
             .child(form.clone())
-            .footer(ui::dialog_footer("Import"))
+            .footer(run::footer("Import", move |cx| {
+                scheduled.update(cx, ImportForm::submit)
+            }))
             .on_ok(move |_, _, cx| submitted.update(cx, ImportForm::submit))
     });
     start.update(cx, |path, cx| {

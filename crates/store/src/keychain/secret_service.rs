@@ -11,6 +11,8 @@ const NAME: &str = "org.freedesktop.secrets";
 
 /// Some keychains answer only once the user has unlocked them.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// With nobody there, no answer means that something hangs.
+const TIMEOUT_UNATTENDED: Duration = Duration::from_secs(10);
 
 /// A keychain reached over D-Bus.
 ///
@@ -19,6 +21,8 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Default)]
 pub struct SecretService {
     bus: Option<String>,
+    /// Nobody is there who could unlock it.
+    unattended: bool,
 }
 
 impl SecretService {
@@ -26,7 +30,14 @@ impl SecretService {
     pub fn on_bus(address: impl Into<String>) -> Self {
         Self {
             bus: Some(address.into()),
+            ..Self::default()
         }
+    }
+
+    /// Never asks anybody anything. A locked keychain is an error at once.
+    pub fn unattended(mut self) -> Self {
+        self.unattended = true;
+        self
     }
 
     async fn connect(&self) -> Result<zbus::Connection, SecretError> {
@@ -35,7 +46,12 @@ impl SecretService {
             None => Builder::session(),
         };
         // Without a bus there is no keychain either.
-        let bus = builder.method_timeout(TIMEOUT).build();
+        let bus = builder
+            .method_timeout(match self.unattended {
+                true => TIMEOUT_UNATTENDED,
+                false => TIMEOUT,
+            })
+            .build();
         bus.await.map_err(|_| SecretError::Unavailable)
     }
 
@@ -46,6 +62,16 @@ impl SecretService {
             return Err(SecretError::Unavailable);
         }
         let service = Service::new_with_connection(&bus).await.map_err(explain)?;
+        if self.unattended {
+            // Making or unlocking a collection would open a window.
+            let collection = service.with_alias(Service::DEFAULT_COLLECTION).await;
+            let collection = collection.map_err(explain)?;
+            let collection = collection.ok_or(SecretError::Unavailable)?;
+            return match collection.is_locked().await.map_err(explain)? {
+                true => Err(SecretError::Locked),
+                false => Ok(collection),
+            };
+        }
         let collection = service
             .with_alias_or_create(Service::DEFAULT_COLLECTION, "Login", None)
             .await
@@ -72,6 +98,9 @@ impl Secrets for SecretService {
                 return Ok(None);
             };
             if item.is_locked().await.map_err(explain)? {
+                if self.unattended {
+                    return Err(SecretError::Locked);
+                }
                 item.unlock(None).await.map_err(explain)?;
             }
             let secret = item.secret().await.map_err(explain)?;

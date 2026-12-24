@@ -481,7 +481,7 @@ impl GridView {
         }
     }
 
-    pub(super) fn apply_filter(
+    pub fn apply_filter(
         &mut self,
         filter: Filter,
         window: &mut Window,

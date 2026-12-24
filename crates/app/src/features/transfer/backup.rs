@@ -209,13 +209,15 @@ pub fn show(
     let form = cx.new(|cx| BackupForm::new(connection, terms, schema, table, window, cx));
     let start = form.read(cx).target.clone();
     window.open_dialog(cx, move |dialog, _, _| {
-        let submitted = form.clone();
+        let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title(title.clone())
             .w(px(940.))
             .overlay_closable(false)
             .child(form.clone())
-            .footer(ui::dialog_footer("Back up"))
+            .footer(run::footer("Back up", move |cx| {
+                scheduled.update(cx, BackupForm::submit)
+            }))
             .on_ok(move |_, _, cx| submitted.update(cx, BackupForm::submit))
     });
     start.update(cx, |path, cx| {
@@ -709,13 +711,15 @@ pub fn restore(connection: Uuid, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| RestoreForm::new(connection, terms, window, cx));
     let start = form.read(cx).file.clone();
     window.open_dialog(cx, move |dialog, _, _| {
-        let submitted = form.clone();
+        let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title(title.clone())
             .w(px(1000.))
             .overlay_closable(false)
             .child(form.clone())
-            .footer(ui::dialog_footer("Restore"))
+            .footer(run::footer("Restore", move |cx| {
+                scheduled.update(cx, RestoreForm::submit)
+            }))
             .on_ok(move |_, _, cx| submitted.update(cx, RestoreForm::submit))
     });
     start.update(cx, |path, cx| {
