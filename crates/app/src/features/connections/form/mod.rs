@@ -10,6 +10,7 @@ use gpui_kit::{
         h_flex,
         input::{InputEvent, InputState},
         spinner::Spinner,
+        v_flex,
     },
     prelude::*,
     *,
@@ -164,7 +165,13 @@ fn show(purpose: Purpose, profile: ConnectionProfile, window: &mut Window, cx: &
             // A stray click must not throw away what was typed.
             .overlay_closable(false)
             .child(form.clone())
-            .footer(footer(&form, cx))
+            // Not among the fields: in a low window those are scrolled away.
+            .footer(
+                v_flex()
+                    .gap_3()
+                    .children(form.read(cx).message(cx))
+                    .child(footer(&form, cx)),
+            )
             .on_ok(move |_, _, cx| submitted.update(cx, |form, cx| form.submit(true, cx)))
     });
     start.update(cx, |input, cx| input.focus(window, cx));
