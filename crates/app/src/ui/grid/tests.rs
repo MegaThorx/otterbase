@@ -978,14 +978,15 @@ fn virtual_keys_lead_there_and_back(variable: &str, cx: &mut TestAppContext) {
     let sql = "create table t (id int primary key, owner int);
         create table people (id int primary key, name varchar(20));
         insert into people values (1, 'Ann'), (2, 'Bob'); insert into t values (10, 2), (11, 2);";
-    let Some(mut t) = start_on(variable, "grid_virtual_keys", sql, cx) else {
+    let schema: &'static str = format!("grid_virtual_keys_{}", std::process::id()).leak();
+    let Some(mut t) = start_on(variable, schema, sql, cx) else {
         return;
     };
     t.open_table("t");
     t.select(0, 1);
     t.app.press("f4");
     assert!(t.status().contains("refers to nothing"));
-    let of = |name: &str| ObjectName::new("grid_virtual_keys", name);
+    let of = |name: &str| ObjectName::new(schema, name);
     let key = otterbase_core::catalog::VirtualKey {
         table: of("t"),
         columns: vec!["owner".into()],
@@ -1002,6 +1003,8 @@ fn virtual_keys_lead_there_and_back(variable: &str, cx: &mut TestAppContext) {
     t.app.press("f4");
     t.follow_table();
     assert_eq!(t.cells(), ["10|2", "11|2"]);
+    let cascade = if t.is_mysql { "" } else { " cascade" };
+    t.sql(&format!("drop schema {schema}{cascade}"));
 }
 
 #[gpui_kit::test]

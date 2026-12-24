@@ -24,8 +24,30 @@ struct Tester {
     app: TestApp,
     connection: Uuid,
     schema: &'static str,
-    session: Session,
+    session: Scratch,
     _core: Core,
+}
+
+/// Takes the schema away in the end, also if something fails.
+struct Scratch {
+    session: Session,
+    drop: String,
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let query = self.session.execute(self.drop.as_str(), 1);
+        let events = query.events();
+        while events.recv_blocking().is_ok() {}
+    }
 }
 
 fn run(session: &Session, sql: &str) {
@@ -45,11 +67,13 @@ const TABLES: &str = "create table customers (id int primary key, name varchar(2
     create table notes (id int primary key);";
 
 impl Tester {
-    fn start(variable: &str, schema: &'static str, cx: &mut TestAppContext) -> Option<Self> {
+    fn start(variable: &str, schema: &str, cx: &mut TestAppContext) -> Option<Self> {
         let Ok(url) = std::env::var(variable) else {
             eprintln!("skipped: {variable} is not set");
             return None;
         };
+        // Others may run the same tests on this server right now.
+        let schema: &'static str = format!("{schema}_{}", std::process::id()).leak();
         let core = Core::new().unwrap();
         let session = core.connect(&url).recv_blocking().unwrap().unwrap();
         let create = match url.starts_with("postgres") {
@@ -62,6 +86,10 @@ impl Tester {
             }
         };
         run(&session, &format!("{create} {TABLES}"));
+        let drop = match url.starts_with("postgres") {
+            true => format!("drop schema {schema} cascade"),
+            false => format!("drop schema {schema}"),
+        };
         let mut app = TestApp::start(Store::in_memory(), cx);
         let profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
         let connection = connect_to(&mut app, profile);
@@ -69,7 +97,7 @@ impl Tester {
             app,
             connection,
             schema,
-            session,
+            session: Scratch { session, drop },
             _core: core,
         })
     }

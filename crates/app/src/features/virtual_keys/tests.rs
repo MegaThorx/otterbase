@@ -17,7 +17,7 @@ fn finds_and_checks(variable: &str, cx: &mut TestAppContext) {
     };
     let core = Core::new().unwrap();
     let session = core.connect(&url).recv_blocking().unwrap().unwrap();
-    let schema = "virtual_keys_found";
+    let schema = &*format!("virtual_keys_found_{}", std::process::id());
     let create = match url.starts_with("postgres") {
         true => format!(
             "drop schema if exists {schema} cascade; create schema {schema};
