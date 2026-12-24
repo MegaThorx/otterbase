@@ -720,6 +720,49 @@ columns of lists, and what can be granted. Add to it rather than asking which da
 In the app, `features/admin` polls through `poll.rs`, which stops while its tab isn't visible.
 `admin::open` opens a section, `explain::open` a plan, and `value_search::open` the search.
 
+### The debugger
+
+`Driver::debugger()` gives a `Debugger`, if a database has one. `start` returns a `Debugging`, which
+takes `Command`s and tells `Event`s (`core/src/debug.rs`); dropping it ends everything on the server.
+The tab is `features/debugger`. `debug::stop_all` runs before the app quits.
+
+For PostgreSQL it uses the `pldbgapi` extension (`core/src/postgres/debug`), with sessions of its own:
+
+- The **target** runs the call, in a transaction that waits for Keep or Undo at the end. When
+  waiting for a call of others, the target is their session.
+- The **proxy** tells the target what to do. It has the breakpoint at the start of the routine.
+- The **holder** only has the user's other breakpoints. The extension can't take a breakpoint away
+  from a target that is attached, but they all go when their session ends. So removing one means
+  closing the holder and opening another.
+
+The extension is easy to break, so these rules matter:
+
+- Only select a frame in which the debugger has stopped. Reading any other crashes the **server**
+  after a few times. `Track` keeps count of what is safe, and the tab says so for the others.
+- Nothing may interrupt the proxy while it waits for the target: no timer (`statement_timeout`, or
+  the one for statistics that starts when a session is idle outside a transaction). A timer that is
+  already running goes off even after the setting is 0, so after attaching it is slept through.
+- Signals of the server interrupt it as well: new settings, or anybody who creates or drops a
+  database. `Proxy::recover` reads the answer that was left if a step had been running for a while.
+  Otherwise half an answer may be waiting, which the extension can't cope with, so the debugging
+  ends and says why.
+- The wait for a target ends in rounds, as the server only notices between statements that the app is
+  gone. A round can end right after a target was accepted, whose number is lost then, and which would
+  wait forever. So the statement also takes an advisory lock on the number, which outlives it. If the
+  round ends in the middle of the first message, which takes far less than a millisecond, the wait
+  starts over, and that one call goes on without a stop.
+- The proxy has to `settle` the target before it goes away. With the wrong `errno` left over, the
+  target would read from the closed connection forever, and not even `pg_terminate_backend` ends it.
+- Waiting for a target takes turns with a short time limit. A waiting proxy doesn't notice that the
+  app is gone before its statement ends.
+- Every command to the target takes about 80 ms, so stops that nobody asked for are expensive.
+- There are 50 places for debugged sessions on the whole server. The extension keeps the place of a
+  call that ended well, and without one, a call runs without any stop. So `Actor::reserve` takes the
+  place with an empty `DO` block (function 0, the only block that a read-only session
+  may send) before the call, and `Actor::release` runs that block again when the proxy is gone, as only a failed connection frees a place. The sessions of others
+  can't be made to do that, so a server that debugs many of them needs a restart at some point.
+- There is room for about 20 breakpoints on the whole server, and only superusers may set them.
+
 ## Understanding SQL
 
 `otterbase_core::sql` works on half-typed text, on any thread. All positions are byte ranges

@@ -66,6 +66,7 @@ fn main() -> ExitCode {
             App::on_app_quit(cx, |_| {
                 // They need their connections to stop, so they go first.
                 transfer::stop_all(Duration::from_secs(3));
+                otterbase_core::debug::stop_all(Duration::from_secs(3));
                 async {}
             })
             .detach();

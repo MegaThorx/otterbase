@@ -61,7 +61,11 @@ pub struct Call {
 }
 
 impl Call {
-    fn sql(&self) -> String {
+    pub fn is_procedure(&self) -> bool {
+        self.is_procedure
+    }
+
+    pub fn sql(&self) -> String {
         if !self.is_rich {
             return self.plain_sql();
         }
@@ -208,8 +212,22 @@ fn fields(call: &Call) -> Vec<Field<Call>> {
     fields
 }
 
-/// Reads the arguments, asks for their values, and runs the call in a query.
-pub fn open(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut App) {
+/// What [`load`] found.
+pub enum Loaded {
+    Call(Call),
+    /// Only a trigger can call it.
+    Trigger,
+}
+
+/// Reads the arguments of a routine and passes them on. Says why if that
+/// doesn't work.
+pub fn load(
+    connection: Uuid,
+    object: ObjectRef,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(Loaded, &mut Window, &mut App) + 'static,
+) {
     let connections = State::global(cx).connections.read(cx);
     let Some(open) = connections.connection(connection) else {
         return;
@@ -235,8 +253,7 @@ pub fn open(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut A
                         return notices::error("Nothing to run", "It isn't there any longer.", cx);
                     };
                     if routine.is_some_and(|r| r.returns.as_deref() == Some("trigger")) {
-                        let text = "Only the triggers of a table can call this function.";
-                        return notices::info("This can't be run by hand", text, cx);
+                        return done(Loaded::Trigger, window, cx);
                     }
                     let name: &ObjectName = &object.name;
                     let arguments = header.arguments.into_iter();
@@ -262,7 +279,7 @@ pub fn open(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut A
                         is_rich: ddl.features().trigger_functions,
                         given: given.collect(),
                     };
-                    show(connection, call, name.to_string(), window, cx);
+                    done(Loaded::Call(call), window, cx);
                 }
                 Ok(Err(error)) => notices::error("The arguments can't be read", error.message, cx),
                 Err(_) => {}
@@ -271,51 +288,94 @@ pub fn open(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut A
         .detach();
 }
 
+/// Reads the arguments, asks for their values, and runs the call in a query.
+pub fn open(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut App) {
+    let name = object.name.to_string();
+    load(
+        connection,
+        object,
+        window,
+        cx,
+        move |loaded, window, cx| match loaded {
+            Loaded::Call(call) => show(connection, call, name, window, cx),
+            Loaded::Trigger => {
+                let text = "Only the triggers of a table can call this function.";
+                notices::info("This can't be run by hand", text, cx);
+            }
+        },
+    );
+}
+
+/// Asks for the arguments of a call, with the SQL that comes of them below.
+#[derive(Clone)]
+pub struct Arguments {
+    form: Entity<Form<Call>>,
+    sql: Entity<EditorState>,
+}
+
+impl Arguments {
+    pub fn new(call: Call, window: &mut Window, cx: &mut App) -> Self {
+        let sql = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("sql")
+                .line_number(false)
+                .default_value(call.sql())
+        });
+        let form = cx.new(|cx| Form::new(call, fields, window, cx));
+        let shown = sql.clone();
+        window
+            .subscribe(&form, cx, move |form, _: &FormChanged, window, cx| {
+                let text = form.read(cx).model.sql();
+                shown.update(cx, |sql, cx| sql.set_value(text, window, cx));
+            })
+            .detach();
+        Self { form, sql }
+    }
+
+    pub fn sql(&self, cx: &App) -> String {
+        self.form.read(cx).model.sql()
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.form
+            .update(cx, |form, cx| form.focus_first(window, cx));
+    }
+
+    pub fn view(&self, cx: &App) -> Div {
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .id("arguments")
+                    .max_h(px(380.))
+                    .overflow_y_scroll()
+                    .child(self.form.clone()),
+            )
+            .child(
+                super::pane::frame(cx).h(px(90.)).child(
+                    Editor::new(&self.sql)
+                        .readonly(true)
+                        .bordered(false)
+                        .h(relative(1.))
+                        .aria_label("SQL"),
+                ),
+            )
+    }
+}
+
 fn show(connection: Uuid, call: Call, name: String, window: &mut Window, cx: &mut App) {
-    let sql = cx.new(|cx| {
-        EditorState::new(window, cx)
-            .language("sql")
-            .line_number(false)
-            .default_value(call.sql())
-    });
-    let form = cx.new(|cx| Form::new(call, fields, window, cx));
-    let shown = sql.clone();
-    window
-        .subscribe(&form, cx, move |form, _: &FormChanged, window, cx| {
-            let text = form.read(cx).model.sql();
-            shown.update(cx, |sql, cx| sql.set_value(text, window, cx));
-        })
-        .detach();
+    let arguments = Arguments::new(call, window, cx);
     let title = SharedString::from(format!("Run {name}"));
-    let asked = form.clone();
+    let asked = arguments.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
-        let run = form.clone();
+        let run = arguments.clone();
         dialog
             .title(title.clone())
             .w(px(600.))
-            .child(
-                v_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id("arguments")
-                            .max_h(px(380.))
-                            .overflow_y_scroll()
-                            .child(form.clone()),
-                    )
-                    .child(
-                        super::pane::frame(cx).h(px(90.)).child(
-                            Editor::new(&sql)
-                                .readonly(true)
-                                .bordered(false)
-                                .h(relative(1.))
-                                .aria_label("SQL"),
-                        ),
-                    ),
-            )
+            .child(arguments.view(cx))
             .footer(ui::dialog_footer("Run"))
             .on_ok(move |_, window, cx| {
-                let sql = run.read(cx).model.sql();
+                let sql = run.sql(cx);
                 window.defer(cx, move |window, cx| {
                     // There it asks where that is needed, and shows the rows.
                     let editor = query::open(&sql, Some(connection), window, cx);
@@ -324,7 +384,7 @@ fn show(connection: Uuid, call: Call, name: String, window: &mut Window, cx: &mu
                 true
             })
     });
-    asked.update(cx, |form, cx| form.focus_first(window, cx));
+    asked.focus(window, cx);
     ui::hold_focus(window, cx);
 }
 

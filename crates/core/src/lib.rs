@@ -15,6 +15,7 @@ pub mod compare;
 mod connection;
 pub mod data;
 pub mod ddl;
+pub mod debug;
 pub mod diagram;
 pub mod dialect;
 pub mod driver;
