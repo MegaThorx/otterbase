@@ -50,6 +50,19 @@ windows)
     ;;
 macos)
     target=aarch64-apple-darwin
+    # On a Mac, the interface toolkit puts its shaders into this file, which
+    # only matters to programs that run. The first try shows where it belongs.
+    "$root/scripts/limit" cargo-zigbuild "$command" --target "$target" "$@" && exit
+    code=$?
+    found=
+    for out in target/$target/*/build/gpui_platform_apple/*/out; do
+        if [ -d "$out" ] && [ ! -e "$out/stitched_shaders.metal" ]; then
+            : >"$out/stitched_shaders.metal"
+            found=yes
+        fi
+    done
+    [ -n "$found" ] || exit $code
+    echo "Trying again with a file in place of the shaders." >&2
     ;;
 *)
     echo "There is no way to build for $system from here." >&2
