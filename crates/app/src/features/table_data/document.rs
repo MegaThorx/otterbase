@@ -224,6 +224,11 @@ impl TableData {
         }
     }
 
+    /// Whether rows were asked for so far.
+    pub(super) fn has_rows(&self) -> bool {
+        self.is_wanted
+    }
+
     pub fn table(&self) -> &ObjectName {
         &self.place.table
     }

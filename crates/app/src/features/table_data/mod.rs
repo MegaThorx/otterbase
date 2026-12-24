@@ -12,7 +12,7 @@ use uuid::Uuid;
 pub use document::TableData;
 
 use crate::{
-    registry::{Command, Menu, Registry, TreeAction, TreeNode},
+    registry::{Command, Document as _, Menu, Registry, TreeAction, TreeNode},
     shell,
 };
 
@@ -73,6 +73,22 @@ pub fn open(
     let document: Entity<TableData> = shell::open(saved, window, cx);
     document.update(cx, |document, cx| document.load(true, cx));
     document
+}
+
+/// Something else has changed the rows of a table. Tabs with changes of their
+/// own are left alone.
+pub fn read_again(connection: Uuid, table: &ObjectName, cx: &mut App) {
+    for tab in shell::all::<TableData>(cx) {
+        tab.update(cx, |tab, cx| {
+            if tab.connection() == Some(connection)
+                && tab.table() == table
+                && tab.has_rows()
+                && tab.is_kept(cx)
+            {
+                tab.load(true, cx);
+            }
+        });
+    }
 }
 
 fn is_relation(node: &TreeNode, _: &App) -> bool {

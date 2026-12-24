@@ -15,7 +15,7 @@ use otterbase_core::{
 use uuid::Uuid;
 
 use crate::{
-    features::schedule,
+    features::{schedule, table_data},
     guard, shell,
     state::{State, jobs, jobs::JobHandle, notices},
     ui,
@@ -190,6 +190,11 @@ pub fn run_then(
         },
         _ => None,
     };
+    let filled = match &job {
+        Job::Import(job) => Some(job.table.clone()),
+        Job::Generate(job) => Some(job.table.clone()),
+        _ => None,
+    };
     // It is only read from, so nobody has to agree.
     let other = job.other().map(|other| other.connection);
     let other = other.map(|other| {
@@ -221,6 +226,9 @@ pub fn run_then(
         },
         move |is_done, cx| {
             done(is_done, cx);
+            if let Some(table) = filled {
+                table_data::read_again(connection, &table, cx);
+            }
             // What the tree shows is no longer all there is.
             let Some(schema) = &changes else { return };
             let what = match schema.is_empty() {

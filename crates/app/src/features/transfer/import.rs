@@ -1253,16 +1253,19 @@ impl Render for ImportForm {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window};
     use otterbase_core::catalog::ObjectName;
     use otterbase_store::Store;
     use uuid::Uuid;
 
     use super::{ImportForm, Mode, parts};
     use crate::{
-        features::transfer::run::{
-            EntryState,
-            testing::{finish, outcome, start, start_on},
+        features::{
+            table_data,
+            transfer::run::{
+                EntryState,
+                testing::{finish, outcome, start, start_on},
+            },
         },
         tests::TestApp,
     };
@@ -1315,7 +1318,16 @@ mod tests {
         );
 
         // Now it is there, with a key to find rows by.
-        std::fs::write(&path, "ID;Name;Betrag\n2;Anna;8,00\n3;Bo;x\n").unwrap();
+        let name = ObjectName::new(&schema, "kunden_2026");
+        let tab =
+            app.update(|window, cx| table_data::open(id, name, Default::default(), window, cx));
+        let results = app.update(|_, cx| tab.read(cx).results.clone());
+        let has = |count: usize| {
+            let results = results.clone();
+            move |_: &mut Window, cx: &mut App| results.read(cx).grid.read(cx).loaded(cx) == count
+        };
+        app.wait(has(2));
+        std::fs::write(&path, "ID;Name;Betrag\n2;Anna;8,00\n3;Bo;x\n4;Cy;1\n").unwrap();
         let form = open(&mut app, id, &schema, Some("kunden_2026"));
         app.wait(|_, cx| form.read(cx).details.is_some());
         choose(&mut app, &form, &path);
@@ -1330,6 +1342,8 @@ mod tests {
         });
         let done = outcome(&mut app);
         assert!(matches!(done, EntryState::Partial(_)), "{done:?}");
+        // The open tab shows it.
+        app.wait(has(3));
         finish(&mut app, id, &schema);
     }
 
