@@ -2,6 +2,7 @@
 //! changes lead to.
 
 mod fields;
+mod sheet;
 mod view;
 
 use std::{rc::Rc, sync::Arc, time::Duration};
@@ -23,11 +24,12 @@ use crate::{
     registry::{Document, DocumentEvent, Saved},
     shell,
     state::{State, catalogs::CatalogEvent, connections::ConnectionsEvent},
+    ui,
 };
 #[cfg(test)]
 pub use fields::Model as TestModel;
-use fields::{Model, fields};
-pub use fields::{Page, condition};
+pub use fields::{Model, Page, condition};
+pub use sheet::Sheet;
 
 /// A pause in typing after which the SQL is written again.
 const PAUSE: Duration = Duration::from_millis(80);
@@ -112,6 +114,7 @@ pub struct TableDesigner {
     table: Option<ObjectName>,
     /// Once there is something to design.
     pub(super) form: Option<Entity<Form<Model>>>,
+    sheet: Option<Entity<Sheet>>,
     reading: Reading,
     pub(super) pane: Entity<Pane>,
     pub(super) runner: Entity<Runner>,
@@ -131,7 +134,6 @@ pub struct TableDesigner {
     save_next: bool,
     /// The part to select once the table is there.
     go_to: Option<ObjectRef>,
-    scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
     _events: Vec<Subscription>,
 }
@@ -174,6 +176,7 @@ impl Document for TableDesigner {
             connection: saved.connection,
             table: kept.table,
             form: None,
+            sheet: None,
             reading: Reading::Offline,
             pane: cx.new(|cx| Pane::new(window, cx)),
             runner,
@@ -188,7 +191,6 @@ impl Document for TableDesigner {
             planning: None,
             save_next: false,
             go_to: None,
-            scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             _events: events,
         };
@@ -288,7 +290,8 @@ impl TableDesigner {
             });
         } else {
             let model = Model {
-                connection,
+                connection: Some(connection),
+                dialect: ui::dialect(connection, cx),
                 page: match design.baseline {
                     Some(_) => Page::Columns,
                     // The name comes first.
@@ -301,13 +304,15 @@ impl TableDesigner {
                 major,
                 selected: 0,
             };
-            let form = cx.new(|cx| Form::new(model, fields, window, cx));
+            let sheet = cx.new(|cx| Sheet::new(model, window, cx));
+            let form = sheet.read(cx).form.clone();
             let events = cx.subscribe_in(&form, window, |this, _, event: &FormChanged, _, cx| {
                 this.changed(&event.0, cx);
             });
             self._events.push(events);
             self._events.push(cx.observe(&form, |_, _, cx| cx.notify()));
             self.form = Some(form);
+            self.sheet = Some(sheet);
         }
         self.learn(window, cx);
         self.find_part(window, cx);
@@ -351,7 +356,9 @@ impl TableDesigner {
             form.refresh(window, cx);
             form.model.selected
         });
-        self.scroll.scroll_to_item(at, ScrollStrategy::Center);
+        if let Some(sheet) = &self.sheet {
+            sheet.read(cx).scroll_to(at);
+        }
         cx.notify();
     }
 

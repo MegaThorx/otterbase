@@ -5,6 +5,7 @@
 //! using the old snapshot. Everything can be serialized. Lists are sorted by
 //! name, except where the order means something, as with columns.
 
+mod links;
 mod objects;
 mod relation;
 mod search;
@@ -15,6 +16,7 @@ use std::{fmt, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
+pub use links::*;
 pub use objects::*;
 pub use relation::*;
 pub use search::*;

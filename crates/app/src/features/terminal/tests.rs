@@ -122,8 +122,12 @@ fn finds_links_and_scrolls_back(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     let view = start_shell(&mut app);
     app.input("clear; echo see https://otterbase.dev/a.\r");
-    wait_for(&mut app, "see https://otterbase.dev/a.\n");
     let session = app.update(|_, cx| view.read(cx).session.clone());
+    // What was typed says the same until it is cleared away.
+    app.wait(|_, cx| {
+        let text = session.read(cx).text();
+        text.starts_with("see https://otterbase.dev/a.\n")
+    });
     app.update(|_, cx| {
         let link = |column| {
             let at = Point::new(Line(0), Column(column));

@@ -5,6 +5,7 @@
 //! the disk. Passwords never go in here; they belong into a [`Vault`].
 
 mod connections;
+mod diagrams;
 mod documents;
 mod error;
 mod history;
@@ -19,6 +20,7 @@ mod snippets;
 mod store;
 
 pub use connections::{Connections, Folder};
+pub use diagrams::{Diagrams, Place, StoredDiagram};
 pub use documents::{Documents, StoredDocument};
 pub use error::StoreError;
 pub use history::{History, HistoryEntry, HistoryFilter};

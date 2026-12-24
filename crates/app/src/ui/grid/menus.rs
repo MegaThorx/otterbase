@@ -39,7 +39,11 @@ fn command(title: &'static str, id: &'static str) -> PopupMenuItem {
 
 /// Where a foreign key leads from a row, in words, with what finds the rows
 /// there.
-pub(super) fn references(view: &GridView, grid: &ResultGrid) -> Vec<(String, ObjectName, Filter)> {
+pub(super) fn references(
+    view: &GridView,
+    grid: &ResultGrid,
+    cx: &App,
+) -> Vec<(String, ObjectName, Filter)> {
     let row = grid.selection.head().map(|(row, _)| row);
     let (Some(source), Some(row)) = (&view.source, row.and_then(|row| grid.model.row_id(row)))
     else {
@@ -56,14 +60,15 @@ pub(super) fn references(view: &GridView, grid: &ResultGrid) -> Vec<(String, Obj
             ..Filter::default()
         })
     };
+    let details = source.relations(cx);
     let mut found = Vec::new();
-    for key in &source.details.relation.foreign_keys {
+    for key in &details.relation.foreign_keys {
         if let Some(filter) = filter(&key.columns, &key.referenced_columns) {
             let title = format!("Go to {} ({})", key.references.name, key.columns.join(", "));
             found.push((title, key.references.clone(), filter));
         }
     }
-    for reference in &source.details.referenced_by {
+    for reference in &details.referenced_by {
         let key = &reference.key;
         if let Some(filter) = filter(&key.referenced_columns, &key.columns) {
             let title = format!(
@@ -101,7 +106,7 @@ pub fn cells(
             || model.edits.is_deleted(row)
             || (0..model.columns.len()).any(|column| model.is_changed(row, column))
     });
-    let references = references(this, grid);
+    let references = references(this, grid, cx);
     let weak = view.downgrade();
     let mut menu = menu
         .max_w(px(420.))

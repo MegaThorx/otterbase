@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use gpui_kit::{App, SharedString, assets::IconName};
 use otterbase_core::{
+    Dialect,
     catalog::*,
     ddl::{DdlWriter, Features, TableDesign},
 };
@@ -73,7 +74,9 @@ impl Page {
 }
 
 pub struct Model {
-    pub connection: Uuid,
+    /// None for a table that is only planned.
+    pub connection: Option<Uuid>,
+    pub dialect: Option<&'static dyn Dialect>,
     pub design: TableDesign,
     pub ddl: &'static dyn DdlWriter,
     /// What else the connection has, for suggestions.
@@ -345,7 +348,8 @@ impl Model {
         // Whatever comes next can use the columns of the table.
         let table = self.ddl.name(name);
         Scope {
-            connection: Some(self.connection),
+            connection: self.connection,
+            dialect: self.dialect,
             before: format!("SELECT * FROM {table} WHERE "),
             catalog: Some(Arc::new(catalog)),
             ..Scope::default()
@@ -1511,6 +1515,10 @@ fn table_fields(model: &Model) -> Vec<Field<Model>> {
         )
         .placeholder("As in the database"),
     ];
+    if model.connection.is_none() {
+        // Whoever creates it decides, and each database has its own.
+        fields.retain(|field| !matches!(field.id.as_ref(), "table owner" | "table space"));
+    }
     if !model.exists() {
         fields.push(
             Field::text(

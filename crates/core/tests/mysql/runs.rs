@@ -45,6 +45,21 @@ fn a_late_cancel_never_hits_the_next_query() {
 }
 
 #[test]
+fn a_cancel_before_the_server_has_begun_still_counts() {
+    each("too_early", |server| {
+        for round in 0..200 {
+            let query = server.session.execute("do sleep(20)", PAGE);
+            std::thread::sleep(Duration::from_micros(round % 100 * 5));
+            let started = Instant::now();
+            query.cancel();
+            events(&query);
+            assert!(started.elapsed() < Duration::from_secs(10), "round {round}");
+        }
+        assert_eq!(cell(&server.session, "select 2"), "2");
+    });
+}
+
+#[test]
 fn a_cancel_after_the_end_does_nothing() {
     each("after_the_end", |server| {
         for round in 0..100 {

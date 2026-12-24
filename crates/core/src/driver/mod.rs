@@ -58,6 +58,11 @@ pub trait Driver: Send + Sync + 'static {
 
     fn default_port(&self) -> u16;
 
+    /// Whether a connection sees all databases of its server, as schemas.
+    fn shows_all_databases(&self) -> bool {
+        false
+    }
+
     fn dialect(&self) -> &'static dyn Dialect;
 
     /// The name in [`ConnectionParams::options`] that, with the value `true`,

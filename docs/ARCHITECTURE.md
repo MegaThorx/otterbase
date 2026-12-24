@@ -28,6 +28,8 @@ crates/core/src
   schedule/    when a job runs, what it does, and which of its files may go
   mail.rs      mail over SMTP
   chart/       charts from rows: reading, grouping, axes, shapes, and SVG
+  diagram/     tables and relations as boxes and lines: layout, routing, SVG, and PNG
+  model/       tables planned in a file, and how they differ from a database
   geo/         shapes on a map: reading, places, drawing, borders, and tiles
   sql/         understanding SQL without a server: analysis, checks, names, completion, format
   rename.rs    which functions and scripts name an object, and their text with another name
@@ -291,6 +293,39 @@ tile server in tests.
 `ui::record_table` and `ui::record_view` show a sortable list of structs that is read again
 and again, such as sessions. Implement `Record`, whose key keeps the selection on the same
 entry after a refresh.
+
+### Diagrams
+
+`otterbase_core::diagram` turns a catalog into a picture without knowing any screen:
+
+```rust
+let graph = Graph::read(&catalog, &Contents::schema("shop"));
+let drawing = Drawing::new(graph, look.detail, &letters, look.spots());
+```
+
+- Do both on a background thread. The same tables always get the same places.
+- Tables with a place in `Spots` keep it, and only the others are arranged around them. This is
+  why a new table doesn't move the rest. `Look` holds the places, one set for each level of
+  detail, with colors and groups. The store keeps it for each diagram.
+- `svg` writes the same `Drawing` to a file, and `png` makes pixels of that.
+
+In the app, `ui::diagram::DiagramView` paints a drawing and handles the mouse and the keyboard:
+moving, zooming, choosing, the small map, and drawing a relation. It says what happened in a
+`DiagramEvent`. `Camera` is the part to share for anything else that pans and zooms. The view
+paints only what is on the screen, and only the lines of a table that moves are led anew.
+
+### Virtual keys
+
+A `VirtualKey` is a relation that only Otterbase knows. The store keeps them for each connection
+and database, and `state::links` hands them out.
+
+- `links::linked(connection, cx)` returns the catalog with them. Its `catalog()` makes a copy
+  the first time, so call it on a background thread.
+- `ForeignKey::is_virtual` tells them from real ones.
+- Never put such a catalog into `State::catalogs`, and never hand one to `ddl`: the keys would
+  end up in the database.
+- `propose_keys` suggests some by names and types. `VirtualKey::check_sql` counts the rows that
+  refer to nothing.
 
 ## Moving many rows
 
@@ -602,6 +637,23 @@ In the app, `features/design` has the tabs (`table`, `text`) and the dialogs (`o
 `Form` shows a model as fields, `ask` is a dialog with a form and the SQL it leads to, and
 `Runner` is the only place that runs a plan. It asks the guard. A tab locks itself from saving
 until it has read the object again, or what is typed meanwhile would be lost.
+
+### Models
+
+A `model::Model` is a `Catalog` that somebody plans, with the names things had before and the
+`Look` of its diagram. `to_text` writes it as JSON with one line for each column and key, always
+in the same order, so that changes read well in git.
+
+- `design` and `changed` take a table out as a `TableDesign` and put it back. The app edits it
+  with the same `Sheet` as the table designer.
+- `Comparison` compares a model with a catalog that was read with definitions. `plan` returns
+  what the database needs, which runs through `Runner` like any other change, and `take` changes
+  the model instead.
+- A server writes types, defaults, and conditions in its own way. After a plan has run, `settle`
+  takes that over, or the same tables would differ again.
+- `script` makes everything in an empty database.
+
+Models are offered for each database whose writer says `can_alter`.
 
 ### Administration
 
