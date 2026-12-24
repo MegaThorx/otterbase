@@ -10,8 +10,8 @@ use common::{
     shop::{SHOP, on_each},
 };
 use otterbase_core::{
+    Session,
     catalog::*,
-    driver::Session,
     model::{Comparison, Model, State},
 };
 
