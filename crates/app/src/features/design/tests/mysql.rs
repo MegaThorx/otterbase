@@ -303,6 +303,8 @@ fn definitions_are_edited(variable: &str, cx: &mut TestAppContext) {
         setup.app.wait(|_, cx| !value(&tab, cx).is_empty());
         // MySQL only lets some users make functions while it logs changes.
         save(&mut setup, &tab);
+        // The server writes the types in another way.
+        setup.app.wait(|_, cx| tab.read(cx).baseline.is_some());
     }
     setup.gone();
 }

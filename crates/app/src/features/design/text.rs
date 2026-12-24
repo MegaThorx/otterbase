@@ -21,7 +21,7 @@ use otterbase_core::{
     Dialect,
     catalog::{Catalog, Introspect, ObjectKind, ObjectRef},
     ddl::{
-        Baseline, ChangeOptions, DdlWriter, Plan, TextPlan, definition, place_in_text,
+        Baseline, ChangeOptions, DdlWriter, Plan, TextPlan, as_known, definition, place_in_text,
         same_objects, save_text,
     },
 };
@@ -98,7 +98,7 @@ struct Kept {
     /// The text without changes.
     opened: Option<String>,
     /// What the text was made from, only if there are changes.
-    baseline: Option<Arc<Catalog>>,
+    pub(super) baseline: Option<Arc<Catalog>>,
 }
 
 impl Kept {
@@ -114,7 +114,7 @@ impl Kept {
 pub struct DefinitionEditor {
     connection: Option<Uuid>,
     pub(super) object: Option<ObjectRef>,
-    baseline: Option<Arc<Catalog>>,
+    pub(super) baseline: Option<Arc<Catalog>>,
     opened: SharedString,
     pub editor: Entity<EditorState>,
     pub(super) is_changed: bool,
@@ -316,9 +316,13 @@ impl DefinitionEditor {
                 .background_spawn(async move {
                     match result {
                         Ok(Ok(catalog)) => {
+                            let object = match ddl {
+                                Some(ddl) => as_known(ddl, &catalog, object),
+                                None => object,
+                            };
                             let text = ddl.and_then(|ddl| definition(ddl, &catalog, &object));
                             let is_same = baseline.is_some_and(|old| same_objects(&old, &catalog));
-                            Ok((Arc::new(catalog), text, is_same))
+                            Ok((Arc::new(catalog), object, text, is_same))
                         }
                         Ok(Err(error)) => Err(Some(error.message)),
                         Err(_) => Err(None),
@@ -328,7 +332,10 @@ impl DefinitionEditor {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reading = Reading::Done;
                 match result {
-                    Ok((now, text, is_same)) => this.arrived(now, text, is_same, window, cx),
+                    Ok((now, object, text, is_same)) => {
+                        this.object = Some(object);
+                        this.arrived(now, text, is_same, window, cx);
+                    }
                     Err(Some(error)) => this.reading = Reading::Failed(error.into()),
                     Err(None) => this.reading = Reading::Offline,
                 }

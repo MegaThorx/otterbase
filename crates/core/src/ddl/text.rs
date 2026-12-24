@@ -53,6 +53,40 @@ pub fn has_text(kind: ObjectKind) -> bool {
     )
 }
 
+/// A routine with the types of its arguments as the server writes them. In a
+/// text somebody can have called them `INT` or `DEC(5)`.
+pub fn as_known(ddl: &dyn DdlWriter, catalog: &Catalog, object: ObjectRef) -> ObjectRef {
+    let Some(schema) = catalog.schema(&object.name.schema) else {
+        return object;
+    };
+    let ObjectKind::Routine(_) = object.kind else {
+        return object;
+    };
+    let signature = object.detail.as_deref();
+    let is_there = schema.routine(
+        object.kind,
+        &object.name.name,
+        signature.unwrap_or_default(),
+    );
+    if is_there.is_some() {
+        return object;
+    }
+    let types = signature_types(ddl, signature);
+    let known = schema.routines.iter().find(|routine| {
+        ObjectKind::Routine(routine.kind) == object.kind
+            && routine.name == object.name.name
+            && (!ddl.features().overloads
+                || signature_types(ddl, Some(&routine.signature)) == types)
+    });
+    match known {
+        Some(routine) => ObjectRef {
+            detail: Some(routine.signature.clone()),
+            ..object
+        },
+        None => object,
+    }
+}
+
 /// The statement that creates an object, ready to be edited.
 pub fn definition(ddl: &dyn DdlWriter, catalog: &Catalog, object: &ObjectRef) -> Option<String> {
     let options = super::Options {

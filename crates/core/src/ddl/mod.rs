@@ -30,7 +30,9 @@ pub use design::{DesignColumn, Problem, TableDesign, same_objects};
 pub use edit::{Changed, TypeDesign, TypePart};
 pub use features::Features;
 pub use plan::{Change, ChangeOptions, Plan, PlanStep, Renames, Rescue, Warning};
-pub use text::{TextChange, TextHeader, TextPlan, definition, has_text, place_in_text, save_text};
+pub use text::{
+    TextChange, TextHeader, TextPlan, as_known, definition, has_text, place_in_text, save_text,
+};
 
 /// Writes DDL for one kind of database. Get it from
 /// [`Dialect::ddl`](crate::Dialect::ddl).
