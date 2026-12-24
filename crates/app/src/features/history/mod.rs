@@ -1,19 +1,38 @@
 //! Keeps the statements the user ran, and shows them in a panel.
 
+mod log;
 mod panel;
 
-use gpui_kit::{App, BorrowAppContext as _, Global, component::setting::NumberFieldOptions};
+use gpui_kit::{
+    App, BorrowAppContext as _, Global, Window, component::setting::NumberFieldOptions,
+};
 use otterbase_core::Origin;
 
+pub use self::panel::History;
+use self::panel::View;
 use crate::{
-    registry::{Registry, Setting, SettingRow, number},
+    registry::{Command, Menu, Registry, Setting, SettingRow, number},
+    shell,
     state::{State, notices},
 };
 
 static LIMIT: Setting<u32> = Setting::new("history.limit", 10_000);
 
 pub fn register(registry: &mut Registry) {
-    registry.tool::<panel::History>();
+    registry.tool::<History>();
+    // What the other two were called when they had places of their own.
+    registry.command(
+        Command::new("statement_log", "Statement log", |window, cx| {
+            show(View::Everything, window, cx);
+        })
+        .menu(Menu::View, "1 tools"),
+    );
+    registry.command(
+        Command::new("notices.show", "Recent notices", |window, cx| {
+            show(View::Notices, window, cx);
+        })
+        .menu(Menu::View, "2 panels"),
+    );
     registry.setting(SettingRow::new("Queries", |_| {
         number(
             &LIMIT,
@@ -46,6 +65,14 @@ pub fn register(registry: &mut Registry) {
         })
         .detach();
     });
+}
+
+fn show(view: View, window: &mut Window, cx: &mut App) {
+    shell::show_tool::<History>(window, cx);
+    if let Some(history) = shell::tool::<History>(cx) {
+        history.update(cx, |history, cx| history.show(view, cx));
+    }
+    shell::focus_tool::<History>(window, cx);
 }
 
 fn trim(cx: &mut App) {

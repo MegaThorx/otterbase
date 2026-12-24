@@ -1,68 +1,85 @@
-//! How the history and the log show a statement.
+//! The table of statements in the history, and all of one below it.
 
 use gpui_kit::{
-    component::{ActiveTheme as _, h_flex, v_flex},
+    component::{ActiveTheme as _, v_flex},
     prelude::*,
     *,
 };
+
+use super::{ActiveLook as _, Letters as _, Observed, list_head, list_row, size};
 
 /// More text than this isn't shown, as laying it out takes too long.
 const MAX_SHOWN: usize = 5_000;
 
 #[derive(Debug, Clone)]
 pub struct StatementRow {
+    pub time: SharedString,
+    pub connection: SharedString,
+    pub took: SharedString,
+    /// Empty if it returned none.
+    pub rows: SharedString,
     /// Without line breaks.
     pub sql: SharedString,
-    /// When, where, how long.
-    pub details: SharedString,
+    /// Who sent it, where that isn't always the user.
+    pub from: Option<&'static str>,
     pub failed: bool,
 }
 
+fn cells(row: &StatementRow, code: Option<SharedString>, failed: Option<Hsla>) -> Vec<Div> {
+    let cell = |width: f32, text: &SharedString| {
+        div()
+            .flex_shrink_0()
+            .w(size(width))
+            .truncate()
+            .child(text.clone())
+    };
+    let sql = div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .pl(size(10.))
+        .when_some(code, |this, font| this.font_family(font).small_text())
+        .child(row.sql.clone());
+    let rows = cell(80., &row.rows)
+        .text_right()
+        .when_some(failed, |this, color| this.text_color(color));
+    let mut cells = vec![
+        cell(120., &row.time),
+        cell(150., &row.connection),
+        cell(70., &row.took).text_right(),
+        rows,
+        sql,
+    ];
+    cells.extend(row.from.map(|from| cell(90., &from.into())));
+    cells
+}
+
+/// Goes above the rows.
+pub fn statement_head(with_from: bool, cx: &App) -> impl IntoElement + use<> {
+    let names = StatementRow {
+        time: "Time".into(),
+        connection: "Connection".into(),
+        took: "Took".into(),
+        rows: "Rows".into(),
+        sql: "Statement".into(),
+        from: with_from.then_some("From"),
+        failed: false,
+    };
+    list_head(cx).children(cells(&names, None, None))
+}
+
 /// All rows have the same height, as `uniform_list` wants.
-pub fn statement_row(ix: usize, row: &StatementRow, selected: bool, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    v_flex()
-        .id(ix)
-        .w_full()
-        .h(px(42.))
-        .px_2()
-        .justify_center()
-        .border_b_1()
-        .border_color(theme.border.opacity(0.5))
-        .when(selected, |this| this.bg(theme.list_active))
-        .when(!selected, |this| {
-            this.hover(|this| this.bg(theme.list_hover))
-        })
-        .child(
-            div()
-                .w_full()
-                .truncate()
-                .text_xs()
-                .font_family(theme.mono_font_family.clone())
-                .child(row.sql.clone()),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .gap_1p5()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .when(row.failed, |this| {
-                    this.child(
-                        div()
-                            .size_1p5()
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(theme.danger),
-                    )
-                })
-                .child(div().min_w_0().truncate().child(row.details.clone())),
-        )
+pub fn statement_row(ix: usize, row: &StatementRow, selected: bool, cx: &App) -> Observed {
+    let code = cx.theme().mono_font_family.clone();
+    let failed = row.failed.then_some(cx.look().danger);
+    list_row(ix, selected, cx)
+        .h(size(30.))
+        .children(cells(row, Some(code), failed))
 }
 
 /// The whole statement, and what went wrong.
 pub fn statement_details(sql: &str, error: Option<&str>, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
+    let look = cx.look();
     let end = sql.floor_char_boundary(MAX_SHOWN);
     let mut text = sql[..end].to_owned();
     if end < sql.len() {
@@ -71,17 +88,17 @@ pub fn statement_details(sql: &str, error: Option<&str>, cx: &App) -> impl IntoE
     v_flex()
         .id("details")
         .flex_shrink_0()
-        .h(px(140.))
-        .p_2()
-        .gap_2()
+        .max_h(size(120.))
+        .px(size(14.))
+        .py(size(10.))
+        .gap(size(8.))
         .overflow_y_scroll()
-        .border_t_1()
-        .border_color(theme.border)
-        .text_xs()
-        .children(error.map(|error| div().text_color(theme.danger).child(error.to_owned())))
+        .bg(look.window)
+        .small_text()
+        .children(error.map(|error| div().text_color(look.danger).child(error.to_owned())))
         .child(
             div()
-                .font_family(theme.mono_font_family.clone())
+                .font_family(cx.theme().mono_font_family.clone())
                 .child(text),
         )
 }

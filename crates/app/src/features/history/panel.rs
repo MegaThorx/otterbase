@@ -4,10 +4,10 @@ use gpui_kit::{
     assets::IconName,
     base::dock::DockPlacement,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::{ButtonVariant, ButtonVariants as _},
+        Icon, WindowExt as _,
+        button::ButtonVariant,
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
@@ -17,13 +17,16 @@ use gpui_kit::{
 use otterbase_store::{HistoryEntry, HistoryFilter};
 use uuid::Uuid;
 
-use super::{Changes, changed};
+use super::{Changes, changed, log::StatementLog};
 use crate::{
     features::query::{self, QueryEditor, one_line},
     registry::Tool,
     shell,
-    state::{State, notices},
-    ui::{self, StatementRow},
+    state::{
+        State,
+        notices::{self, Level, Notice},
+    },
+    ui::{self, ActiveLook as _, Letters as _, StatementRow, size},
 };
 
 /// Entries read at once. More follow at the end of the list.
@@ -31,7 +34,33 @@ const PAGE: u32 = 200;
 /// How long typing pauses before the search starts.
 const SEARCH_AFTER: Duration = Duration::from_millis(150);
 
+/// What the panel shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    /// Kept for good.
+    #[default]
+    Mine,
+    /// What Otterbase sent by itself as well, since it started.
+    Everything,
+    Notices,
+}
+
+impl View {
+    const ALL: [Self; 3] = [Self::Mine, Self::Everything, Self::Notices];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Mine => "Statements I ran",
+            Self::Everything => "Everything",
+            Self::Notices => "Notices",
+        }
+    }
+}
+
 pub struct History {
+    pub(super) view: View,
+    /// Made once somebody wants to see it.
+    log: Option<Entity<StatementLog>>,
     search: Entity<InputState>,
     /// Only statements of this connection.
     connection: Option<Uuid>,
@@ -53,16 +82,21 @@ impl Tool for History {
     const SHORTCUT: Option<&'static str> = Some("secondary-shift-h");
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                this.read(SEARCH_AFTER, cx);
+                this.look_for(cx);
             }
         })
         .detach();
+        let notices = State::global(cx).notices.clone();
+        cx.subscribe(&notices, |_, _, _: &Notice, cx| cx.notify())
+            .detach();
         cx.observe_global::<Changes>(|this, cx| this.read(Duration::ZERO, cx))
             .detach();
         let mut this = Self {
+            view: View::default(),
+            log: None,
             search,
             connection: None,
             entries: Vec::new(),
@@ -78,6 +112,26 @@ impl Tool for History {
 }
 
 impl History {
+    pub fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        if view == View::Everything && self.log.is_none() {
+            self.log = Some(cx.new(StatementLog::new));
+        }
+        self.look_for(cx);
+        cx.notify();
+    }
+
+    fn look_for(&mut self, cx: &mut Context<Self>) {
+        match (self.view, &self.log) {
+            (View::Mine, _) => self.read(SEARCH_AFTER, cx),
+            (View::Everything, Some(log)) => {
+                let text = self.search.read(cx).value();
+                log.update(cx, |log, cx| log.look_for(&text, cx));
+            }
+            _ => cx.notify(),
+        }
+    }
+
     fn filter(&self, before: Option<i64>, limit: u32, cx: &App) -> HistoryFilter {
         HistoryFilter {
             connection_id: self.connection,
@@ -220,70 +274,218 @@ impl History {
             .collect()
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
-        h_flex()
-            .flex_shrink_0()
-            .p_1()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        let is_mine = self.view == View::Mine;
+        let can_clear = match (self.view, &self.log) {
+            (View::Mine, _) => !self.entries.is_empty(),
+            (View::Everything, _) => true,
+            (View::Notices, _) => false,
+        };
+        let has_selection = is_mine && self.selected().is_some();
+        let act = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| {
+            ui::ghost_button(id, label)
+                .on_click(cx.listener(move |this, _, window, cx| this.act(act, window, cx)))
+        };
+        ui::bar()
             .child(
-                Input::new(&self.search)
-                    .small()
-                    .cleanable(true)
-                    .aria_label("Search history"),
+                div()
+                    .flex_shrink_0()
+                    .px(size(2.))
+                    .part_title()
+                    .child("History"),
             )
+            .child(ui::segments(
+                "history-view",
+                View::ALL.map(View::title),
+                View::ALL.iter().position(|view| *view == self.view),
+                move |ix, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.show(View::ALL[ix], cx));
+                },
+            ))
             .child(
-                ui::button("filter")
-                    .icon(IconName::ListFilter)
-                    .small()
-                    .ghost()
-                    .when(self.connection.is_some(), |this| this.primary())
-                    .tooltip("Show only one connection")
-                    .dropdown_menu(move |mut menu, _, cx| {
-                        let current = this.read_with(cx, |this, _| this.connection).ok().flatten();
-                        let item = |label: String, id: Option<Uuid>| {
-                            let this = this.clone();
-                            PopupMenuItem::new(label).checked(current == id).on_click(
-                                move |_, _, cx| {
-                                    let _ = this.update(cx, |this, cx| this.choose(id, cx));
-                                },
-                            )
-                        };
-                        menu = menu.item(item("All connections".into(), None)).separator();
-                        for profile in State::global(cx).connections.read(cx).profiles() {
-                            menu = menu.item(item(profile.name.clone(), Some(profile.id)));
-                        }
-                        menu
+                div()
+                    .w(size(220.))
+                    .flex_shrink(1.)
+                    .min_w(size(80.))
+                    .child(ui::search_field(&self.search, cx).aria_label("Filter the history")),
+            )
+            .when(is_mine, |bar| bar.child(self.connections(cx)))
+            .child(ui::gap())
+            .when(has_selection, |bar| {
+                bar.child(act("insert", "Insert", insert, cx)).child(act(
+                    "again",
+                    "Run again",
+                    run_again,
+                    cx,
+                ))
+            })
+            .children(
+                self.log
+                    .clone()
+                    .filter(|_| self.view == View::Everything)
+                    .map(|log| {
+                        ui::menus::more_button(
+                            "log-more",
+                            move |_, cx| StatementLog::more(&log, cx),
+                            cx,
+                        )
                     }),
             )
+            .when(can_clear, |bar| {
+                bar.child(
+                    ui::icon_button("clear", IconName::Trash, "Clear the history", cx).on_click(
+                        cx.listener(|this, _, window, cx| match (this.view, &this.log) {
+                            (View::Everything, Some(log)) => {
+                                log.update(cx, |log, cx| log.clear(cx));
+                            }
+                            _ => confirm_clear(window, cx),
+                        }),
+                    ),
+                )
+            })
+    }
+
+    fn connections(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        let connections = State::global(cx).connections.read(cx);
+        let chosen = self.connection.and_then(|id| connections.profile(id));
+        let chosen = chosen.map_or("All connections".into(), |profile| profile.name.clone());
+        ui::select_button("history-connection", chosen, cx)
+            .tooltip("Show only one connection")
+            .dropdown_menu(move |mut menu, _, cx| {
+                let current = this.read_with(cx, |this, _| this.connection).ok().flatten();
+                let item = |label: String, id: Option<Uuid>| {
+                    let this = this.clone();
+                    PopupMenuItem::new(label)
+                        .checked(current == id)
+                        .on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |this, cx| this.choose(id, cx));
+                        })
+                };
+                menu = menu.item(item("All connections".into(), None)).separator();
+                for profile in State::global(cx).connections.read(cx).profiles() {
+                    menu = menu.item(item(profile.name.clone(), Some(profile.id)));
+                }
+                menu
+            })
+    }
+
+    fn mine(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.entries.is_empty() {
+            let is_whole = self.search.read(cx).value().is_empty() && self.connection.is_none();
+            let text = match is_whole {
+                _ if self.reading.is_some() => "",
+                true => "Statements you run appear here.",
+                false => "Nothing found.",
+            };
+            return nothing(text, cx).into_any_element();
+        }
+        let selected = self.selected();
+        let details =
+            selected.map(|entry| ui::statement_details(&entry.sql, entry.error.as_deref(), cx));
+        let rows = cx.processor(|this, range, _, cx| this.rows(range, cx));
+        v_flex()
+            .size_full()
+            .child(ui::statement_head(false, cx))
             .child(
-                ui::button("clear")
-                    .icon(IconName::Trash)
-                    .small()
-                    .ghost()
-                    .disabled(self.entries.is_empty())
-                    .tooltip("Clear the history")
-                    .on_click(|_, window, cx| confirm_clear(window, cx)),
+                div().flex_1().min_h_0().child(
+                    uniform_list("history", self.entries.len(), rows)
+                        .track_scroll(&self.scroll)
+                        .size_full(),
+                ),
             )
+            .children(details)
+            .into_any_element()
+    }
+
+    fn notices(&self, cx: &App) -> AnyElement {
+        let text = self.search.read(cx).value().trim().to_lowercase();
+        let fits = |notice: &&Notice| {
+            let contains = |field: &str| field.to_lowercase().contains(&text);
+            contains(&notice.title) || contains(&notice.message)
+        };
+        let recent = State::global(cx).notices.read(cx).recent().filter(fits);
+        let rows: Vec<_> = recent
+            .enumerate()
+            .map(|(ix, notice)| notice_row(ix, notice, cx))
+            .collect();
+        if rows.is_empty() {
+            return nothing("What Otterbase told you appears here.", cx).into_any_element();
+        }
+        v_flex()
+            .id("notices")
+            .size_full()
+            .overflow_y_scroll()
+            .children(rows)
+            .into_any_element()
     }
 }
 
+/// Instead of the rows, as long as there are none.
+pub(super) fn nothing(text: &'static str, cx: &App) -> Div {
+    h_flex()
+        .size_full()
+        .p(size(16.))
+        .justify_center()
+        .body()
+        .text_color(cx.look().quiet)
+        .child(text)
+}
+
+fn notice_row(ix: usize, notice: &Notice, cx: &App) -> impl IntoElement + use<> {
+    let look = cx.look();
+    let (icon, color) = match notice.level {
+        Level::Info => (IconName::Info, look.info),
+        Level::Error => (IconName::TriangleAlert, look.danger),
+    };
+    let text = format!("{}\n{}", notice.title, notice.message);
+    ui::list_row(ix, false, cx)
+        .flex_shrink_0()
+        .items_start()
+        .py(size(7.))
+        .child(
+            Icon::new(icon)
+                .size(size(16.))
+                .mt(size(2.))
+                .text_color(color),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(notice.title.clone())
+                .when(!notice.message.is_empty(), |it| {
+                    it.child(
+                        div()
+                            .small_text()
+                            .text_color(look.quiet)
+                            .child(notice.message.clone()),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .small_text()
+                .text_color(look.quiet)
+                .child(ui::moment(notice.at)),
+        )
+        .child(ui::copy_button(("copy-notice", ix), text.trim_end().into()))
+}
+
 fn row(entry: &HistoryEntry, connection: &str) -> StatementRow {
-    let mut details = ui::moment(entry.started);
-    details.push_str(&format!(" · {}", ui::duration(entry.elapsed)));
-    match (&entry.error, entry.rows) {
-        (Some(error), _) => details.push_str(&format!(" · {}", one_line(error))),
-        (None, Some(rows)) => {
-            details.push_str(&format!(" · {}", ui::count(rows as usize, "row", "rows")));
-        }
-        (None, None) => {}
-    }
-    details.push_str(&format!(" · {connection}"));
+    let rows = entry.rows.map(|rows| ui::grouped(rows as usize));
     StatementRow {
+        time: ui::moment(entry.started).into(),
+        connection: connection.to_owned().into(),
+        took: ui::duration(entry.elapsed).into(),
+        rows: match entry.error.is_some() {
+            true => "Failed".into(),
+            false => rows.unwrap_or_default().into(),
+        },
         sql: one_line(&entry.sql).into(),
-        details: details.into(),
+        from: None,
         failed: entry.error.is_some(),
     }
 }
@@ -366,67 +568,30 @@ impl Focusable for History {
 
 impl Render for History {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = match self.search.read(cx).value().is_empty() && self.connection.is_none() {
-            _ if self.reading.is_some() => "",
-            true => "Statements you run appear here.",
-            false => "Nothing found.",
+        let body = match (self.view, self.log.clone()) {
+            (View::Everything, Some(log)) => log.into_any_element(),
+            (View::Notices, _) => self.notices(cx),
+            _ => self.mine(cx),
         };
-        let selected = self.selected();
-        let has_selection = selected.is_some();
-        let details =
-            selected.map(|entry| ui::statement_details(&entry.sql, entry.error.as_deref(), cx));
-        let button = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| {
-            ui::button(id)
-                .label(label)
-                .small()
-                .disabled(!has_selection)
-                .on_click(cx.listener(move |this, _, window, cx| this.act(act, window, cx)))
-        };
-        v_flex()
-            .size_full()
-            .child(self.header(cx))
-            .child(
-                div()
-                    .track_focus(&self.focus)
-                    .flex_1()
-                    .min_h_0()
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        match event.keystroke.key.as_str() {
-                            "up" => this.move_selection(-1, cx),
-                            "down" => this.move_selection(1, cx),
-                            "enter" => this.act(insert, window, cx),
-                            _ => return,
-                        }
-                        cx.stop_propagation();
-                    }))
-                    .when(self.entries.is_empty(), |this| {
-                        this.p_4()
-                            .text_sm()
-                            .text_center()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(empty)
-                    })
-                    .when(!self.entries.is_empty(), |this| {
-                        let rows = cx.processor(|this, range, _, cx| this.rows(range, cx));
-                        this.child(
-                            uniform_list("history", self.entries.len(), rows)
-                                .track_scroll(&self.scroll)
-                                .size_full(),
-                        )
-                    }),
-            )
-            .children(details)
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .p_1()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(button("insert", "Insert", insert, cx))
-                    .child(button("open", "Open", open, cx))
-                    .child(button("again", "Run again", run_again, cx)),
-            )
+        v_flex().size_full().child(self.bar(cx)).child(
+            div()
+                .track_focus(&self.focus)
+                .flex_1()
+                .min_h_0()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if this.view != View::Mine {
+                        return;
+                    }
+                    match event.keystroke.key.as_str() {
+                        "up" => this.move_selection(-1, cx),
+                        "down" => this.move_selection(1, cx),
+                        "enter" => this.act(insert, window, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(body),
+        )
     }
 }
 
@@ -472,7 +637,8 @@ mod tests {
         let entry = list().remove(0);
         let shown = row(&entry, &entry.connection);
         assert_eq!(shown.sql, "select 1 from a");
-        assert!(shown.details.ends_with("12 ms · 3 rows · me@host/shop"));
+        assert_eq!((&*shown.took, &*shown.rows), ("12 ms", "3"));
+        assert_eq!(shown.connection, "me@host/shop");
 
         // Without a tab in front it opens one, otherwise it adds to that.
         app.update(|window, cx| insert(&entry, window, cx));

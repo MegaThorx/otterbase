@@ -167,11 +167,11 @@ fn init(core: Core, store: Store, vault: Vault, cx: &mut App) {
     ui::grid::bind(cx);
     ui::menus::init(cx);
     commands::bind(cx);
-    // Above the status bar, the panel below when it is closed, and the lowest
-    // buttons of the panel on the right.
+    // Below the title bar.
     let notices = &mut Theme::global_mut(cx).notification;
-    notices.placement = Anchor::BottomRight;
-    notices.margins.bottom = px(120.);
+    notices.placement = Anchor::TopRight;
+    notices.margins.top = px(56.);
+    notices.margins.right = px(20.);
     state::init(core, store, vault, cx);
 }
 

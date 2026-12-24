@@ -200,7 +200,8 @@ impl ResultGrid {
             return cell;
         };
         let column = self.model.shown[place].column;
-        if let Some(background) = self.background(row, place, id, cx) {
+        let background = self.background(row, place, id, cx);
+        if let Some(background) = background {
             cell = cell.bg(background);
         }
         if self.selection.head() == Some((row, place)) {
@@ -210,7 +211,10 @@ impl ResultGrid {
                 .px(px(6.))
                 .border_color(cx.look().accent);
         }
-        let muted = cx.theme().muted_foreground;
+        let muted = match background {
+            Some(_) => cx.look().text.opacity(0.8),
+            None => cx.look().quiet,
+        };
         let text = div()
             .w_full()
             .truncate()

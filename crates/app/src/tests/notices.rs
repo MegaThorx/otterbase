@@ -8,7 +8,11 @@ use otterbase_store::Store;
 use uuid::Uuid;
 
 use super::{TestApp, connect};
-use crate::state::{State, connections::ConnectionsEvent, notices};
+use crate::{
+    features::history::History,
+    shell,
+    state::{State, connections::ConnectionsEvent, notices},
+};
 
 /// Lets every timer in between come to its end.
 fn pass(app: &mut TestApp, seconds: u32) {
@@ -36,7 +40,7 @@ fn an_error_goes_by_itself_but_can_still_be_read(cx: &mut TestAppContext) {
     pass(&mut app, 12);
     assert_eq!(shown(&mut app), 1);
     // Not while somebody may be reading it, so it is still there long after.
-    point_at(&mut app, 850., 570.);
+    point_at(&mut app, 850., 90.);
     pass(&mut app, 30);
     assert_eq!(shown(&mut app), 1);
     point_at(&mut app, 100., 100.);
@@ -46,7 +50,7 @@ fn an_error_goes_by_itself_but_can_still_be_read(cx: &mut TestAppContext) {
     app.click_label("Recent notices");
     app.pass(Duration::from_millis(500));
     app.update(|window, cx| {
-        assert!(window.has_active_dialog(cx));
+        assert!(shell::tool::<History>(cx).is_some());
         window.find_by_label("Copy");
     });
     let recent = app.update(|_, cx| {

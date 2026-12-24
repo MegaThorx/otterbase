@@ -88,6 +88,7 @@ fn go_to(cx: &App) -> impl IntoElement + use<> {
     let look = *cx.look();
     h_flex()
         .id("go-to")
+        .test_support()
         .role(Role::Button)
         .aria_label("Go to an object or run a command")
         .occlude()

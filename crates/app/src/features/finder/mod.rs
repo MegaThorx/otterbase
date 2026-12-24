@@ -99,6 +99,8 @@ struct Finder {
     searching: Option<Task<()>>,
     /// Enter was pressed before the search was done.
     confirm: Option<Open>,
+    /// The popup takes a moment to go, and keys are for what is behind it then.
+    is_done: bool,
     _subscriptions: [Subscription; 3],
 }
 
@@ -183,6 +185,7 @@ impl Finder {
             at: 0,
             searching: None,
             confirm: None,
+            is_done: false,
             _subscriptions: [changes, keys, typed],
         };
         this.build();
@@ -306,7 +309,7 @@ impl Finder {
         // The dialog gives the focus back first, as commands may depend on it.
         if let Some(hit) = self.hits.get(ix) {
             let (connection, object) = (hit.connection, hit.found.object.clone());
-            window.close_dialog(cx);
+            self.close(window, cx);
             return window.defer(cx, move |window, cx| match how {
                 Open::InTree => object_tree::reveal(connection, object, window, cx),
                 Open::Content => {
@@ -321,7 +324,7 @@ impl Finder {
         }
         let ix = ix - self.hits.len();
         if let Some(saved) = self.saved.get(ix).cloned() {
-            window.close_dialog(cx);
+            self.close(window, cx);
             return window.defer(cx, move |window, cx| snippets::open(&saved, window, cx));
         }
         let entry = self.shown.get(ix - self.saved.len());
@@ -330,13 +333,21 @@ impl Finder {
             return;
         };
         let action = entry.action.clone();
-        window.close_dialog(cx);
+        self.close(window, cx);
         window.defer(cx, move |window, cx| commands::run(&action, window, cx));
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_done = true;
+        window.close_dialog(cx);
     }
 
     /// Comes before all shortcuts, which would otherwise work on what is
     /// behind the popup.
     fn on_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_done {
+            return;
+        }
         let modifiers = key.modifiers;
         match key.key.as_str() {
             "tab" => {
@@ -352,7 +363,7 @@ impl Finder {
             "pageup" => self.step(-(PAGE as isize), cx),
             "pagedown" => self.step(PAGE as isize, cx),
             // Not only the text goes, as it would by itself.
-            "escape" => window.close_dialog(cx),
+            "escape" => self.close(window, cx),
             _ => return,
         }
         cx.stop_propagation();

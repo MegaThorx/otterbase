@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui_kit::{
     Role, TestAppContext,
@@ -15,9 +15,10 @@ use uuid::Uuid;
 use super::TestApp;
 use crate::{
     features::query::{self, PAGE_ROWS, QueryEditor},
-    registry::{Document as _, Saved, commands},
+    registry::{Document as _, Registry, Saved, commands},
     shell,
     state::{State, jobs, settings},
+    ui,
 };
 
 #[gpui_kit::test]
@@ -375,24 +376,25 @@ fn commands_work_while_the_palette_closes(cx: &mut TestAppContext) {
         app.input("New query");
         app.pass(Duration::from_millis(300));
         app.press("enter");
-        assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 1);
+        let titles = app.update(|_, cx| {
+            let contents = shell::contents(cx).into_iter();
+            contents.map(|tab| tab.title(cx)).collect::<Vec<_>>()
+        });
+        assert_eq!(titles.len(), 1, "{titles:?}");
         app
     };
     for wait in [0, 100, 1000] {
         for with_mouse in [true, false] {
             let mut app = closing(cx);
             app.pass(Duration::from_millis(wait));
-            app.update(|window, cx| {
-                let mut bar = window.within("app-menu-bar");
-                bar.within(0_usize).click("menu", cx);
-            });
+            app.update(|window, cx| window.click("main-menu", cx));
             app.update(|window, cx| {
                 if with_mouse {
                     let entry = window.find_by_label("Settings").path().last().cloned();
                     window.within("popup-menu").click(entry.unwrap(), cx);
                 } else {
-                    // The fourth from below.
-                    for key in ["up", "up", "up", "up", "enter"] {
+                    // The third from below.
+                    for key in ["up", "up", "up", "enter"] {
                         window.press(key, cx);
                     }
                 }
@@ -416,16 +418,28 @@ fn commands_work_while_the_palette_closes(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn menus_use_the_height_of_the_window(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
+    // Only what the user made is ever this long.
+    app.update(|_, cx| {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| {
+            for ix in 0..25 {
+                let url = parse_url("postgres://a@localhost/b").unwrap().0;
+                let mut profile = ConnectionProfile::new(url);
+                profile.name = format!("Number {ix}");
+                connections.save(profile, cx);
+            }
+        });
+    });
+    app.pass(Duration::from_millis(500));
     // How many entries there are, how many are in view, and the bar that says
     // so if some aren't.
     let mut open = |height: f32| {
         app.resize(1000., height);
-        app.click_label("Data");
+        app.update(|window, cx| window.click("connection", cx));
         app.pass(Duration::from_millis(500));
         let menu = app.update(|window, cx| {
             let items = window.find_all_by_role(Role::MenuItem);
             let menu = window.find_all_by_role(Role::Menu)[0].bounds();
-            // The menu bar has entries as well.
             let items = items
                 .iter()
                 .filter(|item| menu.contains(&item.bounds().origin));
@@ -446,4 +460,80 @@ fn menus_use_the_height_of_the_window(cx: &mut TestAppContext) {
         "{low} {some}"
     );
     assert_eq!(mode, ScrollbarMode::Always);
+}
+
+#[gpui_kit::test]
+fn commands_know_where_they_work(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let here =
+        |app: &mut TestApp, id| app.update(|_, cx| commands::find(id, cx).unwrap().is_here(cx));
+    assert!(here(&mut app, "query.new") && here(&mut app, "settings.open"));
+    for id in [
+        "query.run",
+        "grid.save",
+        "table.count",
+        "chart.open",
+        "tab.close",
+    ] {
+        assert!(!here(&mut app, id), "{id}");
+    }
+    app.press("ctrl-t");
+    assert!(here(&mut app, "query.run") && here(&mut app, "tab.close"));
+    assert!(!here(&mut app, "table.count"));
+    // Whoever can't use one now reads where it would work.
+    app.update(|_, cx| {
+        for command in &Registry::global(cx).commands {
+            assert!(
+                command.is_here(cx) || !command.place.title.is_empty(),
+                "{}",
+                command.id
+            );
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn the_main_menu_is_short(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.update(|window, cx| window.click("main-menu", cx));
+    app.pass(Duration::from_millis(300));
+    let entries = app.update(|window, _| window.find_all_by_role(Role::MenuItem).len());
+    assert_eq!(entries, 6);
+}
+
+#[gpui_kit::test]
+fn a_drawer_closes_with_escape_or_when_it_is_done(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let done = Rc::new(Cell::new(0));
+    let open = |app: &mut TestApp| {
+        let done = done.clone();
+        app.update(|window, cx| {
+            let drawer = ui::Drawer::new("Export", |_, _| "What to export")
+                .about("sales.orders")
+                .buttons(|_, _| ui::drawer_buttons("Export now"))
+                .on_ok(move |_, _| {
+                    done.set(done.get() + 1);
+                    true
+                });
+            ui::open_drawer(drawer, window, cx);
+        });
+        app.pass(Duration::from_millis(500));
+        assert!(app.update(|window, cx| window.has_active_dialog(cx)));
+    };
+    let is_open = |app: &mut TestApp| {
+        app.pass(Duration::from_millis(500));
+        app.update(|window, cx| window.has_active_dialog(cx))
+    };
+    open(&mut app);
+    app.press("escape");
+    assert!(!is_open(&mut app));
+    assert_eq!(done.get(), 0);
+    open(&mut app);
+    app.click_label("Cancel");
+    assert!(!is_open(&mut app));
+    assert_eq!(done.get(), 0);
+    open(&mut app);
+    app.click_label("Export now");
+    assert!(!is_open(&mut app));
+    assert_eq!(done.get(), 1);
 }

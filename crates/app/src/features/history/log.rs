@@ -1,15 +1,10 @@
-//! Shows every statement the app sends, its own ones too.
+//! The view of the history with every statement the app sends, its own ones
+//! too. It only goes back to when the app started.
 
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 use gpui_kit::{
-    assets::IconName,
-    base::dock::DockPlacement,
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
-        input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenuItem},
         v_flex,
     },
@@ -20,23 +15,19 @@ use otterbase_core::{LogEntry, Origin};
 
 use crate::{
     features::query::one_line,
-    registry::{Registry, Tool},
     state::State,
-    ui::{self, StatementRow},
+    ui::{self, StatementRow, menus::Entry as Item},
 };
 
 /// The oldest go first.
 const KEPT: usize = 5_000;
 
-pub fn register(registry: &mut Registry) {
-    registry.tool::<StatementLog>();
-}
-
 type Entry = (Arc<LogEntry>, StatementRow);
 
-struct StatementLog {
+pub struct StatementLog {
     entries: VecDeque<Entry>,
-    search: Entity<InputState>,
+    /// What to look for, in lower case.
+    text: String,
     /// Which entries to show, by who sent them.
     origin: Option<Origin>,
     /// The entries that fit the filter, the newest first.
@@ -45,20 +36,8 @@ struct StatementLog {
     focus: FocusHandle,
 }
 
-impl Tool for StatementLog {
-    const ID: &'static str = "statement_log";
-    const TITLE: &'static str = "Statement log";
-    const PLACEMENT: DockPlacement = DockPlacement::Bottom;
-    const SIZE: Pixels = px(240.);
-
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
-        cx.subscribe(&search, |this, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.filter(cx);
-            }
-        })
-        .detach();
+impl StatementLog {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let log = State::global(cx).core.log();
         // Subscribed first, so that nothing is missed in between.
         let new = log.subscribe();
@@ -78,7 +57,7 @@ impl Tool for StatementLog {
         .detach();
         let mut this = Self {
             entries,
-            search,
+            text: String::new(),
             origin: None,
             shown: Vec::new(),
             selected: None,
@@ -90,24 +69,20 @@ impl Tool for StatementLog {
 }
 
 fn entry(entry: Arc<LogEntry>) -> Entry {
-    let mut details = format!(
-        "{} · {} · {}",
-        ui::clock(entry.started),
-        entry.connection,
-        ui::duration(entry.elapsed)
-    );
-    if let Some(rows) = entry.rows {
-        details.push_str(&format!(" · {}", ui::count(rows as usize, "row", "rows")));
-    }
-    if entry.origin == Origin::App {
-        details.push_str(" · Otterbase");
-    }
-    if let Some(error) = &entry.error {
-        details.push_str(&format!(" · {}", one_line(error)));
-    }
+    let rows = entry.rows.map(|rows| ui::grouped(rows as usize));
     let row = StatementRow {
+        time: ui::clock(entry.started).into(),
+        connection: entry.connection.clone().into(),
+        took: ui::duration(entry.elapsed).into(),
+        rows: match entry.error.is_some() {
+            true => "Failed".into(),
+            false => rows.unwrap_or_default().into(),
+        },
         sql: one_line(&entry.sql).into(),
-        details: details.into(),
+        from: Some(match entry.origin {
+            Origin::User => "You",
+            Origin::App => "Otterbase",
+        }),
         failed: entry.error.is_some(),
     };
     (entry, row)
@@ -139,11 +114,15 @@ impl StatementLog {
         self.filter(cx);
     }
 
+    pub fn look_for(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.text = text.trim().to_lowercase();
+        self.filter(cx);
+    }
+
     fn filter(&mut self, cx: &mut Context<Self>) {
-        let text = self.search.read(cx).value().trim().to_lowercase();
         let entries = self.entries.iter().rev();
         self.shown = entries
-            .filter(|(entry, _)| fits(entry, self.origin, &text))
+            .filter(|(entry, _)| fits(entry, self.origin, &self.text))
             .cloned()
             .collect();
         cx.notify();
@@ -181,69 +160,41 @@ impl StatementLog {
         let mut text = String::new();
         for (entry, row) in self.shown.iter().rev() {
             text.push_str(&format!(
-                "-- {}\n{};\n",
-                row.details,
+                "-- {} · {} · {}\n{};\n",
+                row.time,
+                row.connection,
+                row.took,
                 entry.sql.trim_end_matches(';')
             ));
         }
         copy(text, cx);
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let origins = [
-            ("all", "All", None),
-            ("mine", "Yours", Some(Origin::User)),
-            ("app", "Otterbase", Some(Origin::App)),
-        ];
-        let empty = self.shown.is_empty();
-        h_flex()
-            .flex_shrink_0()
-            .p_1()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                div().w(px(240.)).child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .aria_label("Filter the log"),
-                ),
-            )
-            .children(origins.map(|(id, label, origin)| {
-                ui::button(id)
-                    .label(label)
-                    .small()
-                    .ghost()
-                    .selected(self.origin == origin)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.origin = origin;
-                        this.filter(cx);
-                    }))
-            }))
-            .child(div().flex_1())
-            .child(
-                ui::button("copy")
-                    .icon(IconName::Copy)
-                    .small()
-                    .ghost()
-                    .disabled(empty)
-                    .tooltip("Copy all statements shown")
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_all(cx))),
-            )
-            .child(
-                ui::button("clear")
-                    .icon(IconName::Trash)
-                    .small()
-                    .ghost()
-                    .disabled(self.entries.is_empty())
-                    .tooltip("Clear the log")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.entries.clear();
-                        this.selected = None;
-                        this.filter(cx);
-                    })),
-            )
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.entries.clear();
+        self.selected = None;
+        self.filter(cx);
+    }
+
+    /// What the “…” of the history offers for it.
+    pub fn more(this: &Entity<Self>, cx: &App) -> Vec<Item> {
+        let is_own = this.read(cx).origin == Some(Origin::App);
+        let mut items = Vec::new();
+        if !this.read(cx).shown.is_empty() {
+            let this = this.clone();
+            items.push(Item::new("Copy all of these", "copy", move |_, cx| {
+                this.update(cx, |this, cx| this.copy_all(cx));
+            }));
+        }
+        let this = this.clone();
+        let own = Item::new("Only what Otterbase sent", "show", move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.origin = (!is_own).then_some(Origin::App);
+                this.filter(cx);
+            });
+        });
+        items.push(own.checked(is_own));
+        items
     }
 }
 
@@ -263,30 +214,30 @@ impl Render for StatementLog {
             .selected
             .as_ref()
             .map(|entry| ui::statement_details(&entry.sql, entry.error.as_deref(), cx));
+        if self.shown.is_empty() {
+            return super::panel::nothing(
+                match self.entries.is_empty() {
+                    true => "Every statement sent to a database appears here.",
+                    false => "Nothing found.",
+                },
+                cx,
+            )
+            .track_focus(&self.focus)
+            .into_any_element();
+        }
+        let rows = cx.processor(|this, range, _, cx| this.rows(range, cx));
         v_flex()
             .size_full()
             .track_focus(&self.focus)
-            .child(self.header(cx))
+            .child(ui::statement_head(true, cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .when(self.shown.is_empty(), |this| {
-                        this.p_4()
-                            .text_sm()
-                            .text_center()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(match self.entries.is_empty() {
-                                true => "Every statement sent to a database appears here.",
-                                false => "Nothing found.",
-                            })
-                    })
-                    .when(!self.shown.is_empty(), |this| {
-                        let rows = cx.processor(|this, range, _, cx| this.rows(range, cx));
-                        this.child(uniform_list("log", self.shown.len(), rows).size_full())
-                    }),
+                    .child(uniform_list("log", self.shown.len(), rows).size_full()),
             )
             .children(details)
+            .into_any_element()
     }
 }
 

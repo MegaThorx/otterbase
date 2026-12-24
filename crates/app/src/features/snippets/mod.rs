@@ -2,7 +2,7 @@
 //! while typing.
 
 mod edit;
-mod panel;
+pub mod panel;
 
 use std::sync::Arc;
 

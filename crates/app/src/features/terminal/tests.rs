@@ -249,7 +249,8 @@ fn the_folder_of_psql_can_be_typed(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     app.update(|window, cx| commands::run("settings.open", window, cx));
     app.pass(Duration::from_millis(50));
-    app.click_label("Terminal");
+    // The name of the panel below comes with it.
+    app.click_label_in("settings", "Terminal");
     app.click_label("Folder of psql");
     // This draws between the keys, before anybody hears of the change.
     app.input("/opt/pg");

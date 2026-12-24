@@ -2,7 +2,10 @@
 
 use gpui_kit::{
     assets::IconName,
-    base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp},
+    base::{
+        TestSupportExt as _,
+        actions::{SelectDown, SelectLeft, SelectRight, SelectUp},
+    },
     component::{
         Icon, Sizable as _, h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu},
@@ -135,8 +138,8 @@ impl ObjectTree {
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[ix];
         let look = *cx.look();
-        let muted = look.quiet;
         let is_selected = self.selected == Some(row.id);
+        let muted = if is_selected { look.text } else { look.quiet };
         let is_group = row.icon.is_none() && row.expanded.is_some();
         let arrow = row.expanded.map(|expanded| {
             let icon = match expanded {
@@ -212,6 +215,7 @@ impl ObjectTree {
         let id = row.id;
         let item = div()
             .id(ix)
+            .test_support()
             .role(Role::TreeItem)
             .aria_label(row.label.clone())
             .aria_selected(is_selected)

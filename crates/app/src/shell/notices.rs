@@ -5,11 +5,9 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Sizable as _, WindowExt as _,
         button::ButtonVariants as _,
-        h_flex,
         notification::{Notification, NotificationType},
-        v_flex,
     },
     prelude::*,
     *,
@@ -17,7 +15,7 @@ use gpui_kit::{
 use uuid::Uuid;
 
 use crate::{
-    registry::{Command, Menu, Place, Registry, Side, StatusItem},
+    registry::{Registry, Side, StatusItem, commands},
     state::{
         State,
         notices::{Level, Notice},
@@ -30,13 +28,6 @@ const ERROR_STAYS: Duration = Duration::from_secs(15);
 const TICK: Duration = Duration::from_millis(500);
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.command(
-        Command::new("notices.show", "Recent notices", list)
-            .menu(Menu::View, "2 panels")
-            .place(Place::new("After a notice", |cx| {
-                State::global(cx).notices.read(cx).recent().next().is_some()
-            })),
-    );
     registry.status(StatusItem {
         id: "notices",
         side: Side::Right,
@@ -169,62 +160,6 @@ fn status(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .icon(IconName::Bell)
         .accessibility_label("Recent notices")
         .tooltip("Recent notices")
-        .on_click(|_, window, cx| list(window, cx));
+        .on_click(|_, window, cx| commands::run("notices.show", window, cx));
     Some(button.into_any_element())
-}
-
-/// Everything that was said lately, as the cards go by themselves.
-fn list(window: &mut Window, cx: &mut App) {
-    let notices: Vec<_> = {
-        let notices = State::global(cx).notices.read(cx);
-        notices.recent().cloned().collect()
-    };
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let rows = notices.iter().enumerate();
-        let rows: Vec<_> = rows.map(|(ix, notice)| row(ix, notice, cx)).collect();
-        dialog.title("Recent notices").w(px(620.)).child(
-            v_flex()
-                .id("notices")
-                .max_h(px(460.))
-                .overflow_y_scroll()
-                .gap_3()
-                .children(rows),
-        )
-    });
-}
-
-fn row(ix: usize, notice: &Notice, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let (icon, color) = match notice.level {
-        Level::Info => (IconName::Info, theme.info),
-        Level::Error => (IconName::CircleX, theme.danger),
-    };
-    let text = format!("{}\n{}", notice.title, notice.message);
-    h_flex()
-        .items_start()
-        .gap_2()
-        .text_sm()
-        .child(Icon::new(icon).small().mt_0p5().text_color(color))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(notice.title.clone()),
-                )
-                .when(!notice.message.is_empty(), |it| {
-                    it.child(notice.message.clone())
-                }),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_xs()
-                .mt_0p5()
-                .text_color(theme.muted_foreground)
-                .child(ui::moment(notice.at)),
-        )
-        .child(ui::copy_button(("copy-notice", ix), text.trim_end().into()))
 }

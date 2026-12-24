@@ -184,3 +184,46 @@ pub fn waterline(water: &Entity<Water>, window: &mut Window, cx: &mut App) -> im
                 .child(right.flex_shrink_0()),
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use otterbase_store::Store;
+
+    use super::{MOVES, Water};
+    use crate::{state::work, tests::TestApp};
+
+    #[gpui_kit::test]
+    fn the_water_is_still_unless_something_runs(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let water = app.update(|_, cx| cx.new(Water::new));
+        let state = |app: &mut TestApp| {
+            app.update(|_, cx| (water.read(cx).is_moving(), water.read(cx).offset))
+        };
+        app.pass(Duration::from_secs(1));
+        assert_eq!(state(&mut app), (false, 0.));
+
+        let one = app.update(|_, cx| work::start(cx));
+        let two = app.update(|_, cx| work::start(cx));
+        app.pass(Duration::from_secs(1));
+        drop(one);
+        app.pass(Duration::from_secs(1));
+        assert!(state(&mut app).0);
+        // It comes to rest, and then nothing is drawn any more.
+        drop(two);
+        for _ in 0..40 {
+            app.pass(Duration::from_millis(50));
+        }
+        let (is_moving, offset) = state(&mut app);
+        assert!(!is_moving && offset > 0.);
+        app.pass(Duration::from_secs(5));
+        assert_eq!(state(&mut app), (false, offset));
+
+        app.update(|_, cx| MOVES.set(false, cx));
+        let _work = app.update(|_, cx| work::start(cx));
+        app.pass(Duration::from_secs(1));
+        assert_eq!(state(&mut app), (false, offset));
+    }
+}

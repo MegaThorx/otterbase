@@ -250,7 +250,12 @@ mod tests {
     use otterbase_store::Store;
 
     use super::{PanelId, SIDES, move_to, shown};
-    use crate::{features::object_tree::ObjectTree, registry::commands, shell, tests::TestApp};
+    use crate::{
+        features::{object_tree::ObjectTree, snippets::panel::SavedQueries},
+        registry::commands,
+        shell,
+        tests::TestApp,
+    };
 
     /// The side it is on, and whether that is open.
     fn side(cx: &App) -> Option<(DockPlacement, bool)> {
@@ -276,7 +281,12 @@ mod tests {
         });
         let right = Some((DockPlacement::Right, true));
         assert_eq!(app.update(|_, cx| side(cx)), right);
-        // The side it left is gone with it.
+        // The side it left is gone once the last one has left.
+        app.update(|_, cx| assert!(shell::dock(cx).read(cx).has_dock(DockPlacement::Left)));
+        app.update(|window, cx| {
+            let id = PanelId::from(shown::<SavedQueries>(cx).unwrap().entity_id());
+            move_to(id, DockPlacement::Bottom, None, window, cx);
+        });
         app.update(|_, cx| assert!(!shell::dock(cx).read(cx).has_dock(DockPlacement::Left)));
 
         let store = app.quit();
@@ -329,7 +339,7 @@ mod tests {
             let dock = shell::dock(cx).read(cx);
             let count = |side| dock.layout(side).map_or(0, |tree| tree.panels().count());
             assert_eq!(count(DockPlacement::Center), 2);
-            assert_eq!(count(DockPlacement::Left), 1);
+            assert_eq!(count(DockPlacement::Left), 2);
         });
     }
 }

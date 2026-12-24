@@ -127,6 +127,19 @@ impl TestApp {
     #[track_caller]
     pub fn click_label(&mut self, label: &str) {
         let at = self.update(|window, _| window.find_by_label(label).bounds().center());
+        self.click_at(at);
+    }
+
+    /// For a label that is also somewhere else.
+    pub fn click_label_in(&mut self, scope: &'static str, label: &str) {
+        let at = self.update(|window, _| {
+            let found = window.within(scope).find_by_label(label);
+            found.bounds().center()
+        });
+        self.click_at(at);
+    }
+
+    fn click_at(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>) {
         let (window, button) = (self.window, gpui_kit::MouseButton::Left);
         let mut cx = gpui_kit::VisualTestContext::from_window(window, &self.cx);
         cx.simulate_mouse_move(at, None, Default::default());

@@ -591,7 +591,7 @@ fn name_row(
     names: Vec<Name>,
     group: Option<&TabGroupContext>,
     side: DockPlacement,
-    draw: fn(ElementId, SharedString, bool, &App) -> Stateful<Div>,
+    draw: fn(ElementId, SharedString, bool, &App) -> ui::Observed,
     cx: &App,
 ) -> Vec<AnyElement> {
     let node = group.map(TabGroupContext::node);

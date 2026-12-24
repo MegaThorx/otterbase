@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     assets::IconName,
+    base::{ObservedElement, TestSupportExt as _},
     component::{
         Icon, Selectable as _, Sizable as _, Size,
         button::{Button, ButtonVariants as _},
@@ -166,16 +167,15 @@ impl RenderOnce for Segments {
     }
 }
 
+/// A part of its own that tests and the driver can find.
+pub type Observed = ObservedElement<Stateful<Div>>;
+
 /// One entry of a [`segments`], for places that build their own row of them.
-pub fn segment(
-    id: impl Into<ElementId>,
-    title: SharedString,
-    chosen: bool,
-    cx: &App,
-) -> Stateful<Div> {
+pub fn segment(id: impl Into<ElementId>, title: SharedString, chosen: bool, cx: &App) -> Observed {
     let look = *cx.look();
     h_flex()
         .id(id)
+        .test_support()
         .role(Role::Tab)
         .aria_label(title.clone())
         .aria_selected(chosen)

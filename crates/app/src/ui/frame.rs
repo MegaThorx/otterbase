@@ -2,6 +2,7 @@
 
 use gpui_kit::{
     assets::IconName,
+    base::TestSupportExt as _,
     component::{
         Icon, h_flex,
         input::{Input, InputState},
@@ -11,7 +12,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{ActiveLook as _, Letters as _, size};
+use super::{ActiveLook as _, Letters as _, Observed, size};
 
 /// The bar at the top of a page. What it does goes on the left, how it does it
 /// on the right, after a [`gap`].
@@ -83,10 +84,11 @@ pub fn list_head(cx: &App) -> Div {
         .text_size(size(12.5))
 }
 
-pub fn list_row(id: impl Into<ElementId>, chosen: bool, cx: &App) -> Stateful<Div> {
+pub fn list_row(id: impl Into<ElementId>, chosen: bool, cx: &App) -> Observed {
     let look = *cx.look();
     h_flex()
         .id(id)
+        .test_support()
         .w_full()
         .min_h(size(30.))
         .px(size(10.))

@@ -278,7 +278,109 @@ fn default_font(cx: &App) -> &'static SharedString {
 
 #[cfg(test)]
 mod tests {
-    use super::is_fixed_width;
+    use gpui_kit::TestAppContext;
+    use otterbase_store::Store;
+
+    use super::{
+        APPEARANCE, Appearance, DARK, DARK_SCHEME, LIGHT, LIGHT_SCHEME, OTTER_RIVER, PLAIN, apply,
+        is_fixed_width,
+    };
+    use crate::{
+        tests::TestApp,
+        ui::{ActiveLook as _, contrast},
+    };
+
+    #[gpui_kit::test]
+    fn a_saved_scheme_survives(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        app.update(|_, cx| APPEARANCE.set(Appearance::Dark, cx));
+        app.update(apply);
+        let usual = app.update(|_, cx| cx.look().sheet);
+        assert_eq!(usual, super::otter_river().sheet);
+        let other = DARK.iter().find(|scheme| scheme.id != OTTER_RIVER.id);
+        let other = other.unwrap().id;
+        app.update(|_, cx| DARK_SCHEME.set(other.to_owned(), cx));
+        app.update(apply);
+        let chosen = app.update(|_, cx| cx.look().sheet);
+        assert_ne!(chosen, usual);
+
+        let store = app.quit();
+        let mut app = TestApp::start(store, &mut cx.new_app());
+        app.update(|_, cx| {
+            assert_eq!(DARK_SCHEME.get(cx), other);
+            assert_eq!(cx.look().sheet, chosen);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn every_role_can_be_read_in_every_scheme(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let light = LIGHT.iter().map(|scheme| (Appearance::Light, scheme.id));
+        let dark = DARK.iter().map(|scheme| (Appearance::Dark, scheme.id));
+        let others = [(Appearance::Light, ""), (Appearance::Dark, PLAIN.0)];
+        let mut poor = Vec::new();
+        for (appearance, id) in light.chain(dark).chain(others) {
+            app.update(|_, cx| {
+                APPEARANCE.set(appearance, cx);
+                LIGHT_SCHEME.set(id.to_owned(), cx);
+                DARK_SCHEME.set(id.to_owned(), cx);
+            });
+            app.update(apply);
+            let look = app.update(|_, cx| *cx.look());
+            let mut check = |what: &str, text, on| {
+                let contrast = contrast(text, on);
+                if contrast < 4.5 {
+                    poor.push(format!("{id} {what}: {contrast:.2}"));
+                }
+            };
+            for (name, on) in [
+                ("field", look.field),
+                ("window", look.window),
+                ("sheet", look.sheet),
+                ("raised", look.raised),
+                ("chosen", look.chosen),
+            ] {
+                check(&format!("text on {name}"), look.text, on);
+                if name != "chosen" {
+                    check(&format!("quiet on {name}"), look.quiet, on);
+                }
+            }
+            for (name, on) in [
+                ("changed", look.changed),
+                ("added", look.added),
+                ("removed", look.removed),
+                ("water", look.water.1),
+                ("staging water", look.staging_water.1),
+                ("production water", look.production_water.1),
+            ] {
+                check(&format!("text on {name}"), look.text, on);
+            }
+            for (name, color) in [
+                ("accent", look.accent),
+                ("rows", look.rows),
+                ("code", look.code),
+                ("key", look.key),
+                ("danger", look.danger),
+                ("warning", look.warning),
+                ("success", look.success),
+                ("info", look.info),
+            ] {
+                check(&format!("{name} on sheet"), color, look.sheet);
+                check(&format!("{name} on window"), color, look.window);
+            }
+            for (name, (back, text)) in [
+                ("accent", (look.accent, look.on_accent)),
+                ("danger", (look.danger, look.on_danger)),
+                ("warning", (look.warning, look.on_warning)),
+                ("development", look.development),
+                ("key tag", look.key_tag),
+                ("row tag", look.row_tag),
+            ] {
+                check(&format!("on {name}"), text, back);
+            }
+        }
+        assert!(poor.is_empty(), "{poor:#?}");
+    }
 
     #[test]
     fn fonts_for_the_editor_are_known_by_name() {

@@ -31,7 +31,8 @@ pub struct Look {
     pub sheet: Hsla,
     /// Buttons, menus, and what is under the mouse.
     pub raised: Hsla,
-    /// What is chosen, such as a row.
+    /// What is chosen, such as a row. Only `text` can be read on it, not
+    /// `quiet`.
     pub chosen: Hsla,
     /// Around fields and between areas.
     pub line: Hsla,
@@ -91,13 +92,19 @@ impl Look {
         let over = |below: Hsla, color: Hsla, share: f32| below.blend(color.opacity(share));
         let (window, sheet) = (theme.sidebar, theme.background);
         let tag = |color: Hsla| (over(sheet, color, 0.16), theme.foreground);
+        // Some schemes leave these too close to what is behind them.
+        let clear = |color: Hsla| readable(color, &[window, sheet]);
         // Text lies on the wave in front, so that one stays close to the window.
         let water = |color: Hsla| (over(window, color, 0.38), over(window, color, 0.2));
+        let field = match theme.is_dark() {
+            true => over(sheet, black(), 0.25),
+            false => over(sheet, white(), 0.6),
+        };
+        let behind = [field, window, sheet, theme.secondary];
+        let accent = clear(theme.primary);
+        let (danger, warning) = (clear(theme.red), clear(theme.yellow));
         Self {
-            field: match theme.is_dark() {
-                true => over(sheet, black(), 0.25),
-                false => over(sheet, white(), 0.6),
-            },
+            field,
             window,
             sheet,
             raised: theme.secondary,
@@ -105,19 +112,19 @@ impl Look {
             line: theme.border,
             row_line: theme.table_row_border,
             text: theme.foreground,
-            quiet: theme.muted_foreground,
-            accent: theme.primary,
-            on_accent: theme.primary_foreground,
-            rows: theme.cyan,
-            code: theme.blue,
-            key: theme.yellow,
+            quiet: readable(theme.muted_foreground, &behind),
+            accent,
+            on_accent: readable(theme.primary_foreground, &[accent]),
+            rows: clear(theme.cyan),
+            code: clear(theme.blue),
+            key: clear(theme.yellow),
             shortcut: theme.foreground,
-            danger: theme.red,
-            on_danger: readable_on(theme.red),
-            warning: theme.yellow,
-            on_warning: readable_on(theme.yellow),
-            success: theme.green,
-            info: theme.blue,
+            danger,
+            on_danger: readable_on(danger),
+            warning,
+            on_warning: readable_on(warning),
+            success: clear(theme.green),
+            info: clear(theme.blue),
             changed: over(sheet, theme.yellow, 0.22),
             added: over(sheet, theme.green, 0.2),
             removed: over(sheet, theme.red, 0.24),
@@ -138,6 +145,21 @@ impl Look {
             _ => self.water,
         }
     }
+}
+
+/// The color itself, or as much lighter or darker as it takes to be read on
+/// all of these.
+fn readable(color: Hsla, on: &[Hsla]) -> Hsla {
+    let worst = |color: Hsla| {
+        let each = on.iter().map(|other| contrast(color, *other));
+        each.fold(f32::INFINITY, f32::min)
+    };
+    let steps = (0..=50).flat_map(|step| {
+        let by = step as f32 / 50.;
+        [color.blend(black().opacity(by)), color.blend(white().opacity(by))]
+    });
+    let mut steps = steps.filter(|color| worst(*color) >= 4.5);
+    steps.next().unwrap_or(color)
 }
 
 /// Black or white, whichever can be read better on this color.
