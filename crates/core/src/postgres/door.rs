@@ -71,7 +71,7 @@ impl Door {
         let params = &connection.profile().params;
         let mut options = params.options.get(OPTIONS).cloned().unwrap_or_default();
         if params.read_only {
-            options.push_str(" -c default_transaction_read_only=on");
+            options.push_str(READ_ONLY);
         }
         let name = params.options.get(APPLICATION_NAME).map(String::as_str);
         let host = door.proxy.folder().as_os_str().to_owned();
@@ -109,10 +109,21 @@ impl Door {
         self.folder.path()
     }
 
+    /// Lets the session of the program start read-only.
+    pub fn make_read_only(&mut self) {
+        let mut variables = self.environment.iter_mut();
+        match variables.find(|(name, _)| name == "PGOPTIONS") {
+            Some((_, options)) => options.push(READ_ONLY),
+            None => self.set("PGOPTIONS", READ_ONLY.trim_start()),
+        }
+    }
+
     fn set(&mut self, name: &str, value: impl Into<OsString>) {
         self.environment.push((name.to_owned(), value.into()));
     }
 }
+
+const READ_ONLY: &str = " -c default_transaction_read_only=on";
 
 /// Settings of the user's for `libpq`, which would lead somewhere else.
 pub fn foreign_variables() -> Vec<String> {

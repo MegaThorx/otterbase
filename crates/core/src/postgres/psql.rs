@@ -27,6 +27,7 @@ impl ClientProgram for Psql {
         &self,
         connection: &Connection,
         folder: Option<&Path>,
+        read_only: bool,
     ) -> Result<Client, ClientError> {
         let folder = folder.map(Path::to_owned);
         let found = tokio::task::spawn_blocking(move || {
@@ -54,6 +55,9 @@ impl ClientProgram for Psql {
             return Err(ClientError::Failed("psql couldn't be looked for.".into()));
         };
         let mut door = Door::open(connection).await?;
+        if read_only {
+            door.make_read_only();
+        }
         Ok(Client {
             program: program.path.clone(),
             // Asking for a password here would only confuse: ours is in the

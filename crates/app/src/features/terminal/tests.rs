@@ -204,3 +204,45 @@ fn a_restored_panel_waits(cx: &mut TestAppContext) {
         assert!(tool.read(cx).shown().is_none());
     });
 }
+
+/// As people do it, not through the setting itself.
+#[gpui_kit::test]
+fn the_folder_of_psql_can_be_typed(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.update(|window, cx| commands::run("settings.open", window, cx));
+    app.pass(Duration::from_millis(50));
+    app.click_label("Terminal");
+    app.click_label("Folder of psql");
+    // One key at a time, as from a keyboard.
+    for key in "/opt/pg".chars() {
+        app.key(&key.to_string());
+    }
+    app.pass(Duration::from_millis(50));
+    assert_eq!(app.update(|_, cx| super::PROGRAMS.get(cx)), "/opt/pg");
+}
+
+/// The connection is still open from before.
+#[gpui_kit::test]
+fn a_connection_made_read_only_gives_a_read_only_session(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let Some(id) = connect(&mut app) else { return };
+    app.update(|_, cx| {
+        let connections = crate::state::State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| {
+            let mut profile = connections.profile(id).unwrap().clone();
+            profile.params.read_only = true;
+            connections.save(profile, cx);
+        });
+    });
+    app.update(|window, cx| open(Some(id), window, cx));
+    let session = shown(&mut app);
+    let session = app.update(|_, cx| session.read(cx).session.clone());
+    app.wait(|_, cx| session.read(cx).state != State::Starting);
+    if let State::Failed(why) = app.update(|_, cx| session.read(cx).state.clone()) {
+        eprintln!("SKIPPED: {why}");
+        return;
+    }
+    wait_for(&mut app, "=#");
+    app.input("select 'read-only ' || current_setting('transaction_read_only');\r");
+    wait_for(&mut app, "read-only on");
+}

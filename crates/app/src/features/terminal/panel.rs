@@ -71,6 +71,14 @@ impl Terminals {
         let install = cx.new(|_| None);
         let connections = State::global(cx).connections.clone();
         let profile = connection.and_then(|id| connections.read(cx).profile(id).cloned());
+        // One that is open may be from before a change of its settings. If
+        // either says so, the program gets a read-only session.
+        let opened = connection.and_then(|id| connections.read(cx).connection(id));
+        let opened = opened.map(|open| open.profile().params.read_only);
+        let is_read_only = opened.unwrap_or_default()
+            || profile
+                .as_ref()
+                .is_some_and(|profile| profile.params.read_only);
         let session = match connection {
             Some(id) => {
                 let opened = connections.update(cx, |connections, cx| connections.open(id, cx));
@@ -83,7 +91,7 @@ impl Terminals {
                         Err(_) => return Err("The connection was closed.".into()),
                     };
                     let client = connection
-                        .client(folder)
+                        .client(folder, is_read_only)
                         .ok_or("This database has no command line program.")?;
                     let client = match client.recv().await {
                         Ok(Ok(client)) => client,
@@ -152,7 +160,7 @@ impl Terminals {
                 _ => "Shell".into(),
             },
             environment: profile.as_ref().map(|p| p.environment).unwrap_or_default(),
-            is_read_only: profile.is_some_and(|profile| profile.params.read_only),
+            is_read_only,
             connection,
             install,
             _changes: changes,

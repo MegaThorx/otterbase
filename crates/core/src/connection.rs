@@ -163,12 +163,19 @@ impl Connection {
 
     /// Prepares the database's own command line program, such as `psql`, to
     /// connect the way this connection does. Only looks into `folder` for it,
-    /// if there is one. `None` if there is no such program.
-    pub fn client(&self, folder: Option<PathBuf>) -> Option<Pending<Result<Client, ClientError>>> {
+    /// if there is one. `None` if there is no such program. With `read_only`,
+    /// its session starts read-only even if this connection isn't.
+    pub fn client(
+        &self,
+        folder: Option<PathBuf>,
+        read_only: bool,
+    ) -> Option<Pending<Result<Client, ClientError>>> {
         let program = self.driver().client()?;
         let connection = self.clone();
         Some(Pending::spawn(&self.inner.way.handle, async move {
-            program.prepare(&connection, folder.as_deref()).await
+            program
+                .prepare(&connection, folder.as_deref(), read_only)
+                .await
         }))
     }
 

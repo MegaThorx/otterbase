@@ -14,11 +14,13 @@ pub trait ClientProgram: Send + Sync {
 
     /// Finds the program and opens a way to the server for it. A password must
     /// never end up among the arguments, which everyone on the computer can
-    /// read.
+    /// read. With `read_only`, its session starts read-only even if the
+    /// connection is not.
     async fn prepare(
         &self,
         connection: &Connection,
         folder: Option<&std::path::Path>,
+        read_only: bool,
     ) -> Result<Client, ClientError>;
 }
 

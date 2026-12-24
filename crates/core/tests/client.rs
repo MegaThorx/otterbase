@@ -12,7 +12,11 @@ use otterbase_core::{
 };
 
 fn prepare(connection: &Connection) -> Option<Client> {
-    let client = connection.client(None).unwrap().recv_blocking().unwrap();
+    let client = connection
+        .client(None, false)
+        .unwrap()
+        .recv_blocking()
+        .unwrap();
     match client {
         Err(ClientError::Missing { message, .. }) => {
             eprintln!("SKIPPED: {message}");
@@ -53,6 +57,20 @@ fn connects_like_the_connection() {
     assert_eq!(ask(&client, "show transaction_read_only"), "off");
 }
 
+/// The connection may have been opened before it was made read-only.
+#[test]
+fn a_program_can_be_read_only_by_itself() {
+    let Some((_core, connection)) = open(|_| ()) else {
+        return;
+    };
+    let client = connection.client(None, true).unwrap().recv_blocking();
+    let client = match client.unwrap() {
+        Err(ClientError::Missing { message, .. }) => return eprintln!("SKIPPED: {message}"),
+        client => client.unwrap(),
+    };
+    assert_eq!(ask(&client, "show transaction_read_only"), "on");
+}
+
 #[test]
 fn a_read_only_connection_stays_one() {
     let Some((_core, connection)) = open(|profile| profile.params.read_only = true) else {
@@ -71,7 +89,9 @@ fn says_what_is_missing() {
         return;
     };
     let empty = tempfile::tempdir().unwrap();
-    let client = connection.client(Some(empty.path().to_owned())).unwrap();
+    let client = connection
+        .client(Some(empty.path().to_owned()), false)
+        .unwrap();
     let error = client.recv_blocking().unwrap().unwrap_err();
     assert!(matches!(&error, ClientError::Missing { .. }), "{error}");
     assert!(error.to_string().starts_with("psql wasn't found in "));
