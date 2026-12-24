@@ -1,10 +1,9 @@
 //! How much space tables take up. The server has to look at every file, so
 //! this is no part of the catalog.
 
-use super::introspect::read;
 use std::collections::HashMap;
 
-use super::introspect::relation_kind;
+use super::introspect::{prepare, read, relation_kind};
 use crate::{Dialect as _, QueryError, Session, catalog::*, postgres::PostgresDialect};
 
 pub(super) async fn sizes(
@@ -17,9 +16,7 @@ pub(super) async fn sizes(
         only += &format!(" and c.relname = {}", PostgresDialect.quote_literal(table));
     }
     // Asking for a size waits for whoever has the table locked. Not for long.
-    session
-        .fetch("select set_config('lock_timeout', '3s', false)")
-        .await?;
+    prepare(session).await?;
     let tables = format!(
         "\
 select c.relname, c.relkind, c.rows, c.main, c.toast, c.indexes
