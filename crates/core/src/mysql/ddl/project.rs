@@ -256,23 +256,9 @@ impl Names {
             }
         }
         if let (Reach::All, Some(columns)) = (reach, self.columns.get(table)) {
-            let tokens: Vec<Token> = tokens(sql, &RULES)
-                .filter(|token| token.kind != TokenKind::Comment)
-                .collect();
-            let text = |ix: usize| tokens.get(ix).map_or("", |token| &sql[token.range.clone()]);
-            for ix in 0..tokens.len() {
-                let is_row = ["new", "old"]
-                    .iter()
-                    .any(|row| text(ix).eq_ignore_ascii_case(row));
-                if !is_row || text(ix + 1) != "." || ix > 0 && text(ix - 1) == "." {
-                    continue;
-                }
-                let name = match text(ix + 2).strip_prefix('"') {
-                    Some(name) => name.trim_end_matches('"').replace("\"\"", "\""),
-                    None => bare(text(ix + 2)),
-                };
-                if let Some(new) = columns.get(&name.to_lowercase()) {
-                    edits.push((tokens[ix + 2].range.clone(), quoted(new)));
+            for (range, name) in row_columns(sql) {
+                if let Some(new) = columns.get(&name) {
+                    edits.push((range, quoted(new)));
                 }
             }
         }
@@ -498,6 +484,29 @@ pub fn renamed(sql: &str, name: &ObjectName) -> String {
         Some(header) => apply(sql, vec![(header.name_range, qualified(name))]),
         None => sql.to_owned(),
     }
+}
+
+/// The columns that a trigger names with `NEW` or `OLD`, in lower case.
+pub(super) fn row_columns(sql: &str) -> Vec<(Range<usize>, String)> {
+    let tokens: Vec<Token> = tokens(sql, &RULES)
+        .filter(|token| token.kind != TokenKind::Comment)
+        .collect();
+    let text = |ix: usize| tokens.get(ix).map_or("", |token| &sql[token.range.clone()]);
+    let mut found = Vec::new();
+    for ix in 0..tokens.len().saturating_sub(2) {
+        let is_row = ["new", "old"]
+            .iter()
+            .any(|row| text(ix).eq_ignore_ascii_case(row));
+        if !is_row || text(ix + 1) != "." || ix > 0 && text(ix - 1) == "." {
+            continue;
+        }
+        let name = match text(ix + 2).strip_prefix('"') {
+            Some(name) => name.trim_end_matches('"').replace("\"\"", "\""),
+            None => bare(text(ix + 2)),
+        };
+        found.push((tokens[ix + 2].range.clone(), name.to_lowercase()));
+    }
+    found
 }
 
 #[cfg(test)]

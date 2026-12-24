@@ -371,3 +371,41 @@ fn a_table_takes_its_views_along() {
         assert!(fetch(&server.session, "select a from t").is_err());
     });
 }
+
+#[test]
+fn a_trigger_that_misses_its_column_is_named() {
+    each("saving_trigger", |server| {
+        let bench = Bench::new(
+            server,
+            "create table t (id int primary key, a int, b int); \
+             create trigger tr before insert on t for each row set new.A = 1",
+        );
+        let table = ObjectRef::new(ObjectKind::Relation(RelationKind::Table), bench.name("t"));
+        let opened = bench.open(table);
+        let options = ChangeOptions {
+            major: bench.connection.server().major,
+            ..ChangeOptions::default()
+        };
+        let without = |column: usize| {
+            let catalog = opened.catalog.clone();
+            let mut design = TableDesign::open(catalog, &bench.name("t")).unwrap();
+            design.names.remove(column);
+            design.table.columns.remove(column);
+            design
+                .plan(bench.connection.ddl().unwrap(), &options)
+                .unwrap()
+        };
+        let warns = |plan: &Plan| {
+            let warnings = plan.steps.iter().flat_map(|step| &step.warnings);
+            warnings
+                .filter(|warning| warning.to_string().contains("trigger tr"))
+                .count()
+        };
+        assert_eq!(warns(&without(2)), 0);
+        let plan = without(1);
+        assert_eq!(warns(&plan), 1, "{plan}");
+        // It is true.
+        bench.run(Some(&opened), plan).unwrap();
+        assert!(fetch(&server.session, "insert into t (id) values (1)").is_err());
+    });
+}

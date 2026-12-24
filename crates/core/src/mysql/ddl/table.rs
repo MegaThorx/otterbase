@@ -7,7 +7,8 @@
 use std::collections::HashSet;
 
 use super::{
-    VERSIONED, column, constraint_name, is_inline, key, literal, parts, period, project::Names,
+    VERSIONED, column, constraint_name, is_inline, key, literal, parts, period,
+    project::{Names, row_columns},
     quoted,
 };
 use crate::{Dialect as _, catalog::*, ddl::Warning, mysql::dialect::MySqlDialect};
@@ -745,6 +746,19 @@ impl Pair<'_> {
             if Self::kind(old) == 0 {
                 let text = format!("The values of {raw} are lost.");
                 clause = clause.warn(Warning::LosesData(text));
+            }
+            // The server doesn't look. Every write that sets it off would fail.
+            if find(self.new, &old.name).is_none() {
+                let column = old.name.to_lowercase();
+                for trigger in &self.new.triggers {
+                    let names = row_columns(&trigger.definition);
+                    if names.iter().any(|(_, name)| *name == column) {
+                        clause = clause.warn(Warning::MayFail(format!(
+                            "The trigger {} still uses {raw}, so changing rows will fail.",
+                            trigger.name
+                        )));
+                    }
+                }
             }
             changes.main.push(clause);
         }
