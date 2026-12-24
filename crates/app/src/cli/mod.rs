@@ -10,6 +10,7 @@ mod schedule;
 
 use std::{
     io::{IsTerminal as _, Write as _},
+    path::Path,
     process::ExitCode,
     sync::Arc,
     time::{Duration, Instant},
@@ -76,7 +77,7 @@ impl From<JobError> for Failure {
 /// Runs what the arguments ask for. `None` if they ask for the window.
 pub fn run() -> Option<ExitCode> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_none_or(|first| first == "--bench") {
+    if args.next().is_none_or(|first| first == "--bench") || !to_open().is_empty() {
         return None;
     }
     // Ends the program itself if the arguments are wrong, with code 2.
@@ -88,6 +89,29 @@ pub fn run() -> Option<ExitCode> {
             ExitCode::from(failure.code)
         }
     })
+}
+
+/// Files and URLs of databases that the window should open, if the arguments
+/// are nothing else.
+pub fn to_open() -> Vec<String> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let args = std::env::args_os().skip(1);
+    let texts = args.map(|arg| {
+        let text = arg.into_string().ok()?;
+        let path = Path::new(&text);
+        if driver::by_file(path).is_some() {
+            // Without a folder it wouldn't look like a path.
+            return std::path::absolute(path)
+                .ok()?
+                .into_os_string()
+                .into_string()
+                .ok();
+        }
+        driver::by_url(&text).is_some().then_some(text)
+    });
+    texts.collect::<Option<_>>().unwrap_or_default()
 }
 
 fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {

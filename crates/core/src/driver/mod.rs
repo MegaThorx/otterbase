@@ -5,7 +5,7 @@
 
 mod capabilities;
 
-use std::{any::Any, sync::Arc};
+use std::{any::Any, fs::File, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 
@@ -42,6 +42,26 @@ pub fn by_url(url: &str) -> Option<&'static dyn Driver> {
     ALL.iter().copied().find(|driver| driver.recognizes(url))
 }
 
+/// The driver for a file on the disk, by its first bytes or by its name if it
+/// is empty. Reads the disk.
+pub fn by_file(path: &Path) -> Option<&'static dyn Driver> {
+    use std::io::Read as _;
+    // Opening anything else, such as a pipe, could wait forever.
+    if !path.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut start = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(64).read_to_end(&mut start));
+    let ending = path.extension().and_then(|ending| ending.to_str());
+    let ending = ending.unwrap_or_default().to_ascii_lowercase();
+    ALL.iter().copied().find(|driver| {
+        let has_ending = driver.file_endings().contains(&ending.as_str());
+        // A name that promises a database gets a better message when it is
+        // opened than anybody could give here.
+        driver.is_file() && (read.is_ok() && driver.starts_file(&start) || has_ending)
+    })
+}
+
 #[async_trait]
 pub trait Driver: Send + Sync + 'static {
     /// Written into saved connections, so it never changes.
@@ -69,6 +89,11 @@ pub trait Driver: Send + Sync + 'static {
     /// How the names of its files usually end.
     fn file_endings(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// Whether these can be the first bytes of its files.
+    fn starts_file(&self, _start: &[u8]) -> bool {
+        false
     }
 
     /// Makes a file with an empty database. Never replaces one.

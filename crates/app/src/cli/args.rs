@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 const EXAMPLES: &str = "\
 Examples:
+  otterbase shop.db
   otterbase connections
   otterbase run -c Shop -e 'select * from orders limit 10'
   otterbase run -c Shop report.sql --format json -o report.json
@@ -39,7 +40,8 @@ Exit codes:
 
 /// Works with databases without opening a window.
 ///
-/// Without any arguments, the window opens.
+/// Without any arguments, the window opens. With the paths or URLs of databases
+/// it opens those.
 #[derive(Debug, Parser)]
 #[command(name = "otterbase", version, after_help = EXAMPLES, max_term_width = 100)]
 pub struct Cli {

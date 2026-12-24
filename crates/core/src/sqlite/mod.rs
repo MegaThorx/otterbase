@@ -59,6 +59,10 @@ impl Driver for Sqlite {
         &place::ENDINGS
     }
 
+    fn starts_file(&self, start: &[u8]) -> bool {
+        start.starts_with(b"SQLite format 3\0")
+    }
+
     fn create_file(&self, path: &str) -> Result<(), ConnectError> {
         open::create(path)
     }

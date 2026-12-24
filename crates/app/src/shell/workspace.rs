@@ -193,6 +193,12 @@ impl Render for Workspace {
             .on_action(|action: &RunCommand, window, cx| commands::run(action.id, window, cx))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .drag_over::<ExternalPaths>(|this, _, _, cx| this.bg(cx.theme().drop_target))
+            .on_drop(|paths: &ExternalPaths, window, cx| {
+                for open in cx.global::<Registry>().files.clone() {
+                    open(paths.paths(), window, cx);
+                }
+            })
             .child(
                 h_flex()
                     .h_8()
