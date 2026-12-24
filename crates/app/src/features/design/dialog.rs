@@ -40,6 +40,8 @@ pub struct Ask<M: 'static> {
     pub fields: fn(&M) -> Vec<Field<M>>,
     pub make: Make<M>,
     pub baseline: Option<Baseline>,
+    /// The field to start in, if not the first one.
+    pub focus: Option<&'static str>,
     pub done: Done<M>,
 }
 
@@ -56,7 +58,7 @@ struct Asked<M: 'static> {
 }
 
 pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
-    let title = ask.title.clone();
+    let (title, focus) = (ask.title.clone(), ask.focus);
     let asked = cx.new(|cx| {
         let form = cx.new(|cx| Form::new(ask.model, ask.fields, window, cx));
         let runner = cx.new(|_| Runner::default());
@@ -83,6 +85,7 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
                 fields: |()| Vec::new(),
                 make: Rc::new(|()| Ok(Plan::default())),
                 baseline: ask.baseline,
+                focus: None,
                 done: Rc::new(|(), _, _| {}),
             },
             form,
@@ -128,7 +131,10 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
     });
     asked.update(cx, |asked, _| asked.id = Some(id));
     let form = asked.read(cx).form.clone();
-    form.update(cx, |form, cx| form.focus_first(window, cx));
+    form.update(cx, |form, cx| match focus {
+        Some(field) => form.focus(field, window, cx),
+        None => form.focus_first(window, cx),
+    });
     ui::hold_focus(window, cx);
 }
 

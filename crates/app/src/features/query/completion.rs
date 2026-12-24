@@ -36,11 +36,14 @@ pub struct Scope {
     pub catalog: Option<Arc<Catalog>>,
 }
 
+type FindScope = Rc<dyn Fn(&App) -> Option<Scope>>;
+type Tell = Rc<dyn Fn(Vec<Follow>, &mut App)>;
+
 /// Completes in any editor that can say what its text is about.
 pub struct Provider {
-    scope: Rc<dyn Fn(&App) -> Option<Scope>>,
+    scope: FindScope,
     /// Hears what has to follow after an item was inserted.
-    follow: Rc<dyn Fn(Vec<Follow>, &mut App)>,
+    follow: Tell,
 }
 
 impl Provider {

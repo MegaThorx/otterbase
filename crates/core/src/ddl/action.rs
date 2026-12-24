@@ -37,6 +37,10 @@ pub enum Action<'a> {
         name: &'a str,
         to: &'a str,
     },
+    OwnDatabase {
+        name: &'a str,
+        owner: &'a str,
+    },
     CommentDatabase {
         name: &'a str,
         comment: &'a str,

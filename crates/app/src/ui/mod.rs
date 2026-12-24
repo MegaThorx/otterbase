@@ -59,12 +59,6 @@ pub fn bytes(number: u64) -> String {
     format!("{value:.digits$} {}", UNITS[unit])
 }
 
-/// Text for a line of its own, whatever breaks it has.
-pub fn one_line(text: &str) -> SharedString {
-    let words = text.split_whitespace().take(60);
-    words.collect::<Vec<_>>().join(" ").into()
-}
-
 /// `1 row`, `2,000 rows`.
 pub fn count(number: usize, one: &str, many: &str) -> String {
     let noun = if number == 1 { one } else { many };

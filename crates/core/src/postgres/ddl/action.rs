@@ -98,6 +98,10 @@ pub fn act(action: &Action<'_>) -> Vec<PlanStep> {
             let sql = format!("ALTER DATABASE {} RENAME TO {}", id(name), id(to));
             vec![PlanStep::new(database(name), sql)]
         }
+        Action::OwnDatabase { name, owner } => {
+            let sql = format!("ALTER DATABASE {} OWNER TO {}", id(name), id(owner));
+            vec![PlanStep::new(database(name), sql)]
+        }
         Action::CommentDatabase { name, comment } => {
             let text = match comment.is_empty() {
                 true => "NULL".into(),

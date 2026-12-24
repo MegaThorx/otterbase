@@ -273,10 +273,13 @@ fn with_plan(plan: Rc<Plan>, window: &mut Window, cx: &mut App) -> Entity<Pane> 
 }
 
 pub fn framed(pane: &Entity<Pane>, cx: &App) -> Div {
+    frame(cx).child(pane.clone())
+}
+
+pub fn frame(cx: &App) -> Div {
     div()
         .border_1()
         .border_color(cx.theme().border)
         .rounded(cx.theme().radius)
         .overflow_hidden()
-        .child(pane.clone())
 }

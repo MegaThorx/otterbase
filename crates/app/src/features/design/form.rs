@@ -28,6 +28,7 @@ const SUGGESTED: usize = 9;
 
 type Get<M, T> = Rc<dyn Fn(&M) -> T>;
 type Set<M, T> = Rc<dyn Fn(&mut M, T)>;
+type ScopeOf<M> = Rc<dyn Fn(&M, &App) -> completion::Scope>;
 type Act<M> = Rc<dyn Fn(&mut M)>;
 type Suggest<M> = Rc<dyn Fn(&M) -> Vec<SharedString>>;
 
@@ -45,7 +46,7 @@ pub enum Kind<M> {
         get: Get<M, String>,
         set: Set<M, String>,
         /// What the text is a part of.
-        scope: Rc<dyn Fn(&M, &App) -> completion::Scope>,
+        scope: ScopeOf<M>,
         lines: f32,
     },
     Flag {
@@ -590,7 +591,7 @@ impl<M: 'static> Form<M> {
                 let act = act.clone();
                 Button::new(id.clone())
                     .label(field.label.clone())
-                    .icon(icon.clone())
+                    .icon(*icon)
                     .small()
                     .ghost()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -611,7 +612,7 @@ impl<M: 'static> Form<M> {
         let buttons = field.actions.iter().map(|(icon, title, act)| {
             let (act, id) = (act.clone(), field.id.clone());
             Button::new(SharedString::from(format!("{title} {id}")))
-                .icon(icon.clone())
+                .icon(*icon)
                 .xsmall()
                 .ghost()
                 .tooltip(*title)

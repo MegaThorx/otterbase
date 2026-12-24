@@ -20,7 +20,10 @@ use super::{
     Reading, TableDesigner,
     fields::{IN_ROW, Model, Page, id_of},
 };
-use crate::{features::design::form::Form, ui};
+use crate::{
+    features::{design::form::Form, query::one_line},
+    ui,
+};
 
 const ROW: Pixels = px(32.);
 const DETAILS: Pixels = px(400.);
@@ -279,7 +282,7 @@ impl TableDesigner {
                         cell.font_family(mono.clone())
                     })
                     .when(*field == "comment", |cell| cell.text_color(muted))
-                    .child(div().px_2().truncate().child(ui::one_line(&texts[at])))
+                    .child(div().px_2().truncate().child(one_line(&texts[at])))
                     .on_click(move |_, window, cx| {
                         let id = id.clone();
                         form.update(cx, |form, cx| {
@@ -347,7 +350,7 @@ impl TableDesigner {
                 cell(Width::Share(2.))
                     .truncate()
                     .text_color(theme.muted_foreground)
-                    .child(ui::one_line(&text)),
+                    .child(one_line(&text)),
             )
             .on_click(move |_, window, cx| {
                 form.update(cx, |form, cx| {
@@ -562,7 +565,10 @@ fn focus_name(form: &Form<Model>, window: &mut Window, cx: &mut App) {
 
 impl Render for TableDesigner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = v_flex().size_full().track_focus(&self.focus_handle);
+        let view = v_flex()
+            .size_full()
+            .key_context(super::super::CONTEXT)
+            .track_focus(&self.focus_handle);
         let message = |text: SharedString| {
             v_flex()
                 .size_full()

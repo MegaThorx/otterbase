@@ -22,7 +22,7 @@ use otterbase_core::{
 };
 use uuid::Uuid;
 
-use crate::{guard, state::State, ui::one_line};
+use crate::{features::query::one_line, guard, state::State};
 
 /// How much of a statement is quoted.
 const QUOTED: usize = 90;
@@ -379,9 +379,13 @@ impl Render for Runner {
 
 #[cfg(test)]
 mod tests {
-    use otterbase_core::{catalog::ObjectRef, ddl::PlanStep};
+    use otterbase_core::{
+        QueryError,
+        catalog::ObjectRef,
+        ddl::{ApplyError, Plan, PlanStep},
+    };
 
-    use super::*;
+    use super::explain;
 
     #[test]
     fn a_failure_says_what_stays() {

@@ -332,7 +332,7 @@ impl Model {
     }
 }
 
-fn is_key(kind: ConstraintKind) -> bool {
+pub fn is_key(kind: ConstraintKind) -> bool {
     matches!(kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique)
 }
 
@@ -594,7 +594,8 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
             },
         )),
         Generated::IdentityAlways | Generated::IdentityByDefault => {
-            let numbers: [(&str, &str, fn(&mut Sequence) -> &mut i64); 2] = [
+            type Number = fn(&mut Sequence) -> &mut i64;
+            let numbers: [(&str, &str, Number); 2] = [
                 ("start", "Start with", |sequence| &mut sequence.start),
                 ("increment", "Count by", |sequence| &mut sequence.increment),
             ];

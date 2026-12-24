@@ -52,6 +52,15 @@ pub fn open(
     shell::open(kept.saved(Some(connection)), window, cx)
 }
 
+/// Shows the part of a table that a row of the tree stands for.
+pub fn open_part(connection: Uuid, part: &ObjectRef, window: &mut Window, cx: &mut App) {
+    let tab = open(connection, part.name.clone(), window, cx);
+    tab.update(cx, |tab, cx| {
+        tab.go_to = Some(part.clone());
+        tab.find_part(window, cx);
+    });
+}
+
 /// A designer for a new table.
 pub fn create(
     connection: Uuid,
@@ -106,6 +115,8 @@ pub struct TableDesigner {
     planning: Option<Task<()>>,
     /// Run the plan as soon as it is there.
     save_next: bool,
+    /// The part to select once the table is there.
+    go_to: Option<ObjectRef>,
     scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
     _events: Vec<Subscription>,
@@ -161,6 +172,7 @@ impl Document for TableDesigner {
             theirs: None,
             planning: None,
             save_next: false,
+            go_to: None,
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             _events: events,
@@ -278,7 +290,42 @@ impl TableDesigner {
             self.form = Some(form);
         }
         self.learn(window, cx);
+        self.find_part(window, cx);
         self.write(cx);
+        cx.notify();
+    }
+
+    fn find_part(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(form), Some(part)) = (&self.form, self.go_to.take()) else {
+            return;
+        };
+        let name = part.short_name().to_owned();
+        let at = form.update(cx, |form, cx| {
+            let table = &form.model.design.table;
+            let page = match part.kind {
+                ObjectKind::ForeignKey => Page::ForeignKeys,
+                ObjectKind::Index => Page::Indexes,
+                ObjectKind::Policy => Page::Policies,
+                ObjectKind::Constraint => {
+                    let mut all = table.constraints.iter();
+                    match all.any(|c| c.name == name && fields::is_key(c.kind)) {
+                        true => Page::Keys,
+                        false => Page::Checks,
+                    }
+                }
+                _ => Page::Columns,
+            };
+            let mut rows = form.model.rows(page).into_iter();
+            let at = rows.position(|ix| match page {
+                Page::Columns => form.model.design.names[ix] == name,
+                _ => form.model.title(page, ix).0 == name,
+            });
+            form.model.page = page;
+            form.model.selected = at.unwrap_or(0);
+            form.refresh(window, cx);
+            form.model.selected
+        });
+        self.scroll.scroll_to_item(at, ScrollStrategy::Center);
         cx.notify();
     }
 
