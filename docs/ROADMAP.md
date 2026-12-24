@@ -210,8 +210,9 @@ Each phase ends with something usable.
 The code, the packages, and a workflow that builds and tests on both are there. All of it was made on
 Linux, so this is what is known:
 
-- **Windows**: everything compiles and links with the free tools of `scripts/cross`. The unit tests of
-  the core, the store, and the app pass in Wine, with the Credential Manager and named pipes.
+- **Windows**: everything compiles and links with the free tools of `scripts/cross`. The tests pass in
+  Wine, with real servers of PostgreSQL, MySQL, and MariaDB, with TLS, the Credential Manager, and
+  named pipes. Those of SSH and of the databases' own programs can't run there.
   The window opens there too, but only with a changed copy of the toolkit, as Wine lacks some of what it
   needs for fonts, touchpads, and drawing.
 - **macOS**: everything passes the compiler and clippy, but for the shaders of the toolkit. Linking

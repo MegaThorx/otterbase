@@ -1,5 +1,4 @@
 //! Backups with the real programs. They are skipped if none are installed.
-#![cfg(unix)]
 
 mod common;
 

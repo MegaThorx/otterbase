@@ -104,9 +104,16 @@ scripts/cross windows test -p otterbase-core --lib
 scripts/cross macos clippy --workspace --all-targets -- -D warnings
 ```
 
-Wine has a prefix of its own in `target/wine` and runs on the hidden display. It has no Unix sockets,
-and lacks what the toolkit needs to open the window. Tests that need them are skipped there, and say so. Programs for
-macOS can't be linked.
+Wine has a prefix of its own in `target/wine` and runs on the hidden display. It has no Unix sockets
+and hardly any fonts. Tests that need them are skipped there, and say so. Programs for macOS can't be
+linked.
+
+The window doesn't open in Wine, which lacks some of what the toolkit needs. To look at it anyway,
+apply `scripts/cross.d/window.patch` to a copy of `gpui_platform_windows` in `target`, name that with
+`--config 'patch.crates-io.gpui_platform_windows.path="…"'`, and leave the changed `Cargo.lock` out.
+Then run it with `GPUI_DISABLE_DIRECT_COMPOSITION=1`, and with `renderer` set to `gl` in Wine's
+`HKCU\Software\Wine\Direct3D`. Its X11 driver needs `kwin_wayland --xwayland`, and with that of
+Wayland, Wine draws the title bar.
 
 These builds are only for tests. `.github/workflows/build.yml` builds, tests, and packs on the systems
 themselves. There, `OTTERBASE_TEST_JOBS` lets tests use the real launchd and Task Scheduler, and

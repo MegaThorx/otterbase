@@ -1,0 +1,116 @@
+--- a/src/direct_manipulation.rs
++++ b/src/direct_manipulation.rs
+@@ -45,12 +45,12 @@
+                 | DIRECTMANIPULATION_CONFIGURATION_RAILS_X
+                 | DIRECTMANIPULATION_CONFIGURATION_RAILS_Y
+                 | DIRECTMANIPULATION_CONFIGURATION_SCALING;
+-            viewport.ActivateConfiguration(configuration)?;
++            let _ = viewport.ActivateConfiguration(configuration);
+ 
+-            viewport.SetViewportOptions(
++            let _ = viewport.SetViewportOptions(
+                 DIRECTMANIPULATION_VIEWPORT_OPTIONS_MANUALUPDATE
+                     | DIRECTMANIPULATION_VIEWPORT_OPTIONS_DISABLEPIXELSNAPPING,
+-            )?;
++            );
+ 
+             let mut rect = RECT {
+                 left: 0,
+@@ -58,10 +58,10 @@
+                 right: DEFAULT_VIEWPORT_SIZE,
+                 bottom: DEFAULT_VIEWPORT_SIZE,
+             };
+-            viewport.SetViewportRect(&mut rect)?;
++            let _ = viewport.SetViewportRect(&mut rect);
+ 
+-            manager.Activate(window)?;
+-            viewport.Enable()?;
++            let _ = manager.Activate(window);
++            let _ = viewport.Enable();
+ 
+             let scale_factor = Rc::new(Cell::new(scale_factor));
+             let pending_events = Rc::new(RefCell::new(Vec::new()));
+@@ -74,9 +74,9 @@
+                 )
+                 .into();
+ 
+-            let handler_cookie = viewport.AddEventHandler(Some(window), &event_handler)?;
++            let handler_cookie = viewport.AddEventHandler(Some(window), &event_handler).unwrap_or_default();
+ 
+-            update_manager.Update(None)?;
++            let _ = update_manager.Update(None);
+ 
+             Ok(Self {
+                 manager,
+--- a/src/direct_write.rs
++++ b/src/direct_write.rs
+@@ -421,44 +421,37 @@
+         } else {
+             gpui::font_name_with_fallbacks_shared(&family, &system_ui_font_name)
+         };
+-        let fontset = unsafe { collection.GetFontSet().log_err()? };
+         let font_family_h = HSTRING::from(family.as_str());
+-        let font = unsafe {
+-            fontset
+-                .GetMatchingFonts(
+-                    &font_family_h,
++        let find = |name: &HSTRING| unsafe {
++            let (mut index, mut exists) = (0, windows::core::BOOL(0));
++            collection.FindFamilyName(name, &mut index, &mut exists).ok()?;
++            exists.as_bool().then(|| collection.GetFontFamily(index).ok()).flatten()
++        };
++        // Wine has only a few fonts of its own.
++        let found = find(&font_family_h).or_else(|| find(&HSTRING::from("Tahoma")))?;
++        let font_face = unsafe {
++            let font = found
++                .GetFirstMatchingFont(
+                     font_weight_to_dwrite(weight),
+                     DWRITE_FONT_STRETCH_NORMAL,
+                     font_style_to_dwrite(style),
+                 )
+-                .log_err()?
++                .log_err()?;
++            font.CreateFontFace().log_err()?.cast::<IDWriteFontFace3>().log_err()?
+         };
+-        let total_number = unsafe { font.GetFontCount() };
+-        for index in 0..total_number {
+-            let res = maybe!({
+-                let font_face_ref = unsafe { font.GetFontFaceReference(index).log_err()? };
+-                let font_face = unsafe { font_face_ref.CreateFontFace().log_err()? };
+-                let direct_write_features =
+-                    unsafe { Self::generate_font_features(factory, features).log_err()? };
+-                let fallbacks = fallbacks.as_ref().and_then(|fallbacks| {
+-                    Self::generate_font_fallbacks(fallbacks, factory, system_font_collection)
+-                        .log_err()
+-                        .flatten()
+-                });
+-                let font_info = FontInfo {
+-                    font_family_h: font_family_h.clone(),
+-                    font_face,
+-                    features: direct_write_features,
+-                    fallbacks,
+-                    font_collection: collection.clone(),
+-                };
+-                Some(font_info)
+-            });
+-            if res.is_some() {
+-                return res;
+-            }
+-        }
+-        None
++        let features = unsafe { Self::generate_font_features(factory, features).log_err()? };
++        let fallbacks = fallbacks.as_ref().and_then(|fallbacks| {
++            Self::generate_font_fallbacks(fallbacks, factory, system_font_collection)
++                .log_err()
++                .flatten()
++        });
++        Some(FontInfo {
++            font_family_h,
++            font_face,
++            features,
++            fallbacks,
++            font_collection: collection.clone(),
++        })
+     }
+ 
+     fn layout_line(

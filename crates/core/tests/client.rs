@@ -1,5 +1,4 @@
 //! The command line program of a database, going the way of its connection.
-#![cfg(unix)]
 
 mod common;
 
