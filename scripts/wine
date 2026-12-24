@@ -1,0 +1,17 @@
+#!/bin/sh
+# scripts/wine PROGRAM...: runs a program for Windows in a Wine of our own, in
+# target/wine, on a hidden display. It never touches ~/.wine or the desktop's
+# menus. HIDDEN_TIMEOUT sets how many seconds it may take, 600 by default.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+export WINEPREFIX="$here/../target/wine" WINEDEBUG="${WINEDEBUG:--all}"
+# No entries in menus, and no questions about parts that nothing here needs.
+export WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree=d;mshtml=d"
+if [ "${OTTERBASE_HIDDEN:-}" = yes ]; then
+    exec wine "$@"
+fi
+quoted=
+for word in "$@"; do
+    quoted="$quoted '$(printf %s "$word" | sed "s/'/'\\\\''/g")'"
+done
+HIDDEN_TIMEOUT=${HIDDEN_TIMEOUT:-600} exec "$here/hidden" "exec wine$quoted"
