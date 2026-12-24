@@ -317,6 +317,12 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Starts a statement that adds rows and never changes others that are in
+    /// their way.
+    fn insert_into(&self) -> &'static str {
+        "insert into"
+    }
+
     /// The statement that makes a session refuse values that don't fit, and
     /// keep the others exactly as they are.
     fn prepare_loading(&self) -> Option<&'static str> {

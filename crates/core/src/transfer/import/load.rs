@@ -240,7 +240,14 @@ impl<'a> Loader<'a> {
             dialect,
             copy,
             merge,
-            insert: format!("insert into {table} ({}) values ", columns.join(", ")),
+            insert: format!(
+                "{} {table} ({}) values ",
+                match only_adds {
+                    true => dialect.insert_into(),
+                    false => "insert into",
+                },
+                columns.join(", ")
+            ),
             ending: ending.unwrap_or_default(),
             one_by_one,
             counts_all,

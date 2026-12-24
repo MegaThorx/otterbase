@@ -91,6 +91,14 @@ impl Driver for Sqlite {
         Some((params, Box::new(connection)))
     }
 
+    fn is_same_file(&self, a: &ConnectionParams, b: &ConnectionParams) -> bool {
+        let name = |params: &ConnectionParams| params.options.get(open::MEMORY_NAME).cloned();
+        match (name(a), name(b)) {
+            (None, None) => watch::is_same_file(&a.file, &b.file),
+            (a, b) => a == b,
+        }
+    }
+
     fn dialect(&self) -> &'static dyn Dialect {
         &SqliteDialect
     }

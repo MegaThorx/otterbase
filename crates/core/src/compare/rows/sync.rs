@@ -31,7 +31,6 @@ use crate::{
         value::{Value, fit},
     },
     data::TableDetails,
-    dialect::Isolation,
     transfer::{
         Control, JobError, closed,
         load::{Conflict, Loader, Place, Refused, Rows},
@@ -246,7 +245,8 @@ impl Step<'_> {
                 let values: Vec<_> = self.columns.iter().map(|ix| format!("s.c{ix}")).collect();
                 let has_identity = self.columns.iter().any(|ix| columns[*ix].is_identity);
                 format!(
-                    "insert into {table} ({}){} select {} from {stage} as s order by s.n",
+                    "{} {table} ({}){} select {} from {stage} as s order by s.n",
+                    dialect.insert_into(),
                     names.collect::<Vec<_>>().join(", "),
                     if has_identity { rows.overriding() } else { "" },
                     values.join(", ")
@@ -406,6 +406,10 @@ impl Work<'_> {
             Ok(())
         })?;
         send(&mut batch, &mut names, &mut bad, &mut examples)?;
+        let key: Vec<_> = (0..step.pair().keys).map(|ix| format!("c{ix}")).collect();
+        if let Some(sql) = self.rows.stage_key(&step.stage, &key.join(", ")) {
+            self.run(&sql)?;
+        }
         if bad > 0 {
             let rows = if bad == 1 { "row" } else { "rows" };
             let more = match bad as usize > examples.len() {
@@ -782,7 +786,7 @@ impl Sync {
         for step in &steps {
             work.run(&step.create(dialect))?;
         }
-        work.run(&dialect.begin(Isolation::Default))?;
+        work.run(dialect.begin_writing())?;
         let is_final = details.iter().any(|details| details.is_final);
         if is_final {
             done.notes.push(

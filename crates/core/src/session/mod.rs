@@ -83,6 +83,10 @@ struct Inner {
 }
 
 impl Session {
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub(crate) fn new(
         driver: &'static dyn Driver,
         connection: Box<dyn DriverConnection>,

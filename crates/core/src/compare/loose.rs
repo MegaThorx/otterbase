@@ -316,7 +316,18 @@ pub(super) fn fit_out_of<'a>(value: Value<'a>, to: &Shape) -> Result<Value<'a>, 
         }
         _ => value.text.as_ref().into(),
     };
-    let fitted = fit_plain(&text, &from, to)?.into_owned();
+    let fitted = match fit_plain(&text, &from, to) {
+        // 0.1 in four bytes is 0.1 again, although it is another number.
+        Err(_) if matches!((&from, to), (Shape::Float { .. }, Shape::Float { .. })) => {
+            let digits = Shape::Decimal {
+                size: None,
+                specials: true,
+            };
+            fit_plain(&text, &digits, to)
+        }
+        fitted => fitted,
+    };
+    let fitted = fitted?.into_owned();
     Ok(Value::from(fitted))
 }
 
@@ -334,6 +345,10 @@ mod tests {
 
     const DOUBLE: Shape = Shape::Float {
         single: false,
+        specials: true,
+    };
+    const SINGLE: Shape = Shape::Float {
+        single: true,
         specials: true,
     };
     const DECIMAL: Shape = Shape::Decimal {
@@ -497,6 +512,14 @@ mod tests {
             ),
             (("1577836800", Integer), &MOMENT, None),
             (("5", Integer), &TEXT, Some("5")),
+            (("0.1", Real), &SINGLE, Some("0.10000000149011612")),
+            (
+                ("0.10000000149011612", Real),
+                &SINGLE,
+                Some("0.10000000149011612"),
+            ),
+            (("0.30000000000000004", Real), &SINGLE, None),
+            (("1.0e+300", Real), &SINGLE, None),
         ] {
             let made = fit(Value::new(value.0, Some(value.1)), &untyped, to).ok();
             assert_eq!(made.map(|(text, _)| text).as_deref(), wanted, "{value:?}");

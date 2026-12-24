@@ -245,6 +245,10 @@ impl RowDialect for PostgresRows {
         ))
     }
 
+    fn index_table(&self, table: &ObjectName) -> String {
+        DIALECT.qualified_name(&table.schema, &table.name)
+    }
+
     fn product(&self, _: &str) -> &'static str {
         "PostgreSQL"
     }

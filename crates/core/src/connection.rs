@@ -188,6 +188,19 @@ impl Connection {
         self.inner.metadata.driver()
     }
 
+    /// See [`Driver::is_same_file`].
+    pub(crate) fn is_same_file(&self, other: &Self) -> bool {
+        self.driver().id() == other.driver().id()
+            && self
+                .driver()
+                .is_same_file(&self.inner.way.params, &other.inner.way.params)
+    }
+
+    /// Whether this is the same connection.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner.way, &other.inner.way)
+    }
+
     pub fn dialect(&self) -> &'static dyn Dialect {
         self.driver().dialect()
     }

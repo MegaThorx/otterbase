@@ -204,6 +204,10 @@ impl RowDialect for MySqlRows {
         ))
     }
 
+    fn index_table(&self, table: &ObjectName) -> String {
+        MySqlDialect.qualified_name(&table.schema, &table.name)
+    }
+
     fn product(&self, version: &str) -> &'static str {
         match version.contains("MariaDB") {
             true => "MariaDB",

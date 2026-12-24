@@ -161,8 +161,9 @@ pub(super) fn compare(
         progress.rows = 0;
         progress.thousandths = None;
     });
-    let mut old = Reader::start(&pair, Side::Now, now, control)?;
-    let mut new = Reader::start(&pair, Side::Wanted, wanted, control)?;
+    // A session can only read one of them at a time.
+    let mut new = Reader::start(&pair, Side::Wanted, wanted, now.is(wanted), control)?;
+    let mut old = Reader::start(&pair, Side::Now, now, false, control)?;
     let mut writer = spool::Writer::new()?;
     let mut alike = vec![0; pair.columns.len()];
     let (mut same, mut done) = (0, 0_u64);

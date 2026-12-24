@@ -1,6 +1,11 @@
 //! Reads one side of a comparison, in the order of its key.
 
-use std::{borrow::Cow, cmp::Ordering};
+use std::{
+    borrow::Cow,
+    cmp::Ordering,
+    fs::File,
+    io::{self, BufReader, BufWriter, Seek as _},
+};
 
 use super::pair::Paired;
 use crate::{
@@ -10,12 +15,18 @@ use crate::{
         dialect::RowDialect,
         value::{Meaning, Shape, Value},
     },
-    transfer::{Control, JobError, closed},
+    transfer::{Control, ErrorKind, JobError, closed},
 };
+
+enum Source {
+    Query(Query),
+    /// So many batches that are left in a file without a name.
+    File(BufReader<File>, usize),
+}
 
 /// A query that is read row by row.
 pub(in crate::compare) struct Stream {
-    query: Query,
+    source: Source,
     batch: RowBatch,
     row: usize,
     is_done: bool,
@@ -30,11 +41,57 @@ impl Stream {
             begin: None,
         });
         Self {
-            query,
+            source: Source::Query(query),
             batch: RowBatch::default(),
             row: 0,
             is_done: false,
         }
+    }
+
+    /// Reads everything at once and keeps it in a file, so that the session is
+    /// free for something else. Before the first [`next`](Self::next).
+    pub fn keep(mut self, control: &Control) -> Result<Self, JobError> {
+        let failed = |error: io::Error| {
+            JobError::new(
+                ErrorKind::File,
+                format!("The temporary file for the rows doesn't work: {error}."),
+            )
+        };
+        let mut file = BufWriter::new(tempfile::tempfile().map_err(failed)?);
+        let mut count = 0;
+        while let Some(batch) = self.batch(control)? {
+            batch.put_into(&mut file).map_err(failed)?;
+            count += 1;
+        }
+        let mut file = file
+            .into_inner()
+            .map_err(|error| failed(error.into_error()))?;
+        file.rewind().map_err(failed)?;
+        self.source = Source::File(BufReader::new(file), count);
+        self.is_done = false;
+        Ok(self)
+    }
+
+    fn batch(&mut self, control: &Control) -> Result<Option<RowBatch>, JobError> {
+        while !self.is_done {
+            let query = match &mut self.source {
+                Source::Query(query) => query,
+                Source::File(_, 0) => break,
+                Source::File(file, left) => {
+                    *left -= 1;
+                    let broken = |_| JobError::data("The temporary file for the rows is damaged.");
+                    return RowBatch::take_from(file).map(Some).map_err(broken);
+                }
+            };
+            match control.wait(query.events().recv())? {
+                Ok(QueryEvent::Rows(batch)) if batch.rows() > 0 => return Ok(Some(batch)),
+                Ok(QueryEvent::Failed(error)) => return Err(error.into()),
+                Ok(QueryEvent::Finished { .. }) => self.is_done = true,
+                Ok(_) => {}
+                Err(_) => return Err(closed()),
+            }
+        }
+        Ok(None)
     }
 
     /// Goes to the next row. `false` if there is none.
@@ -43,20 +100,10 @@ impl Stream {
             self.row += 1;
             return Ok(true);
         }
-        while !self.is_done {
-            match control.wait(self.query.events().recv())? {
-                Ok(QueryEvent::Rows(batch)) if batch.rows() > 0 => {
-                    (self.batch, self.row) = (batch, 0);
-                    return Ok(true);
-                }
-                Ok(QueryEvent::Failed(error)) => return Err(error.into()),
-                Ok(QueryEvent::Finished { .. }) => self.is_done = true,
-                Ok(_) => {}
-                Err(_) => return Err(closed()),
-            }
-        }
-        (self.batch, self.row) = (RowBatch::default(), 0);
-        Ok(false)
+        let batch = self.batch(control)?;
+        let has_row = batch.is_some();
+        (self.batch, self.row) = (batch.unwrap_or_default(), 0);
+        Ok(has_row)
     }
 
     /// `None` for NULL, and if there is no row.
@@ -160,14 +207,19 @@ impl<'a> Reader<'a> {
         pair: &'a Paired,
         side: Side,
         session: &Session,
+        is_kept: bool,
         control: &Control,
     ) -> Result<Self, JobError> {
         let dialect = session.driver().dialect();
         let rows = super::pair::rows(dialect)?;
+        let mut stream = Stream::start(session, pair.select(side, dialect, rows));
+        if is_kept {
+            stream = stream.keep(control)?;
+        }
         let mut reader = Self {
             pair,
             side,
-            stream: Stream::start(session, pair.select(side, dialect, rows)),
+            stream,
             key: None,
             before: Vec::new(),
             rows: 0,

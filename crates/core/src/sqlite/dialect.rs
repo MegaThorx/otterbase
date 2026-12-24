@@ -1,4 +1,5 @@
 use super::{
+    compare::SqliteRows,
     copy::{Copy, Direction},
     grammar::GRAMMAR,
     keywords::KEYWORDS,
@@ -9,6 +10,7 @@ use super::{
 use crate::{
     QueryError, Storage, TypeCategory,
     catalog::{ObjectKind, ObjectRef, RelationKind},
+    compare::RowDialect,
     ddl::DdlWriter,
     dialect::{
         Destruction, Dialect, Isolation, Keyword, LexRules, OnConflict, Risk, Shortened, Statement,
@@ -104,6 +106,10 @@ enum Pragma {
 }
 
 impl Dialect for SqliteDialect {
+    fn rows(&self) -> Option<&'static dyn RowDialect> {
+        Some(&SqliteRows)
+    }
+
     fn ddl(&self) -> Option<&'static dyn DdlWriter> {
         Some(&super::ddl::SqliteDdl)
     }
@@ -370,6 +376,11 @@ impl Dialect for SqliteDialect {
             "select name from pragma_database_list \
              order by case name when 'temp' then 0 when 'main' then 1 else 2 end, seq",
         )
+    }
+
+    /// Columns can say that rows in the way are replaced.
+    fn insert_into(&self) -> &'static str {
+        "insert or abort into"
     }
 
     fn insert_ending(&self, on_conflict: &OnConflict, columns: &[String]) -> Option<String> {

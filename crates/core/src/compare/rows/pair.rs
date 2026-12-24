@@ -122,8 +122,8 @@ impl TablePair {
                 notes.push(format!("{} is computed and not compared.", a.name));
                 continue;
             }
-            let now_shape = now_rows.shape(&a.type_name, a.category);
-            let wanted_shape = wanted_rows.shape(&b.type_name, b.category);
+            let now_shape = now_rows.column_shape(&now.relation, a);
+            let wanted_shape = wanted_rows.column_shape(&wanted.relation, b);
             let Some(meaning) = now_shape.meaning(&wanted_shape) else {
                 notes.push(format!(
                     "{} is not compared, since {} and {} have nothing in common.",
@@ -281,6 +281,7 @@ impl Paired {
             }
             Shape::Bytes { max, .. } => max.unwrap_or(u64::MAX),
             Shape::Own { .. } => 1024,
+            Shape::Loose { .. } => u64::MAX,
             _ => 64,
         };
         let sizes = self

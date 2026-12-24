@@ -90,6 +90,9 @@ impl Work<'_> {
             from.qualified_name(&table.from.schema, &table.from.name)
         );
         let mut stream = Stream::start(self.source, sql);
+        if self.source.is(self.session) {
+            stream = stream.keep(self.control)?;
+        }
         let is_always = columns.iter().any(|column| {
             let there = table.relation.column(&column.to);
             there.is_some_and(|there| there.generated == crate::catalog::Generated::IdentityAlways)
@@ -325,6 +328,25 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// Says which rows are in the way of foreign keys, as the database itself
+    /// only says that there are some.
+    fn check_keys(&self) -> Result<(), JobError> {
+        for table in &self.plan.tables {
+            for key in &table.relation.foreign_keys {
+                let count = self.count(&orphans(&table.to, key, self.dialect))?;
+                if count > 0 {
+                    let rows = if count == 1 { "row" } else { "rows" };
+                    return Err(JobError::data(format!(
+                        "{count} {rows} of {} would refer to rows of {} that aren't there, so \
+                         nothing was copied.",
+                        table.to, key.references
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn number_on(&self) -> Result<(), JobError> {
         for table in &self.plan.tables {
             for column in &table.numbered {
@@ -390,7 +412,14 @@ impl CopyPlan {
         control: &Control,
     ) -> Result<Copied, JobError> {
         let dialect = to.dialect();
-        let (source, session) = (open(from, control)?, open(to, control)?);
+        let session = open(to, control)?;
+        // Nobody else could read a file while this writes, not even here.
+        let is_main = |table: &PlannedTable| table.from.schema == "main";
+        let is_own = from.is_same_file(to) && (from.is(to) || self.tables.iter().all(is_main));
+        let source = match is_own {
+            true => session.clone(),
+            false => open(from, control)?,
+        };
         let key_bytes = u64::from(u16::MAX);
         prepare(&source, key_bytes, control)?;
         prepare(&session, key_bytes, control)?;
@@ -405,8 +434,10 @@ impl CopyPlan {
         if let Some(strict) = work.rows.strict() {
             work.run(strict)?;
         }
-        let begin = from.dialect().begin(Isolation::RepeatableRead);
-        control.wait(source.fetch(&begin))??;
+        if !is_own {
+            let begin = from.dialect().begin(Isolation::RepeatableRead);
+            control.wait(source.fetch(&begin))??;
+        }
         let mut done = Copied::default();
         match self.is_one_transaction {
             true => self.at_once(&work, &mut done)?,
@@ -418,7 +449,12 @@ impl CopyPlan {
     /// All in one transaction, so that an error takes back everything.
     fn at_once(&self, work: &Work, done: &mut Copied) -> Result<(), JobError> {
         let (before, after) = self.create(work.dialect);
-        work.run(&work.dialect.begin(Isolation::Default))?;
+        work.run(work.dialect.begin_writing())?;
+        let mut checks_keys = false;
+        if let Some((defer, is_on)) = work.rows.defer_keys() {
+            work.run(defer)?;
+            checks_keys = work.count(is_on)? == 1;
+        }
         for table in self.tables.iter().rev().filter(|table| table.drops_table) {
             work.run(&format!("DROP TABLE {}", work.name(&table.to)))
                 .map_err(|error| error.during(&table.to))?;
@@ -435,6 +471,9 @@ impl CopyPlan {
                 .map_err(|error| error.during(&step.object.name))?;
         }
         work.number_on()?;
+        if checks_keys {
+            work.check_keys()?;
+        }
         work.run("commit")?;
         Ok(())
     }

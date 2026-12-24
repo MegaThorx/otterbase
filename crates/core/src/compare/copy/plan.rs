@@ -7,7 +7,7 @@ use std::{
 
 use super::{CopyTable, CopyTables, IfThere};
 use crate::{
-    Connection, Dialect, ServerInfo, TypeCategory,
+    Connection, Dialect, ServerInfo,
     catalog::*,
     compare::{
         dialect::{KnownDefault, Role, RowDialect},
@@ -254,20 +254,18 @@ impl Planner<'_> {
 
     fn pair(
         &self,
-        from: &Column,
-        to_name: &str,
-        to_type: &str,
-        category: TypeCategory,
+        (table, from): (&Relation, &Column),
+        (new, to): (&Relation, &Column),
     ) -> Option<PlannedColumn> {
-        let from_shape = self.shape(from);
-        let to_shape = self.to.1.shape(to_type, category);
+        let from_shape = self.shape(table, from);
+        let to_shape = self.to.1.column_shape(new, to);
         // Whatever the other side can't even compare can't be right.
         to_shape.meaning(&from_shape)?;
         Some(PlannedColumn {
             from: from.name.clone(),
-            to: to_name.to_owned(),
+            to: to.name.clone(),
             from_type: from.type_name.clone(),
-            to_type: to_type.to_owned(),
+            to_type: to.type_name.clone(),
             is_narrower: is_narrower(&from_shape, &to_shape),
             from_shape,
             to_shape,
@@ -276,15 +274,14 @@ impl Planner<'_> {
     }
 
     /// Types that somebody made count as what they are made of.
-    fn shape(&self, column: &Column) -> Shape {
-        let (type_name, category) = match self.data_type(column) {
+    fn shape(&self, table: &Relation, column: &Column) -> Shape {
+        match self.data_type(column) {
             Some(DataType {
                 domain: Some(domain),
                 ..
-            }) => (domain.base_type.as_str(), column.category),
-            _ => (column.type_name.as_str(), column.category),
-        };
-        self.from.1.shape(type_name, category)
+            }) => self.from.1.shape(&domain.base_type, column.category),
+            _ => self.from.1.column_shape(table, column),
+        }
     }
 
     fn data_type(&self, column: &Column) -> Option<&DataType> {
@@ -352,7 +349,7 @@ impl Planner<'_> {
                 ));
                 continue;
             }
-            match self.pair(column, &there.name, &there.type_name, there.category) {
+            match self.pair((relation, column), (&details.relation, there)) {
                 Some(pair) => columns.push(pair),
                 None => {
                     return Err(JobError::invalid(format!(
@@ -422,22 +419,24 @@ impl Planner<'_> {
                             .iter()
                             .any(|key| key.references == table.from && has(&key.referenced_columns))
                     })),
-            is_numbered: column.is_some_and(|column| self.is_numbered(column)),
+            is_numbered: column.is_some_and(|column| self.is_numbered(relation, column)),
         }
     }
 
-    fn is_numbered(&self, column: &Column) -> bool {
+    fn is_numbered(&self, table: &Relation, column: &Column) -> bool {
         let is_serial = |text: &str| text.starts_with("nextval(") && !self.is_same;
         matches!(
             column.generated,
             Generated::IdentityAlways | Generated::IdentityByDefault
         ) || column.default.as_deref().is_some_and(is_serial)
+            || !self.is_same && self.from.1.is_numbered(table, column)
     }
 
     /// The type of a new column, and what to know about it.
     fn new_type(
         &self,
         table: &CopyTable,
+        relation: &Relation,
         column: &Column,
         role: Role,
     ) -> (String, Option<String>, Option<String>) {
@@ -480,14 +479,24 @@ impl Planner<'_> {
             }
             None if self.is_same_product
                 || self.is_same
-                    && !matches!(self.shape(column), Shape::Uuid | Shape::Own { .. }) =>
+                    && !matches!(
+                        self.shape(relation, column),
+                        Shape::Uuid | Shape::Own { .. }
+                    ) =>
             {
                 (column.type_name.clone(), column.collation.clone(), None)
             }
             None => {
                 let labels = self.labels(column);
-                let mapped = self.to.1.type_for(&self.shape(column), &labels, role);
-                (mapped.name, mapped.collation, mapped.note)
+                let shape = self.shape(relation, column);
+                let mapped = self.to.1.type_for(&shape, &labels, role);
+                let note = match shape {
+                    Shape::Loose { meant: None, .. } => {
+                        Some(format!("can hold anything, and becomes {}", mapped.name))
+                    }
+                    _ => mapped.note,
+                };
+                (mapped.name, mapped.collation, note)
             }
         }
     }
@@ -508,6 +517,12 @@ impl Planner<'_> {
                 false => rows.table_options(),
             },
             unlogged: relation.unlogged && self.is_same,
+            // What only the text of a table says goes along.
+            source: relation.source.clone().filter(|_| {
+                self.is_same_product
+                    && relation.kind == RelationKind::Table
+                    && relation.access_method.is_none()
+            }),
             ..Relation::default()
         };
         self.check_options(&mut new, &mut notes);
@@ -517,7 +532,7 @@ impl Planner<'_> {
                 continue;
             }
             let role = self.role(table, relation, &column.name);
-            let (type_name, collation, note) = self.new_type(table, column, role);
+            let (type_name, collation, note) = self.new_type(table, relation, column, role);
             let category = match self.is_same && type_name == column.type_name {
                 true => column.category,
                 false => dialect.type_category(&type_name),
@@ -525,7 +540,13 @@ impl Planner<'_> {
             if let Some(note) = note {
                 notes.push(format!("{} {note}.", column.name));
             }
-            let Some(mut pair) = self.pair(column, &column.name, &type_name, category) else {
+            let there = Column {
+                name: column.name.clone(),
+                type_name: type_name.clone(),
+                category,
+                ..Column::default()
+            };
+            let Some(mut pair) = self.pair((relation, column), (&new, &there)) else {
                 return Err(JobError::invalid(format!(
                     "{} is {}, which can't be written into {type_name}.",
                     column.name, column.type_name
@@ -557,8 +578,8 @@ impl Planner<'_> {
                     "{} is computed. The copy gets its values, but no longer computes them.",
                     column.name
                 )),
-                _ if self.is_numbered(column) => {
-                    let is_whole = matches!(pair.to_shape, Shape::Whole { .. });
+                _ if self.is_numbered(relation, column) => {
+                    let is_whole = matches!(pair.to_shape.meant(), Shape::Whole { .. });
                     let leads = relation.indexes.iter().any(|index| {
                         index.unique
                             && index
@@ -568,10 +589,18 @@ impl Planner<'_> {
                     });
                     let has_other = new.columns.iter().any(|c| c.generated != Generated::No);
                     // Those that only have one of them also want it in a key.
-                    match is_whole && (!rows.has_own_index_names() || leads && !has_other) {
+                    let is_key = relation
+                        .primary_key()
+                        .is_some_and(|key| key.columns == [column.name.clone()]);
+                    let can_count = match rows.only_numbers_key() {
+                        true => is_key,
+                        false => !rows.has_own_index_names() || leads && !has_other,
+                    };
+                    match is_whole && can_count {
                         true => {
                             made.generated = match column.generated == Generated::IdentityAlways
                                 && !rows.has_own_index_names()
+                                && !rows.only_numbers_key()
                             {
                                 true => Generated::IdentityAlways,
                                 false => Generated::IdentityByDefault,
@@ -580,8 +609,12 @@ impl Planner<'_> {
                         }
                         false => notes.push(format!(
                             "{} no longer counts up by itself, as the other database only does \
-                             that for one whole number that leads a key.",
-                            column.name
+                             that for {}.",
+                            column.name,
+                            match rows.only_numbers_key() {
+                                true => "a whole number that is the primary key",
+                                false => "one whole number that leads a key",
+                            }
                         )),
                     }
                 }
@@ -592,7 +625,7 @@ impl Planner<'_> {
             {
                 made.default =
                     self.default(table, relation, column, &pair, default, &mut sequences);
-                let is_serial = made.default.is_none() && self.is_numbered(column);
+                let is_serial = made.default.is_none() && self.is_numbered(relation, column);
                 if made.default.is_none() && !is_serial {
                     notes.push(format!("{} loses its default {default}.", column.name));
                 }
@@ -609,6 +642,16 @@ impl Planner<'_> {
             return Err(JobError::invalid("Choose at least one column."));
         }
         self.keys(table, relation, &mut new, &mut notes);
+        if !self.is_same {
+            // Not every database takes that for granted.
+            let key = new.primary_key().map(|key| key.columns.clone());
+            for name in key.unwrap_or_default() {
+                let mut own = new.columns.iter_mut();
+                if let Some(column) = own.find(|column| column.name == name) {
+                    column.nullable = false;
+                }
+            }
+        }
         self.foreign_keys(table, relation, &mut new, &mut notes);
         self.left_out(relation, &mut notes);
         let engine = new
@@ -651,6 +694,11 @@ impl Planner<'_> {
         new.options.retain(|option| option != "collate=");
     }
 
+    fn has(&self, known: &HashSet<String>, name: &str) -> bool {
+        known.contains(name)
+            || self.to.0.ignores_case() && known.iter().any(|one| one.eq_ignore_ascii_case(name))
+    }
+
     /// The collation, or the closest one that the other server knows.
     fn collation(
         &self,
@@ -665,7 +713,7 @@ impl Planner<'_> {
             None => name.clone(),
         };
         match &self.collations {
-            Some(known) if !known.contains(&plain) => {
+            Some(known) if !self.has(known, &plain) => {
                 let other = self.to.1.common_collation(&plain);
                 notes.push(match &other {
                     Some(other) => format!(
@@ -744,7 +792,7 @@ impl Planner<'_> {
     ) {
         let (dialect, rows) = self.to;
         let is_there = |columns: &[String]| columns.iter().all(|name| new.column(name).is_some());
-        let target = dialect.qualified_name(&table.to.schema, &table.to.name);
+        let target = rows.index_table(&table.to);
         let mut constraints = Vec::new();
         let mut indexes = Vec::new();
         for constraint in &relation.constraints {
@@ -781,6 +829,9 @@ impl Planner<'_> {
                 let name = match is_primary && !self.is_same {
                     true if rows.has_own_index_names() => "PRIMARY".to_owned(),
                     true => format!("{}_pkey", table.to.name),
+                    false if constraint.unnamed && !self.is_same => {
+                        format!("{}_{}_key", table.to.name, constraint.columns.join("_"))
+                    }
                     false => constraint.name.clone(),
                 };
                 let copied = self.is_same_product.then(|| constraint.clone());
@@ -905,6 +956,9 @@ impl Planner<'_> {
 
     /// The definition of an index for the new table.
     fn respell(&self, definition: &str, table: &CopyTable) -> String {
+        if let Some(definition) = self.to.1.index_for(definition, &table.to) {
+            return definition;
+        }
         let (from, to) = (self.from.0, self.to.0);
         let new = to.qualified_name(&table.to.schema, &table.to.name);
         let written = self.from.0.ddl().map(|ddl| ddl.name(&table.from));
@@ -957,6 +1011,20 @@ impl Planner<'_> {
                     continue;
                 }
             };
+            let why = match () {
+                () if references.schema != table.to.schema && !self.to.1.adds_foreign_keys() => {
+                    Some("in another file")
+                }
+                () if key.referenced_columns.is_empty() => Some("without a key"),
+                () => None,
+            };
+            if let Some(why) = why {
+                notes.push(format!(
+                    "The foreign key {} isn't copied, as {references} is {why}.",
+                    key.name
+                ));
+                continue;
+            }
             if key.columns.iter().any(|name| new.column(name).is_none()) {
                 notes.push(format!(
                     "The foreign key {} isn't copied, as it needs other columns.",
@@ -991,7 +1059,13 @@ impl Planner<'_> {
                     " DEFERRABLE"
                 };
             }
+            let name = match key.unnamed && !self.is_same {
+                true => format!("{}_{}_fkey", table.to.name, key.columns.join("_")),
+                false => key.name.clone(),
+            };
             new.foreign_keys.push(ForeignKey {
+                name,
+                unnamed: key.unnamed && self.is_same,
                 references,
                 definition,
                 validated: true,
@@ -1032,6 +1106,9 @@ impl Planner<'_> {
         }
         if !relation.inherits.is_empty() {
             notes.push("The copy doesn't inherit from another table.".into());
+        }
+        if self.from.1.product("") == "SQLite" && relation.access_method.is_some() {
+            notes.push("The copy is an ordinary table, not a virtual one.".into());
         }
         if relation.kind == RelationKind::ForeignTable {
             notes.push("The copy is an ordinary table, not a foreign one.".into());
@@ -1077,7 +1154,18 @@ impl Planner<'_> {
             }
         }
         taken.extend(tables.iter().map(|table| table.to.clone()));
+        let taken = taken.into_iter();
         taken
+            .map(|name| self.folded(&name.schema, &name.name))
+            .collect()
+    }
+
+    /// Names that are the same there are the same.
+    fn folded(&self, schema: &str, name: &str) -> ObjectName {
+        match self.to.0.ignores_case() {
+            true => ObjectName::new(schema, name.to_lowercase()),
+            false => ObjectName::new(schema, name),
+        }
     }
 
     fn rename(&self, tables: &mut [PlannedTable], mut taken: HashSet<ObjectName>, by_table: bool) {
@@ -1087,8 +1175,7 @@ impl Planner<'_> {
             for index in &mut table.relation.indexes {
                 let was = index.name.clone();
                 let is_free = |name: &str, taken: &HashSet<ObjectName>| {
-                    self.to.1.fits_name(name)
-                        && !taken.contains(&ObjectName::new(schema.clone(), name))
+                    self.to.1.fits_name(name) && !taken.contains(&self.folded(&schema, name))
                 };
                 let mut name = was.clone();
                 if by_table && !name.starts_with(&own) || !is_free(&name, &taken) {
@@ -1097,7 +1184,7 @@ impl Planner<'_> {
                 if !is_free(&name, &taken) {
                     name = format!("k_{:x}", fingerprint(&format!("{schema}.{own}.{was}")));
                 }
-                taken.insert(ObjectName::new(schema.clone(), name.clone()));
+                taken.insert(self.folded(&schema, &name));
                 if name != was {
                     let quote = |name: &str| self.to.0.quote_identifier(name);
                     let id = |name: &str| self.to.0.identifier(name);
@@ -1306,11 +1393,15 @@ impl CopyPlan {
         let Some(ddl) = dialect.ddl_for(&self.server) else {
             return (Vec::new(), Vec::new());
         };
+        let adds_keys = dialect.rows().is_none_or(RowDialect::adds_foreign_keys);
         let mut before = Vec::new();
         let mut after = Vec::new();
         for table in self.tables.iter().filter(|table| !table.keeps_table) {
             let mut relation = table.relation.clone();
-            let keys = std::mem::take(&mut relation.foreign_keys);
+            let keys = match adds_keys {
+                true => std::mem::take(&mut relation.foreign_keys),
+                false => Vec::new(),
+            };
             // Those rules have names that must be free in the whole schema.
             let mut late = Vec::new();
             if !self.is_one_transaction {

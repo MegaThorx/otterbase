@@ -5,7 +5,7 @@ mod alter;
 mod objects;
 mod rename;
 mod scratch;
-mod text;
+pub(super) mod text;
 
 use super::{
     definition::{IndexText, created, index_keys},

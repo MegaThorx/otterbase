@@ -103,6 +103,22 @@ impl File {
     }
 }
 
+/// Whether two paths lead to the same file. It isn't opened, as closing it
+/// again would take the locks of others away.
+pub(super) fn is_same_file(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let found = |path: &str| {
+        let is = identity(&std::fs::metadata(path).ok()?);
+        Some((std::fs::canonicalize(path).ok()?, is))
+    };
+    match (found(a), found(b)) {
+        (Some((a, is_a)), Some((b, is_b))) => a == b || cfg!(unix) && is_a == is_b,
+        _ => false,
+    }
+}
+
 /// `None` if there is no such file. This can take long on a network drive.
 fn look(path: &Path) -> Option<(Identity, Look)> {
     let of = |found: std::fs::Metadata| Some((found.len(), found.modified().ok()?));

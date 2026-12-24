@@ -125,6 +125,12 @@ pub trait Driver: Send + Sync + 'static {
         None
     }
 
+    /// Whether two connections are to the same file, where nobody else can
+    /// read while one of them writes.
+    fn is_same_file(&self, _a: &ConnectionParams, _b: &ConnectionParams) -> bool {
+        false
+    }
+
     /// Notices what others do to a database that is a file. Servers would have
     /// to be asked again and again, so there it is up to the user.
     fn watcher(&self, _params: &ConnectionParams) -> Option<Box<dyn Watcher>> {
