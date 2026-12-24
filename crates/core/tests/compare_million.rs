@@ -9,7 +9,10 @@ use std::{fs, time::Instant};
 use common::{fetch, place::Place, run};
 use otterbase_core::{
     catalog::ObjectName,
-    compare::{Comparison, RowChoice, RowState, Sync, SyncOptions, TablePair, TableSync},
+    compare::{
+        Comparison, CopyTable, CopyTables, RowChoice, RowState, Sync, SyncOptions, TablePair,
+        TableSync,
+    },
 };
 
 /// Far less than the rows take up.
@@ -128,6 +131,21 @@ fn a_million_rows_in_little_memory() {
             );
             restore(now);
         }
+    }
+    for (from, to) in [(0, 0), (0, 1), (1, 2), (2, 0)] {
+        let (Some(from), Some(to)) = (places.get(from), places.get(to)) else {
+            continue;
+        };
+        let name = |place: &Place| place.connection.server().version.clone();
+        let what = format!("{} to {}, copy and compare", name(from), name(to));
+        let job = CopyTables::new(vec![CopyTable::new(table("a"), table("copy"))]);
+        let other = from.connection.clone();
+        let done = timed(&what, || {
+            to.work(move |to, control| job.plan(&other, to, control)?.run(&other, to, control))
+                .unwrap()
+        });
+        assert_eq!((done.rows, done.bad), (1_000_000, 0));
+        run(&to.session, "drop table compare_million.copy");
     }
     assert!(peak() < MAX_MEMORY, "{} MB", peak());
     places

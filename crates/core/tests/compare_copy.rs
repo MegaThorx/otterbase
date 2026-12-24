@@ -7,7 +7,7 @@ use common::{fetch, place::Place, run};
 use otterbase_core::{
     catalog::ObjectName,
     compare::{Copied, CopyPlan, CopyTable, CopyTables, IfThere, OnMisfit},
-    transfer::JobError,
+    transfer::{ErrorKind, JobError, Running},
 };
 
 fn plan(from: &Place, to: &Place, job: &CopyTables) -> Result<CopyPlan, JobError> {
@@ -591,6 +591,52 @@ fn a_failed_copy_changes_nothing() {
     places
         .iter()
         .for_each(|place| place.drop_schema("copy_fail"));
+}
+
+/// Cancelled in the middle of the rows, the old table is still there.
+#[test]
+fn a_cancelled_copy_leaves_nothing() {
+    let places = Place::all();
+    for place in &places {
+        place.schema("copy_cancel");
+        let digits = "(select 0 d union all select 1 union all select 2 union all select 3 \
+                      union all select 4 union all select 5 union all select 6 union all select 7 \
+                      union all select 8 union all select 9)";
+        run(
+            &place.session,
+            &format!(
+                "create table copy_cancel.a (id int primary key, v varchar(200)); \
+                 insert into copy_cancel.a select a.d + 10 * b.d + 100 * c.d + 1000 * e.d \
+                 + 10000 * f.d, repeat('x', 200) from {digits} a, {digits} b, {digits} c, \
+                 {digits} e, {digits} f; \
+                 create table copy_cancel.b (id int primary key); \
+                 insert into copy_cancel.b values (7)"
+            ),
+        );
+    }
+    for (at, to) in places.iter().enumerate() {
+        let from = places[(at + 1) % places.len()].connection.clone();
+        let mut job = one(("copy_cancel", "a"), ("copy_cancel", "b"));
+        job.if_there = IfThere::Replace;
+        let connection = to.connection.clone();
+        let running = Running::start(move |control| {
+            job.plan(&from, &connection, control)?
+                .run(&from, &connection, control)
+        });
+        while running.progress().rows == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        running.cancel();
+        let error = running.result_blocking().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Cancelled, "{error}");
+        assert_eq!(texts(to, "select id from copy_cancel.b"), ["7"]);
+        let tables = "select table_name from information_schema.tables \
+                      where table_schema = 'copy_cancel' order by 1";
+        assert_eq!(texts(to, tables), ["a", "b"]);
+    }
+    places
+        .iter()
+        .for_each(|place| place.drop_schema("copy_cancel"));
 }
 
 struct Dice(u64);
