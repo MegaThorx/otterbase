@@ -1,0 +1,149 @@
+# Builds, tests, and packs Otterbase for every system. It never publishes
+# anything: packages only stay for a week, next to the run, if somebody asks for
+# them when starting it by hand.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      keep_packages:
+        description: Keep the packages next to this run for a week
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # An old one, so that the program also runs on older systems.
+          - os: ubuntu-22.04
+          - os: macos-15
+          - os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Libraries for the window
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      # As rust-toolchain.toml says.
+      - run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+
+      - run: cargo fmt --all --check
+        if: runner.os == 'Linux'
+
+      - name: A PostgreSQL to test with
+        run: |
+          case "$RUNNER_OS" in
+          Linux)
+            docker run -d --rm -p 127.0.0.1:55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
+              postgres:18.1-bookworm
+            ;;
+          macOS)
+            brew install postgresql@18
+            bin=$(brew --prefix postgresql@18)/bin
+            echo "$bin" >>"$GITHUB_PATH"
+            ;;
+          Windows)
+            # The runners come with one that is switched off.
+            bin=$(cygpath "$PGBIN")
+            echo "$PGBIN" >>"$GITHUB_PATH"
+            ;;
+          esac
+          if [ "$RUNNER_OS" != Linux ]; then
+            data=$RUNNER_TEMP/postgres
+            "$bin/initdb" -D "$data" -U postgres -A trust -E UTF8 --locale=C
+            "$bin/pg_ctl" -D "$data" -w -l "$RUNNER_TEMP/postgres.log" \
+              -o "-p 55432 -c listen_addresses=127.0.0.1" start
+          fi
+          echo "OTTERBASE_TEST_URL=postgres://postgres@127.0.0.1:55432/postgres" >>"$GITHUB_ENV"
+
+      - name: A keychain of its own
+        if: runner.os == 'macOS'
+        run: |
+          security create-keychain -p test "$RUNNER_TEMP/test.keychain-db"
+          security default-keychain -s "$RUNNER_TEMP/test.keychain-db"
+          security unlock-keychain -p test "$RUNNER_TEMP/test.keychain-db"
+          echo "OTTERBASE_TEST_KEYCHAIN=yes" >>"$GITHUB_ENV"
+
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        env:
+          AWS_LC_SYS_PREBUILT_NASM: 1
+
+      - run: cargo test --workspace --locked
+        env:
+          AWS_LC_SYS_PREBUILT_NASM: 1
+          # The real launchd and Task Scheduler, on a computer that is thrown away.
+          OTTERBASE_TEST_JOBS: yes
+
+      - name: Pack
+        run: scripts/package
+        env:
+          AWS_LC_SYS_PREBUILT_NASM: 1
+
+      - name: Try what was packed
+        run: |
+          cd target/packages
+          export OTTERBASE_DATA_DIR=$RUNNER_TEMP/data
+          case "$RUNNER_OS" in
+          Linux)
+            tar xzf ./*.tar.gz
+            PREFIX=$RUNNER_TEMP/prefix ./otterbase-*/install.sh
+            "$RUNNER_TEMP/prefix/bin/otterbase" connections
+            ;;
+          macOS)
+            hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/image" ./*.dmg
+            "$RUNNER_TEMP/image/Otterbase.app/Contents/MacOS/otterbase" connections
+            hdiutil detach -quiet "$RUNNER_TEMP/image"
+            ;;
+          Windows)
+            "$SYSTEMROOT/System32/tar.exe" -xf ./*.zip
+            ./otterbase-*/otterbase.com connections
+            code=0
+            ./otterbase-*/otterbase.com nonsense || code=$?
+            [ "$code" = 2 ]
+            ;;
+          esac
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' && inputs.keep_packages
+        with:
+          name: otterbase-${{ runner.os }}
+          path: |
+            target/packages/*.tar.gz
+            target/packages/*.dmg
+            target/packages/*.zip
+          retention-days: 7
+          if-no-files-found: error
