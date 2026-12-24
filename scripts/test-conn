@@ -88,7 +88,9 @@ mysql_up() {
             sleep 0.3
         done
     done
-    cd "$dir" && pwd
+    # Another worktree may have started them, with certificates of its own.
+    docker inspect otterbase-mysql-tls \
+        --format '{{range .Mounts}}{{if eq .Destination "/conn"}}{{.Source}}{{end}}{{end}}'
 }
 
 mysql_down() {
