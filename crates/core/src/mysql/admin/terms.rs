@@ -25,9 +25,10 @@ pub const MYSQL: Terms = Terms {
     ],
     explains_without_values: false,
     has_dead_rows: false,
+    indexes_note: "Each row that is read through an index is a use. ",
     tables_note: "Rows are an estimate. Wasted is what the file of a table holds for later, \
-                  without the few MB that InnoDB always keeps. Tables that share one file all \
-                  show the same.",
+                  without the few MB that InnoDB always keeps. It is unknown if the server is \
+                  set to keep all tables in one file.",
     not_maintainable: "",
     roles: ROLES,
 };

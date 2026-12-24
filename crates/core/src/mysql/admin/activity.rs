@@ -260,7 +260,11 @@ async fn read_once(session: &Session) -> Result<Activity, QueryError> {
             Err(reason) => hidden = hidden.or(Some(reason)),
         }
     }
-    Ok(Activity { sessions, hidden })
+    Ok(Activity {
+        sessions,
+        hidden,
+        hides_locks: is_hidden,
+    })
 }
 
 /// The host without the port, which changes every time.

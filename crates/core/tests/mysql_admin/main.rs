@@ -264,6 +264,7 @@ fn whoever_has_no_rights_is_told() {
         let own = server.session_as("watcher");
         let admin = admin(&own);
         block_on(admin.prepare(&own)).unwrap();
+        assert!(activity(&own).hides_locks);
         let hidden = activity(&own).hidden.unwrap();
         assert!(hidden.contains("GRANT PROCESS"), "{hidden}");
         block_on(admin.sample(&own, Scope::Server)).unwrap();

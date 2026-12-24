@@ -28,12 +28,16 @@ pub async fn tables(session: &Session) -> Result<Vec<TableHealth>, QueryError> {
         let name = (row.text(0).to_owned(), row.text(1).to_owned());
         analyzed.extend(row.parse(2).map(|seconds| (name, seconds)));
     }
+    // Tables that share one file all show what is free in it, which says nothing
+    // about any of them.
+    //
     // MySQL otherwise shows what it knew a day ago.
     let fresh = super::fresh_sizes(session).await?;
     let rows = session
         .fetch(&format!(
             "select table_schema, table_name, coalesce(engine, ''), data_length, index_length, \
-             table_rows, data_free from information_schema.tables \
+             table_rows, if(engine = 'InnoDB' and not @@innodb_file_per_table, null, data_free) \
+             from information_schema.tables \
              where table_type in ('BASE TABLE', 'SYSTEM VERSIONED') \
              and table_schema not in ({SYSTEM}) order by 1, 2"
         ))

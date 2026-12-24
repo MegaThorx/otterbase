@@ -28,7 +28,10 @@ fn without_the_performance_schema() {
         let second = block_on(admin.sample(session, Scope::Server)).unwrap();
         assert!(second.counters.statements.unwrap() > first.counters.statements.unwrap());
         block_on(admin.overview(session)).unwrap();
-        block_on(admin.table_health(session)).unwrap();
+        // All tables are in one file here, so what is free in it isn't theirs.
+        let tables = block_on(admin.table_health(session)).unwrap();
+        let mut inno = tables.iter().filter(|table| table.engine == "InnoDB");
+        assert!(inno.all(|table| table.bloat_bytes.is_none()));
         let indexes = block_on(admin.index_health(session)).unwrap();
         assert_eq!(indexes.since, None);
         // Nothing counts how often they are used.

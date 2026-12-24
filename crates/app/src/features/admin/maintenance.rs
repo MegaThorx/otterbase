@@ -135,8 +135,12 @@ impl Record for IndexHealth {
             RecordColumn::new("Index", 280., |index: &Self| index.name.to_string()),
             RecordColumn::new("Table", 180., |index: &Self| index.table.clone()),
             RecordColumn::new("Advice", 240., index_advice).color(|_, cx| Some(cx.theme().warning)),
-            RecordColumn::new("Size", 90., |index: &Self| size(index.bytes))
-                .number(|index| index.bytes),
+            RecordColumn::new("Size", 90., |index: &Self| {
+                index
+                    .bytes
+                    .map_or_else(|| "unknown".into(), |bytes| Unit::Bytes.exact(bytes))
+            })
+            .number(|index| index.bytes),
             RecordColumn::new("Uses", 100., |index: &Self| {
                 index.scans.map_or_else(|| "unknown".into(), rows)
             })
@@ -678,7 +682,9 @@ impl Render for Maintenance {
         );
         let note = match self.shows_indexes {
             true => {
-                since + "Before dropping an unused one, think of monthly reports and of replicas."
+                since
+                    + terms.indexes_note
+                    + "Before dropping an unused one, think of monthly reports and of replicas."
             }
             false => terms.tables_note.to_owned(),
         };

@@ -6,6 +6,8 @@ pub struct Activity {
     pub sessions: Vec<ServerSession>,
     /// The server hides what others do from this user. How to change that.
     pub hidden: Option<String>,
+    /// Among it who waits for whom, so that no lock doesn't mean there is none.
+    pub hides_locks: bool,
 }
 
 /// A session on the server, of whatever program.

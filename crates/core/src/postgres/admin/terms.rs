@@ -36,6 +36,7 @@ const TERMS: Terms = Terms {
     ],
     explains_without_values: true,
     has_dead_rows: true,
+    indexes_note: "",
     tables_note: "Wasted space is an estimate from statistics, without large values that are \
                   kept apart.",
     not_maintainable: "Some tables belong to others. Only their owner can do something about \

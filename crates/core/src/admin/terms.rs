@@ -22,6 +22,8 @@ pub struct Terms {
     pub has_dead_rows: bool,
     /// What the numbers about tables are worth.
     pub tables_note: &'static str,
+    /// What the uses of an index count, with a space at the end, if not scans.
+    pub indexes_note: &'static str,
     /// What to say about a table that this user can't look after.
     pub not_maintainable: &'static str,
     pub roles: RoleTerms,
@@ -206,6 +208,7 @@ impl Default for Terms {
             explains_without_values: false,
             has_dead_rows: false,
             tables_note: "",
+            indexes_note: "",
             not_maintainable: "",
             roles: RoleTerms::NONE,
         }
