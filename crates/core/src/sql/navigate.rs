@@ -752,6 +752,10 @@ impl Names<'_> {
         });
     }
 
+    fn same(&self, one: &str, other: &str) -> bool {
+        self.resolver.analysis.same(one, other)
+    }
+
     fn schema(&mut self, name: Option<&Name>) {
         if let Some(name) = name {
             let object = ObjectRef::schema(name.text.clone());
@@ -773,7 +777,7 @@ impl Names<'_> {
         let sources = self.resolver.analysis.scope(scope).sources.iter();
         let alias = sources
             .filter_map(|source| source.alias.as_ref())
-            .find(|alias| path.len() == 1 && alias.text == path[0].text);
+            .find(|alias| path.len() == 1 && self.same(&alias.text, &path[0].text));
         match alias {
             Some(alias) => Symbol::Local(alias.range.start),
             None => unknown(ReferenceKind::Table, path),
@@ -828,7 +832,8 @@ impl Names<'_> {
                 // A whole row.
                 let [name] = path else { return None };
                 let mut sources = analysis.sources(scope);
-                let found = sources.find(|(_, one)| one.name() == Some(name.text.as_str()));
+                let found = sources
+                    .find(|(_, one)| one.name().is_some_and(|own| analysis.same(own, &name.text)));
                 found.and_then(|(id, source)| self.source_name(id, source))
             })
     }
@@ -853,7 +858,7 @@ impl Names<'_> {
             return None;
         }
         let given = |names: &[Name]| {
-            let found = names.iter().find(|own| own.text == name);
+            let found = names.iter().find(|own| self.same(&own.text, name));
             found.map(|own| Symbol::Local(own.range.start))
         };
         if let Some(own) = given(&source.columns) {
@@ -871,7 +876,7 @@ impl Names<'_> {
                     .alias
                     .as_ref()
                     .filter(|_| source.columns.is_empty())?;
-                let is_it = alias.text == name && column.name == name;
+                let is_it = self.same(&alias.text, name) && self.same(&column.name, name);
                 return is_it.then_some(Symbol::Local(alias.range.start));
             }
             SourceKind::Table(path) => match path.as_slice() {
@@ -887,9 +892,10 @@ impl Names<'_> {
             return None;
         };
         let (schema, relation) = self.resolver.relation(path)?;
-        relation.columns.iter().find(|column| column.name == name)?;
+        let mut columns = relation.columns.iter();
+        let column = columns.find(|column| self.same(&column.name, name))?;
         let table = ObjectName::new(schema.name.clone(), relation.name.clone());
-        let column = ObjectRef::new(ObjectKind::Column, table).with_detail(name);
+        let column = ObjectRef::new(ObjectKind::Column, table).with_detail(&column.name);
         Some(Symbol::Object(column))
     }
 
@@ -906,7 +912,8 @@ impl Names<'_> {
                     .filter(|source| matches_path(self.resolver.analysis, source, path))
                     .find_map(|source| self.source_column(query, source, name, depth + 1));
             }
-            let own = output.name.as_ref().filter(|own| own.text == name)?;
+            let own = output.name.as_ref();
+            let own = own.filter(|own| self.same(&own.text, name))?;
             match (&output.value, explicit(output)) {
                 (_, Some(own)) => Some(Symbol::Local(own.range.start)),
                 (OutputValue::Column(path), None) => self.column(query, path, depth + 1),
@@ -935,7 +942,7 @@ fn explicit(output: &OutputColumn) -> Option<&Name> {
 
 fn explicit_output<'a>(analysis: &'a Analysis, scope: ScopeId, name: &str) -> Option<&'a Name> {
     let mut names = analysis.scope(scope).output.iter().filter_map(explicit);
-    names.find(|own| own.text == name)
+    names.find(|own| analysis.same(&own.text, name))
 }
 
 struct Created {
