@@ -4,7 +4,11 @@ use std::path::Path;
 
 use rusqlite::{Error, ErrorCode, ffi};
 
-use crate::{ConnectError, ConnectErrorKind, QueryError};
+use super::dialect::{RULES, unquoted};
+use crate::{
+    ConnectError, ConnectErrorKind, QueryError,
+    dialect::{TokenKind, tokens},
+};
 
 pub(super) const CANCELLED: &str = "Cancelled.";
 
@@ -83,6 +87,42 @@ pub(super) fn query_error(error: Error) -> QueryError {
         code: name(code.extended_code).map(str::to_owned),
         offset,
     }
+}
+
+/// Finds the name that an error is about where SQLite doesn't say where it is,
+/// which it only does for columns and functions.
+pub(super) fn located(mut error: QueryError, sql: &str) -> QueryError {
+    let unknown = [
+        "no such table: ",
+        "no such view: ",
+        "no such index: ",
+        "no such trigger: ",
+    ];
+    let named = unknown
+        .iter()
+        .find_map(|start| error.message.strip_prefix(start))
+        .or_else(|| {
+            error
+                .message
+                .strip_prefix("table ")?
+                .split_once(" has ")
+                .map(|(name, _)| name)
+        })
+        .or_else(|| {
+            let name = error.message.strip_prefix("table ")?;
+            name.strip_suffix(" already exists")
+        });
+    if let (None, Some(name)) = (error.offset, named) {
+        let is_it = |text: &str| {
+            let is_all = |name: &str| name.eq_ignore_ascii_case(text);
+            is_all(name) || name.split_once('.').is_some_and(|(_, last)| is_all(last))
+        };
+        let place = tokens(sql, &RULES)
+            .filter(|token| token.kind != TokenKind::Comment)
+            .find(|token| is_it(&unquoted(&sql[token.range.clone()])));
+        error.offset = place.map(|token| token.range.start);
+    }
+    error
 }
 
 /// Why a file can't be opened.

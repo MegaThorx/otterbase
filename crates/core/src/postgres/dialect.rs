@@ -28,6 +28,7 @@ pub const RULES: LexRules = LexRules {
     bracket_identifiers: false,
     routine_bodies: true,
     mysql: false,
+    sqlite: false,
 };
 
 impl Dialect for PostgresDialect {

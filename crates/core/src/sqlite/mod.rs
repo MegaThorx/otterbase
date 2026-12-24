@@ -13,6 +13,7 @@ mod ddl;
 mod definition;
 mod dialect;
 mod error;
+mod grammar;
 mod introspect;
 mod keywords;
 mod open;

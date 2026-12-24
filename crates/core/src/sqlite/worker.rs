@@ -16,7 +16,7 @@ use tokio::sync::oneshot;
 use super::{
     copy::Copy,
     dialect::SqliteDialect,
-    error::{connect_error, query_error},
+    error::{connect_error, located, query_error},
     open::{self, Shared},
     pipe::{Ended, Piece, Pipe, Waited},
     spool::Spool,
@@ -215,7 +215,7 @@ impl Thread<'_> {
         self.connection.prepare(sql).map_err(|error| {
             match self.shared.bad_attach.load(Ordering::Acquire) {
                 true => open::bad_attach(),
-                false => query_error(error),
+                false => located(query_error(error), sql),
             }
         })
     }

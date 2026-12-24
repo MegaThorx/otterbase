@@ -440,6 +440,23 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Whether [`examine`](crate::Session::examine) costs nothing and leaves
+    /// no trace, so that nobody has to be asked before every statement goes
+    /// there. It then finds all mistakes, and [`check`] only gives advice.
+    ///
+    /// [`check`]: crate::sql::check::check
+    fn examines_freely(&self) -> bool {
+        false
+    }
+
+    /// Whether an answer of [`examine`](crate::Session::examine) is a mistake
+    /// in the statement that is worth a mark. `None` if something else can be
+    /// the reason.
+    fn mistake(&self, error: &QueryError) -> Option<Mistake> {
+        // What Postgres and others call it.
+        (error.code.as_deref() == Some("42601")).then_some(Mistake::Syntax)
+    }
+
     /// `schema.name`, always quoted.
     fn qualified_name(&self, schema: &str, name: &str) -> String {
         let name = self.quote_identifier(name);
@@ -465,6 +482,14 @@ pub trait Dialect: Send + Sync + 'static {
     fn split(&self, sql: &str) -> Vec<Statement> {
         split(sql, self.lex_rules())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mistake {
+    /// It could never run, whatever tables there are.
+    Syntax,
+    /// Something in it doesn't fit the tables, or doesn't exist.
+    Names,
 }
 
 /// Rows for a table that go through another one first. Names are quoted

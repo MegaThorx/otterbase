@@ -26,7 +26,7 @@ use gpui_kit::{
 use otterbase_core::{
     Dialect, Session,
     catalog::{Catalog, Introspect, Schemas},
-    dialect::Statement,
+    dialect::{self, Statement},
     sql::{
         check::{Check, Fix, Known, Touched, check, names, outdated},
         params::parameters,
@@ -49,8 +49,6 @@ const MAX_SHOWN: usize = 300;
 const TRUSTED: Duration = Duration::from_secs(30);
 /// Statements that the server reads at once.
 const MAX_EXAMINED: usize = 10;
-/// What Postgres and others call a mistake in the syntax.
-const SYNTAX_ERROR: &str = "42601";
 
 /// Each check with its switch, its title, and what it means.
 pub(super) static CHECKS: [(Check, Setting<bool>, &str, &str); 8] = [
@@ -163,7 +161,15 @@ struct Cache {
     key: Option<Key>,
     statements: HashMap<String, Arc<Vec<Found>>>,
     /// What the server said about statements.
-    examined: HashMap<String, Result<(), (usize, String)>>,
+    examined: HashMap<String, Result<(), Mistake>>,
+}
+
+/// Why a statement can't run, as the server says.
+#[derive(Clone)]
+struct Mistake {
+    offset: usize,
+    message: String,
+    is_syntax: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -580,7 +586,8 @@ impl QueryEditor {
         cx: &mut AsyncApp,
     ) -> Option<()> {
         let wanted = this.read_with(cx, |this, cx| {
-            let wanted = ASK_SERVER.get(cx) && checked.is_plain;
+            let is_free = this.dialect(cx).examines_freely();
+            let wanted = is_free || (ASK_SERVER.get(cx) && checked.is_plain);
             let connection = wanted.then(|| this.next_connection(cx)).flatten();
             let path = this.path_known.then(|| this.search_path.clone());
             let dialect = this.dialect(cx);
@@ -589,7 +596,12 @@ impl QueryEditor {
         let Some((connection, path, dialect, cursor)) = wanted.ok()? else {
             return Some(());
         };
+        let is_free = dialect.examines_freely();
+        let off = cx.update(|cx| switched_off(cx));
         let chosen = checked.statements.iter().filter(|statement| {
+            if is_free {
+                return true;
+            }
             let has_error =
                 |one: &Found| one.is_error && statement.range.contains(&one.range.start);
             (statement.range.start <= cursor && cursor <= statement.end)
@@ -597,14 +609,15 @@ impl QueryEditor {
         });
         let chosen = chosen.map(|statement| statement.body.clone());
         let chosen: Vec<_> = chosen
-            .filter(|range| can_examine(&checked.sql[range.clone()], dialect))
-            .take(MAX_EXAMINED)
+            .filter(|range| is_free || can_examine(&checked.sql[range.clone()], dialect))
+            .take(if is_free { MAX_SHOWN } else { MAX_EXAMINED })
             .collect();
         for range in chosen {
             let sql = checked.sql[range.clone()].to_owned();
             let known = {
                 let cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-                cache.examined.get(&sql).cloned()
+                // Where asking is cheap, the answer is always the latest.
+                cache.examined.get(&sql).filter(|_| !is_free).cloned()
             };
             let answer = match known {
                 Some(known) => known,
@@ -614,14 +627,24 @@ impl QueryEditor {
                     };
                     let answer = match session.examine(&sql).recv().await {
                         Ok(Some(Ok(()))) => Ok(()),
-                        // The others may depend on what only the tab knows.
-                        Ok(Some(Err(error))) if error.code.as_deref() == Some(SYNTAX_ERROR) => {
-                            Err((error.offset.unwrap_or(0), plain(&error.message)))
+                        Ok(Some(Err(error))) => {
+                            let Some(kind) = dialect.mistake(&error) else {
+                                continue;
+                            };
+                            let message = match is_free {
+                                true => sentence(&error.message),
+                                false => plain(&error.message),
+                            };
+                            Err(Mistake {
+                                offset: error.offset.unwrap_or(0),
+                                message,
+                                is_syntax: kind == dialect::Mistake::Syntax,
+                            })
                         }
                         _ => continue,
                     };
                     let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-                    if cache.examined.len() > 200 {
+                    if cache.examined.len() > 2 * MAX_SHOWN {
                         cache.examined.clear();
                     }
                     cache.examined.insert(sql.clone(), answer.clone());
@@ -631,15 +654,23 @@ impl QueryEditor {
             let is_error_here = |one: &Found| one.is_error && range.contains(&one.range.start);
             match answer {
                 Ok(()) => checked.found.retain(|one| !is_error_here(one)),
-                Err((offset, message)) if !checked.found.iter().any(is_error_here) => {
-                    let word = word_at(&sql, offset);
+                // With tables that only the script or its session knows, only
+                // the syntax is certain.
+                Err(mistake) if !mistake.is_syntax && !checked.is_plain => {}
+                Err(mistake)
+                    if off.contains(match mistake.is_syntax {
+                        true => &Check::Syntax,
+                        false => &Check::Names,
+                    }) => {}
+                Err(mistake) if !checked.found.iter().any(is_error_here) => {
+                    let word = word_at(&sql, mistake.offset);
                     checked.found.push(Found {
                         text: sql[word.clone()].into(),
                         range: range.start + word.start..range.start + word.end,
-                        message: message.into(),
+                        message: mistake.message.into(),
                         is_error: true,
                         fixes: Arc::default(),
-                        is_syntax: true,
+                        is_syntax: mistake.is_syntax,
                         names: None,
                     });
                 }
@@ -813,8 +844,26 @@ fn plain(message: &str) -> String {
     message.map_or_else(String::new, |(text, _)| text.to_owned())
 }
 
+fn sentence(message: &str) -> String {
+    let mut chars = message.chars();
+    let first: String = chars
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    first + chars.as_str()
+}
+
 fn word_at(sql: &str, offset: usize) -> Range<usize> {
     let start = sql.floor_char_boundary(offset.min(sql.len()));
+    if let Some(quote) = sql[start..]
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '"' | '`'))
+        && let Some(length) = sql[start + 1..].find(quote)
+    {
+        return start..start + length + 2;
+    }
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let length: usize = sql[start..]
         .chars()

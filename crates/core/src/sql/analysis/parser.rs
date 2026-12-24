@@ -26,6 +26,7 @@ pub fn analyze(sql: &str, range: Range<usize>, dialect: &dyn Dialect) -> Analysi
         sql,
         dialect,
         mysql: dialect.lex_rules().mysql,
+        sqlite: dialect.lex_rules().sqlite,
         tokens,
         at: 0,
         end: range.end,
@@ -60,6 +61,8 @@ struct Parser<'a> {
     dialect: &'a dyn Dialect,
     /// See [`LexRules::mysql`](crate::dialect::LexRules::mysql).
     mysql: bool,
+    /// See [`LexRules::sqlite`](crate::dialect::LexRules::sqlite).
+    sqlite: bool,
     tokens: Vec<Token>,
     at: usize,
     end: usize,
@@ -320,6 +323,10 @@ impl Parser<'_> {
             || (self.mysql
                 && self.is_any_at(at, &["insert", "replace"])
                 && self.is_any_at(at + 1, &["into", "ignore", "low_priority", "delayed"]))
+            || (self.sqlite
+                && self.is_any_at(at, &["insert", "replace"])
+                && self.is_any_at(at + 1, &["into", "or"]))
+            || (self.sqlite && self.is_at(at, "update") && self.is_at(at + 1, "or"))
             || (self.is_at(at, "delete") && self.is_at(at + 1, "from"))
             || (self.is_at(at, "update") && self.is_name(at + 1) && !self.is_at(at + 1, "set"))
             || (self.is_at(at, "table") && self.is_name(at + 1))
@@ -381,7 +388,7 @@ impl Parser<'_> {
             () if self.is("select") => ScopeKind::Select,
             () if self.is("values") => ScopeKind::Values,
             () if self.is("insert") => ScopeKind::Insert,
-            () if self.mysql && self.is("replace") => ScopeKind::Insert,
+            () if (self.mysql || self.sqlite) && self.is("replace") => ScopeKind::Insert,
             () if self.is("update") => ScopeKind::Update,
             () if self.is("delete") => ScopeKind::Delete,
             () if self.is("merge") => ScopeKind::Merge,
@@ -449,6 +456,10 @@ impl Parser<'_> {
     fn modifiers(&mut self) {
         while self.mysql && self.is_any(MODIFIERS) {
             self.at += 1;
+        }
+        let ways = ["abort", "fail", "ignore", "replace", "rollback"];
+        if self.sqlite && self.is("or") && self.is_any_at(self.at + 1, &ways) {
+            self.at += 2;
         }
     }
 
@@ -1043,6 +1054,12 @@ impl Parser<'_> {
             self.close_parenthesis();
             self.eat(",");
         }
+        if self.sqlite && self.is("indexed") && self.next_is("by") {
+            self.at += 2;
+            self.name();
+        } else if self.sqlite && self.is("not") && self.next_is("indexed") {
+            self.at += 2;
+        }
         if self.is("tablesample") {
             self.at += 1;
             self.path();
@@ -1060,7 +1077,8 @@ impl Parser<'_> {
         let clause = self.is("set")
             || (self.is("values") && self.next_is("("))
             || (self.is("default") && self.next_is("values"))
-            || self.is("overriding");
+            || self.is("overriding")
+            || (self.sqlite && self.is("indexed") && self.next_is("by"));
         self.is_name(self.at) && !clause
     }
 
@@ -1277,7 +1295,22 @@ impl Parser<'_> {
             "left" | "right" => !before("("),
             // A function, although it is reserved.
             "values" if self.mysql => true,
-            _ if self.mysql && after("collate") => true,
+            // Between two values, where nothing else could be.
+            "glob" | "match" | "regexp" | "isnull" | "notnull" if self.sqlite => {
+                let starts = [
+                    "select", "where", "and", "or", "on", "by", "when", "then", "else",
+                ];
+                at > 0
+                    && !(self.is_any_at(at - 1, &starts)
+                        || self.kind(at - 1) == Some(TokenKind::Symbol)
+                            && !matches!(self.text(at - 1), ")" | "]"))
+            }
+            "exclude" if self.sqlite => {
+                let what = ["no", "current", "group", "ties"];
+                self.is_any_at(at + 1, &what)
+            }
+            "ties" | "no" | "others" if self.sqlite => after("exclude") || after("no"),
+            _ if (self.mysql || self.sqlite) && after("collate") => true,
             _ if self.mysql && UNITS.contains(&word.as_str()) => {
                 !before("(") && (1..=8).any(|back| at >= back && self.is_at(at - back, "interval"))
             }
@@ -1405,7 +1438,7 @@ impl Parser<'_> {
                 return;
             }
             // `begin select 1; select 2; end`
-            let in_body = self.mysql
+            let in_body = (self.mysql || self.sqlite)
                 && creates
                 && at > first
                 && self.is_any_at(at - 1, &[";", "begin", "then", "else", "loop", "do"]);

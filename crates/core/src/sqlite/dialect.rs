@@ -1,5 +1,6 @@
 use super::{
     copy::{Copy, Direction},
+    grammar::GRAMMAR,
     keywords::KEYWORDS,
     split,
     value::{Affinity, hex_digits, is_plain_integer, is_plain_number, is_plain_real, keeps_number},
@@ -9,9 +10,10 @@ use crate::{
     QueryError, Storage, TypeCategory,
     ddl::DdlWriter,
     dialect::{
-        Destruction, Dialect, Isolation, Keyword, LexRules, OnConflict, Risk, Shortened, Statement,
-        StatementClass, TokenKind, ValueKind, Vocabulary, tokens,
+        Destruction, Dialect, Isolation, Keyword, LexRules, Mistake, OnConflict, Risk, Shortened,
+        Statement, StatementClass, TokenKind, ValueKind, Vocabulary, tokens,
     },
+    sql::check::Grammar,
 };
 
 pub struct SqliteDialect;
@@ -28,6 +30,7 @@ pub(super) const RULES: LexRules = LexRules {
     // Triggers are taken care of by the driver's own way of splitting.
     routine_bodies: false,
     mysql: false,
+    sqlite: true,
 };
 
 /// Characters left of a value that is too long to show.
@@ -306,6 +309,37 @@ impl Dialect for SqliteDialect {
     }
 
     /// The order in which SQLite looks for names.
+    fn default_search_path_query(&self) -> Option<&'static str> {
+        self.search_path_query()
+    }
+
+    fn examining_settings(&self) -> Option<&'static str> {
+        Some("pragma query_only = on")
+    }
+
+    /// It is part of this program.
+    fn examines_freely(&self) -> bool {
+        true
+    }
+
+    fn mistake(&self, error: &QueryError) -> Option<Mistake> {
+        if error.code.as_deref() != Some("SQLITE_ERROR") {
+            return None;
+        }
+        let message = error.message.as_str();
+        let is_syntax = message.starts_with("near \"")
+            || message.starts_with("unrecognized token")
+            || message == "incomplete input";
+        Some(match is_syntax {
+            true => Mistake::Syntax,
+            false => Mistake::Names,
+        })
+    }
+
+    fn grammar(&self) -> Option<&'static Grammar> {
+        Some(&GRAMMAR)
+    }
+
     fn search_path_query(&self) -> Option<&'static str> {
         Some(
             "select name from pragma_database_list \

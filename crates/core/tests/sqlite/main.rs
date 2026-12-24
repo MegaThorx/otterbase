@@ -5,6 +5,7 @@
 mod common;
 
 mod admin;
+mod assist;
 mod catalog;
 mod connecting;
 mod data;
