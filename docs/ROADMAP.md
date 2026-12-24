@@ -70,6 +70,10 @@ In a schema with 5,000 tables, the table designer opens in 50 ms, or in 550 ms f
 others refer to (2026-12-24). Comparing two such schemas takes 0.2 to 0.6 s on another thread; the
 example `alter` of the core measures it.
 
+For tables of 1 million rows (2026-12-24, other builds running, servers in containers): comparing
+takes 2 to 8 s, changing 300,000 rows 6 to 16 s, and copying with a second comparison at the end 8
+to 43 s, all below 140 MB of memory. `compare_million.rs` in the tests of the core measures it.
+
 Loading 1 million rows of 8 columns takes about 0.8 s and brings memory to about 260 MB.
 Building the object tree's rows for 10,000 tables takes 1 to 3 ms, without reading or drawing them.
 
@@ -165,9 +169,9 @@ Each phase ends with something usable.
   (phases 1, 2, and 4 work on MySQL 8.4 and MariaDB 11. Of phase 3, renaming, the
   terminal, and checks by the server are for PostgreSQL only so far)
 - [x] 6.3 Import Excel, JSON, and XML
-- [ ] 6.5 Compare two schemas and generate a migration
-- [ ] 6.6 Compare and sync data between databases
-- [ ] 6.7 Copy tables between different database types
+- [x] 6.5 Compare two schemas and generate a migration
+- [x] 6.6 Compare and sync data between databases
+- [x] 6.7 Copy tables between different database types
 - [x] 6.8 Generate test data
 - [x] 9.7 Command line mode for scripted exports
 
@@ -194,7 +198,9 @@ Each phase ends with something usable.
 - 8.1 runs through systemd user timers, which call the command line mode. They only run while the
   user is signed in, unless `loginctl enable-linger` was used. Without systemd, jobs can be
   kept and run by hand.
-- 6.5 builds on the schema model and DDL generation from phase 3.
+- 6.5 builds on the schema model and DDL generation from phase 3. MySQL and MariaDB write
+  definitions differently, so between those two it only compares.
+- 6.7 leaves out views and routines, as nothing translates them.
 
 ## Not selected
 
