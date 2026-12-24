@@ -364,7 +364,9 @@ fn the_task_scheduler_takes_the_tasks() {
         system.install(&entry).unwrap();
         assert!(system.is_there(entry.id), "{:?}", entry.when);
         system.remove(entry.id).unwrap();
-        assert!(!system.is_there(entry.id));
+        // It can't be deleted twice. Wine finds everything it is asked for.
+        let name = format!("{PREFIX}{}", entry.id);
+        assert!(system.call(&["/delete", "/f", "/tn", &name]).is_err());
     }
 }
 

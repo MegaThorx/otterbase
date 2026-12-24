@@ -14,8 +14,10 @@ fi
 # Its own settings folders, so neither KDE nor Otterbase touches the real ones.
 home=$(mktemp -d "${TMPDIR:-/tmp}/otterbase-hidden.XXXXXX")
 trap 'rm -rf "$home"' EXIT INT TERM
-mkdir -p "$home/config" "$home/data" "$home/state"
+mkdir -p "$home/config" "$home/data" "$home/state" "$home/cache"
 export XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_STATE_HOME="$home/state"
+# KDE leaves a large file in there for each new data folder.
+export XDG_CACHE_HOME="$home/cache"
 # Its own bus starts the same services as the desktop's, except keychains: those
 # would use the real folders. crates/store/examples/mock_keychain.rs is one to try.
 mkdir "$home/services"
