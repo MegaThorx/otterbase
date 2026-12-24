@@ -83,10 +83,7 @@ pub(super) fn open(
     params: &ConnectionParams,
     shared: &Arc<Shared>,
 ) -> Result<Connection, ConnectError> {
-    let is_immutable = params
-        .options
-        .get(place::IMMUTABLE)
-        .is_some_and(|on| on == "true");
+    let is_immutable = is_immutable(params);
     let is_memory = params.file == ConnectionParams::IN_MEMORY;
     let uri = match params.options.get(MEMORY_NAME) {
         _ if !is_memory && params.file.is_empty() => {
@@ -178,17 +175,28 @@ fn set_up(
     shared: &Arc<Shared>,
     is_memory: bool,
 ) -> Result<(), rusqlite::Error> {
-    let seconds = params.options.get(place::BUSY_TIMEOUT);
-    let seconds = seconds.and_then(|seconds| seconds.parse().ok());
-    let limit = Duration::from_secs(seconds.unwrap_or(place::DEFAULT_BUSY_TIMEOUT).into());
+    let limit = busy_timeout(params);
     connection.busy_handler(Some(wait_for_lock(limit, shared.clone())))?;
     connection.authorizer(Some(watch(shared.clone(), is_memory)))?;
-    let checks_keys = params
-        .options
-        .get(place::FOREIGN_KEYS)
-        .is_none_or(|on| on != "off");
-    connection.pragma_update(None, "foreign_keys", checks_keys)?;
+    connection.pragma_update(None, "foreign_keys", checks_keys(params))?;
     add_regexp(connection)
+}
+
+/// Whether nobody changes the file, so that it is read without locks.
+pub(super) fn is_immutable(params: &ConnectionParams) -> bool {
+    let set = params.options.get(place::IMMUTABLE);
+    set.is_some_and(|on| on == "true")
+}
+
+pub(super) fn busy_timeout(params: &ConnectionParams) -> Duration {
+    let seconds = params.options.get(place::BUSY_TIMEOUT);
+    let seconds = seconds.and_then(|seconds| seconds.parse().ok());
+    Duration::from_secs(seconds.unwrap_or(place::DEFAULT_BUSY_TIMEOUT).into())
+}
+
+pub(super) fn checks_keys(params: &ConnectionParams) -> bool {
+    let set = params.options.get(place::FOREIGN_KEYS);
+    set.is_none_or(|on| on != "off")
 }
 
 /// SQLite's own way of waiting can't be interrupted.

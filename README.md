@@ -1,7 +1,7 @@
 # Otterbase
 
-A fast, native SQL client written in Rust. PostgreSQL on Linux first.
-See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan.
+A fast, native SQL client written in Rust. It works with PostgreSQL, MySQL,
+MariaDB, and SQLite, on Linux first. See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan.
 
 ## Run
 
@@ -19,6 +19,8 @@ all, as each connection says. Only Linux has a keychain so far, through the Secr
 
 A connection is encrypted if the server offers it. For databases outside your own machine or a
 trusted network, choose “Verify the authority and the host” in its settings.
+
+A database of SQLite is a file: `otterbase shop.db`, or drop it on the window.
 
 ## From a script
 

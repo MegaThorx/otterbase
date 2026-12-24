@@ -19,6 +19,7 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Core | Rust library without any interface code | | Shared by the app and the command line mode |
 | Postgres driver | tokio-postgres | MIT or Apache-2.0 | Streaming, COPY, and cancel, on connections we open ourselves |
 | MySQL driver | Our own client on mysql_common | MIT or Apache-2.0 | mysql_common does the login; rows, paging, and cancel are ours, as no permissive client takes our streams |
+| SQLite driver | SQLite 3.54.1 with rusqlite, compiled in | Public domain, MIT | No server, so each session has a thread of its own |
 | Local storage | SQLite with rusqlite | Public domain, MIT | Connections, history, saved queries, and tabs; never passwords |
 | Encryption | rustls with aws-lc-rs | Apache-2.0, ISC, MIT, and BSD-3-Clause | TLS in Rust |
 | SSH tunnels | The system's OpenSSH | not shipped | Respects `~/.ssh/config`, agents, hardware keys, and jump hosts |
@@ -69,6 +70,10 @@ display on the development machine, 2026-12-23:
 In a schema with 5,000 tables, the table designer opens in 50 ms, or in 550 ms for a table that all
 others refer to (2026-12-24). Comparing two such schemas takes 0.2 to 0.6 s on another thread; the
 example `alter` of the core measures it.
+
+SQLite, a table of 5 million rows and 6 columns in a file of 507 MB (2026-12-24, with other builds
+running): the first 10,000 rows are on screen after 22 ms. All of them take 4.3 s and 940 MB of memory.
+Jumping around in them takes 3.5 ms busy per frame. A join that would never end stops 15 ms after Cancel.
 
 Loading 1 million rows of 8 columns takes about 0.8 s and brings memory to about 260 MB.
 Building the object tree's rows for 10,000 tables takes 1 to 3 ms, without reading or drawing them.
@@ -181,7 +186,8 @@ Each phase ends with something usable.
 ### Later
 
 - [ ] Windows and macOS builds
-- [ ] More databases
+- [x] SQLite, with everything of phases 1 to 5 that it has
+- [ ] Other databases, such as SQL Server and Oracle
 
 ## Known constraints
 
@@ -228,6 +234,31 @@ These work differently:
 - Text in version comments, such as `/*!80000 … */`, isn't checked while typing.
 - The server is only asked about statements that can do nothing but calculate, as preparing the
   others can already run functions.
+
+## On SQLite
+
+These have no equivalent, so Otterbase doesn't offer them there: roles, sessions, locks, the server
+dashboard, the slowest queries, routines, events, sequences, types, comments, materialized views, and
+partitions. Encrypted databases, such as those of SQLCipher, can't be opened.
+
+These work differently:
+
+- Plans only name the steps. SQLite neither guesses nor measures how long they take.
+- A change that `alter table` can't do copies the table. The dialog says so and shows all of the SQL.
+  SQLite refuses a few, such as renaming something that a broken view names.
+- Renaming a column also renames it in the result of the views that show it. Views can't be renamed.
+- Changing only the kind of a value, from `5` to `'5'`, takes SQL. The grid shows both the same.
+- `regexp` works in Otterbase, but other programs may not have it. `like` ignores the case of A to Z only.
+- A backup is a copy of the database or SQL. A copy replaces all of `main` when it is restored, and
+  attached databases are backed up one at a time. SQL leaves out rows of FTS tables that don't keep
+  their text.
+- JSON files don't tell blobs from text in columns without a type. Numbers with more digits than SQLite
+  keeps are refused in an import.
+- Mistakes are marked one at a time for each statement, as SQLite stops at the first. There are no quick
+  fixes for them.
+- Switching write-ahead logging off again isn't offered.
+- Changes by other programs are noticed within a second or two. Tables that are open then offer to be
+  read again; they never do so by themselves.
 
 ## Not selected
 

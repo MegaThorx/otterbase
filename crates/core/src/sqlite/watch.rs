@@ -12,7 +12,11 @@ use std::{
 
 use async_trait::async_trait;
 
-use super::{dialect::SqliteDialect, open::MEMORY_NAME, place};
+use super::{
+    dialect::SqliteDialect,
+    open::{self, MEMORY_NAME},
+    place,
+};
 use crate::{
     ConnectionParams, Dialect as _, QueryError, Session,
     driver::{Outside, Watcher},
@@ -126,8 +130,8 @@ impl FileWatcher {
     pub fn new(params: &ConnectionParams) -> Option<Self> {
         let is_memory =
             params.file == ConnectionParams::IN_MEMORY || params.options.contains_key(MEMORY_NAME);
-        let is_immutable = params.options.contains_key(place::IMMUTABLE);
-        let main = (!is_memory && !is_immutable).then_some(("main", params.file.as_str()));
+        let main =
+            (!is_memory && !open::is_immutable(params)).then_some(("main", params.file.as_str()));
         let files = main.into_iter().chain(place::attached(params));
         let files: Vec<_> = files.map(|(name, path)| File::new(name, path)).collect();
         let own = Own::new(params);

@@ -8,6 +8,7 @@
 
 mod admin;
 mod backup;
+mod client;
 mod copy;
 mod ddl;
 mod definition;
@@ -38,6 +39,7 @@ use crate::{
     DriverConnection, QueryError, Session,
     admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
+    client::ClientProgram,
     data::TableDetails,
     driver::Watcher,
     transport::{Target, Transport},
@@ -118,6 +120,10 @@ impl Driver for Sqlite {
         _: Arc<dyn Transport>,
     ) -> Result<Box<dyn DriverConnection>, ConnectError> {
         Ok(Box::new(run::connect(params).await?))
+    }
+
+    fn client(&self) -> Option<&'static dyn ClientProgram> {
+        Some(&client::Shell)
     }
 
     fn watcher(&self, params: &ConnectionParams) -> Option<Box<dyn Watcher>> {

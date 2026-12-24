@@ -313,3 +313,48 @@ fn notices_what_others_do_to_the_file() {
         assert_eq!(next(6000), Some(Outside::Gone(file.path.clone())));
     }
 }
+
+/// Needs the program `sqlite3`, and says so if there is none.
+#[test]
+fn the_program_of_sqlite_opens_the_same() {
+    use std::{io::Write as _, process::Stdio};
+    let file = File::new("create table t (a); insert into t values (1)");
+    let run = |read_only: bool, sql: &str| {
+        let client = file.connection.client(None, read_only).unwrap();
+        let client = match client.recv_blocking().unwrap() {
+            Ok(client) => client,
+            Err(error) => {
+                eprintln!("SKIPPED: {error}");
+                return None;
+            }
+        };
+        let mut program = std::process::Command::new(client.program);
+        // Not what whoever runs the tests has set up.
+        program
+            .args(client.arguments)
+            .env("HOME", file.folder.path());
+        program
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut program = program.spawn().unwrap();
+        program
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(sql.as_bytes())
+            .unwrap();
+        let output = program.wait_with_output().unwrap();
+        let both = [output.stdout, output.stderr].concat();
+        Some(String::from_utf8(both).unwrap())
+    };
+    let sql = "pragma foreign_keys; insert into t values (2); select count(*) from t;";
+    let Some(said) = run(false, sql) else { return };
+    assert!(said.ends_with("1\n2\n"), "{said}");
+    let said = run(true, "insert into t values (3); select count(*) from t;").unwrap();
+    assert!(said.contains("readonly"), "{said}");
+    // It doesn't make a new file either.
+    std::fs::remove_file(&file.path).unwrap();
+    run(false, "create table u (a);").unwrap();
+    assert!(!std::path::Path::new(&file.path).exists());
+}
