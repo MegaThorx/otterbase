@@ -221,10 +221,14 @@ pub trait Administration: Send + Sync {
         &[]
     }
 
-    /// Whether each membership has settings of its own, for inheriting and for
-    /// becoming the group.
-    fn has_membership_options(&self, _server: &ServerInfo) -> bool {
-        false
+    /// The full name that a role will have.
+    fn role_name(
+        &self,
+        _server: &ServerInfo,
+        _before: Option<&RoleDetails>,
+        after: &RoleDetails,
+    ) -> String {
+        after.name.clone()
     }
 
     /// The statements that turn `before` into `after`. Without `before` the

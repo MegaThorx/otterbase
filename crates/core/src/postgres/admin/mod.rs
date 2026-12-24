@@ -55,8 +55,8 @@ impl Administration for PostgresAdministration {
         session.fetch(PREPARE).await.map(drop)
     }
 
-    fn terms(&self, _: &ServerInfo) -> Terms {
-        terms::TERMS
+    fn terms(&self, server: &ServerInfo) -> Terms {
+        terms::terms(server.major)
     }
 
     async fn activity(&self, session: &Session) -> Result<Activity, QueryError> {
@@ -170,10 +170,6 @@ impl Administration for PostgresAdministration {
 
     fn privileges(&self, server: &ServerInfo, kind: GrantKind) -> &'static [&'static str] {
         roles::privileges(server.major, kind)
-    }
-
-    fn has_membership_options(&self, server: &ServerInfo) -> bool {
-        server.major >= 16
     }
 
     fn change_role(

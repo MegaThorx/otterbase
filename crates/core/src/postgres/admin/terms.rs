@@ -1,9 +1,26 @@
 use crate::{
-    admin::{CONNECTIONS, Panel, ROWS_CHANGED, StatementOrder, Terms, cache_hits},
+    admin::{
+        CONNECTIONS, GrantKind, LOGIN, MembershipOption, Panel, ROWS_CHANGED, RoleAttribute,
+        RoleTerms, StatementOrder, Terms, cache_hits,
+    },
     chart::Unit,
 };
 
-pub const TERMS: Terms = Terms {
+/// Before 16, memberships had no settings of their own.
+pub fn terms(major: u32) -> Terms {
+    match major {
+        ..16 => Terms {
+            roles: RoleTerms {
+                membership_options: &[],
+                ..TERMS.roles
+            },
+            ..TERMS
+        },
+        _ => TERMS,
+    }
+}
+
+const TERMS: Terms = Terms {
     panels: &PANELS,
     throughput: ("Transactions", |rates| rates.commits + rates.rollbacks),
     has_database_scope: true,
@@ -23,6 +40,88 @@ pub const TERMS: Terms = Terms {
                   kept apart.",
     not_maintainable: "Some tables belong to others. Only their owner can do something about \
                        them.",
+    roles: ROLES,
+};
+
+const ROLES: RoleTerms = RoleTerms {
+    attributes: &[
+        LOGIN,
+        RoleAttribute {
+            id: "inherit",
+            label: "Has the privileges of its groups",
+            field: |role| &mut role.inherits,
+            is_special: false,
+        },
+        RoleAttribute {
+            id: "createdb",
+            label: "May create databases",
+            field: |role| &mut role.create_databases,
+            is_special: false,
+        },
+        RoleAttribute {
+            id: "createrole",
+            label: "May create other roles",
+            field: |role| &mut role.create_roles,
+            is_special: false,
+        },
+        RoleAttribute {
+            id: "replication",
+            label: "May start replication and backups",
+            field: |role| &mut role.replication,
+            is_special: true,
+        },
+        RoleAttribute {
+            id: "bypassrls",
+            label: "Bypasses row security",
+            field: |role| &mut role.bypasses_policies,
+            is_special: true,
+        },
+        RoleAttribute {
+            id: "superuser",
+            label: "Superuser: may do everything",
+            field: |role| &mut role.superuser,
+            is_special: true,
+        },
+    ],
+    kinds: &[
+        (GrantKind::Database, "Database"),
+        (GrantKind::Schema, "Schema"),
+        (GrantKind::Table, "Table or view"),
+        (GrantKind::Column, "Column"),
+        (GrantKind::Sequence, "Sequence"),
+        (GrantKind::Routine, "Function"),
+        (GrantKind::Type, "Type"),
+        (GrantKind::Language, "Language"),
+        (GrantKind::ForeignWrapper, "Foreign data wrapper"),
+        (GrantKind::ForeignServer, "Foreign server"),
+        (GrantKind::Tablespace, "Tablespace"),
+        (GrantKind::FutureTables, "Future tables"),
+        (GrantKind::FutureSequences, "Future sequences"),
+        (GrantKind::FutureRoutines, "Future functions"),
+        (GrantKind::FutureTypes, "Future types"),
+        (GrantKind::FutureSchemas, "Future schemas"),
+    ],
+    has_everyone: true,
+    name_hint: "",
+    has_comment: true,
+    has_expiry: true,
+    membership_options: &[
+        MembershipOption {
+            label: "inherits",
+            field: |member| &mut member.inherit,
+            is_exclusive: false,
+        },
+        MembershipOption {
+            label: "may become it",
+            field: |member| &mut member.set,
+            is_exclusive: false,
+        },
+    ],
+    has_grant_options: true,
+    remove_password: "Remove the password",
+    weak_password: "password is kept as MD5, which is easy to break: set it again",
+    has_owners: true,
+    only_members: false,
 };
 
 const PANELS: [Panel; 9] = [

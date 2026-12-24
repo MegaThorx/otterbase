@@ -1,5 +1,9 @@
+use super::super::introspect::Version;
 use crate::{
-    admin::{CONNECTIONS, Panel, ROWS_CHANGED, StatementOrder, Terms, cache_hits},
+    admin::{
+        CONNECTIONS, GrantKind, LOGIN, MembershipOption, Panel, ROWS_CHANGED, RoleTerms,
+        StatementOrder, Terms, cache_hits,
+    },
     chart::Unit,
 };
 
@@ -25,10 +29,53 @@ pub const MYSQL: Terms = Terms {
                   without the few MB that InnoDB always keeps. Tables that share one file all \
                   show the same.",
     not_maintainable: "",
+    roles: ROLES,
 };
 
-/// It keeps no example of a statement, and there is nothing else to say.
-pub const MARIADB: Terms = MYSQL;
+const ROLES: RoleTerms = RoleTerms {
+    // Anything else is granted like any other privilege.
+    attributes: &[LOGIN],
+    kinds: &[
+        (GrantKind::Schema, "Database"),
+        (GrantKind::Table, "Table or view"),
+        (GrantKind::Column, "Column"),
+        (GrantKind::Routine, "Function"),
+        (GrantKind::Procedure, "Procedure"),
+    ],
+    has_everyone: false,
+    name_hint: "name@host, or only the name for any host",
+    has_comment: true,
+    has_expiry: false,
+    membership_options: &[MembershipOption {
+        label: "on from login",
+        field: |member| &mut member.inherit,
+        is_exclusive: false,
+    }],
+    has_grant_options: false,
+    remove_password: "No password: whoever knows the name can log in",
+    weak_password: "password is kept in the old way, which is easy to break: set it again",
+    has_owners: false,
+    only_members: false,
+};
+
+/// It keeps no example of a statement, and its roles are something else than
+/// its users.
+pub fn mariadb(version: Version) -> Terms {
+    Terms {
+        roles: RoleTerms {
+            has_everyone: version.number >= (10, 11, 0),
+            has_comment: false,
+            membership_options: &[MembershipOption {
+                label: "on from login",
+                field: |member| &mut member.inherit,
+                is_exclusive: true,
+            }],
+            only_members: true,
+            ..ROLES
+        },
+        ..MYSQL
+    }
+}
 
 const PANELS: [Panel; 9] = [
     CONNECTIONS,

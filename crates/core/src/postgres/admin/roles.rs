@@ -84,7 +84,7 @@ pub async fn read(session: &Session) -> Result<Roles, QueryError> {
             comment: row.string(10),
             member_of: member_of.collect(),
             is_system: row.bool(12),
-            password: PasswordState::Unknown,
+            ..RoleDetails::default()
         };
         if row.bool(13) {
             roles.current = role.name.clone();
@@ -235,6 +235,7 @@ select * from found order by is_owner, kind, schema, name, detail limit {}",
     Ok(Grants {
         grants,
         is_cut: rows.len() > MOST,
+        ..Grants::default()
     })
 }
 
@@ -322,6 +323,7 @@ pub fn privileges(major: u32, kind: GrantKind) -> &'static [&'static str] {
         | GrantKind::Language
         | GrantKind::ForeignWrapper
         | GrantKind::ForeignServer => &["USAGE"],
+        GrantKind::Everywhere | GrantKind::ServerItself | GrantKind::Procedure => &[],
     }
 }
 

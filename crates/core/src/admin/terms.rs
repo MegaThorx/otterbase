@@ -1,5 +1,5 @@
 use crate::{
-    admin::{Rates, Sample, StatementOrder},
+    admin::{GrantKind, Membership, Rates, RoleDetails, Sample, StatementOrder},
     chart::{ChartKind, Unit},
 };
 
@@ -24,6 +24,86 @@ pub struct Terms {
     pub tables_note: &'static str,
     /// What to say about a table that this user can't look after.
     pub not_maintainable: &'static str,
+    pub roles: RoleTerms,
+}
+
+/// What there is to know and to change about roles.
+#[derive(Debug, Clone, Copy)]
+pub struct RoleTerms {
+    pub attributes: &'static [RoleAttribute],
+    /// What something can be granted on, apart from the server as a whole.
+    pub kinds: &'static [(GrantKind, &'static str)],
+    /// Something can be granted to all roles at once.
+    pub has_everyone: bool,
+    pub name_hint: &'static str,
+    pub has_comment: bool,
+    /// A password can stop working at some time.
+    pub has_expiry: bool,
+    /// The settings of each membership, apart from adding others.
+    pub membership_options: &'static [MembershipOption],
+    /// Each privilege can come with the right to pass it on. Otherwise, that
+    /// is a privilege of its own.
+    pub has_grant_options: bool,
+    /// What it means to have none.
+    pub remove_password: &'static str,
+    pub weak_password: &'static str,
+    /// Objects belong to roles, and can be given to others. Otherwise, some
+    /// only run with the rights of a role.
+    pub has_owners: bool,
+    /// A role that may not log in has nothing but members.
+    pub only_members: bool,
+}
+
+/// Something that a role may or may not do anywhere.
+#[derive(Debug, Clone, Copy)]
+pub struct RoleAttribute {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub field: fn(&mut RoleDetails) -> &mut bool,
+    /// Only a superuser can hand it out.
+    pub is_special: bool,
+}
+
+pub const LOGIN: RoleAttribute = RoleAttribute {
+    id: "login",
+    label: "May log in",
+    field: |role| &mut role.can_login,
+    is_special: false,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct MembershipOption {
+    pub label: &'static str,
+    /// On if it is missing.
+    pub field: fn(&mut Membership) -> &mut Option<bool>,
+    /// Only for one group at a time.
+    pub is_exclusive: bool,
+}
+
+impl RoleTerms {
+    const NONE: Self = Self {
+        attributes: &[],
+        kinds: &[],
+        has_everyone: false,
+        name_hint: "",
+        has_comment: false,
+        has_expiry: false,
+        membership_options: &[],
+        has_grant_options: false,
+        remove_password: "Remove the password",
+        weak_password: "",
+        has_owners: false,
+        only_members: false,
+    };
+
+    pub fn name_of(&self, kind: GrantKind) -> &'static str {
+        let known = self.kinds.iter().find(|(other, _)| *other == kind);
+        known.map_or(kind.name(), |(_, name)| name)
+    }
+
+    pub fn has(&self, kind: GrantKind) -> bool {
+        self.kinds.iter().any(|(other, _)| *other == kind)
+    }
 }
 
 /// A chart of the dashboard.
@@ -123,6 +203,7 @@ impl Default for Terms {
             has_dead_rows: false,
             tables_note: "",
             not_maintainable: "",
+            roles: RoleTerms::NONE,
         }
     }
 }

@@ -375,7 +375,7 @@ fn server_info(version: &str) -> ServerInfo {
             extensions: false,
             row_policies: false,
             copy: false,
-            roles: false,
+            roles: true,
             sessions: true,
             monitoring: true,
             statement_statistics: true,

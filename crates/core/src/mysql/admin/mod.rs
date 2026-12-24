@@ -8,6 +8,7 @@ mod maintenance;
 mod metrics;
 mod plan_blocks;
 mod plan_tree;
+mod roles;
 mod search;
 mod statements;
 mod terms;
@@ -19,10 +20,11 @@ use super::{dialect::MySqlDialect, introspect::Version};
 use crate::{
     Dialect as _, QueryError, Rows, ServerInfo, Session,
     admin::{
-        Activity, Administration, ExplainOptions, IndexHealth, IndexReport, MaintenanceReport,
-        MaintenanceTarget, MaintenanceTask, Measuring, Overview, Plan, PlanFacts, Sample, Scope,
+        Activity, Administration, ExplainOptions, GrantChange, GrantKind, GrantObject, Grantee,
+        Grants, IndexHealth, IndexReport, MaintenanceReport, MaintenanceTarget, MaintenanceTask,
+        Measuring, Overview, PasswordChange, Plan, PlanFacts, RoleDetails, Roles, Sample, Scope,
         SearchTable, ServerSession, Statements, StatementsQuery, TableHealth, TableSearch, Terms,
-        Tip, ValueSearch,
+        Tie, Tip, ValueSearch,
     },
 };
 
@@ -109,7 +111,7 @@ impl Administration for MySqlAdministration {
 
     fn terms(&self, server: &ServerInfo) -> Terms {
         match is_maria(server) {
-            true => terms::MARIADB,
+            true => terms::mariadb(Version::of(server)),
             false => terms::MYSQL,
         }
     }
@@ -220,6 +222,57 @@ impl Administration for MySqlAdministration {
         number(session, "select connection_id()")
             .await
             .map(|id| id as i64)
+    }
+
+    async fn roles(&self, session: &Session) -> Result<Roles, QueryError> {
+        roles::read(session).await
+    }
+
+    async fn grants(&self, session: &Session, grantee: &Grantee) -> Result<Grants, QueryError> {
+        roles::grants(session, grantee).await
+    }
+
+    async fn grantable(
+        &self,
+        session: &Session,
+        kind: GrantKind,
+    ) -> Result<Vec<GrantObject>, QueryError> {
+        roles::grantable(session, kind).await
+    }
+
+    fn privileges(&self, server: &ServerInfo, kind: GrantKind) -> &'static [&'static str] {
+        roles::privileges(server, kind)
+    }
+
+    fn role_name(
+        &self,
+        server: &ServerInfo,
+        before: Option<&RoleDetails>,
+        after: &RoleDetails,
+    ) -> String {
+        roles::name_of(server, before, after)
+    }
+
+    fn change_role(
+        &self,
+        server: &ServerInfo,
+        before: Option<&RoleDetails>,
+        after: &RoleDetails,
+        password: &PasswordChange,
+    ) -> Vec<String> {
+        roles::change(server, before, after, password)
+    }
+
+    fn drop_role(&self, name: &str, _: Option<&str>) -> Vec<String> {
+        roles::drop_role(name)
+    }
+
+    async fn role_ties(&self, session: &Session, name: &str) -> Result<Vec<Tie>, QueryError> {
+        roles::ties(session, name).await
+    }
+
+    fn change_grants(&self, grantee: &Grantee, changes: &[GrantChange]) -> Vec<String> {
+        roles::change_grants(grantee, changes)
     }
 
     async fn searchable(

@@ -2,7 +2,9 @@
 //! change accounts, and reset statistics, so they only run on the servers of
 //! `scripts/test-admin up mysql`.
 
+#[path = "../common/mod.rs"]
 mod common;
+mod roles;
 
 use std::time::Duration;
 

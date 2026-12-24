@@ -12,13 +12,23 @@ pub fn redact<'a>(sql: &'a str, rules: &LexRules) -> Cow<'a, str> {
     let mut out = String::new();
     let mut copied = 0;
     let mut previous = [""; 2];
+    // Whether the statement says how somebody logs in, or sets a password.
+    let mut is_login = false;
+    let mut sets_password = false;
+    let mut follows_equals = false;
     for token in tokens(sql, rules) {
         let text = &sql[token.range.clone()];
         match token.kind {
             TokenKind::Comment => continue,
             TokenKind::String => {
                 let is = |ix: usize, word: &str| previous[ix].eq_ignore_ascii_case(word);
-                let secret = is(1, "password") || (is(0, "identified") && is(1, "by"));
+                let secret = is(1, "password")
+                    || (is(0, "password") && is(1, "("))
+                    || (is_login
+                        && ["by", "as", "using", "replace"]
+                            .iter()
+                            .any(|word| is(1, word)))
+                    || (sets_password && follows_equals);
                 let clean = match secret {
                     true => Some(format!("'{HIDDEN}'")),
                     false => redact_text(text),
@@ -31,8 +41,15 @@ pub fn redact<'a>(sql: &'a str, rules: &LexRules) -> Cow<'a, str> {
             }
             _ => {}
         }
+        if token.kind == TokenKind::Semicolon {
+            (is_login, sets_password) = (false, false);
+        }
+        is_login |= text.eq_ignore_ascii_case("identified");
+        sets_password |=
+            previous[1].eq_ignore_ascii_case("set") && text.eq_ignore_ascii_case("password");
         // `password = '…'` counts as well.
-        if text != "=" {
+        follows_equals = text == "=";
+        if !follows_equals {
             previous = [previous[1], text];
         }
     }
@@ -123,6 +140,22 @@ mod tests {
                 "options (user 'u', password '***')",
             ),
             ("set password = 'x'", "set password = '***'"),
+            (
+                "set password for a@b = 'x'; set a = 'x'",
+                "set password for a@b = '***'; set a = 'x'",
+            ),
+            (
+                "set password = password('x')",
+                "set password = password('***')",
+            ),
+            (
+                "alter user a identified with p as 'x' comment 'y'",
+                "alter user a identified with p as '***' comment 'y'",
+            ),
+            (
+                "alter user a identified by 'x' replace 'y'; select 1 as 'y'",
+                "alter user a identified by '***' replace '***'; select 1 as 'y'",
+            ),
             (
                 "connection 'host=h password=x user=u'",
                 "connection 'host=h password=*** user=u'",
