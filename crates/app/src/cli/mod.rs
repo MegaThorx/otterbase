@@ -229,7 +229,7 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
         let report = watch(cli, job.start(opened), interrupted())?;
         if !cli.quiet {
             for note in &report.notes {
-                tell(&note);
+                tell(note);
             }
             tell(format_args!("{}.", report.summary));
         }

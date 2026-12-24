@@ -99,7 +99,7 @@ fn search(
                 let vault = Vault::new(otterbase_store::keychain());
                 let known = vault.credentials(profile.id, profile.remember, &profile.params);
                 if let Some(problem) = &known.problem {
-                    tell(&problem);
+                    tell(problem);
                 }
                 known.credentials
             }
@@ -171,7 +171,7 @@ fn answer(prompt: Prompt) {
     match &prompt.question {
         Question::Password { user, refused } => {
             if let Some(refused) = refused {
-                tell(&refused);
+                tell(refused);
             }
             if let Some(password) = secret(format!("Password for {user}: ")) {
                 prompt.answer(Password::new(password));
@@ -196,12 +196,12 @@ fn answer(prompt: Prompt) {
             }
         }
         Question::Confirm { text } => {
-            tell(&text);
+            tell(text);
             if says_yes() {
                 prompt.accept();
             }
         }
-        Question::Notice { text } => tell(&text),
+        Question::Notice { text } => tell(text),
     }
 }
 
