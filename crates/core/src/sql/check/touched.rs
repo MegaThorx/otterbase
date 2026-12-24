@@ -70,6 +70,26 @@ impl Touched {
         touched
     }
 
+    /// What only the session itself knows after all of it was committed. The
+    /// rest can be seen by everybody then.
+    pub fn of_session(sql: &str, statements: &[Statement], dialect: &dyn Dialect) -> Self {
+        let mut touched = Self::default();
+        for statement in statements {
+            let text = &sql[statement.body.clone()];
+            let words: Vec<_> = tokens(text, dialect.lex_rules())
+                .filter(|token| token.kind == TokenKind::Word)
+                .map(|token| text[token.range].to_ascii_lowercase())
+                .collect();
+            let first = words.first().map(String::as_str).unwrap_or_default();
+            let is_temporary = || words.iter().any(|word| word.contains("temp"));
+            let makes = NAMED.contains(&first) || HARMLESS.contains(&first);
+            if !makes || is_temporary() || words.iter().any(|word| word == "set_config") {
+                touched.add(text, dialect);
+            }
+        }
+        touched
+    }
+
     /// Also counts what this statement does.
     pub fn add(&mut self, statement: &str, dialect: &dyn Dialect) {
         let mut words = tokens(statement, dialect.lex_rules())

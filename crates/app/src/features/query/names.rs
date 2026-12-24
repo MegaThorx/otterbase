@@ -603,7 +603,7 @@ pub(super) fn context_menu(
         .menu("Go to definition", command("query.definition"))
         .menu("Go to next use", command("query.next_use"))
         .menu("Rename…", command("query.rename_name"))
-        .menu("Fixes and changes…", command("query.fixes"))
+        .menu("Fixes and changes…", Box::new(ToggleCodeActions))
         .separator();
     menu.menu("Cut", Box::new(gpui_kit::base::input::Cut))
         .menu("Copy", Box::new(gpui_kit::base::input::Copy))

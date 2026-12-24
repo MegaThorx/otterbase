@@ -196,6 +196,40 @@ fn finds_wrong_names_before_anything_has_run(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn knows_what_the_tab_has_made(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    if connect(&mut app).is_none() {
+        return;
+    }
+    let schema = format!("assist_{}", Uuid::new_v4().simple());
+    let editor = tab(
+        &mut app,
+        &format!("select a, b from {schema}.t; select a, b from assist_temp"),
+    );
+    // Neither is there yet.
+    wait_for_marks(&mut app, &editor, 2);
+    let run = |app: &mut TestApp, sql: &str| {
+        app.update(|_, cx| editor.update(cx, |this, cx| this.run_sql(sql.to_owned(), cx)));
+        app.wait(|_, cx| !editor.read(cx).is_running(cx));
+        settle(app);
+    };
+    // Others don't see the first table until it is committed, and never the
+    // second one.
+    let make = format!(
+        "create temp table assist_temp (a int); begin; create schema {schema}; \
+         create table {schema}.t (a int)"
+    );
+    run(&mut app, &make);
+    assert!(marks(&mut app, &editor).is_empty());
+    run(&mut app, "commit");
+    let found = wait_for_marks(&mut app, &editor, 1);
+    assert!(found[0].starts_with("b:"), "{found:?}");
+    run(&mut app, &format!("drop schema {schema} cascade"));
+    let found = wait_for_marks(&mut app, &editor, 1);
+    assert!(found[0].contains(&schema), "{found:?}");
+}
+
+#[gpui_kit::test]
 fn asks_the_server_if_allowed(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     app.update(|_, cx| problems::ASK_SERVER.set(true, cx));

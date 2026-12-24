@@ -137,6 +137,9 @@ impl QueryEditor {
             self.transaction = now;
             cx.notify();
         }
+        if now == TransactionState::None && !self.outcome.read(cx).is_busy() {
+            self.session_rests(cx);
+        }
     }
 
     pub(super) fn commit(&mut self, cx: &mut Context<Self>) {

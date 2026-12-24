@@ -142,8 +142,10 @@ pub(super) struct Problems {
     from_run: Option<Found>,
     /// The length of the text the ranges belong to.
     length: usize,
-    /// What this tab's session has changed.
+    /// What this tab's session has changed and only it knows.
     touched: Touched,
+    /// The same for changes that everybody sees once they are committed.
+    uncommitted: Touched,
     cache: Arc<Mutex<Cache>>,
     /// Names about which the server and the catalog agreed, and when.
     trusted: HashMap<Arc<BTreeSet<String>>, Instant>,
@@ -301,6 +303,7 @@ impl Problems {
             from_run: None,
             length: 0,
             touched: Touched::default(),
+            uncommitted: Touched::default(),
             cache: Arc::default(),
             trusted: HashMap::new(),
             read_again: HashMap::new(),
@@ -375,12 +378,14 @@ impl QueryEditor {
     pub(super) fn facts(&self, cx: &App) -> Facts {
         let connection = self.next_connection(cx);
         let state = State::global(cx);
+        let mut touched = self.problems.touched.clone();
+        touched.extend(&self.problems.uncommitted);
         Facts {
             text: self.editor.read(cx).text().clone(),
             dialect: self.dialect(cx),
             catalog: connection.and_then(|id| state.catalogs.read(cx).catalog(id)),
             path: self.path_known.then(|| self.search_path.clone()),
-            touched: self.problems.touched.clone(),
+            touched,
             off: switched_off(cx),
         }
     }
@@ -418,20 +423,32 @@ impl QueryEditor {
     /// Remembers what the session of this tab is about to change.
     pub(super) fn session_runs(&mut self, sql: &str, cx: &mut Context<Self>) {
         let dialect = self.dialect(cx);
-        let mut touched = Touched::of(sql, &dialect.split(sql), dialect);
+        let statements = dialect.split(sql);
+        let mut touched = Touched::of_session(sql, &statements, dialect);
         touched.extend(&self.problems.touched);
-        if touched != self.problems.touched {
-            self.problems.touched = touched;
+        self.problems.touched = touched;
+        let changes = Touched::of(sql, &statements, dialect);
+        self.problems.uncommitted.extend(&changes);
+        if !changes.is_empty() {
+            self.check_again(cx);
+        }
+    }
+
+    /// Once a change is committed, the server tells others about it as well.
+    pub(super) fn session_rests(&mut self, cx: &mut Context<Self>) {
+        let problems = &mut self.problems;
+        if !problems.uncommitted.is_empty() {
+            problems.uncommitted = Touched::default();
+            problems.trusted.clear();
+            problems.read_again.clear();
             self.check_again(cx);
         }
     }
 
     /// A new session knows nothing of what the old one did.
     pub(super) fn session_is_new(&mut self, cx: &mut Context<Self>) {
-        if !self.problems.touched.is_empty() {
-            self.problems.touched = Touched::default();
-            self.check_again(cx);
-        }
+        self.problems.touched = Touched::default();
+        self.session_rests(cx);
     }
 
     fn check_after(&mut self, wait: Duration, typing: bool, cx: &mut Context<Self>) {
