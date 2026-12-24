@@ -19,7 +19,7 @@ use otterbase_store::{RunState, Schedule, SecretError, Store, StoreError, Vault}
 use uuid::Uuid;
 
 use super::{MailSettings, Need, Work};
-use crate::ui;
+use crate::{cli::tell, ui};
 
 /// How often the page sees how far a run is.
 const PULSE: Duration = Duration::from_millis(700);
@@ -92,7 +92,7 @@ pub mod code {
             ErrorKind::Invalid => USAGE,
             ErrorKind::Connection => CONNECTION,
             ErrorKind::Refused => REFUSED,
-            ErrorKind::File => FILE,
+            ErrorKind::File | ErrorKind::Closed => FILE,
             ErrorKind::Data => DATA,
             ErrorKind::Program => PROGRAM,
             ErrorKind::Cancelled => CANCELLED,
@@ -121,7 +121,7 @@ struct Log<'a> {
 impl Log<'_> {
     fn say(&mut self, line: impl Into<String>) {
         let line = line.into();
-        eprintln!("{line}");
+        tell(&line);
         self.lines.push(line);
         if self.lines.len() > MAX_LINES {
             // The start tells what this is, the end what went wrong.

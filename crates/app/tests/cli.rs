@@ -413,6 +413,64 @@ fn works_with_database_files() {
     assert!(run("select count(*) from b").ends_with("\n303\n"));
 }
 
+/// As after `2>&1 | head`: it ends without a word, and without a panic.
+#[test]
+fn ends_quietly_if_nobody_listens() {
+    let folder = tempfile::tempdir().unwrap();
+    let setup = Setup {
+        folder,
+        url: String::new(),
+    };
+    fs::write(setup.path("a.db"), "").unwrap();
+    let many = "with recursive n (i) as (select 1 union all select i + 1 from n where i < 100000) \
+                select i from n";
+    let closed = || std::io::pipe().unwrap().1;
+    let run = |sql, is_deaf: bool| {
+        let mut command = setup.command(&["run", "--url", "a.db", "-e", sql]);
+        command.stdout(closed());
+        match is_deaf {
+            true => command.stderr(closed()),
+            false => command.stderr(Stdio::piped()),
+        };
+        let output = command.spawn().unwrap().wait_with_output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(run(many, true), (Some(5), String::new()));
+    assert_eq!(run("select nonsense", true).0, Some(1));
+    let (code, said) = run(many, false);
+    assert_eq!(code, Some(5));
+    assert!(
+        !said.contains("panicked") && !said.contains("written"),
+        "{said}"
+    );
+    let mut list = setup.command(&["connections"]);
+    let status = list.stdout(closed()).stderr(closed()).status().unwrap();
+    assert!(matches!(status.code(), Some(0 | 5)), "{status}");
+
+    // Neither the job nor the place to save one may be a database.
+    setup.ok(&["run", "-q", "--url", "a.db", "-e", "create table a (id)"]);
+    let before = fs::read(setup.path("a.db")).unwrap();
+    setup.fails(
+        &["job", "--url", "a.db", "a.db"],
+        2,
+        "is an SQLite database",
+    );
+    let save = [
+        "run",
+        "--url",
+        "a.db",
+        "-e",
+        "select 1",
+        "--save-job",
+        "a.db",
+    ];
+    setup.fails(&save, 5, "is a database");
+    assert_eq!(fs::read(setup.path("a.db")).unwrap(), before);
+}
+
 #[test]
 fn compares_syncs_and_copies() {
     let Some(setup) = setup() else { return };

@@ -27,6 +27,7 @@ use super::{
         IfTable, ImportArgs, OnConflict, OutputArgs, PartArgs, RestoreArgs, RunArgs, SnapshotArgs,
         SyncArgs,
     },
+    tell,
 };
 
 /// `schema.table`, with quotes around names that hold a point. The schema is
@@ -326,7 +327,7 @@ pub fn import(
                         from: from.clone(),
                         to,
                     }),
-                    None => eprintln!("The table has no column for “{from}”."),
+                    None => tell(format_args!("The table has no column for “{from}”.")),
                 }
             }
             if columns.is_empty() {

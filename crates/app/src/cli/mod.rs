@@ -9,7 +9,8 @@ mod jobs;
 mod schedule;
 
 use std::{
-    io::{IsTerminal as _, Write as _},
+    fmt::Display,
+    io::{IsTerminal as _, Read as _, Write as _},
     path::Path,
     process::ExitCode,
     sync::Arc,
@@ -23,7 +24,7 @@ use otterbase_core::{
     compare::Other,
     dialect::Risk,
     driver,
-    transfer::{Archive, Control, Job, JobError, Report, Running, Sql},
+    transfer::{Archive, Control, ErrorKind, Job, JobError, Report, Running, Sql, open_input},
 };
 
 use crate::schedule::{Need, code};
@@ -34,6 +35,8 @@ use args::{Cli, Command, CompareArgs, ConnectionArgs, CopyArgs, RestoreArgs, Syn
 pub struct Failure {
     code: u8,
     message: String,
+    /// Nobody reads any more what this writes, so there is nobody to tell.
+    is_quiet: bool,
 }
 
 impl Failure {
@@ -41,6 +44,7 @@ impl Failure {
         Self {
             code,
             message: message.into(),
+            is_quiet: false,
         }
     }
 
@@ -71,7 +75,10 @@ impl Failure {
 
 impl From<JobError> for Failure {
     fn from(error: JobError) -> Self {
-        Self::new(code::of(error.kind), error.message)
+        Self {
+            is_quiet: error.kind == ErrorKind::Closed,
+            ..Self::new(code::of(error.kind), error.message)
+        }
     }
 }
 
@@ -86,7 +93,9 @@ pub fn run() -> Option<ExitCode> {
     Some(match execute(&cli) {
         Ok(code) => ExitCode::from(code),
         Err(failure) => {
-            eprintln!("{}", failure.message);
+            if !failure.is_quiet {
+                tell(&failure.message);
+            }
             ExitCode::from(failure.code)
         }
     })
@@ -139,7 +148,9 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
         Command::Backup(args) => Some(jobs::backup(args)?),
         Command::Snapshot(args) => Some(jobs::snapshot(args)?),
         Command::Job { file, .. } => {
-            let text = std::fs::read_to_string(file).map_err(|error| {
+            let mut text = String::new();
+            let read = open_input(file)?.reader.read_to_string(&mut text);
+            read.map_err(|error| {
                 Failure::file(format!("{} can't be read: {error}", file.display()))
             })?;
             let job = serde_json::from_str(&text).map_err(|error| {
@@ -218,9 +229,9 @@ fn execute(cli: &Arc<Cli>) -> Result<u8, Failure> {
         let report = watch(cli, job.start(opened), interrupted())?;
         if !cli.quiet {
             for note in &report.notes {
-                eprintln!("{note}");
+                tell(&note);
             }
-            eprintln!("{}.", report.summary);
+            tell(format_args!("{}.", report.summary));
         }
         Ok(if report.is_partial { code::PARTIAL } else { 0 })
     })();
@@ -273,7 +284,7 @@ fn prepare(
                 let plan = copy.plan(connection, control)?;
                 for table in &plan.tables {
                     for note in &table.notes {
-                        eprintln!("{}: {note}", table.to);
+                        tell(format_args!("{}: {note}", table.to));
                     }
                 }
                 let sql = plan.statements(connection.dialect()).join(";\n");
@@ -313,7 +324,20 @@ fn print_rows(names: &[String], rows: &[Vec<Option<String>>]) -> Result<(), Fail
 fn print(text: &str) -> Result<(), Failure> {
     let mut out = std::io::stdout().lock();
     let written = out.write_all(text.as_bytes()).and_then(|()| out.flush());
-    written.map_err(|error| Failure::file(format!("Standard output can't be written: {error}")))
+    written.map_err(|error| Failure {
+        is_quiet: error.kind() == std::io::ErrorKind::BrokenPipe,
+        ..Failure::file(format!("Standard output can't be written: {error}"))
+    })
+}
+
+/// A line for whoever watches. Unlike `eprintln!`, it doesn't mind if nobody
+/// does any more, as after `2>&1 | head`.
+pub fn tell(line: impl Display) {
+    tell_part(format_args!("{line}\n"));
+}
+
+fn tell_part(text: impl Display) {
+    _ = write!(std::io::stderr().lock(), "{text}");
 }
 
 fn save(job: &Job, path: &std::path::Path) -> Result<u8, Failure> {
@@ -322,6 +346,9 @@ fn save(job: &Job, path: &std::path::Path) -> Result<u8, Failure> {
     text.push('\n');
     if path == std::path::Path::new("-") {
         return print(&text).map(|()| 0);
+    }
+    if driver::by_file(path).is_some() {
+        return Err(Failure::file(format!("{} is a database.", path.display())));
     }
     let written = std::fs::write(path, text);
     written
@@ -379,7 +406,7 @@ fn watch(
     let clear = |is_open: &mut bool| {
         if std::mem::take(is_open) {
             // Back to the start of the line, and nothing after it.
-            eprint!("\r\x1b[2K");
+            tell_part(format_args!("\r\x1b[2K"));
         }
     };
     let mut cancelled = std::pin::pin!(interrupted);
@@ -414,7 +441,7 @@ fn watch(
             }
             News::Line(line) if shows => {
                 clear(&mut is_open);
-                eprintln!("{line}");
+                tell(&line);
             }
             News::Line(_) => {}
             News::Progress(None) => break,
@@ -433,10 +460,10 @@ fn watch(
                 match in_terminal {
                     true => {
                         let short: String = text.chars().take(78).collect();
-                        eprint!("{short}");
+                        tell_part(&short);
                         is_open = true;
                     }
-                    false => eprintln!("{text}"),
+                    false => tell(&text),
                 }
             }
         }
@@ -444,7 +471,7 @@ fn watch(
     clear(&mut is_open);
     while let Ok(line) = lines.try_recv() {
         if shows {
-            eprintln!("{line}");
+            tell(&line);
         }
     }
     Ok(running.result_blocking()?)
