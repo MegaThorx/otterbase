@@ -17,7 +17,7 @@ pub(super) fn find(error: &QueryError, statement: &str) -> Option<usize> {
         // A syntax error, which is where the quoted text starts.
         "1064" | "1149" => rest(message, statement),
         // Unknown columns, tables, functions, and the like.
-        "1051" | "1052" | "1054" | "1091" | "1109" | "1146" | "1305" | "1630" | "4161" => {
+        "1051" | "1052" | "1054" | "1091" | "1109" | "1146" | "1305" | "1582" | "1630" | "4161" => {
             named(message, statement)
         }
         _ => None,

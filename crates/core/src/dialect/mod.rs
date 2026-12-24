@@ -56,6 +56,11 @@ pub trait Dialect: Send + Sync + 'static {
         format!("cast({expression} as char)")
     }
 
+    /// What comes before the digits when bytes are written as hex.
+    fn bytes_prefix(&self) -> &'static str {
+        "\\x"
+    }
+
     /// Whether what is [`printed`](Self::printed) is exactly this text, down to
     /// upper and lower case.
     fn prints(&self, expression: &str, type_name: &str, text: &str) -> String {
@@ -358,6 +363,12 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Makes a session look for names in these schemas. `None` if that takes
+    /// more than a statement.
+    fn look_in(&self, _path: &[String]) -> Option<String> {
+        None
+    }
+
     /// Asks which schemas, tables, and functions with these names there are
     /// now. Each row has `schema`, `relation`, or `routine`, then the schema,
     /// the name, and for relations the columns with a comma between them.
@@ -377,6 +388,12 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// What to say about an error from examining a statement, if it is right in
+    /// any session. Others depend on tables that only one of them knows.
+    fn certain_mistake(&self, _error: &QueryError) -> Option<String> {
+        None
+    }
+
     /// `schema.name`, always quoted.
     fn qualified_name(&self, schema: &str, name: &str) -> String {
         let name = self.quote_identifier(name);
@@ -393,9 +410,10 @@ pub trait Dialect: Send + Sync + 'static {
         ix.ok().map(|ix| keywords[ix])
     }
 
-    /// What [`check`](crate::sql::check::check) has to know. `None` if it can't
-    /// judge the SQL of this database.
-    fn grammar(&self) -> Option<&'static crate::sql::check::Grammar> {
+    /// What [`check`](crate::sql::check::check) has to know, also about the
+    /// server if there is one. `None` if it can't judge the SQL of this
+    /// database.
+    fn grammar(&self, _server: Option<&ServerInfo>) -> Option<&'static crate::sql::check::Grammar> {
         None
     }
 

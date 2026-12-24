@@ -7,6 +7,9 @@ pub struct Features {
     pub databases: bool,
     /// Every object belongs to a role.
     pub owners: bool,
+    /// Names of columns, keys, and routines that only differ in upper and lower
+    /// case are different, and routines can share one if their arguments differ.
+    pub exact_names: bool,
     /// Something can be dropped with all that needs it.
     pub cascade: bool,
     pub materialized_views: bool,

@@ -73,7 +73,7 @@ fn names_in_changes() {
     check_names("replace into t (a) select b from u", "t:t s:a c:b t:u");
     check_names(
         "update t a join u b on a.id = b.id set a.x = b.y where b.z order by c limit 3",
-        "t:t t:u c:a.id c:b.id s:a.x c:b.y c:b.z c:c",
+        "t:t t:u c:a.id c:b.id c:a.x c:b.y c:b.z c:c",
     );
     check_names(
         "delete a, b.* from t a join u b on a.x = b.x where c",

@@ -2,9 +2,18 @@
 
 use gpui_kit::ImageFormat;
 
-/// The bytes behind the text of a binary value, such as `\x00ff`.
+/// The digits of a binary value, such as `\x00ff` or, on MySQL, `0x00FF`.
+fn digits(text: &str) -> Option<&str> {
+    text.strip_prefix("\\x").or_else(|| text.strip_prefix("0x"))
+}
+
+pub fn is_hex(text: &str) -> bool {
+    digits(text).is_some()
+}
+
+/// The bytes behind the text of a binary value.
 pub fn decode(text: &str) -> Option<Vec<u8>> {
-    let digits = text.strip_prefix("\\x")?.as_bytes();
+    let digits = digits(text)?.as_bytes();
     let digit = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
     if !digits.len().is_multiple_of(2) {
         return None;
@@ -16,10 +25,11 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-pub fn encode(bytes: &[u8]) -> String {
+/// `prefix` is [`Dialect::bytes_prefix`](otterbase_core::Dialect::bytes_prefix).
+pub fn encode(bytes: &[u8], prefix: &str) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(2 + bytes.len() * 2);
-    out.push_str("\\x");
+    out.push_str(prefix);
     for byte in bytes {
         out.push(DIGITS[usize::from(byte >> 4)] as char);
         out.push(DIGITS[usize::from(byte & 15)] as char);
@@ -111,10 +121,12 @@ mod tests {
     #[test]
     fn bytes_survive_as_text() {
         let bytes: Vec<u8> = (0..=255).collect();
-        assert_eq!(decode(&encode(&bytes)), Some(bytes));
+        for prefix in ["\\x", "0x"] {
+            assert_eq!(decode(&encode(&bytes, prefix)).as_ref(), Some(&bytes));
+        }
         assert_eq!(decode("\\x"), Some(Vec::new()));
         assert_eq!(decode("\\xABcd"), Some(vec![0xab, 0xcd]));
-        for wrong in ["", "00", "\\x0", "\\xzz", "\\xé0"] {
+        for wrong in ["", "00", "0x0", "\\x0", "\\xzz", "\\xé0"] {
             assert_eq!(decode(wrong), None, "{wrong}");
         }
     }

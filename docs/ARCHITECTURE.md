@@ -502,6 +502,11 @@ password is never an argument. The door closes when it is dropped, so keep it wh
 runs. `features/terminal` draws the program with GPUI; `alacritty_terminal` runs and
 understands it.
 
+For MySQL and MariaDB, `mysql/client.rs` does it with the door that backups use. Otterbase plays
+the server at a private socket until the program is in, and logs in on the real one itself. So the
+program needs no password and never sees one. The user's option files count in the terminal, as
+for `psql`, but where to connect is an argument and comes after them.
+
 ### Encryption and SSH
 
 `transport/tls.rs` follows libpq's `sslmode`, including its files in `~/.postgresql`. A
@@ -765,8 +770,19 @@ asks the server with `Dialect::names_query`, and reads what is outdated again. `
 lets the server read a statement without running it. That is off by default, since servers may write
 mistakes into their log. `features/query/names.rs` has everything about the name at the cursor.
 
-`Connection::routines_naming` finds the functions that have to change with the name of an object,
-and `Dialect::rename` writes the statement. `features/rename.rs` shows all of it before it runs.
+MySQL and MariaDB have a parser of their own in `check/parse/mysql.rs`, and `MySqlRules` in the
+grammar says what the server at hand knows. `fixtures/valid_mysql.sql` and its relatives hold what
+must stay without a mark. `tests/mysql/checking.rs` also breaks each statement in many ways and
+asks the server about every error found. Preparing a statement can run functions there, so
+`mysql/examine.rs` decides which ones the server gets to see.
+
+`Connection::naming` finds the code that has to change with the name of an object. On Postgres,
+`Dialect::rename` writes the statement. Where the server doesn't follow names into code,
+`Naming::plan` makes a `Plan` with everything in it: `DdlWriter::code` finds the body in a
+definition, and new texts are tried under another name before anything changes. For each definer
+that a rename sets, something empty is made first, as only some users may do that. A name that
+exists is refused by `Changed::is_taken`, because a plan would drop what has it.
+`features/rename.rs` shows all of it before it runs.
 
 ## Tests
 

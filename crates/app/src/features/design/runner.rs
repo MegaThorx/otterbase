@@ -49,6 +49,8 @@ pub struct Failure {
     pub error: QueryError,
     /// Whether some of it is final. Then the plan doesn't fit any longer.
     pub partly: bool,
+    /// How many of the first steps are final.
+    pub applied: usize,
 }
 
 #[derive(Default)]
@@ -217,6 +219,7 @@ impl Runner {
                 sql,
                 error: *error,
                 partly: plan.count(applied) > 0 || uncertain,
+                applied,
             };
             cx.emit(RunnerEvent::Failed(Rc::new(failure)));
         }

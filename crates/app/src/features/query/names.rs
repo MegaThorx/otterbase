@@ -554,9 +554,12 @@ impl QueryEditor {
     /// Where the text names an object of the database, and that text.
     pub fn places_of(&self, object: &ObjectRef, cx: &App) -> Task<(Rope, Vec<Place>)> {
         let (facts, object) = (self.facts(cx), object.clone());
+        let exact = { &facts.server }
+            .as_ref()
+            .is_none_or(|server| server.exact_table_names);
         cx.background_spawn(async move {
             let sql = facts.text.to_string();
-            let found = with_script(&facts, &sql, |script| places(script, &object));
+            let found = with_script(&facts, &sql, |script| places(script, &object, exact));
             (facts.text, found)
         })
     }

@@ -255,6 +255,12 @@ impl Dashboard {
             .enumerate()
             .filter(|(_, (panel, _))| !panel.is_global || self.scope == Scope::Server)
             .collect();
+        // A quiet server reads nothing, and then there is no share of hits.
+        let is_quiet = self.moments.iter().filter(|m| m.rates.is_some()).count() > 1;
+        let empty = match is_quiet {
+            true => "Nothing to measure yet",
+            false => "Waiting for numbers…",
+        };
         let rows = shown.chunks(columns).map(|row| {
             let missing = columns - row.len();
             h_flex()
@@ -278,7 +284,7 @@ impl Dashboard {
                                                 .text_center()
                                                 .text_sm()
                                                 .text_color(cx.theme().muted_foreground)
-                                                .child("Waiting for numbers…"),
+                                                .child(empty),
                                         )
                                     })
                                     .when(!is_waiting, |this| this.child((*view).clone())),

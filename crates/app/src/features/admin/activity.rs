@@ -530,12 +530,12 @@ impl ActivityView {
                         .text_color(theme.muted_foreground),
                 )
                 .child(match self.activity.hides_locks {
-                    true => "Who waits for a lock isn't shown to you",
+                    true => "The server doesn't show who waits for a lock",
                     false => "Nobody waits for a lock",
                 })
                 .child(div().text_sm().text_color(theme.muted_foreground).child(
                     match self.activity.hides_locks {
-                        true => "The server only shows it to users with more privileges.",
+                        true => "What would change that stands above.",
                         false => "As soon as a session blocks another, both appear here.",
                     },
                 ))

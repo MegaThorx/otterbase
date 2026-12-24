@@ -34,6 +34,22 @@ pub fn private_folder() -> io::Result<TempDir> {
     builder.tempdir_in(Path::new("/tmp"))
 }
 
+/// The first command that `choose` has for this system or one of those it is
+/// made from. They go by their short names, such as `debian`.
+pub fn for_this_system(choose: impl Fn(&str) -> Option<&'static str>) -> Option<String> {
+    for_system(&std::fs::read_to_string("/etc/os-release").ok()?, choose)
+}
+
+pub fn for_system(release: &str, choose: impl Fn(&str) -> Option<&'static str>) -> Option<String> {
+    let value = |name: &str| {
+        let line = release.lines().find_map(|line| line.strip_prefix(name))?;
+        Some(line.trim_matches('"').to_owned())
+    };
+    let ids = [value("ID="), value("ID_LIKE=")];
+    let mut ids = ids.iter().flatten().flat_map(|ids| ids.split_whitespace());
+    ids.find_map(choose).map(str::to_owned)
+}
+
 /// Ends the program even if this process is killed.
 pub fn die_with_us(command: &mut Command) {
     #[cfg(target_os = "linux")]

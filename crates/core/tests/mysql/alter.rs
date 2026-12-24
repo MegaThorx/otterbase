@@ -172,6 +172,7 @@ impl<'a> Bench<'a> {
             definitions: true,
             only: None,
             dependents: false,
+            mentions: false,
         };
         let read = self.connection.introspect(what);
         let mut catalog = read.recv_blocking().unwrap().unwrap();

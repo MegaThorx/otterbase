@@ -102,6 +102,72 @@ impl Changed {
         })
     }
 
+    /// Whether something else has the name that an object is to get, as far as
+    /// the catalog knows. It would have to go otherwise. `exact_tables` says
+    /// whether the server tells tables apart by upper and lower case.
+    pub fn is_taken(
+        ddl: &dyn DdlWriter,
+        from: &Catalog,
+        object: &ObjectRef,
+        name: &ObjectName,
+        exact_tables: bool,
+    ) -> bool {
+        let own = match object.kind.is_part() {
+            true => object.detail.as_deref().unwrap_or_default(),
+            false => &object.name.name,
+        };
+        let new = name.name.as_str();
+        let exact = match object.kind {
+            ObjectKind::Relation(_) | ObjectKind::Sequence => exact_tables,
+            _ => ddl.features().exact_names,
+        };
+        let same = |a: &str, b: &str| a == b || (!exact && a.to_lowercase() == b.to_lowercase());
+        // The object itself is no obstacle to another case of its name.
+        let clashes = |other: &str| other != own && same(other, new);
+        let schema_of_it = match object.kind.is_part() {
+            true => &object.name.schema,
+            false => &name.schema,
+        };
+        let Some(schema) = from.schema(schema_of_it) else {
+            return false;
+        };
+        let moves = !object.kind.is_part() && object.name.schema != name.schema;
+        let clashes = |other: &str| clashes(other) || (moves && same(other, new));
+        let relations = || {
+            let relations = schema.relations.iter().map(|other| &other.name);
+            relations.chain(schema.sequences.iter().map(|other| &other.name))
+        };
+        let table = || schema.relation(&object.name.name);
+        match object.kind {
+            ObjectKind::Relation(_) | ObjectKind::Sequence => {
+                relations().any(|other| clashes(other))
+            }
+            ObjectKind::Routine(kind) => schema.routines.iter().any(|other| {
+                let signature = object.detail.as_deref().unwrap_or_default();
+                other.kind == kind
+                    && clashes(&other.name)
+                    && (!exact || other.signature == signature)
+            }),
+            ObjectKind::Event => schema.events.iter().any(|other| clashes(&other.name)),
+            ObjectKind::Column => {
+                table().is_some_and(|table| table.columns.iter().any(|c| clashes(&c.name)))
+            }
+            ObjectKind::Index => {
+                table().is_some_and(|table| table.indexes.iter().any(|i| clashes(&i.name)))
+            }
+            ObjectKind::Constraint => {
+                table().is_some_and(|table| table.constraints.iter().any(|c| clashes(&c.name)))
+            }
+            ObjectKind::ForeignKey => {
+                table().is_some_and(|table| table.foreign_keys.iter().any(|k| clashes(&k.name)))
+            }
+            ObjectKind::Trigger => {
+                table().is_some_and(|table| table.triggers.iter().any(|t| clashes(&t.name)))
+            }
+            _ => false,
+        }
+    }
+
     /// Changes the owner, the comment, or both. `None` stands for what stays.
     pub fn describe(
         from: &Catalog,

@@ -4,13 +4,22 @@ use std::{any::Any, ffi::OsString, fmt, path::PathBuf};
 
 use async_trait::async_trait;
 
-use crate::Connection;
+use crate::{Connection, ServerInfo};
 
 /// A driver's own command line program.
 #[async_trait]
 pub trait ClientProgram: Send + Sync {
     /// What it is called, such as `psql`.
     fn name(&self) -> &'static str;
+
+    /// The same for a server that is known, as relatives call theirs
+    /// differently.
+    fn name_for(&self, _server: &ServerInfo) -> &'static str {
+        self.name()
+    }
+
+    /// What it is installed with, such as `PostgreSQL`.
+    fn comes_with(&self) -> &'static str;
 
     /// Finds the program and opens a way to the server for it. A password must
     /// never end up among the arguments, which everyone on the computer can

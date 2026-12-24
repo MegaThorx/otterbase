@@ -1,6 +1,8 @@
 //! Finds out what the names of a statement stand for, and what is wrong with
 //! them. Wherever something isn't known for certain, it assumes the best.
 
+mod mysql;
+
 use std::{cell::Cell, collections::HashSet, ops::Range, rc::Rc};
 
 use super::{Fix, Grammar, Known, Problem, ProblemKind, closest, tree::*};
@@ -27,6 +29,7 @@ pub(super) fn check<'a>(
         known: *known,
         problems: Vec::new(),
         seen: Vec::new(),
+        links: Vec::new(),
         levels: 0,
     };
     binder.statement(statement, None, None);
@@ -67,6 +70,8 @@ struct Level<'a> {
     plain: Vec<(&'a str, usize)>,
     /// Whether `plain` has all there are.
     complete: bool,
+    /// What its result is called, where that can be used as well.
+    aliases: Rc<[&'a str]>,
 }
 
 /// A query and those around it.
@@ -74,6 +79,8 @@ struct Level<'a> {
 struct Scope<'a, 'e> {
     level: &'e Level<'a>,
     outer: Option<&'e Scope<'a, 'e>>,
+    /// Whether the aliases of the level count here, not only in queries inside.
+    aliases: bool,
 }
 
 struct Ctes<'a, 'e> {
@@ -107,6 +114,9 @@ struct Binder<'a> {
     problems: Vec<Problem>,
     /// The tables of all columns so far. `None` if it could be any.
     seen: Vec<Option<Place>>,
+    /// The tables that a condition of a join brings together, with the number
+    /// of their level. `None` if one isn't clear.
+    links: Vec<(usize, Option<Vec<usize>>)>,
     levels: usize,
 }
 
@@ -152,13 +162,13 @@ impl<'a> Binder<'a> {
         let names: Vec<&str> = match schema {
             Some(name) if self.known.touched.has(&name.text) => return None,
             Some(name) => vec![&name.text],
-            None if self.known.touched.path() => return None,
+            None if self.known.touched.path(self.known.search_path) => return None,
             None => self.known.search_path?.iter().map(|s| &**s).collect(),
         };
         let mut found = Vec::new();
         for name in names {
-            match catalog.schema(name) {
-                Some(schema) if schema.loaded => found.push(&**schema),
+            match self.schema(catalog, name) {
+                Some(schema) if schema.loaded => found.push(schema),
                 Some(_) => return None,
                 // A path may name schemas that don't exist.
                 None if schema.is_none() && !name.starts_with("pg_") => {}
@@ -173,7 +183,7 @@ impl<'a> Binder<'a> {
         let Some(catalog) = self.catalog() else {
             return false;
         };
-        if catalog.schema(&name.text).is_some()
+        if self.schema(catalog, &name.text).is_some()
             || self.known.touched.has(&name.text)
             || name.text.starts_with("pg_")
         {
@@ -205,6 +215,50 @@ impl<'a> Binder<'a> {
         fixes.collect()
     }
 
+    // --- Which names are the same ---
+
+    /// For columns and functions.
+    fn same(&self, one: &str, other: &str) -> bool {
+        one == other || (self.grammar.mysql.is_some() && ignoring_case(one, other))
+    }
+
+    /// For tables, schemas, and their aliases.
+    fn same_table(&self, one: &str, other: &str) -> bool {
+        let ignores_case = |rules: super::MySqlRules| !rules.exact_tables;
+        one == other || (self.grammar.mysql.is_some_and(ignores_case) && ignoring_case(one, other))
+    }
+
+    fn same_schema(&self, one: &str, other: &str) -> bool {
+        let is_virtual = self.grammar.mysql.is_some() && mysql::is_virtual(one);
+        self.same_table(one, other) || (is_virtual && ignoring_case(one, other))
+    }
+
+    fn schema(&self, catalog: &'a Catalog, name: &str) -> Option<&'a Schema> {
+        let found = catalog.schema(name).map(|schema| &**schema);
+        found.or_else(|| {
+            let mut schemas = catalog.schemas.iter();
+            let found = schemas.find(|schema| self.same_schema(&schema.name, name));
+            found.map(|schema| &**schema)
+        })
+    }
+
+    fn relation_in(&self, schema: &'a Schema, name: &str) -> Option<&'a Relation> {
+        schema.relation(name).or_else(|| {
+            self.grammar.mysql?;
+            let ignores_case = mysql::is_virtual(&schema.name);
+            schema.relations.iter().find(|relation| {
+                self.same_table(&relation.name, name)
+                    || (ignores_case && ignoring_case(&relation.name, name))
+            })
+        })
+    }
+
+    /// The name of a column as the table has it.
+    fn listed(&self, columns: &Columns<'a>, name: &str) -> Option<&'a str> {
+        let mut names = columns.names.iter().flatten();
+        names.find(|own| self.same(own, name)).copied()
+    }
+
     fn relation_columns(relation: &'a Relation) -> Columns<'a> {
         let names = relation.columns.iter().map(|c| Some(c.name.as_str()));
         Columns {
@@ -233,13 +287,16 @@ impl<'a> Binder<'a> {
             return nothing;
         };
         for schema in &schemas {
-            if let Some(relation) = schema.relation(&name.text) {
+            if let Some(relation) = self.relation_in(schema, &name.text) {
                 return (Self::relation_columns(relation), Some((schema, relation)));
             }
             // A sequence can be read like a table, and indexes have names too.
             if schema.sequence(&name.text).is_some() {
                 return nothing;
             }
+        }
+        if self.grammar.mysql.is_some() && mysql::may_exist(&name.text, &schemas) {
+            return nothing;
         }
         let fixes = self.table_fixes(name, schema, &schemas);
         let message = match schema {
@@ -275,9 +332,14 @@ impl<'a> Binder<'a> {
         fixes
     }
 
-    fn routines(schemas: &[&'a Schema], name: &str) -> Vec<&'a Routine> {
+    fn routines(&self, schemas: &[&'a Schema], name: &str) -> Vec<&'a Routine> {
         let mut found = Vec::new();
         for schema in schemas {
+            if self.grammar.mysql.is_some() {
+                let same = |routine: &&Routine| ignoring_case(&routine.name, name);
+                found.extend(schema.routines.iter().filter(same));
+                continue;
+            }
             let from = schema.routines.partition_point(|r| r.name.as_str() < name);
             let same = schema.routines[from..].iter();
             found.extend(same.take_while(|routine| routine.name == name));
@@ -311,12 +373,16 @@ impl<'a> Binder<'a> {
                 let scope = Scope {
                     level: &level,
                     outer,
+                    aliases: false,
                 };
                 for assignment in &update.set {
                     this.expr(&assignment.value, &scope, with);
                 }
                 this.condition(update.condition.as_ref(), &update.from, 1, &scope, with);
                 this.returning(&update.returning, level, outer, with)
+            }),
+            Statement::Modify(modify) => self.with(&modify.with, outer, with, |this, with| {
+                this.modify(modify, outer, with)
             }),
             Statement::Delete(delete) => self.with(&delete.with, outer, with, |this, with| {
                 if delete.condition.is_none() && !delete.by_cursor {
@@ -328,6 +394,7 @@ impl<'a> Binder<'a> {
                 let scope = Scope {
                     level: &level,
                     outer,
+                    aliases: false,
                 };
                 this.condition(delete.condition.as_ref(), &delete.from, 1, &scope, with);
                 this.returning(&delete.returning, level, outer, with)
@@ -359,7 +426,11 @@ impl<'a> Binder<'a> {
         let Some(target) = level.tables.first().cloned() else {
             return Columns::default();
         };
-        for name in ["old", "new"] {
+        let rows: &[_] = match self.grammar.mysql {
+            Some(_) => &[],
+            None => &["old", "new"],
+        };
+        for name in rows.iter().copied() {
             let row = Table {
                 name: Some(name),
                 schema: None,
@@ -375,6 +446,7 @@ impl<'a> Binder<'a> {
         let scope = Scope {
             level: &level,
             outer,
+            aliases: false,
         };
         self.outputs(output, &scope, with)
     }
@@ -420,7 +492,11 @@ impl<'a> Binder<'a> {
         let mut before = HashSet::new();
         for column in columns {
             self.column_of(&table, column);
-            if !before.insert(&column.text) {
+            let name = match self.grammar.mysql {
+                Some(_) => column.text.to_lowercase(),
+                None => column.text.clone(),
+            };
+            if !before.insert(name) {
                 let message = format!("“{}” is here twice.", column.text);
                 self.add(
                     ProblemKind::DuplicateName,
@@ -459,7 +535,21 @@ impl<'a> Binder<'a> {
         self.assigned(&insert.columns, &level);
         if let Some(rows) = &insert.rows {
             self.insert_count(insert, rows, relation.map(|(_, relation)| relation));
-            let given = self.query(rows, outer, with);
+            let given = match (self.grammar.mysql, &rows.body) {
+                // A value can use the columns before it.
+                (Some(_), Body::Values(values)) => {
+                    let scope = Scope {
+                        level: &level,
+                        outer,
+                        aliases: false,
+                    };
+                    for value in values.iter().flatten() {
+                        self.expr(value, &scope, with);
+                    }
+                    Columns::default()
+                }
+                _ => self.query(rows, outer, with),
+            };
             self.insert_query_count(insert, rows, &given, relation.map(|(_, relation)| relation));
         }
         if let Some(conflict) = &insert.conflict {
@@ -467,6 +557,7 @@ impl<'a> Binder<'a> {
                 let scope = Scope {
                     level: &level,
                     outer,
+                    aliases: false,
                 };
                 for target in &conflict.target {
                     self.expr(target, &scope, with);
@@ -487,13 +578,20 @@ impl<'a> Binder<'a> {
             });
             let mut all = level.clone();
             all.tables.extend(row.map(Rc::new));
-            let scope = Scope { level: &all, outer };
+            let scope = Scope {
+                level: &all,
+                outer,
+                aliases: false,
+            };
             for assignment in &conflict.set {
                 self.expr(&assignment.value, &scope, with);
             }
             if let Some(condition) = &conflict.condition {
                 self.expr(condition, &scope, with);
             }
+        }
+        if let Some(duplicate) = &insert.duplicate {
+            self.duplicate(duplicate, insert, &level, outer, with);
         }
         self.returning(&insert.returning, level, outer, with)
     }
@@ -539,6 +637,16 @@ impl<'a> Binder<'a> {
         relation: Option<&Relation>,
     ) {
         let message = match (insert.columns.len(), relation) {
+            (0, Some(relation)) if self.grammar.mysql.is_some() => {
+                let all = relation.columns.len();
+                if given == all || relation.columns.iter().any(mysql::is_invisible) {
+                    return;
+                }
+                let has = count_of(all, "column");
+                let are = if given == 1 { "is" } else { "are" };
+                let given = count_of(given, "value");
+                format!("The table has {has}, but there {are} {given}.")
+            }
             // Without names, columns at the end may be missing.
             (0, Some(relation)) if given > relation.columns.len() => {
                 let has = count_of(relation.columns.len(), "column");
@@ -605,7 +713,7 @@ impl<'a> Binder<'a> {
             }
             if with.ctes[..ix]
                 .iter()
-                .any(|other| other.name.text == cte.name.text)
+                .any(|other| self.same_table(&other.name.text, &cte.name.text))
             {
                 let message = format!("There is already a query “{}”.", cte.name.text);
                 let range = cte.name.range.clone();
@@ -673,6 +781,7 @@ impl<'a> Binder<'a> {
             let scope = Scope {
                 level: &nothing,
                 outer,
+                aliases: false,
             };
             for limit in &query.limit {
                 this.expr(limit, &scope, with);
@@ -703,6 +812,7 @@ impl<'a> Binder<'a> {
                 let scope = Scope {
                     level: &nothing,
                     outer,
+                    aliases: false,
                 };
                 for value in rows.iter().flatten() {
                     self.expr(value, &scope, with);
@@ -763,7 +873,7 @@ impl<'a> Binder<'a> {
             return;
         };
         let known = columns.complete && columns.names.iter().all(Option::is_some);
-        if known && !columns.names.contains(&Some(&*name.text)) {
+        if known && self.listed(columns, &name.text).is_none() {
             let names = columns.names.iter().flatten().copied();
             let fixes = self.renames(&name.text, name.range.clone(), names);
             let message = format!("The result has no column “{}”.", name.text);
@@ -783,11 +893,15 @@ impl<'a> Binder<'a> {
         outer: Outer<'a, '_>,
         with: With<'a, '_>,
     ) -> Columns<'a> {
+        if self.grammar.mysql.is_some() {
+            return self.my_select(select, order, outer, with);
+        }
         let mut level = self.level();
         self.tables(&select.from, &mut level, outer, with);
         let scope = Scope {
             level: &level,
             outer,
+            aliases: false,
         };
         let columns = self.outputs(&select.output, &scope, with);
         self.condition(select.condition.as_ref(), &select.from, 0, &scope, with);
@@ -894,6 +1008,9 @@ impl<'a> Binder<'a> {
     fn duplicates(&mut self, level: &Level<'a>) {
         for (ix, table) in level.tables.iter().enumerate() {
             let same = |other: &&Rc<Table>| {
+                if self.grammar.mysql.is_some() {
+                    return self.is_same_place(other, table);
+                }
                 // Tables of two schemas may have the same name.
                 other.name == table.name
                     && (other.renamed || table.renamed || other.schema == table.schema)
@@ -929,10 +1046,12 @@ impl<'a> Binder<'a> {
             tables: level.tables.clone(),
             plain: std::mem::take(&mut level.plain),
             complete: std::mem::replace(&mut level.complete, true),
+            aliases: Rc::default(),
         };
         let around = Scope {
             level: &before,
             outer,
+            aliases: false,
         };
         let outer = Some(&around);
         let first = level.tables.len();
@@ -944,16 +1063,16 @@ impl<'a> Binder<'a> {
         let right_complete = level.complete;
         level.complete = left_complete && right_complete;
         match &join.condition {
-            Condition::Cross => {}
+            Condition::Cross | Condition::Missing => {}
             Condition::Natural => {
                 let (left, right) = level.plain.split_at(middle.1);
                 let same: Vec<&str> = left
                     .iter()
                     .map(|(name, _)| *name)
-                    .filter(|name| right.iter().any(|(other, _)| other == name))
+                    .filter(|name| right.iter().any(|(other, _)| self.same(other, name)))
                     .collect();
                 if level.complete {
-                    merge(&mut level.plain, middle.1, &same);
+                    self.merge(&mut level.plain, middle.1, &same);
                 } else {
                     // Any of them may be one or two.
                     level.plain.clear();
@@ -962,8 +1081,9 @@ impl<'a> Binder<'a> {
             Condition::Using(names) => {
                 for name in names {
                     let (left, right) = level.plain.split_at(middle.1);
-                    let has =
-                        |side: &[(&str, usize)]| side.iter().any(|(own, _)| *own == name.text);
+                    let has = |side: &[(&str, usize)]| {
+                        side.iter().any(|(own, _)| self.same(own, &name.text))
+                    };
                     let side = if !has(left) && left_complete {
                         "left"
                     } else if !has(right) && right_complete {
@@ -988,20 +1108,35 @@ impl<'a> Binder<'a> {
                     );
                 }
                 let names: Vec<&str> = names.iter().map(|name| name.text.as_str()).collect();
-                merge(&mut level.plain, middle.1, &names);
+                self.merge(&mut level.plain, middle.1, &names);
             }
             Condition::On(condition) => {
                 // Only the tables of this join can be used, but others get a
                 // place, so that the numbers stay the same.
-                let scope = Scope { level, outer };
+                let scope = Scope {
+                    level,
+                    outer,
+                    aliases: false,
+                };
                 let seen = self.seen.len();
                 self.expr(condition, &scope, with);
+                let used = self.seen[seen..].iter().map(|place| Some((*place)?.1));
+                self.links.push((level.id, used.collect()));
                 self.join_condition(condition, seen, level, first..middle.0);
             }
         }
         level.complete &= before.complete;
         let own = std::mem::replace(&mut level.plain, before.plain);
         level.plain.extend(own);
+    }
+
+    /// Makes one column of two, for `using` and `natural`.
+    fn merge(&self, plain: &mut Vec<(&str, usize)>, middle: usize, names: &[&str]) {
+        let mut ix = 0;
+        plain.retain(|(name, _)| {
+            ix += 1;
+            ix <= middle || !names.iter().any(|other| self.same(other, name))
+        });
     }
 
     /// A join whose condition compares a table with itself is a mistake.
@@ -1049,7 +1184,11 @@ impl<'a> Binder<'a> {
         with: With<'a, '_>,
     ) -> Table<'a> {
         let alias = item.alias.as_ref();
-        let inside = Scope { level, outer };
+        let inside = Scope {
+            level,
+            outer,
+            aliases: false,
+        };
         match &item.source {
             Source::Table(path) => self.table(path, alias, &item.columns, with, item.range.clone()),
             Source::Query(statement) => {
@@ -1136,7 +1275,7 @@ impl<'a> Binder<'a> {
             return None;
         }
         let schemas = self.schemas(schema)?;
-        let routines = Self::routines(&schemas, &own.text);
+        let routines = self.routines(&schemas, &own.text);
         let catalog = self.catalog()?;
         // `unnest(a, b)` has two.
         if own.text == "unnest" || routines.is_empty() {
@@ -1191,7 +1330,10 @@ impl<'a> Binder<'a> {
         if let [name] = path {
             let mut around = with;
             while let Some(ctes) = around {
-                if let Some(cte) = ctes.known.iter().rev().find(|cte| cte.name == name.text) {
+                if let Some(cte) = {
+                    let mut known = ctes.known.iter().rev();
+                    known.find(|cte| self.same_table(cte.name, &name.text))
+                } {
                     cte.used.set(true);
                     table.columns = renamed(cte.columns.clone(), names);
                     table.one_row = cte.one_row;
@@ -1298,6 +1440,9 @@ impl<'a> Binder<'a> {
             [schema, name] => (name, Some(schema)),
             _ => return,
         };
+        if let Some(rules) = self.grammar.mysql {
+            return self.my_function(call, name, schema, rules);
+        }
         if call.special
             || self.known.touched.has(&name.text)
             || schema.is_some_and(|schema| self.schema_is_unknown(schema))
@@ -1308,7 +1453,7 @@ impl<'a> Binder<'a> {
             return;
         };
         // A type works like a function that converts to it.
-        if !Self::routines(&schemas, &name.text).is_empty()
+        if !self.routines(&schemas, &name.text).is_empty()
             || schemas.iter().any(|schema| {
                 schema.data_type(&name.text).is_some() || schema.relation(&name.text).is_some()
             })
@@ -1332,7 +1477,7 @@ impl<'a> Binder<'a> {
         let elsewhere = catalog.into_iter().flat_map(|catalog| &catalog.schemas);
         let mut fixes: Vec<Fix> = Vec::new();
         for other in elsewhere.filter(|schema| !schema.system) {
-            if schema.is_none() && !Self::routines(&[other], &name.text).is_empty() {
+            if schema.is_none() && !self.routines(&[other], &name.text).is_empty() {
                 let path = format!("{}.{}", self.quote(&other.name), self.quote(&name.text));
                 fixes.push(Fix::replace(
                     format!("Change to {path}"),
@@ -1367,9 +1512,16 @@ impl<'a> Binder<'a> {
         let mut around = Some(scope);
         while let Some(scope) = around {
             let found = scope.level.tables.iter().position(|table| {
-                table.name == Some(&*name.text)
+                table
+                    .name
+                    .is_some_and(|own| self.same_table(own, &name.text))
                     && schema.is_none_or(|schema| {
-                        !table.renamed && table.schema.is_none_or(|own| own == schema.text)
+                        // On MySQL, an alias is in the schema of its table.
+                        self.grammar.mysql.is_some() && table.renamed
+                            || !table.renamed
+                                && table
+                                    .schema
+                                    .is_none_or(|own| self.same_schema(own, &schema.text))
                     })
             });
             if let Some(place) = found {
@@ -1389,7 +1541,10 @@ impl<'a> Binder<'a> {
         }
         // The table is there, but has an alias.
         let hidden = tables.iter().find(|table| {
-            table.renamed && table.relation.is_some_and(|(_, own)| own.name == name.text)
+            table.renamed
+                && table
+                    .relation
+                    .is_some_and(|(_, own)| self.same_table(&own.name, &name.text))
         });
         let range = schema.map_or(name.range.start, |schema| schema.range.start)..name.range.end;
         if let Some(alias) = hidden.and_then(|table| table.name) {
@@ -1408,10 +1563,14 @@ impl<'a> Binder<'a> {
     /// Whether every table has a column like this, although it isn't listed,
     /// or a function that works like one.
     fn is_hidden(&self, name: &str) -> bool {
+        if self.grammar.mysql.is_some() {
+            let mut hidden = self.grammar.hidden_columns.iter();
+            return hidden.any(|own| own.eq_ignore_ascii_case(name));
+        }
         let is_function = || {
             let schemas = self.catalog().into_iter().flat_map(|c| &c.schemas);
             { schemas }.any(|schema| {
-                !Self::routines(&[schema], name).is_empty() || schema.data_type(name).is_some()
+                !self.routines(&[schema], name).is_empty() || schema.data_type(name).is_some()
             })
         };
         self.grammar.hidden_columns.contains(&name) || is_function()
@@ -1420,7 +1579,7 @@ impl<'a> Binder<'a> {
     fn column_of(&mut self, table: &Rc<Table<'a>>, name: &Name) -> bool {
         let names = &table.columns.names;
         let known = table.columns.complete && names.iter().all(Option::is_some);
-        if !known || names.contains(&Some(&*name.text)) {
+        if !known || self.listed(&table.columns, &name.text).is_some() {
             return true;
         }
         let fixes = self.renames(
@@ -1452,8 +1611,10 @@ impl<'a> Binder<'a> {
             self.unknown_alias(table, schema, scope);
             return Found::Wrong;
         };
-        let is_listed = found.columns.names.contains(&Some(&*name.text));
-        if is_listed || self.is_hidden(&name.text) || self.column_of(&found, name) {
+        if let Some(own) = self.listed(&found.columns, &name.text) {
+            return Found::Column(place, own);
+        }
+        if self.is_hidden(&name.text) || self.column_of(&found, name) {
             return Found::Column(place, &name.text);
         }
         Found::Wrong
@@ -1462,16 +1623,23 @@ impl<'a> Binder<'a> {
     fn plain_column(&mut self, name: &'a Name, scope: &Scope<'a, '_>) -> Found<'a> {
         let mut around = Some(scope);
         let mut unsure = false;
+        let mut is_inside = false;
         while let Some(scope) = around {
             let level = scope.level;
-            let mut places = level.plain.iter().filter(|(own, _)| *own == name.text);
-            if let Some((_, place)) = places.next() {
+            if (scope.aliases || is_inside)
+                && level.aliases.iter().any(|own| self.same(own, &name.text))
+            {
+                return Found::Fine;
+            }
+            is_inside = true;
+            let mut places = { level.plain.iter() }.filter(|(own, _)| self.same(own, &name.text));
+            if let Some((own, place)) = places.next() {
                 let others: Vec<usize> = places.map(|(_, place)| *place).collect();
                 if others.is_empty() {
                     return match unsure || !level.complete {
                         // Another table may have one, too.
                         true => Found::Fine,
-                        false => Found::Column((level.id, *place), &name.text),
+                        false => Found::Column((level.id, *place), own),
                     };
                 }
                 self.ambiguous(name, level, *place, &others);
@@ -1483,11 +1651,15 @@ impl<'a> Binder<'a> {
             }
             around = scope.outer;
         }
-        if unsure || self.grammar.hidden_columns.contains(&&*name.text) {
+        let is_mysql = self.grammar.mysql.is_some();
+        if unsure
+            || self.grammar.hidden_columns.contains(&&*name.text)
+            || (is_mysql && self.is_hidden(&name.text))
+        {
             return Found::Fine;
         }
         // A whole row
-        if let Some((place, _)) = self.named(name, None, scope) {
+        if !is_mysql && let Some((place, _)) = self.named(name, None, scope) {
             return Found::Column(place, "");
         }
         let mut names: Vec<&str> = Vec::new();
@@ -1499,7 +1671,9 @@ impl<'a> Binder<'a> {
             around = scope.outer;
         }
         let fixes = self.renames(&name.text, name.range.clone(), names);
-        let message = match (tables, name.quoted) {
+        // Here, double quotes are for texts already.
+        let may_be_text = name.quoted && !is_mysql;
+        let message = match (tables, may_be_text) {
             // `= "text"`
             (_, true) if fixes.is_empty() => format!(
                 "There is no column “{}”. Text goes in single quotes.",
@@ -1512,7 +1686,7 @@ impl<'a> Binder<'a> {
             _ => format!("There is no column “{}”.", name.text),
         };
         let mut fixes = fixes;
-        if name.quoted && fixes.is_empty() {
+        if may_be_text && fixes.is_empty() {
             let text = self.dialect.quote_literal(&name.text);
             fixes.push(Fix::replace(
                 format!("Change to {text}"),
@@ -1566,9 +1740,7 @@ impl<'a> Binder<'a> {
         let mut groups: Vec<Range<usize>> = (0..target).map(|ix| ix..ix + 1).collect();
         let mut end = target;
         for from in from {
-            let count = count_items(from);
-            groups.push(end..end + count);
-            end += count;
+            end = add_groups(from, end, &mut groups);
         }
         let mut leader: Vec<usize> = (0..groups.len()).collect();
         // Functions and `lateral` queries may use any table before them.
@@ -1580,6 +1752,18 @@ impl<'a> Binder<'a> {
         }
         let mut settled = vec![false; groups.len()];
         let mut unsure = false;
+        for (_, link) in self.links.extract_if(.., |(id, _)| *id == scope.level.id) {
+            let Some(link) = link else {
+                unsure = true;
+                continue;
+            };
+            let mut used = link
+                .iter()
+                .filter_map(|place| groups.iter().position(|group| group.contains(place)));
+            if let Some(first) = used.next() {
+                used.for_each(|other| unite(&mut leader, first, other));
+            }
+        }
         for part in parts {
             let seen = self.seen.len();
             self.expr(part, scope, with);
@@ -1600,12 +1784,7 @@ impl<'a> Binder<'a> {
                 [one] => settled[*one] |= picks(part),
                 [first, rest @ ..] => {
                     for other in rest {
-                        let (from, to) = (leader[*other], leader[*first]);
-                        for leader in &mut leader {
-                            if *leader == from {
-                                *leader = to;
-                            }
-                        }
+                        unite(&mut leader, *first, *other);
                     }
                 }
                 [] => {}
@@ -1648,10 +1827,13 @@ impl<'a> Binder<'a> {
     // --- Grouping ---
 
     fn grouping(&mut self, select: &'a Select, order: &'a [Expr], scope: &Scope<'a, '_>) {
-        if select.grouping_sets {
+        if select.grouping_sets || !self.wants_grouping() {
             return;
         }
         let outputs = || select.output.iter().map(|output| &output.value);
+        // MySQL doesn't sort a single row.
+        let sorts = self.grammar.mysql.is_none() || !select.group.is_empty();
+        let order = if sorts { order } else { &[] };
         let all = || {
             outputs()
                 .chain(&select.having)
@@ -1665,7 +1847,9 @@ impl<'a> Binder<'a> {
                 None => return,
             }
         }
-        if !has_aggregate && select.group.is_empty() && select.having.is_none() {
+        // MySQL also takes `having` for a second `where`.
+        let is_having = select.having.is_some() && self.grammar.mysql.is_none();
+        if !has_aggregate && select.group.is_empty() && !is_having {
             return;
         }
         // What is in `group by`, with numbers and aliases looked up.
@@ -1680,13 +1864,14 @@ impl<'a> Binder<'a> {
                 }
                 ExprKind::Column(path) if path.len() == 1 => {
                     let name = &path[0].text;
-                    let is_input = scope.level.plain.iter().any(|(own, _)| own == name);
+                    let is_input =
+                        { scope.level.plain.iter() }.any(|(own, _)| self.same(own, name));
                     let mut outputs = select.output.iter();
                     let alias = outputs.find(|output| {
                         output
                             .alias
                             .as_ref()
-                            .is_some_and(|alias| alias.text == *name)
+                            .is_some_and(|alias| self.same(&alias.text, name))
                     });
                     match alias {
                         Some(output) if !is_input => &output.value,
@@ -1697,8 +1882,8 @@ impl<'a> Binder<'a> {
             };
             keys.push(expr);
         }
-        let mut columns: Vec<(Place, &str)> = Vec::new();
-        let mut inside: Vec<(Place, &str)> = Vec::new();
+        let mut columns: Vec<(Place, &'a str)> = Vec::new();
+        let mut inside: Vec<(Place, &'a str)> = Vec::new();
         for key in &keys {
             if let ExprKind::Column(path) = &key.kind {
                 match self.quiet_column(path, scope) {
@@ -1706,11 +1891,19 @@ impl<'a> Binder<'a> {
                     Some((_, "")) | None => return,
                     Some(column) => columns.push(column),
                 }
-            } else if !self.columns_in(key, scope, &mut inside) {
-                return;
+            } else {
+                let before = inside.len();
+                if !self.columns_in(key, scope, &mut inside) {
+                    return;
+                }
+                // `+1` can stand for a column as well.
+                if self.grammar.mysql.is_some() && inside.len() == before {
+                    return;
+                }
             }
         }
-        let mut missing: Vec<(&'a Expr, (Place, &str))> = Vec::new();
+        let mut missing: Vec<(&'a Expr, (Place, &'a str))> = Vec::new();
+        let has_mysql = self.grammar.mysql.is_some();
         let is_alias = |expr: &Expr| {
             let ExprKind::Column(path) = &expr.kind else {
                 return false;
@@ -1721,7 +1914,9 @@ impl<'a> Binder<'a> {
             let mut outputs = select.output.iter();
             outputs.any(|output| {
                 let own = output.alias.as_ref().map(|alias| &*alias.text);
-                own.or_else(|| own_name(&output.value)) == Some(&*name.text)
+                let own = own.or_else(|| own_name(&output.value));
+                own == Some(&*name.text)
+                    || (has_mysql && own.is_some_and(|own| ignoring_case(own, &name.text)))
             })
         };
         for expr in outputs().chain(&select.having).chain(&select.windows) {
@@ -1733,6 +1928,10 @@ impl<'a> Binder<'a> {
             if !self.ungrouped(expr, scope, &mut missing) {
                 return;
             }
+        }
+        if self.grammar.mysql.is_some() {
+            columns.append(&mut inside);
+            self.my_ungrouped(select, scope, &columns, &mut missing);
         }
         let level = scope.level;
         missing.retain(|(_, (place, name))| {
@@ -1824,8 +2023,11 @@ impl<'a> Binder<'a> {
         if self.known.touched.has(&name.text) {
             return None;
         }
+        if let Some(rules) = self.grammar.mysql {
+            return self.my_is_aggregate(name, schema, rules);
+        }
         let schemas = self.schemas(schema)?;
-        let routines = Self::routines(&schemas, &name.text);
+        let routines = self.routines(&schemas, &name.text);
         let count = routines
             .iter()
             .filter(|routine| routine.kind == RoutineKind::Aggregate)
@@ -1932,15 +2134,6 @@ fn renamed<'a>(columns: Columns<'a>, names: &'a [Name]) -> Columns<'a> {
     }
 }
 
-/// Makes one column of two, for `using` and `natural`.
-fn merge(plain: &mut Vec<(&str, usize)>, middle: usize, names: &[&str]) {
-    let mut ix = 0;
-    plain.retain(|(name, _)| {
-        ix += 1;
-        ix <= middle || !names.contains(name)
-    });
-}
-
 /// What the server calls a column without an alias, if that is certain.
 fn own_name(expr: &Expr) -> Option<&str> {
     match &expr.kind {
@@ -2001,4 +2194,33 @@ fn count_items(from: &From) -> usize {
         From::Item(_) => 1,
         From::Join(join) => count_items(&join.left) + count_items(&join.right),
     }
+}
+
+/// The tables that belong together because they are joined, from `start` on.
+/// Returns where they end.
+fn add_groups(from: &From, start: usize, groups: &mut Vec<Range<usize>>) -> usize {
+    if let From::Join(join) = from
+        && matches!(join.condition, Condition::Missing)
+    {
+        let middle = add_groups(&join.left, start, groups);
+        return add_groups(&join.right, middle, groups);
+    }
+    let end = start + count_items(from);
+    groups.push(start..end);
+    end
+}
+
+/// Makes one group of two.
+fn unite(leader: &mut [usize], one: usize, other: usize) {
+    let (from, to) = (leader[other], leader[one]);
+    for leader in leader {
+        if *leader == from {
+            *leader = to;
+        }
+    }
+}
+
+fn ignoring_case(one: &str, other: &str) -> bool {
+    one.eq_ignore_ascii_case(other)
+        || (!(one.is_ascii() && other.is_ascii()) && one.to_lowercase() == other.to_lowercase())
 }

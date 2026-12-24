@@ -781,8 +781,13 @@ impl Parser<'_> {
                 self.target_columns(id);
             } else {
                 let path = self.path();
+                // Elsewhere, what stands behind a column is a part of it.
+                let kind = match self.mysql && path.len() > 1 {
+                    true => ReferenceKind::Column,
+                    false => ReferenceKind::TargetColumn,
+                };
                 if !path.is_empty() {
-                    self.refer(ReferenceKind::TargetColumn, &path, id);
+                    self.refer(kind, &path, id);
                 }
             }
             self.expression(id);
@@ -1169,6 +1174,15 @@ impl Parser<'_> {
                         && self.kind(at + 1) == Some(TokenKind::String)
                     {
                         self.at += 1;
+                        continue;
+                    }
+                    // MariaDB's `next value for numbers`
+                    if self.mysql
+                        && self.is_any(&["next", "previous"])
+                        && self.is_at(at + 1, "value")
+                        && self.is_at(at + 2, "for")
+                    {
+                        self.at += 3;
                         continue;
                     }
                     self.operand(id);
