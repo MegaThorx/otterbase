@@ -1,5 +1,5 @@
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -101,7 +101,8 @@ impl<T> Reply<T> {
 }
 
 fn open_file(folder: &Path) -> Result<Connection, StoreError> {
-    create_private(folder)?;
+    // Queries can hold private data, so only the user may look inside.
+    otterbase_core::private::make_folder(folder)?;
     let connection = Connection::open(folder.join("otterbase.db"))?;
     // Another window may be writing at the same moment.
     connection.busy_timeout(Duration::from_secs(5))?;
@@ -120,13 +121,4 @@ fn prepare(mut connection: Connection) -> Result<Connection, StoreError> {
     connection.pragma_update(None, "foreign_keys", true)?;
     migrate::run(&mut connection, migrate::ALL)?;
     Ok(connection)
-}
-
-/// Queries can hold private data, so only the user may look inside.
-fn create_private(folder: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder)
 }
