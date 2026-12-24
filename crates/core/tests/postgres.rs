@@ -430,6 +430,13 @@ fn a_read_only_connection_reads_definitions() {
     let table = otterbase_core::catalog::ObjectName::new("pg_catalog", "pg_class");
     let details = connection.describe_table(&table).recv_blocking().unwrap();
     assert!(details.unwrap().is_some());
+    // Completion needs to know where names are looked for.
+    let path = connection.dialect().default_search_path_query().unwrap();
+    let rows = common::fetch(connection.metadata(), path).unwrap();
+    assert!(rows.iter().any(|row| row.text(0) == "public"));
+    // Only exactly that gets through.
+    let other = path.replace("search_path", "default_transaction_read_only");
+    assert!(common::fetch(connection.metadata(), &other).is_err());
 }
 
 #[test]

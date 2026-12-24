@@ -1,6 +1,7 @@
 use super::{
     compare::PostgresRows,
     ddl::PostgresDdl,
+    debug,
     grammar::GRAMMAR,
     introspect,
     keywords::{KEYWORDS, NOT_FOR_FUNCTIONS},
@@ -363,15 +364,7 @@ impl Dialect for PostgresDialect {
     }
 
     fn default_search_path_query(&self) -> Option<&'static str> {
-        // The change ends with the statement. The case makes sure that it comes
-        // before the question.
-        Some(
-            "select path.name from (select set_config('search_path', reset_val, true) as set \
-             from pg_catalog.pg_settings where name = 'search_path' offset 0) as changed, \
-             lateral unnest(case when changed.set is null then null \
-             else pg_catalog.current_schemas(true) end) with ordinality as path (name, place) \
-             order by path.place",
-        )
+        Some(DEFAULT_SEARCH_PATH)
     }
 
     fn rename(&self, object: &ObjectRef, new: &str) -> Option<String> {
@@ -528,8 +521,7 @@ where p.proname in ({names})"
     }
 
     fn read_only_violation(&self, statement: &str) -> Option<String> {
-        // Every other block could do anything.
-        if statement.trim() == super::debug::NOTHING {
+        if OUR_OWN.contains(&statement.trim()) {
             return None;
         }
         let words = Words::of(statement);
@@ -555,13 +547,26 @@ where p.proname in ({names})"
         let switches_mode = words.has_sequence(&["read", "write"])
             || (matches!(first, "set" | "reset")
                 && words.has_any(&["transaction_read_only", "default_transaction_read_only"]));
-        let sets = words.has("set_config") && statement.trim() != introspect::PREPARE;
-        if switches_mode || sets || words.escaped_name {
+        if switches_mode || words.has("set_config") || words.escaped_name {
             return refuse("statements that could switch that off aren't allowed.");
         }
         None
     }
 }
+
+/// The change ends with the statement. The case makes sure that it comes before
+/// the question.
+const DEFAULT_SEARCH_PATH: &str = "select path.name from (select \
+    set_config('search_path', reset_val, true) as set \
+    from pg_catalog.pg_settings where name = 'search_path' offset 0) as changed, \
+    lateral unnest(case when changed.set is null then null \
+    else pg_catalog.current_schemas(true) end) with ordinality as path (name, place) \
+    order by path.place";
+
+/// What the app itself has to run on read-only connections, too. None of it
+/// changes data, but others like it could, so only exactly these are let
+/// through.
+const OUR_OWN: &[&str] = &[debug::NOTHING, introspect::PREPARE, DEFAULT_SEARCH_PATH];
 
 /// Characters left of a value that is too long to show.
 const SHOWN_WHEN_CUT: usize = 1000;
