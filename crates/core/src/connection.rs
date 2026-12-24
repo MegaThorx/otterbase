@@ -1,4 +1,4 @@
-use std::{any::Any, path::PathBuf, sync::Arc};
+use std::{any::Any, path::PathBuf, sync::Arc, time::Duration};
 
 use tokio::{
     runtime::Handle,
@@ -12,11 +12,14 @@ use crate::{
     client::{Client, ClientError},
     data::TableDetails,
     ddl::DdlWriter,
-    driver,
+    driver::{self, Outside},
     runtime::Pending,
     session::Context,
     transport::{self, Transport},
 };
+
+/// How often to look whether others changed a file.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// A saved connection that is open.
 ///
@@ -219,6 +222,26 @@ impl Connection {
                 .prepare(&connection, folder.as_deref(), read_only)
                 .await
         }))
+    }
+
+    /// Tells what others do to the database, for as long as the receiver is
+    /// kept. `None` if nobody can notice.
+    pub fn watch(&self) -> Option<async_channel::Receiver<Outside>> {
+        let way = &self.inner.way;
+        let mut watcher = way.driver.watcher(&way.params)?;
+        let (tell, told) = async_channel::bounded(1);
+        let session = self.inner.metadata.clone();
+        way.handle.spawn(async move {
+            while !tell.is_closed() && !session.is_closed() {
+                if let Some(outside) = watcher.look(&session).await
+                    && tell.send(outside).await.is_err()
+                {
+                    break;
+                }
+                tokio::time::sleep(LOOK_EVERY).await;
+            }
+        });
+        Some(told)
     }
 
     /// Reads parts of the catalog. Dropping the result cancels the queries.

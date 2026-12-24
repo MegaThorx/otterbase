@@ -26,6 +26,7 @@ mod spool;
 mod usages;
 mod value;
 mod vocabulary;
+mod watch;
 mod worker;
 
 use std::{any::Any, sync::Arc};
@@ -38,6 +39,7 @@ use crate::{
     admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     data::TableDetails,
+    driver::Watcher,
     transport::{Target, Transport},
 };
 
@@ -116,6 +118,10 @@ impl Driver for Sqlite {
         _: Arc<dyn Transport>,
     ) -> Result<Box<dyn DriverConnection>, ConnectError> {
         Ok(Box::new(run::connect(params).await?))
+    }
+
+    fn watcher(&self, params: &ConnectionParams) -> Option<Box<dyn Watcher>> {
+        Some(Box::new(watch::FileWatcher::new(params)?))
     }
 
     fn administration(&self) -> Option<&'static dyn Administration> {

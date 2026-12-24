@@ -94,6 +94,8 @@ pub struct TableData {
     loading: Option<Task<()>>,
     /// Whether anybody asked for rows since the tab came back.
     is_wanted: bool,
+    /// Another program changed the database since the rows were read.
+    is_old: bool,
     count: Count,
     _subscriptions: Vec<Subscription>,
 }
@@ -154,6 +156,14 @@ impl Document for TableData {
                     }
                     cx.notify();
                 }
+                ConnectionsEvent::Outside {
+                    id,
+                    by_others: true,
+                    ..
+                } if this.connection == Some(*id) => {
+                    this.is_old = this.is_wanted;
+                    cx.notify();
+                }
                 ConnectionsEvent::Changed | ConnectionsEvent::Opened(_) => cx.notify(),
                 _ => {}
             }),
@@ -168,6 +178,7 @@ impl Document for TableData {
             details: None,
             loading: None,
             is_wanted: false,
+            is_old: false,
             count: Count::Unknown,
             _subscriptions: subscriptions,
         }
@@ -320,6 +331,7 @@ impl TableData {
     /// columns could be different by now.
     pub fn load(&mut self, again: bool, cx: &mut Context<Self>) {
         self.is_wanted = true;
+        self.is_old = false;
         let Some(id) = self.connection else {
             return self.fail("This tab has no connection.", cx);
         };
@@ -689,6 +701,18 @@ impl Render for TableData {
             .key_context("TableData")
             .size_full()
             .child(self.toolbar(cx))
+            .when(self.is_old, |this| {
+                this.child(ui::banner_with(
+                    "Another program changed the database since these rows were read.",
+                    false,
+                    Button::new("read-again")
+                        .label("Read again")
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
+                    cx,
+                ))
+            })
             .child(div().flex_1().min_h_0().child(body))
     }
 }

@@ -2,6 +2,7 @@
 //! none of it may happen on the threads that others need.
 
 use std::{
+    cell::Cell,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::Ordering,
@@ -21,6 +22,7 @@ use super::{
     pipe::{Ended, Piece, Pipe, Waited},
     spool::Spool,
     value::show,
+    watch,
 };
 use crate::{
     ColumnInfo, ColumnSource, ConnectError, ConnectionParams, Dialect as _, QueryError, RowBatch,
@@ -86,6 +88,7 @@ impl Worker {
                     connection,
                     shared: &shared,
                     status: &status,
+                    writes: Cell::new(false),
                     current,
                 }
                 .work(&todo);
@@ -161,6 +164,8 @@ struct Thread<'a> {
     connection: Connection,
     shared: &'a Shared,
     status: &'a Status,
+    /// The statement that runs can change something.
+    writes: Cell<bool>,
     current: Arc<Mutex<Option<Current>>>,
 }
 
@@ -170,14 +175,24 @@ impl Thread<'_> {
             match job {
                 Job::Run(sql, pipe) => {
                     let pipe = Arc::new(pipe);
+                    let was_open = !self.connection.is_autocommit();
+                    self.writes.set(false);
                     let result = match Copy::read(&sql) {
-                        Some(copy) => copy.run(&mut self.connection, self.shared).map(|()| Ended {
-                            rows: 0,
-                            reads: false,
-                            left: false,
-                        }),
+                        Some(copy) => {
+                            self.writes.set(true);
+                            watch::own_change();
+                            let copied = copy.run(&mut self.connection, self.shared);
+                            copied.map(|()| Ended {
+                                rows: 0,
+                                reads: false,
+                                left: false,
+                            })
+                        }
                         None => self.run(&sql, &pipe),
                     };
+                    if self.writes.get() || was_open && self.connection.is_autocommit() {
+                        watch::own_change();
+                    }
                     *self.lock() = None;
                     // An error can roll back the whole transaction, so only
                     // SQLite knows.
@@ -227,6 +242,10 @@ impl Thread<'_> {
             return Err(QueryError::new("The statement has a zero character in it."));
         }
         let mut statement = self.prepare(sql)?;
+        if !statement.readonly() {
+            self.writes.set(true);
+            watch::own_change();
+        }
         if statement.parameter_count() > 0 {
             // It would run with NULL in their place.
             let name = statement.parameter_name(1).unwrap_or("?");

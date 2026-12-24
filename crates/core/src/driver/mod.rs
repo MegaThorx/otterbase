@@ -123,6 +123,12 @@ pub trait Driver: Send + Sync + 'static {
         None
     }
 
+    /// Notices what others do to a database that is a file. Servers would have
+    /// to be asked again and again, so there it is up to the user.
+    fn watcher(&self, _params: &ConnectionParams) -> Option<Box<dyn Watcher>> {
+        None
+    }
+
     /// Whether a connection sees all databases of its server, as schemas.
     fn shows_all_databases(&self) -> bool {
         false
@@ -214,6 +220,26 @@ pub trait Driver: Send + Sync + 'static {
     fn backup_tools(&self) -> Option<&'static dyn BackupTools> {
         None
     }
+}
+
+/// What happened to a database without the session that asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outside {
+    Changed {
+        /// Not only rows.
+        tables: bool,
+        /// Certainly not by a session of this program.
+        by_others: bool,
+    },
+    /// This file was deleted, or replaced by another one. What sessions write
+    /// from now on is lost.
+    Gone(String),
+}
+
+#[async_trait]
+pub trait Watcher: Send {
+    /// Has to be cheap, as it is called every second.
+    async fn look(&mut self, session: &Session) -> Option<Outside>;
 }
 
 /// An open connection. Only [`Session`] uses it, and only for one statement at

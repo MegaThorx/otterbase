@@ -257,3 +257,59 @@ fn looking_at_a_file_keeps_its_locks() {
     run(&writer, "commit");
     assert!(!is_locked());
 }
+
+#[test]
+fn notices_what_others_do_to_the_file() {
+    use otterbase_core::driver::Outside;
+    use std::time::Duration;
+    for journal in ["delete", "wal"] {
+        let file = File::new(&format!(
+            "pragma journal_mode = {journal}; create table t (a)"
+        ));
+        let told = file.connection.watch().unwrap();
+        let next = |wait: u64| {
+            let deadline = std::time::Instant::now() + Duration::from_millis(wait);
+            while std::time::Instant::now() < deadline {
+                if let Ok(outside) = told.try_recv() {
+                    return Some(outside);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            None
+        };
+        assert_eq!(next(1500), None);
+        let other = file.other();
+        other.execute_batch("insert into t values (1)").unwrap();
+        let rows = Outside::Changed {
+            tables: false,
+            by_others: true,
+        };
+        assert_eq!(next(3000), Some(rows), "{journal}");
+        other.execute_batch("create table u (b)").unwrap();
+        let tables = Outside::Changed {
+            tables: true,
+            by_others: true,
+        };
+        assert_eq!(next(3000), Some(tables));
+        // Our own changes aren't those of others.
+        let session = file.session();
+        run(&session, "insert into t values (2)");
+        run(&session, "begin; insert into t values (2); commit");
+        let own = next(2500);
+        assert!(
+            matches!(
+                own,
+                None | Some(Outside::Changed {
+                    by_others: false,
+                    ..
+                })
+            ),
+            "{own:?}"
+        );
+        // Another file takes its place.
+        let new = file.folder.path().join("new.db");
+        std::fs::write(&new, "").unwrap();
+        std::fs::rename(&new, &file.path).unwrap();
+        assert_eq!(next(6000), Some(Outside::Gone(file.path.clone())));
+    }
+}
