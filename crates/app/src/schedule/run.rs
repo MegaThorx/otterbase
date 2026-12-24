@@ -331,7 +331,7 @@ impl Runner<'_> {
                 {
                     job.go_on(&connection, control)?;
                 }
-                Work::read(&step, job, &connection, control)
+                Work::read(&step, job, connection.profile(), &connection, control)
             })
         };
         let work = self.wait(&work)?;

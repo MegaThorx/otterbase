@@ -9,7 +9,10 @@ use otterbase_store::{RunState, Schedule, Store};
 use uuid::Uuid;
 
 use super::{editor, editor::testing, scheduler::scheduler, with_date};
-use crate::tests::{TestApp, connect_to};
+use crate::{
+    state::State,
+    tests::{TestApp, connect_to},
+};
 
 fn schedule(profile: &ConnectionProfile, sql: &str) -> Schedule {
     Schedule {
@@ -97,6 +100,25 @@ fn production_asks_once_and_again_after_a_change(cx: &mut TestAppContext) {
     job.plan.steps[0].job = editor::sql_job("create temp table a (c int)".into());
     let (_, saved) = submit(&job, true, true);
     assert_ne!(step(&saved).agreed.unwrap(), agreed);
+}
+
+#[gpui_kit::test]
+fn an_open_connection_that_became_production_asks_too(cx: &mut TestAppContext) {
+    let Ok(url) = std::env::var("OTTERBASE_TEST_URL") else {
+        eprintln!("skipped: OTTERBASE_TEST_URL is not set");
+        return;
+    };
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let mut profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+    connect_to(&mut app, profile.clone());
+    profile.environment = Environment::Production;
+    app.update(|_, cx| {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |all, cx| all.save(profile.clone(), cx));
+    });
+    let job = schedule(&profile, "create temp table a (b int)");
+    app.update(|window, cx| testing::open(job, window, cx).submit(window, cx));
+    app.wait(|_, cx| crate::guard::is_asking(cx));
 }
 
 #[gpui_kit::test]

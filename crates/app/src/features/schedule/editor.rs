@@ -934,7 +934,7 @@ async fn agree(mut plan: Plan, cx: &mut AsyncWindowContext) -> Result<Plan, Shar
             step.agreed = None;
             continue;
         }
-        let Some(question) = look(step, connections, cx).await? else {
+        let Some(question) = look(step, profile, connections, cx).await? else {
             continue;
         };
         let asked = cx.update(|_, cx| {
@@ -957,6 +957,7 @@ async fn agree(mut plan: Plan, cx: &mut AsyncWindowContext) -> Result<Plan, Shar
 /// `None` if there is nothing to ask, or if the user agreed to it before.
 async fn look(
     step: &Step,
+    profile: ConnectionProfile,
     connections: Entity<crate::state::connections::Connections>,
     cx: &mut AsyncWindowContext,
 ) -> Result<Option<Question>, SharedString> {
@@ -973,7 +974,7 @@ async fn look(
     let asked = step.clone();
     let work = Running::start(move |control| {
         let job = asked.job_at(&ZonedDateTime::now());
-        let work = Work::read(&asked, job, &connection, control)?;
+        let work = Work::read(&asked, job, &profile, &connection, control)?;
         Ok(work.wants_consent(&asked).then_some(Question {
             connection: id,
             shown: work.sql,

@@ -56,10 +56,12 @@ pub struct Work {
 
 impl Work {
     /// Reads what the step is about to do. `job` is that of the step, or the
-    /// same with other names for its files.
+    /// same with other names for its files, and `profile` what is known about
+    /// the connection now: one that is open keeps what it was opened with.
     pub fn read(
         step: &Step,
         mut job: Job,
+        profile: &ConnectionProfile,
         connection: &Connection,
         control: &Control,
     ) -> Result<Self, JobError> {
@@ -83,7 +85,6 @@ impl Work {
             ),
             _ => sql,
         };
-        let profile = connection.profile();
         Ok(Self {
             need: Need::of(profile, risk),
             mark: fingerprint(step, &profile.params, &sql),
