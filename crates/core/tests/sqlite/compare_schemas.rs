@@ -216,6 +216,46 @@ fn scripts_run_without_touching_anything() {
     assert_eq!(error.message, "Cancelled.");
 }
 
+/// A table that is only here goes when it has to come along, with its rows.
+#[test]
+fn who_refers_to_a_table_stays_if_the_key_does() {
+    let file = File::new(
+        "create table p (id integer primary key, gone text unique); \
+         create table own (x integer primary key, p references p on delete cascade); \
+         insert into p values (1, 'a'), (2, 'b'); insert into own values (7, 1), (8, 2)",
+    );
+    let wanted = file.folder.path().join("wanted.sql");
+    let run = |sql: &str| {
+        std::fs::write(&wanted, sql).unwrap();
+        let mut job = CompareSchemas::new(Wanted::Script(wanted.clone()));
+        (job.then, job.loses_data) = (Then::Run, true);
+        let job = Job::CompareSchemas(job);
+        job.start(file.connection.clone()).result_blocking()
+    };
+    run("create table p (id integer primary key, fresh int not null default 3);").unwrap();
+    let rows = |table: &str| rebuild::rows(&file.other(), table);
+    assert_eq!(
+        rows("p"),
+        [
+            "integer1 | integer3 | integer1",
+            "integer2 | integer3 | integer2"
+        ]
+    );
+    assert_eq!(
+        rows("own"),
+        [
+            "integer7 | integer1 | integer7",
+            "integer8 | integer2 | integer8"
+        ]
+    );
+    let broken = "select count(*) from pragma_foreign_key_check";
+    assert_eq!(crate::one(&file.session(), broken), "0");
+    // Without the key it couldn't stay, and nobody allowed it to go.
+    let error = run("create table p (fresh int);").unwrap_err();
+    assert!(error.message.contains("own"), "{error}");
+    assert_eq!(rows("own").len(), 2);
+}
+
 /// What the command line and a schedule do.
 #[test]
 fn a_job_changes_a_file_and_says_what_it_did() {

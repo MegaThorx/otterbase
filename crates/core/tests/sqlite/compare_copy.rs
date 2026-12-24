@@ -337,6 +337,23 @@ fn servers_keep_their_rows_in_files() {
             run(&place.session, &sql);
         }
         assert_same(&place, &format!("{schema}.a"), &format!("{schema}.back"));
+        run(
+            &place.session,
+            &match place.is_postgres() {
+                true => format!(
+                    "create table {schema}.said (a int); \
+                     comment on column {schema}.said.a is 'Hello'"
+                ),
+                false => format!("create table {schema}.said (a int comment 'Hello')"),
+            },
+        );
+        let mut said = tables(&[((schema, "said"), ("main", "said"))]);
+        let planned = |job: &CopyTables| plan(&place.connection, &file.connection, job).unwrap();
+        let says =
+            |plan: &CopyPlan| format!("{:?}", notes(plan)).contains("Comments aren't copied");
+        assert!(says(&planned(&said)));
+        said.comments = false;
+        assert!(!says(&planned(&said)));
         place.drop_schema(schema);
     }
 }

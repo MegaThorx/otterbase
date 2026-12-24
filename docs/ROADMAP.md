@@ -300,8 +300,11 @@ These work differently:
   comparing can't do. If only the `on conflict` part of a column or key is different, it is only noted.
 - Comparing rows needs a key. Tables without one take the columns that you choose. Triggers can't be kept
   from running, so that option is missing.
+- Changes by other programs are noticed within a second or two. Tables that are open then offer to be
+  read again; they never do so by themselves.
 - Copying gives other databases the types below. Computed columns arrive as plain ones, and rules, indexes
-  on expressions, and virtual tables stay behind, which is said for each table.
+  on expressions, virtual tables, and collations such as `nocase` stay behind. So do comments on the way
+  into a file. All of it is said for each table.
 
 | From another database | In SQLite | From SQLite | In another database |
 |---|---|---|---|
@@ -309,7 +312,7 @@ These work differently:
 | `numeric`, `decimal` | `decimal(p,s)`, at most 15 digits are kept | `decimal(p,s)`, `numeric` | the same |
 | `real`, `double` | `real` | `real`, `float`, `double` | `double precision` |
 | `boolean` | `boolean`, as 0 and 1 | `boolean` | `boolean`, `tinyint(1)` |
-| Text, `enum`, bits, arrays, own types | `text`, or with its length | `text`, `varchar(n)` | the same |
+| Text, `enum`, bits, arrays, own types | `text`, or with its length | `text`, `varchar(n)` | `text` or `longtext`, `varchar(n)` |
 | `bytea`, `blob` | `blob` | `blob` | `bytea`, `longblob` |
 | `date`, `time` | the same, as text | `date`, `time` | the same |
 | Moments | `datetime`, as text; with a time zone in UTC and `+00:00` | `datetime` | `timestamp`, `datetime(6)` |
@@ -318,8 +321,6 @@ These work differently:
 
 A value that its new type can't hold is reported with its row, such as a blob in a text column, or more
 than 15 digits in a number.
-- Changes by other programs are noticed within a second or two. Tables that are open then offer to be
-  read again; they never do so by themselves.
 
 ## Not selected
 

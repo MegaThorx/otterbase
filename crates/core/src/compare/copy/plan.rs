@@ -680,6 +680,17 @@ impl Planner<'_> {
         }
         self.foreign_keys(table, relation, &mut new, &mut notes);
         self.left_out(relation, &mut notes);
+        let table_kind = ObjectKind::Relation(RelationKind::Table);
+        let keeps_comments = self
+            .to
+            .0
+            .ddl()
+            .is_none_or(|ddl| ddl.has_comment(table_kind));
+        let is_commented =
+            relation.comment.is_some() || relation.columns.iter().any(|c| c.comment.is_some());
+        if self.job.comments && is_commented && !keeps_comments {
+            notes.push("Comments aren't copied, as the other database has none.".into());
+        }
         let engine = new
             .options
             .iter()
