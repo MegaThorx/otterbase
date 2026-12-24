@@ -1,12 +1,16 @@
 //! The files that a job wrote, so that it can delete old ones and nothing else.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read as _},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
+use aws_lc_rs::digest;
 use serde::{Deserialize, Serialize};
+
+use crate::transfer::{Control, JobError};
 
 /// A file or folder as it was when a job had just written it. Whoever changed
 /// it since made it their own.
@@ -98,6 +102,26 @@ pub fn remove(files: &[Written]) -> Vec<(PathBuf, String)> {
         }
     }
     left
+}
+
+/// The SHA-256 of a file, for something too large to look at.
+pub fn checksum(path: &Path, control: &Control) -> Result<String, JobError> {
+    let failed = |error: io::Error| JobError::file(path, "read", &error);
+    let mut file = fs::File::open(path).map_err(failed)?;
+    let mut hash = digest::Context::new(&digest::SHA256);
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        control.check()?;
+        match file.read(&mut buffer).map_err(failed)? {
+            0 => break,
+            read => hash.update(&buffer[..read]),
+        }
+    }
+    Ok(hex(hash.finish().as_ref()))
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

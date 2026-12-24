@@ -29,7 +29,7 @@ pub use records::{
 };
 pub use results::{Results, TableLoad};
 pub use statements::{StatementRow, statement_details, statement_row};
-pub use time::{clock, duration, moment, today};
+pub use time::{clock, duration, full_moment, moment, today};
 
 /// `1234567` as `1,234,567`.
 pub fn grouped(number: usize) -> String {

@@ -46,6 +46,8 @@ impl Setup {
         let mut command = Command::new(env!("CARGO_BIN_EXE_otterbase"));
         command
             .env_clear()
+            // Without this, the keychain of whoever runs the tests is found.
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
             .env("OTTERBASE_DATA_DIR", self.folder.path().join("data"))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .current_dir(self.folder.path())

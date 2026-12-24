@@ -14,6 +14,7 @@ Examples:
   otterbase import -c Shop orders.csv public.orders --on-conflict update --key id
   otterbase backup -c Shop -o shop.dump
   otterbase restore -c Test shop.dump --clean
+  otterbase schedule run 'Nightly backup'
 
 Passwords:
   They are never taken from an argument, which other users of this computer
@@ -32,6 +33,8 @@ Exit codes:
   6  The rows or values don't fit
   7  Another program, such as pg_dump, is missing or failed
   8  It worked, but some rows or objects were left out
+  9  The keychain is locked, or doesn't have the password
+  10  The scheduled job is running already
   130  Cancelled";
 
 /// Works with databases without opening a window.
@@ -97,6 +100,32 @@ pub enum Command {
         connection: ConnectionArgs,
         /// The file with the job
         file: PathBuf,
+    },
+    /// Lists and runs the scheduled jobs that were made in the window
+    #[command(
+        after_help = "Examples:\n  otterbase schedule list\n  otterbase schedule run 'Nightly backup'"
+    )]
+    Schedule {
+        #[command(subcommand)]
+        command: ScheduleCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ScheduleCommand {
+    /// Shows when each job runs next, and how it went last
+    List {
+        /// Writes JSON, for other programs
+        #[arg(long)]
+        json: bool,
+    },
+    /// Runs a job now. It never asks for anything
+    Run {
+        /// The name of the job, or its id
+        job: String,
+        /// The system started it at its time
+        #[arg(long, hide = true)]
+        by_timer: bool,
     },
 }
 

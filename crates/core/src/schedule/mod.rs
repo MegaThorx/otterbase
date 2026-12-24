@@ -7,7 +7,7 @@ mod files;
 mod plan;
 mod when;
 
-pub use files::{Written, is_unchanged, remove, written};
+pub use files::{Written, checksum, is_unchanged, remove, written};
 pub use plan::{
     Attach, KEEP_MAX, MailRule, MailWhen, Mark, Plan, Step, TOKENS, fill_name, fingerprint,
 };

@@ -3,6 +3,7 @@ mod cli;
 mod features;
 mod guard;
 mod registry;
+mod schedule;
 mod shell;
 mod state;
 #[cfg(test)]
