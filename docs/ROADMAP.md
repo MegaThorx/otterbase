@@ -157,8 +157,8 @@ Each phase ends with something usable.
 ### Phase 5: MySQL, comparing, and moving data
 
 - [ ] MySQL driver, covering the features of phases 1 to 4 where MySQL has an equivalent
-  (what is ticked in phases 1 to 3 works. Of phase 4 only charts do: value search, plans,
-  sessions, monitoring, roles, and maintenance are for PostgreSQL only so far)
+  (phases 1, 2, and 4 work on MySQL 8.4 and MariaDB 11. Of phase 3, renaming, the table
+  designer, the editors for definitions, and checks by the server are for PostgreSQL only so far)
 - [x] 6.3 Import Excel, JSON, and XML
 - [ ] 6.5 Compare two schemas and generate a migration
 - [ ] 6.6 Compare and sync data between databases
@@ -183,7 +183,8 @@ Each phase ends with something usable.
 
 - 7.6 needs the `pldbgapi` extension installed and preloaded on the server, so it won't
   work on every hosted database.
-- 7.8 needs `pg_stat_statements` preloaded and enabled on the server.
+- 7.8 needs `pg_stat_statements` preloaded and enabled on the server, and for MySQL and MariaDB
+  the performance schema, which MariaDB has off by default.
 - 6.7 needs a second database type, so it can't come before MySQL.
 - 8.1 has to run while the app is closed. The plan is systemd user timers that call the
   command line mode, so 9.7 comes first.

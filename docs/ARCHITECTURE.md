@@ -292,6 +292,10 @@ let report = running.result().await?;
 - Rows go in with `Session::copy_in`, which goes through the same gate as every statement, so
   read-only connections hold. `COPY` can't skip or update rows, so for that they go to a
   temporary table first. A driver without `COPY` leaves `copy_in` and `copy_out` alone.
+- MySQL and MariaDB load with `LOAD DATA LOCAL`. Its warnings become errors, as the server would
+  otherwise change values until they fit. `Dialect::refuses_bulk` notices that the server doesn't
+  allow it, and inserts of many rows take over. `Dialect::bulk_takes` keeps out types that it
+  would change. Making a table commits there, so the transaction of an import starts after it.
 
 ### Backups
 
@@ -300,6 +304,15 @@ picks the oldest installed `pg_dump` or `pg_restore` that fits the server. The p
 see how to reach it: `Door` in the same file opens a socket in a private folder (`postgres/proxy.rs`)
 whose other side goes through the connection's SSH tunnel and TLS. It also holds the environment
 for them and a password file that only the user can read. Never put a password into arguments.
+
+For MySQL and MariaDB it is `mysql/tools.rs`, with the programs of the same family as the server
+if they are installed. `mysql/door.rs` goes further than its relative: Otterbase plays the server
+until the program is in, without a password, and logs in on the real one itself. `--binary-mode`
+keeps a script from using commands of the client, such as `system`. What `mariadb-dump` writes
+about generated columns can't be restored into MySQL, so such a backup is refused.
+
+`BackupTerms` has the words and the abilities of a database's programs, for the dialogs and the
+command line.
 
 ### Command line
 
@@ -453,8 +466,7 @@ work differently from Postgres:
   a table without the indexes its columns speak of is done again (`mysql/introspect`).
 - A function and a procedure can have the same name and arguments, so `Schema::routine` wants
   the kind.
-- There is no `Administration` yet. The capabilities that it would serve are off, even though
-  the servers could do it, so that the interface doesn't offer them.
+- `Driver::default_schema` is the database of the connection, where Postgres means `public`.
 
 ### Catalog
 
@@ -541,6 +553,22 @@ method has a default that says the database can't do it, so a driver can start w
   judges it with the `PlanFacts` about its tables. The rules are in `postgres/admin/tips.rs`,
   with tests for when they speak and when they stay silent.
 
+`Terms` says what a server calls things and which numbers it has: the charts of the dashboard, the
+columns of lists, and what can be granted. Add to it rather than asking which database it is.
+
+`mysql/admin` serves MySQL and MariaDB. They differ more than their names suggest:
+
+- MySQL gives a plan as a tree, in text or JSON depending on its version, and `explain analyze`
+  never changes rows. MariaDB has JSON of its own, and `analyze` runs the statement, so one that
+  writes is rolled back afterwards, and refused for tables such as those of MyISAM, which can't
+  take anything back. `plan_tree.rs` and `plan_blocks.rs` read the answers.
+- Locks come from `performance_schema` on MySQL and from `information_schema` on MariaDB. What a
+  user may not see is said in `hidden`, together with the grant that is missing.
+- The statistics of statements need the performance schema, which MariaDB has off by default.
+  `Statements::Off` carries the steps to turn it on.
+- Accounts are `user@host`, and roles are accounts on MySQL but not on MariaDB. Only `show grants`
+  tells all privileges, so `roles.rs` reads its text.
+
 In the app, `features/admin` polls through `poll.rs`, which stops while its tab isn't visible.
 `admin::open` opens a section, `explain::open` a plan, and `value_search::open` the search.
 
@@ -588,11 +616,13 @@ and `Dialect::rename` writes the statement. `features/rename.rs` shows all of it
 - Against a server: `crates/core/tests`, with the helpers in `common`. They are skipped
   without `OTTERBASE_TEST_URL`. Create objects in a schema of the test's own.
 - Administration: `crates/core/tests/admin.rs` and `features/admin/tests.rs`, against the servers
-  from `scripts/test-admin`. They are skipped without `OTTERBASE_TEST_ADMIN`.
+  from `scripts/test-admin`. They are skipped without `OTTERBASE_TEST_ADMIN`. For MySQL and
+  MariaDB it is `crates/core/tests/mysql_admin` and `OTTERBASE_TEST_ADMIN_MYSQL`.
 - Encryption and SSH: `crates/core/tests/tls.rs` and `ssh.rs`, against the servers from
   `scripts/test-conn`. They are skipped, and say so, without `OTTERBASE_TEST_CONN`.
 - MySQL and MariaDB: `crates/core/tests/mysql`, where each test runs on both, and
-  `mysql_tests.rs` next to the features of the app.
+  `mysql_tests.rs` next to the features of the app. Backups need the programs of both in
+  `OTTERBASE_TEST_MYSQL_TOOLS`.
 - A million rows: `crates/core/tests/million.rs` also checks the memory of its process. It takes
   about a minute in a debug build.
 - Store: `crates/store/tests`, on a temporary folder or `Store::in_memory()`.
