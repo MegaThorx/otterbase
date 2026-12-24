@@ -6,7 +6,6 @@
 //! user agreed to, so nothing runs that isn't as it was then.
 
 mod run;
-#[allow(dead_code)]
 pub mod system;
 mod work;
 
