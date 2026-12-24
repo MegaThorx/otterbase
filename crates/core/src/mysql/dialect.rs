@@ -166,6 +166,20 @@ impl Dialect for MySqlDialect {
             base if is_bytes(base) => match text.strip_prefix("0x") {
                 // The server refuses an odd number of digits.
                 Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => format!("x'{hex}'"),
+                // Such as `POINT(1 2)`, with `SRID=4326;` before it if need be.
+                _ if self.type_category(base) == TypeCategory::Geometry => {
+                    let place = text.strip_prefix("SRID=").and_then(|t| t.split_once(';'));
+                    let srid = place.and_then(|(srid, _)| srid.parse::<u32>().ok());
+                    let shape = place.filter(|_| srid.is_some()).map_or(text, |(_, s)| s);
+                    let text = self.quote_literal(text);
+                    // MariaDB makes `NULL` of what it can't read, but refuses to
+                    // store text.
+                    format!(
+                        "ifnull(st_geomfromtext({}, {}), {text})",
+                        self.quote_literal(shape),
+                        srid.unwrap_or(0)
+                    )
+                }
                 _ => self.quote_literal(text),
             },
             _ => self.quote_literal(text),

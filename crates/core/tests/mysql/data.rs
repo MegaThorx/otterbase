@@ -507,6 +507,32 @@ fn a_change_to_what_is_already_there_is_no_conflict() {
 }
 
 #[test]
+fn shapes_are_written_as_text() {
+    each("data_shapes", |server| {
+        let table = Table::new(
+            server,
+            "create table t (id int primary key, place point); insert into t values (1, null)",
+        );
+        let row = &[("id", Some("1"))][..];
+        for (value, wanted) in [
+            ("POINT(1.5 2)", "0 POINT(1.5 2)"),
+            ("SRID=3857;POINT(3 4)", "3857 POINT(3 4)"),
+        ] {
+            table
+                .save(vec![update(row, &[], &[("place", value)])])
+                .unwrap();
+            let sql = "select concat(st_srid(place), ' ', st_astext(place)) from t";
+            assert_eq!(table.text(sql), wanted);
+        }
+        assert!(
+            table
+                .save(vec![update(row, &[], &[("place", "nowhere")])])
+                .is_err()
+        );
+    });
+}
+
+#[test]
 fn values_that_do_not_fit_are_refused_whatever_the_mode() {
     each("data_long", |server| {
         let table = Table::new(
