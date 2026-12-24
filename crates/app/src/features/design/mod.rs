@@ -7,11 +7,11 @@
 mod actions;
 mod dialog;
 mod execute;
-mod form;
+pub mod form;
 mod known;
 mod objects;
-mod pane;
-mod runner;
+pub mod pane;
+pub mod runner;
 pub mod table;
 mod templates;
 #[cfg(test)]

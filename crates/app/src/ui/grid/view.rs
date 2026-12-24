@@ -633,15 +633,15 @@ impl GridView {
     /// Goes where the foreign key of the current column leads.
     pub fn follow_reference(&mut self, cx: &mut Context<Self>) {
         let grid = self.grid(cx);
-        let found = super::menus::references(self, grid);
+        let found = super::menus::references(self, grid, cx);
         let column = grid.selection.head().and_then(|(_, place)| {
             let column = grid.model.shown.get(place)?.column;
             self.source.as_ref()?.columns.get(column)?.clone()
         });
-        let keys = self.source.iter().flat_map(|source| {
-            let keys = &source.details.relation.foreign_keys;
-            keys.iter()
-        });
+        let details = self.source.as_ref().map(|source| source.relations(cx));
+        let keys = details
+            .iter()
+            .flat_map(|details| &details.relation.foreign_keys);
         let key = keys.into_iter().find(|key| {
             column
                 .as_ref()

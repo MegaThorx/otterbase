@@ -3,7 +3,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use otterbase_core::{ConnectionProfile, LogEntry, Origin, parse_url};
+use otterbase_core::{ConnectionProfile, LogEntry, Origin, catalog::VirtualKey, parse_url};
 use otterbase_store::*;
 use serde_json::json;
 use uuid::Uuid;
@@ -224,6 +224,74 @@ fn a_connection_from_a_newer_version_is_kept() {
         })?)
     });
     assert_eq!(kept.recv_blocking().unwrap(), 1);
+}
+
+#[test]
+fn diagrams_and_virtual_keys_go_with_their_connection() {
+    let store = Store::in_memory();
+    let connection = profile("a");
+    store
+        .connections()
+        .save(&connection)
+        .recv_blocking()
+        .unwrap();
+    let place = Place {
+        connection: connection.id,
+        database: "shop".into(),
+    };
+    let diagrams = store.diagrams();
+    let mut diagram = StoredDiagram {
+        id: Uuid::new_v4(),
+        place: place.clone(),
+        name: "public".into(),
+        state: json!({ "x": 1 }),
+    };
+    drop(diagrams.save(&diagram));
+    diagram.state = json!({ "x": 2 });
+    drop(diagrams.save(&diagram));
+    let list = || diagrams.list(&place).recv_blocking().unwrap();
+    assert_eq!(list(), [diagram.clone()]);
+    let state = diagrams.state(diagram.id).recv_blocking().unwrap();
+    assert_eq!(state, Some(diagram.state.clone()));
+    let other = Place {
+        database: "other".into(),
+        ..place.clone()
+    };
+    assert!(diagrams.list(&other).recv_blocking().unwrap().is_empty());
+
+    let key = VirtualKey {
+        columns: vec!["a".into()],
+        referenced_columns: vec!["id".into()],
+        ..VirtualKey::default()
+    };
+    drop(diagrams.save_virtual_keys(&place, &[]));
+    drop(diagrams.save_virtual_keys(&place, std::slice::from_ref(&key)));
+    let keys = || diagrams.virtual_keys().recv_blocking().unwrap();
+    assert_eq!(keys(), [(place.clone(), vec![key.clone()])]);
+    // One that isn't saved, such as the one of the command line.
+    let unknown = Place {
+        connection: Uuid::new_v4(),
+        ..place.clone()
+    };
+    diagrams
+        .save_virtual_keys(&unknown, &[key])
+        .recv_blocking()
+        .unwrap();
+    assert_eq!(keys().len(), 1);
+
+    // Changing the connection keeps them, and removing it doesn't.
+    store
+        .connections()
+        .save(&connection)
+        .recv_blocking()
+        .unwrap();
+    assert_eq!((list().len(), keys().len()), (1, 1));
+    store
+        .connections()
+        .delete(connection.id)
+        .recv_blocking()
+        .unwrap();
+    assert!(list().is_empty() && keys().is_empty());
 }
 
 mod schedules {

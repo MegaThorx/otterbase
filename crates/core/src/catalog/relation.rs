@@ -235,6 +235,10 @@ pub struct ForeignKey {
     /// Comes from a parent table and isn't declared here.
     pub inherited: bool,
     pub comment: Option<String>,
+    /// Only known to Otterbase, see [`VirtualKey`](super::VirtualKey). Never
+    /// set in what a server says.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_virtual: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

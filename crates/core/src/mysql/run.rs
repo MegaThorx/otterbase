@@ -229,9 +229,15 @@ impl MySqlConnection {
                     return Err(self.gone(QueryError::new(text)));
                 }
                 Step::Cancel => {
-                    // The user can ask for it after the rest was given up.
-                    if *stopped == Stopped::No {
-                        *stopped = self.stopper.stop(statement, output.is_cancelled()).await;
+                    // Without an answer, it isn't known what a second request
+                    // would hit.
+                    if *stopped != Stopped::Unknown {
+                        let wanted = output.is_cancelled();
+                        let again = self.stopper.stop(statement, wanted).await;
+                        // Once sent, one can still be on its way.
+                        if again != Stopped::No {
+                            *stopped = again;
+                        }
                     }
                 }
             }

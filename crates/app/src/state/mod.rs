@@ -4,6 +4,7 @@
 pub mod catalogs;
 pub mod connections;
 pub mod jobs;
+pub mod links;
 pub mod notices;
 pub mod settings;
 
@@ -16,6 +17,7 @@ use otterbase_store::{Store, Vault};
 use catalogs::Catalogs;
 use connections::Connections;
 use jobs::Jobs;
+use links::Links;
 use notices::Notices;
 use settings::SettingValues;
 
@@ -25,6 +27,7 @@ pub struct State {
     pub connections: Entity<Connections>,
     pub catalogs: Entity<Catalogs>,
     pub jobs: Entity<Jobs>,
+    pub links: Entity<Links>,
     pub notices: Entity<Notices>,
 }
 
@@ -42,6 +45,7 @@ pub fn init(core: Core, store: Store, vault: Vault, cx: &mut App) {
     let state = State {
         catalogs: cx.new(|cx| Catalogs::new(&connections, cx)),
         jobs: cx.new(|_| Jobs::default()),
+        links: cx.new(|_| Links::new(store.clone())),
         notices: cx.new(|_| Notices::default()),
         connections,
         core,

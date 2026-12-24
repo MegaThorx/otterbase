@@ -21,7 +21,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    catalog::{Evidence, ObjectKind, ObjectRef, Usage},
+    catalog::{Evidence, ObjectKind, ObjectRef, Usage, VirtualKey},
     dialect::mentions,
 };
 use uuid::Uuid;
@@ -31,10 +31,11 @@ use crate::{
         object::{self, Page},
         object_tree,
         query::QueryEditor,
+        virtual_keys,
     },
     registry::{Command, Menu, Registry, Tool, TreeAction, TreeNode},
     shell::{self, Content},
-    state::State,
+    state::{State, links},
     ui,
 };
 
@@ -66,7 +67,7 @@ fn can_find(node: &TreeNode) -> bool {
     matches!(node, TreeNode::Object { object, .. } if object.kind.has_usages())
 }
 
-fn find(node: &TreeNode, window: &mut Window, cx: &mut App) {
+pub fn find(node: &TreeNode, window: &mut Window, cx: &mut App) {
     let TreeNode::Object { connection, object } = node else {
         return;
     };
@@ -99,6 +100,8 @@ enum Search {
 enum Row {
     Title(SharedString),
     Object(Usage),
+    /// The column that refers to it.
+    Key(VirtualKey),
     Tab {
         content: Content,
         title: SharedString,
@@ -130,7 +133,8 @@ impl Usages {
         let (connection, object) = target.clone();
         self.target = Some(target);
         self.selected = None;
-        self.rows = tab_rows(connection, &object, cx);
+        self.rows = key_rows(connection, &object, cx);
+        self.rows.append(&mut tab_rows(connection, &object, cx));
         cx.notify();
         let connections = State::global(cx).connections.read(cx);
         let Some(connection) = connections.connection(connection) else {
@@ -161,6 +165,7 @@ impl Usages {
     pub fn found(&self) -> Vec<String> {
         let names = self.rows.iter().filter_map(|row| match row {
             Row::Object(usage) => Some(usage.object.short_name().to_owned()),
+            Row::Key(key) => Some(key.table.name.clone()),
             _ => None,
         });
         names.collect()
@@ -200,6 +205,12 @@ impl Usages {
                 };
                 window.defer(cx, move |window, cx| {
                     object::open(connection, object, page, window, cx);
+                });
+            }
+            (Some(Row::Key(_)), Some((connection, _))) => {
+                let connection = *connection;
+                window.defer(cx, move |window, cx| {
+                    virtual_keys::show(connection, window, cx);
                 });
             }
             (Some(Row::Tab { content, line, .. }), _) => {
@@ -244,6 +255,12 @@ impl Usages {
                 let detail = format!("{}{line}", object.kind.label());
                 (object_tree::icon_of(object.kind), name, detail, code)
             }
+            Row::Key(key) => (
+                IconName::Link2,
+                format!("{} ({})", key.table, key.columns.join(", ")),
+                "virtual key".to_owned(),
+                None,
+            ),
             Row::Tab {
                 content,
                 title,
@@ -353,6 +370,27 @@ fn object_rows(usages: Vec<Usage>) -> Vec<Row> {
             rows.push(Row::Title(title.into()));
             rows.extend(usages.into_iter().map(Row::Object));
         }
+    }
+    rows
+}
+
+/// Virtual keys that refer to a table, or to one of its columns.
+fn key_rows(connection: Uuid, object: &ObjectRef, cx: &App) -> Vec<Row> {
+    let keys = links::keys(connection, cx);
+    let refer = keys.iter().filter(|key| {
+        key.references == object.name
+            && match object.kind {
+                ObjectKind::Relation(_) => true,
+                ObjectKind::Column => key
+                    .referenced_columns
+                    .iter()
+                    .any(|column| column == object.short_name()),
+                _ => false,
+            }
+    });
+    let mut rows: Vec<Row> = refer.cloned().map(Row::Key).collect();
+    if !rows.is_empty() {
+        rows.insert(0, Row::Title("Virtual keys that refer to it".into()));
     }
     rows
 }

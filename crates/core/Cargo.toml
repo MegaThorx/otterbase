@@ -22,9 +22,11 @@ mysql_common = { version = "0.38", default-features = false, features = ["client
 num-bigint = "0.4"
 percent-encoding = "2"
 pkcs8 = { version = "0.10", features = ["encryption", "3des", "pem", "std"] }
+png = "0.18"
 postgres-protocol = "0.6"
 quick-xml = "0.42"
 regex-syntax = "0.8"
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }
 rustls-native-certs = "0.8"
 serde.workspace = true

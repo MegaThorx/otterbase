@@ -176,6 +176,9 @@ impl From<tokio_postgres::Error> for Stopped {
     }
 }
 
+/// How long a statement may go on after it was told to stop.
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Pieces are handed on once they have this size.
 const CHUNK: usize = 128 * 1024;
 
@@ -262,10 +265,14 @@ impl PgConnection {
             result = &mut work => return Ok(result?),
             () = aborted => {}
         }
-        cancel(&self.client, &self.route).await;
-        // Too late to stop it, or stopped: nobody wants the result.
-        let _ = work.await;
-        Err(Stopped::Cancelled)
+        // The server ignores a request that comes before the statement has begun.
+        loop {
+            cancel(&self.client, &self.route).await;
+            // Too late to stop it, or stopped: nobody wants the result.
+            if tokio::time::timeout(ASK_AGAIN, &mut work).await.is_ok() {
+                return Err(Stopped::Cancelled);
+            }
+        }
     }
 
     async fn finish_copy(

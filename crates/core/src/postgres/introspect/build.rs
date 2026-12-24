@@ -339,6 +339,7 @@ fn foreign_key(row: Row<'_>) -> ForeignKey {
         on_delete: action(row.text(12)),
         inherited: row.bool(13),
         comment: row.string(14),
+        is_virtual: false,
     }
 }
 
