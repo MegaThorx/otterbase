@@ -259,17 +259,19 @@ impl TableDesign {
         part.map_or_else(|| sql.to_owned(), |part| part.definition.clone())
     }
 
-    /// Writes the definition of a key from its fields.
+    /// Writes the definition of a key from its fields. What it has besides
+    /// them stays, such as `INCLUDE`.
     pub fn define_constraint(&mut self, ddl: &dyn DdlWriter, ix: usize) {
-        if let Some(constraint) = self.table.constraints.get_mut(ix) {
-            constraint.validated = true;
-            constraint.definition = ddl.define(Part::Constraint(constraint));
-        }
+        let Some(constraint) = self.table.constraints.get_mut(ix) else {
+            return;
+        };
+        let new = ddl.define(Part::Constraint(constraint));
+        let old = std::mem::take(&mut constraint.definition);
+        constraint.definition = splice(&old, &new).unwrap_or(new);
     }
 
     pub fn define_foreign_key(&mut self, ddl: &dyn DdlWriter, ix: usize) {
         if let Some(key) = self.table.foreign_keys.get_mut(ix) {
-            key.validated = true;
             key.definition = ddl.define(Part::ForeignKey(key));
         }
     }
@@ -279,7 +281,13 @@ impl TableDesign {
             Some(_) => self.original.clone(),
             None => self.name.clone(),
         };
+        let columns: Vec<String> = self.table.columns.iter().map(|c| c.name.clone()).collect();
         if let Some(index) = self.table.indexes.get_mut(ix) {
+            let named = |key: &IndexKey| {
+                let name = ddl.plain_name(&key.expression)?;
+                columns.contains(&name).then_some(name)
+            };
+            index.columns = index.keys.iter().map(named).collect();
             index.definition = ddl.define(Part::Index(&table, index));
         }
     }
@@ -610,6 +618,39 @@ impl TableDesign {
     }
 }
 
+/// `new` with everything that only `old` has around its list of columns.
+fn splice(old: &str, new: &str) -> Option<String> {
+    let parts = |sql: &str| {
+        let open = sql.find('(')?;
+        let (mut depth, mut quoted) = (0, false);
+        for (at, c) in sql.char_indices().skip_while(|(at, _)| *at < open) {
+            match c {
+                '"' => quoted = !quoted,
+                '(' if !quoted => depth += 1,
+                ')' if !quoted => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let (head, rest) = sql.split_at(open);
+                        let (list, tail) = rest.split_at(at + 1 - open);
+                        return Some((head.to_owned(), list.to_owned(), tail.to_owned()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let ((old_head, _, old_tail), (head, list, tail)) = (parts(old)?, parts(new)?);
+    let first = |text: &str| text.split(' ').next().map(str::to_owned);
+    if first(&old_head) != first(&head) {
+        return None;
+    }
+    let kept = old_tail
+        .find(" DEFERRABLE")
+        .map_or(&*old_tail, |at| &old_tail[..at]);
+    Some(format!("{old_head}{list}{kept}{tail}"))
+}
+
 fn is_identity(column: &Column) -> bool {
     matches!(
         column.generated,
@@ -784,4 +825,21 @@ pub fn same_objects(a: &Catalog, b: &Catalog) -> bool {
         filled.collect()
     };
     bare(a) == bare(b) && a.server == b.server
+}
+
+#[cfg(test)]
+mod tests {
+    use super::splice;
+
+    #[test]
+    fn a_key_keeps_what_it_has_besides_its_columns() {
+        let old = "UNIQUE NULLS NOT DISTINCT (\"a)\", b) INCLUDE (c) DEFERRABLE INITIALLY DEFERRED";
+        let new = "UNIQUE (b) DEFERRABLE";
+        assert_eq!(
+            splice(old, new).unwrap(),
+            "UNIQUE NULLS NOT DISTINCT (b) INCLUDE (c) DEFERRABLE"
+        );
+        assert!(splice("PRIMARY KEY (a)", new).is_none());
+        assert!(splice("", new).is_none());
+    }
 }

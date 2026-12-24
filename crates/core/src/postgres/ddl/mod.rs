@@ -76,6 +76,77 @@ impl DdlWriter for PostgresDdl {
         drop(object)
     }
 
+    fn type_names(&self) -> &'static [&'static str] {
+        &[
+            "integer",
+            "bigint",
+            "text",
+            "boolean",
+            "numeric",
+            "timestamptz",
+            "date",
+            "uuid",
+            "jsonb",
+            "varchar",
+            "smallint",
+            "real",
+            "double precision",
+            "timestamp",
+            "time",
+            "timetz",
+            "interval",
+            "char",
+            "bytea",
+            "json",
+            "text[]",
+            "integer[]",
+            "bigint[]",
+            "uuid[]",
+            "serial",
+            "bigserial",
+            "inet",
+            "cidr",
+            "macaddr",
+            "money",
+            "xml",
+            "bit",
+            "varbit",
+            "tsvector",
+            "tsquery",
+            "point",
+            "line",
+            "lseg",
+            "box",
+            "path",
+            "polygon",
+            "circle",
+            "int4range",
+            "int8range",
+            "numrange",
+            "tsrange",
+            "tstzrange",
+            "daterange",
+            "name",
+            "oid",
+        ]
+    }
+
+    fn index_methods(&self) -> &'static [&'static str] {
+        &["btree", "hash", "gin", "gist", "brin", "spgist"]
+    }
+
+    fn plain_name(&self, expression: &str) -> Option<String> {
+        parts::plain_name(expression)
+    }
+
+    fn index_keys(&self, sql: &str) -> Vec<IndexKey> {
+        parts::index_keys(sql)
+    }
+
+    fn index_key(&self, key: &IndexKey) -> String {
+        parts::index_key(key, true)
+    }
+
     fn act(&self, action: &Action<'_>) -> Vec<PlanStep> {
         action::act(action)
     }

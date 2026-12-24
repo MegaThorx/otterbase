@@ -59,27 +59,7 @@ pub(super) fn index(table: &ObjectName, index: &Index) -> String {
         false => format!("{} ", id(&index.name)),
     };
     let sorted = matches!(index.method.as_str(), "" | "btree");
-    let keys = index.keys.iter().map(|key| {
-        let mut sql = key.expression.clone();
-        if let Some(collation) = &key.collation {
-            sql += &format!(" COLLATE {collation}");
-        }
-        if let Some(class) = &key.operator_class {
-            sql += &format!(" {class}");
-        }
-        if sorted && key.descending {
-            sql += " DESC";
-        }
-        // NULLs come first by themselves if the order is descending.
-        if sorted && key.nulls_first != key.descending {
-            sql += if key.nulls_first {
-                " NULLS FIRST"
-            } else {
-                " NULLS LAST"
-            };
-        }
-        sql
-    });
+    let keys = index.keys.iter().map(|key| index_key(key, sorted));
     let mut sql = format!(
         "CREATE {unique}INDEX {name}ON {} USING {} ({})",
         qualified(table),
@@ -102,6 +82,104 @@ pub(super) fn index(table: &ObjectName, index: &Index) -> String {
         sql += &format!(" WHERE {}", wrapped(predicate));
     }
     sql
+}
+
+/// `sorted` says whether the index knows an order.
+pub(super) fn index_key(key: &IndexKey, sorted: bool) -> String {
+    let mut sql = key.expression.clone();
+    if let Some(collation) = &key.collation {
+        sql += &format!(" COLLATE {collation}");
+    }
+    if let Some(class) = &key.operator_class {
+        sql += &format!(" {class}");
+    }
+    if sorted && key.descending {
+        sql += " DESC";
+    }
+    // NULLs come first by themselves if the order is descending.
+    if sorted && key.nulls_first != key.descending {
+        sql += if key.nulls_first {
+            " NULLS FIRST"
+        } else {
+            " NULLS LAST"
+        };
+    }
+    sql
+}
+
+pub(super) fn plain_name(sql: &str) -> Option<String> {
+    let mut words = tokens(sql, PostgresDialect.lex_rules());
+    let word = words.next()?;
+    let is_name = matches!(word.kind, TokenKind::Word | TokenKind::QuotedIdentifier);
+    (is_name && words.next().is_none()).then(|| name_of_token(&sql[word.range]))
+}
+
+/// Reads `lower(note), created DESC NULLS LAST`. Whatever isn't understood
+/// stays a part of the expression, for the server to judge.
+pub(super) fn index_keys(sql: &str) -> Vec<IndexKey> {
+    let tokens: Vec<Token> = tokens(sql, PostgresDialect.lex_rules()).collect();
+    let text = |token: &Token| sql[token.range.clone()].to_ascii_lowercase();
+    let mut keys = Vec::new();
+    let (mut depth, mut first) = (0, 0);
+    for at in 0..=tokens.len() {
+        let word = tokens.get(at).map(&text);
+        match word.as_deref() {
+            Some("(" | "[") => depth += 1,
+            Some(")" | "]") => depth -= 1,
+            Some(",") if depth == 0 => {
+                keys.extend(index_key_of(sql, &tokens[first..at]));
+                first = at + 1;
+            }
+            None => keys.extend(index_key_of(sql, &tokens[first..])),
+            _ => {}
+        }
+    }
+    keys
+}
+
+fn index_key_of(sql: &str, mut tokens: &[Token]) -> Option<IndexKey> {
+    let mut key = IndexKey::default();
+    let is = |token: &Token, word: &str| sql[token.range.clone()].eq_ignore_ascii_case(word);
+    let mut nulls = None;
+    if let [rest @ .., a, b] = tokens
+        && is(a, "nulls")
+        && (is(b, "first") || is(b, "last"))
+        && !rest.is_empty()
+    {
+        nulls = Some(is(b, "first"));
+        tokens = rest;
+    }
+    if let [rest @ .., last] = tokens
+        && (is(last, "desc") || is(last, "asc"))
+        && !rest.is_empty()
+    {
+        key.descending = is(last, "desc");
+        tokens = rest;
+    }
+    key.nulls_first = nulls.unwrap_or(key.descending);
+    let (first, last) = (tokens.first()?, tokens.last()?);
+    // Everything but a name, a function, and what stands in parentheses needs
+    // them, unless a collation or operator class follows.
+    let mut depth = 0;
+    let mut needs = false;
+    for (at, token) in tokens.iter().enumerate() {
+        match &sql[token.range.clone()] {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            "." => {}
+            _ if depth == 0 && token.kind == TokenKind::Symbol => needs = true,
+            _ if depth == 0 && at == 0 => {
+                needs = matches!(token.kind, TokenKind::Number | TokenKind::String);
+            }
+            _ => {}
+        }
+    }
+    let text = &sql[first.range.start..last.range.end];
+    key.expression = match needs {
+        true => format!("({text})"),
+        false => text.to_owned(),
+    };
+    Some(key)
 }
 
 /// The words Postgres reads as one type, and its own name for that.
@@ -443,6 +521,28 @@ fn argument(sql: &str, mut tokens: &[Token], mode: ArgumentMode) -> Option<Argum
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_what_an_index_is_sorted_by() {
+        let keys = index_keys(
+            "a, lower(b) desc, (c) nulls first, d + 1 DESC NULLS LAST, \"x, y\" text_ops, f(1, 2),",
+        );
+        let written: Vec<_> = keys.iter().map(|key| index_key(key, true)).collect();
+        assert_eq!(
+            written,
+            [
+                "a",
+                "lower(b) DESC",
+                "(c) NULLS FIRST",
+                "(d + 1) DESC NULLS LAST",
+                "\"x, y\" text_ops",
+                "f(1, 2)"
+            ]
+        );
+        assert_eq!(plain_name(" \"A b\" ").as_deref(), Some("A b"));
+        assert_eq!(plain_name("Ab").as_deref(), Some("ab"));
+        assert_eq!(plain_name("a.b"), None);
+    }
 
     #[test]
     fn types_have_one_name() {

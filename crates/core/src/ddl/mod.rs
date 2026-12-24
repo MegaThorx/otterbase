@@ -18,7 +18,7 @@ mod text;
 use std::fmt;
 
 use crate::catalog::{
-    Catalog, Column, Constraint, ForeignKey, Index, ObjectName, ObjectRef, Policy,
+    Catalog, Column, Constraint, ForeignKey, Index, IndexKey, ObjectName, ObjectRef, Policy,
 };
 
 pub use action::{Action, Bound};
@@ -52,6 +52,16 @@ pub trait DdlWriter: Send + Sync + 'static {
     /// this isn't supported.
     fn alter(&self, _change: Change<'_>) -> Option<Plan> {
         None
+    }
+
+    /// The types that are always there, the usual ones first.
+    fn type_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The kinds of index that are always there, the usual one first.
+    fn index_methods(&self) -> &'static [&'static str] {
+        &[]
     }
 
     /// The steps of something that needs no comparison. None if the database
@@ -94,6 +104,21 @@ pub trait DdlWriter: Send + Sync + 'static {
     /// `int`, so that two of them can be compared.
     fn canonical_type(&self, name: &str) -> String {
         name.trim().to_owned()
+    }
+
+    /// The name that an expression consists of, if it is nothing else.
+    fn plain_name(&self, _expression: &str) -> Option<String> {
+        None
+    }
+
+    /// Reads what an index is sorted by, as it stands between the parentheses.
+    fn index_keys(&self, _sql: &str) -> Vec<IndexKey> {
+        Vec::new()
+    }
+
+    /// The other way round.
+    fn index_key(&self, key: &IndexKey) -> String {
+        key.expression.clone()
     }
 
     /// Splits a statement that creates a routine. `None` if it isn't one.
