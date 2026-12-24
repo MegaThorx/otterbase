@@ -4,9 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _, checkbox::Checkbox, h_flex, v_flex,
-    },
+    component::{ActiveTheme as _, Sizable as _, checkbox::Checkbox, h_flex, v_flex},
     prelude::*,
     *,
 };
@@ -87,7 +85,7 @@ pub fn show(
         form
     });
     let done = std::rc::Rc::new(done);
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (submitted, done) = (form.clone(), done.clone());
         dialog
             .title(match is_new {

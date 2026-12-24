@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -151,7 +151,7 @@ pub fn show(
 
 fn open(form: Entity<ImportForm>, window: &mut Window, cx: &mut App) {
     let start = form.read(cx).file.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title("Import")

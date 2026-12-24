@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _, h_flex,
+        ActiveTheme as _, Sizable as _, h_flex,
         input::{Editor, EditorState, Input, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
@@ -57,7 +57,7 @@ pub fn show(snippet: Snippet, window: &mut Window, cx: &mut App) {
         }
     });
     let first = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    ui::open_dialog(window, cx, move |dialog, window, cx| {
         if first.replace(false) {
             let name = form.read(cx).name.clone();
             name.update(cx, |name, cx| name.focus(window, cx));

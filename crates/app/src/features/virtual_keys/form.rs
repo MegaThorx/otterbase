@@ -1,7 +1,7 @@
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, IndexPath, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Icon, IndexPath, Sizable as _,
         button::ButtonVariants as _,
         h_flex,
         select::{SearchableVec, Select, SelectEvent, SelectState},
@@ -58,7 +58,7 @@ pub fn ask(connection: Uuid, start: Start, window: &mut Window, cx: &mut App) {
     };
     let form = cx.new(|cx| Form::new(connection, catalog, start, window, cx));
     let shown = form.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let entered = form.clone();
         dialog
             .title("New virtual key")

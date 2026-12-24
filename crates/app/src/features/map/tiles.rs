@@ -87,7 +87,7 @@ fn show(window: &mut Window, cx: &mut App) {
     });
     let first = form.read(cx).address.clone();
     let shown = form.clone();
-    let id = window.open_dialog(cx, move |dialog, _, _| {
+    let id = ui::open_dialog(window, cx, move |dialog, _, _| {
         let submitted = shown.clone();
         dialog
             .title("Tile server")

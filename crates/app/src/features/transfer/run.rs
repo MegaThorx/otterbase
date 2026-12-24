@@ -5,7 +5,7 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use gpui_kit::{component::WindowExt as _, prelude::*, *};
+use gpui_kit::{assets::IconName, component::WindowExt as _, prelude::*, *};
 use otterbase_core::{
     Connection,
     catalog::{Introspect, Schemas},
@@ -185,12 +185,15 @@ impl Global for Scheduled {}
 
 /// The buttons of a dialog whose `submit` ends in [`run`]. One of them puts
 /// the same job on a schedule.
-pub fn footer(
-    ok: &'static str,
-    submit: impl Fn(&mut App) -> bool + 'static,
-) -> gpui_kit::component::dialog::DialogFooter {
-    let schedule = ui::button("schedule")
-        .label("Schedule…")
+pub fn footer(ok: &'static str, submit: impl Fn(&mut App) -> bool + 'static) -> ui::Footer {
+    ui::dialog_footer(ok).left(schedule_button(submit))
+}
+
+/// Puts the job of a form on a schedule instead of running it. Goes to the
+/// bottom left.
+pub fn schedule_button(submit: impl Fn(&mut App) -> bool + 'static) -> impl IntoElement {
+    ui::ghost_button("schedule", "Schedule…")
+        .icon(IconName::Clock)
         .tooltip("Do this by itself at certain times")
         .on_click(move |_, window, cx| {
             cx.set_global(Scheduled);
@@ -199,8 +202,7 @@ pub fn footer(
             } else {
                 cx.remove_global::<Scheduled>();
             }
-        });
-    ui::dialog_footer_with(schedule, ok)
+        })
 }
 
 /// Whether the dialog is asked for a job to put on a schedule.

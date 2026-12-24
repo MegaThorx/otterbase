@@ -131,7 +131,7 @@ fn open(kind: Kind, window: &mut Window, cx: &mut App) {
     let finder = cx.new(|cx| Finder::new(kind, node, window, cx));
     cx.set_global(Current(Some(finder.downgrade())));
     let input = finder.read(cx).input.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .p_0()
             .w(px(640.))

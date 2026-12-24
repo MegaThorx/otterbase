@@ -181,7 +181,7 @@ fn open(
 ) -> Entity<JobForm> {
     let form = cx.new(|cx| JobForm::new(schedule, others, window, cx));
     let shown = form.clone();
-    let id = window.open_dialog(cx, move |dialog, _, _| {
+    let id = ui::open_dialog(window, cx, move |dialog, _, _| {
         let submitted = shown.clone();
         dialog
             .title(title)

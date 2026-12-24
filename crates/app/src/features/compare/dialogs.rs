@@ -5,9 +5,9 @@ use std::{path::PathBuf, rc::Rc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Icon, Sizable as _,
         button::ButtonVariants as _,
-        dialog::{DialogAction, DialogClose, DialogFooter},
+        dialog::DialogAction,
         h_flex,
         input::{Editor, EditorState},
         v_flex,
@@ -86,7 +86,7 @@ pub fn ask_file(ask: AskFile, window: &mut Window, cx: &mut App) {
         }
     });
     let input = form.read(cx).path.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (submitted, repeated) = (form.clone(), form.clone());
         dialog
             .title(title.clone())
@@ -224,7 +224,7 @@ fn open_review(
         .profile(review.connection)
         .map(|p| p.environment);
     let yes = Rc::new(yes);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let theme = cx.theme();
         let yes = yes.clone();
         let button = ui::button("ok")
@@ -281,11 +281,7 @@ fn open_review(
                             ),
                     ),
             )
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(DialogAction::new().child(button)),
-            )
+            .footer(ui::footer().child(DialogAction::new().child(button)))
             .on_ok(move |_, _, cx| {
                 let yes = yes.clone();
                 cx.defer(move |cx| yes(is_whole, cx));

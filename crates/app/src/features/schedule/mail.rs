@@ -82,7 +82,7 @@ pub fn show(window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| MailForm::new(window, cx));
     let host = form.read(cx).host.clone();
     let shown = form.clone();
-    let id = window.open_dialog(cx, move |dialog, _, _| {
+    let id = ui::open_dialog(window, cx, move |dialog, _, _| {
         let submitted = shown.clone();
         dialog
             .title("Mail server")

@@ -1,10 +1,7 @@
 //! Creating, renaming, and removing folders.
 
 use gpui_kit::{
-    component::{
-        WindowExt as _,
-        input::{Input, InputState},
-    },
+    component::input::{Input, InputState},
     prelude::*,
     *,
 };
@@ -48,7 +45,7 @@ fn ask_name(
             .default_value(folder.name.clone())
     });
     let name = input.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (entered, folder) = (input.clone(), folder.clone());
         dialog
             .title(title)

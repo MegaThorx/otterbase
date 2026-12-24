@@ -5,7 +5,7 @@ use std::{rc::Rc, sync::Arc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
         button::ButtonVariants as _,
         h_flex,
         highlighter::{Diagnostic, DiagnosticSeverity},
@@ -606,7 +606,7 @@ impl DefinitionEditor {
                 .language("sql")
                 .default_value(text)
         });
-        window.open_dialog(cx, move |dialog, _, cx| {
+        ui::open_dialog(window, cx, move |dialog, _, cx| {
             dialog.title("What it is now").w(px(760.)).child(
                 div()
                     .h(px(420.))

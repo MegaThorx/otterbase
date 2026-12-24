@@ -2,12 +2,7 @@
 
 use async_channel::bounded;
 use gpui_kit::{
-    component::{
-        WindowExt as _,
-        button::ButtonVariants as _,
-        dialog::{DialogAction, DialogClose, DialogFooter},
-        v_flex,
-    },
+    component::{WindowExt as _, button::ButtonVariants as _, dialog::DialogAction, v_flex},
     prelude::*,
     *,
 };
@@ -269,7 +264,7 @@ fn ask(
     cx: &mut App,
 ) -> async_channel::Receiver<Changes> {
     let (answer, answered) = bounded(1);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let (kept, undone) = (answer.clone(), answer.clone());
         let Measuring {
             about,
@@ -288,8 +283,7 @@ fn ask(
                     .child(about),
             )
             .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                ui::footer()
                     .when(changes_rows, |this| {
                         this.child(
                             ui::button("keep")

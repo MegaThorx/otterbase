@@ -54,6 +54,7 @@ enum Status {
     Connecting {
         waiting: Vec<Sender<Opened>>,
         _work: Task<()>,
+        _busy: super::work::Work,
     },
     Open {
         connection: Connection,
@@ -640,6 +641,7 @@ impl Connections {
         let connecting = Status::Connecting {
             waiting: vec![tx],
             _work: work,
+            _busy: super::work::start(cx),
         };
         self.status.insert(id, connecting);
         cx.emit(ConnectionsEvent::Changed);

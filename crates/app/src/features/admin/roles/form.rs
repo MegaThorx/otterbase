@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Sizable as _,
         button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -62,7 +62,7 @@ pub fn open(
     let ok = if role.is_some() { "Save" } else { "Create" };
     let form = cx.new(|cx| RoleForm::new(link, roles, role, window, cx));
     let name = form.read(cx).name.clone();
-    window.open_dialog(cx, move |dialog, window, _| {
+    ui::open_dialog(window, cx, move |dialog, window, _| {
         let (saved, done) = (form.clone(), done.clone());
         dialog
             .title(title.clone())
@@ -501,7 +501,7 @@ pub fn confirm_drop(
         name,
         ties,
     });
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (dropped, done) = (form.clone(), done.clone());
         dialog
             .title(title.clone())

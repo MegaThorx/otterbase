@@ -6,10 +6,9 @@ use async_channel::{Sender, bounded};
 use gpui_kit::{
     component::{
         ActiveTheme as _, WindowExt as _,
-        button::ButtonVariants as _,
-        dialog::{DialogAction, DialogClose, DialogFooter, DialogId},
+        dialog::{DialogAction, DialogId},
         h_flex,
-        input::{Input, InputState},
+        input::InputState,
         spinner::Spinner,
         v_flex,
     },
@@ -21,7 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     state::{State, connections::ConnectionState},
-    ui,
+    ui::{self, Letters as _, Scene, size},
 };
 
 /// Shows them one after the other.
@@ -151,17 +150,15 @@ fn show(
     let closed = Rc::new(closed);
     let unanswered = prompt.clone();
     let input = view.read(cx).input.clone();
-    let dialog = window.open_dialog(cx, move |dialog, _, _| {
-        let footer = DialogFooter::new()
-            .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-            .when(has_answer, |this| {
-                this.child(DialogAction::new().child(ui::button("ok").label(ok).primary()))
-            });
+    let dialog = ui::open_dialog(window, cx, move |dialog, _, _| {
+        let footer = ui::footer().when(has_answer, |this| {
+            this.child(DialogAction::new().child(ui::primary_button("ok", ok)))
+        });
         let (answered, form) = (prompt.clone(), view.clone());
         let (dropped, closed) = (prompt.clone(), closed.clone());
         dialog
             .title(title.clone())
-            .w(px(460.))
+            .w(px(420.))
             .overlay_closable(false)
             .child(view.clone())
             .footer(footer)
@@ -223,7 +220,13 @@ impl Render for PromptView {
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let refused = |text: String| div().text_color(danger).child(text);
         let label = |text: String| div().child(text);
-        let body = v_flex().gap_2().text_sm();
+        // Two hold paws while they wait for each other.
+        let is_password = matches!(self.question, Question::Password { .. });
+        let otters = is_password.then(|| ui::otter(Scene::Pair, 300., cx));
+        let body = v_flex()
+            .gap(size(12.))
+            .body()
+            .children(otters.flatten().map(|otters| div().mx_auto().child(otters)));
         let body = match &self.question {
             Question::Password { user, refused: why } => body
                 .children(why.clone().map(refused))
@@ -242,14 +245,7 @@ impl Render for PromptView {
                 .child(label(format!(
                     "You connect to {host} for the first time from here."
                 )))
-                .child(
-                    div()
-                        .p_2()
-                        .rounded(theme.radius)
-                        .bg(theme.muted)
-                        .font_family(theme.mono_font_family.clone())
-                        .child(key.clone()),
-                )
+                .child(ui::code_block(key.clone().into(), cx))
                 .child(div().text_color(muted).child(
                     "Compare this with what the server's owner says. If you trust it, ssh \
                      remembers it.",
@@ -282,7 +278,11 @@ impl Render for PromptView {
             )
         })
         .when(self.wants_text(), |this| {
-            this.child(Input::new(&self.input).aria_label("Answer").mask_toggle())
+            this.child(
+                ui::field(&self.input, cx)
+                    .aria_label("Answer")
+                    .mask_toggle(),
+            )
         })
         .children(self.keep.map(|keep| {
             ui::checkbox("keep", "Save in the system keychain")

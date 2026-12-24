@@ -5,9 +5,8 @@ use std::time::Duration;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::ButtonVariants as _,
-        dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex,
         menu::{PopupMenu, PopupMenuItem},
         table::TableEvent,
@@ -253,7 +252,7 @@ fn pause(id: Uuid, is_paused: bool, cx: &mut App) {
 
 fn delete(job: Schedule, window: &mut Window, cx: &mut App) {
     let title = format!("Delete “{}”?", job.plan.name);
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let id = job.id;
         dialog
             .title(title.clone())
@@ -261,14 +260,7 @@ fn delete(job: Schedule, window: &mut Window, cx: &mut App) {
             .child(
                 "It doesn't run any more, and its history goes away. The files that it wrote stay.",
             )
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(
-                        DialogAction::new()
-                            .child(ui::button("delete-job").label("Delete").danger()),
-                    ),
-            )
+            .footer(ui::danger_footer("delete-job", "Delete"))
             .on_ok(move |_, _, cx| {
                 scheduler(cx).update(cx, |scheduler, cx| scheduler.delete(id, cx));
                 true

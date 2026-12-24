@@ -2,7 +2,6 @@
 
 use gpui_kit::{
     component::{
-        WindowExt as _,
         input::{Editor, EditorState},
         v_flex,
     },
@@ -367,7 +366,7 @@ fn show(connection: Uuid, call: Call, name: String, window: &mut Window, cx: &mu
     let arguments = Arguments::new(call, window, cx);
     let title = SharedString::from(format!("Run {name}"));
     let asked = arguments.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let run = arguments.clone();
         dialog
             .title(title.clone())

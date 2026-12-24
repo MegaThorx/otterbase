@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
         button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -456,7 +456,7 @@ pub fn ask(
         task,
         target,
     });
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let options = form.read(cx);
         let title = match &options.target {
             Some(target) if let Some(name) = target.name() => {

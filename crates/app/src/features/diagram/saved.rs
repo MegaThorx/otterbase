@@ -113,7 +113,7 @@ fn show(connection: Uuid, diagrams: Vec<StoredDiagram>, window: &mut Window, cx:
         connection,
         diagrams: diagrams.collect(),
     });
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .title("Open a diagram")
             .w(px(460.))

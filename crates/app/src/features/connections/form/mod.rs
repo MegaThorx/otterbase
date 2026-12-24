@@ -5,8 +5,7 @@ mod view;
 use gpui_kit::{
     component::{
         Disableable as _, WindowExt as _,
-        button::ButtonVariants as _,
-        dialog::{DialogAction, DialogClose, DialogFooter},
+        dialog::DialogAction,
         h_flex,
         input::{InputEvent, InputState},
         spinner::Spinner,
@@ -180,7 +179,7 @@ fn show(purpose: Purpose, profile: ConnectionProfile, window: &mut Window, cx: &
         Purpose::Add => form.read(cx).url.clone(),
         Purpose::Keep | Purpose::Edit => form.read(cx).name.clone(),
     };
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::ui::open_dialog(window, cx, move |dialog, _, cx| {
         let submitted = form.clone();
         dialog
             .title(title)
@@ -201,38 +200,32 @@ fn show(purpose: Purpose, profile: ConnectionProfile, window: &mut Window, cx: &
     crate::ui::hold_focus(window, cx);
 }
 
-fn footer(form: &Entity<ConnectionForm>, cx: &App) -> DialogFooter {
+fn footer(form: &Entity<ConnectionForm>, cx: &App) -> crate::ui::Footer {
     let testing = matches!(form.read(cx).test, Some(Test::Running(_)));
     let (tested, saved) = (form.clone(), form.clone());
-    DialogFooter::new()
-        .child(
+    crate::ui::footer()
+        .left(
             h_flex()
-                .flex_1()
                 .gap_2()
                 .child(
-                    crate::ui::button("test")
-                        .label("Test connection")
-                        .outline()
+                    crate::ui::ghost_button("test", "Test connection")
                         .disabled(testing)
                         .on_click(move |_, _, cx| tested.update(cx, ConnectionForm::test)),
                 )
                 .when(testing, |this| this.child(Spinner::new())),
         )
-        // In boxes of their own these don't grow.
-        .child(div().child(DialogClose::new().trigger(|button| button.label("Cancel"))))
         .child(
-            crate::ui::button("save")
-                .label("Save")
-                .outline()
-                .on_click(move |_, window, cx| {
-                    if saved.update(cx, |form, cx| form.submit(false, cx)) {
-                        window.close_dialog(cx);
-                    }
-                }),
+            crate::ui::plain_button("save", "Save").on_click(move |_, window, cx| {
+                if saved.update(cx, |form, cx| form.submit(false, cx)) {
+                    window.close_dialog(cx);
+                }
+            }),
         )
-        .child(div().child(
-            DialogAction::new().child(crate::ui::button("ok").label("Save and connect").primary()),
-        ))
+        .child(
+            div().child(
+                DialogAction::new().child(crate::ui::primary_button("ok", "Save and connect")),
+            ),
+        )
 }
 
 /// Where `libpq` looks for a file.

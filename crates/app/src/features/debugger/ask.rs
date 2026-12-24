@@ -95,7 +95,7 @@ fn ask_call(
     // On the first checkbox, Enter would clear it instead of starting.
     let rest = cx.focus_handle();
     let held = rest.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let waits = (tab.clone(), at_first.clone());
         let wait = ui::button("wait")
             .label("Wait for a call")
@@ -166,7 +166,7 @@ fn ask_wait(
     // On the first checkbox, Enter would clear it instead of starting.
     let rest = cx.focus_handle();
     let held = rest.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let (tab, first) = (tab.clone(), at_first.clone());
         dialog
             .title(title.clone())

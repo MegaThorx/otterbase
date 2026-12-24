@@ -111,7 +111,7 @@ pub(super) fn start(
     let form = cx.new(|cx| Rename::new(open, object, window, cx));
     let name = form.read(cx).name.clone();
     let shown = form.clone();
-    let dialog = window.open_dialog(cx, move |dialog, window, _| {
+    let dialog = ui::open_dialog(window, cx, move |dialog, window, _| {
         let form = shown.clone();
         dialog
             .title(title.clone())

@@ -6,7 +6,7 @@ use std::{collections::HashSet, rc::Rc, sync::Arc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::ButtonVariants as _,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
@@ -565,7 +565,7 @@ impl SchemasPage {
         }
         let rows = Rc::new(rows);
         let page = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
+        ui::open_dialog(window, cx, move |dialog, _, _| {
             let (done, page) = (rows.clone(), page.clone());
             let lines = rows.iter().map(|(name, choice)| {
                 h_flex()

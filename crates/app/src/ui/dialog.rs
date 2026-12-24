@@ -5,32 +5,40 @@ use gpui_kit::{
         WindowExt as _,
         button::Button,
         checkbox::Checkbox,
-        dialog::{DialogAction, DialogClose, DialogFooter},
+        dialog::{Dialog, DialogAction, DialogClose, DialogId},
+        h_flex,
         input::{Input, InputState},
     },
     prelude::*,
     *,
 };
 
-use super::{Letters as _, size};
+use super::{ActiveLook as _, Letters as _, size};
 
-/// The buttons at the bottom of a dialog with a form. The right one, named
-/// after what it does, calls the dialog's `on_ok`, as Enter does.
-pub fn dialog_footer(ok: &'static str) -> DialogFooter {
-    footer(None, super::primary_button("ok", ok))
+/// Opens a dialog that looks as `docs/DESIGN.md` wants it. Use this instead of
+/// what the toolkit has for it, together with one of the footers below.
+pub fn open_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+) -> DialogId {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let dialog = dialog
+            .pt(size(18.))
+            .pb(size(20.))
+            .px(size(24.))
+            .rounded(size(20.));
+        build(dialog, window, cx)
+    })
 }
 
-/// The same with one more button, which does something else with the form.
-pub fn dialog_footer_with(other: Button, ok: &'static str) -> DialogFooter {
-    footer(Some(other), super::primary_button("ok", ok))
-}
+/// The bottom of a dialog, see [`footer`].
+#[derive(IntoElement)]
+pub struct Footer(Vec<AnyElement>);
 
-/// For what can't be undone.
-pub fn danger_footer(ok: impl Into<SharedString>) -> DialogFooter {
-    footer(None, super::danger_button("ok", ok))
-}
-
-fn footer(other: Option<Button>, ok: Button) -> DialogFooter {
+/// The bottom of a dialog, with nothing but “Cancel”. What is added goes to
+/// the right of it.
+pub fn footer() -> Footer {
     let cancel = DialogClose::new().trigger(|button| {
         button
             .label("Cancel")
@@ -39,10 +47,61 @@ fn footer(other: Option<Button>, ok: Button) -> DialogFooter {
             .h(size(32.))
             .px(size(14.))
     });
-    DialogFooter::new()
-        .child(cancel)
+    // In a box of its own it doesn't grow.
+    Footer(vec![div().child(cancel).into_any_element()])
+}
+
+impl Footer {
+    /// Goes to the left end, such as a check to be made first.
+    pub fn left(mut self, part: impl IntoElement) -> Self {
+        let part = div().flex_1().min_w_0().child(part);
+        self.0.insert(0, part.into_any_element());
+        self
+    }
+}
+
+impl ParentElement for Footer {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.0.extend(elements);
+    }
+}
+
+impl RenderOnce for Footer {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Up to the edges, over what the dialog leaves free there.
+        h_flex()
+            .mx(size(-24.))
+            .mb(size(-20.))
+            .px(size(24.))
+            .py(size(14.))
+            .gap(size(8.))
+            .justify_end()
+            .rounded_b(size(19.))
+            .bg(cx.look().window)
+            .children(self.0)
+    }
+}
+
+/// The buttons at the bottom of a dialog with a form. The right one, named
+/// after what it does, calls the dialog's `on_ok`, as Enter does.
+pub fn dialog_footer(ok: &'static str) -> Footer {
+    with_buttons(None, super::primary_button("ok", ok))
+}
+
+/// The same with one more button, which does something else with the form.
+pub fn dialog_footer_with(other: Button, ok: &'static str) -> Footer {
+    with_buttons(Some(other), super::primary_button("ok", ok))
+}
+
+/// For what can't be undone. The label says what goes.
+pub fn danger_footer(id: &'static str, ok: impl Into<SharedString>) -> Footer {
+    with_buttons(None, super::danger_button(id, ok))
+}
+
+fn with_buttons(other: Option<Button>, ok: Button) -> Footer {
+    footer()
         .children(other)
-        .child(DialogAction::new().child(ok))
+        .child(div().child(DialogAction::new().child(ok)))
 }
 
 /// A checkbox whose text isn't cut at the bottom, as that of the toolkit is.
@@ -86,7 +145,7 @@ pub fn ask_text(
     let input = cx.new(|cx| InputState::new(window, cx).default_value(text.to_owned()));
     let done = Rc::new(done);
     let shown = input.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    open_dialog(window, cx, move |dialog, _, _| {
         let (entered, done) = (input.clone(), done.clone());
         dialog
             .title(title.clone())

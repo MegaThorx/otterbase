@@ -28,6 +28,7 @@ pub use groups::is_split;
 pub use groups::shown_contents;
 pub use start::start;
 pub use tool_panel::{focus_tool, register_tool, show_tool, tool};
+pub use waterline::MOVES as WATER_MOVES;
 pub use workspace::Workspace;
 
 use gpui_kit::{AnyWindowHandle, App, Entity, Global, base::dock::DockArea};

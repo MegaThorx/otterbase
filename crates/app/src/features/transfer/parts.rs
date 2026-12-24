@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use otterbase_core::transfer::{Control, JobError, Running};
 
-use crate::state::notices;
+use crate::{state::notices, ui::Letters as _};
 
 const LABEL_WIDTH: Pixels = px(116.);
 pub const ROW_HEIGHT: Pixels = px(26.);
@@ -35,14 +35,14 @@ pub fn row(label: impl Into<SharedString>, field: impl IntoElement) -> Div {
             div()
                 .w(LABEL_WIDTH)
                 .flex_shrink_0()
-                .text_sm()
+                .body()
                 .child(label.into()),
         )
         .child(div().flex_1().min_w_0().child(field))
 }
 
 pub fn input(label: &'static str, state: &Entity<InputState>) -> Div {
-    row(label, Input::new(state).small().aria_label(label))
+    row(label, Input::new(state).aria_label(label))
 }
 
 /// In line with the fields.
@@ -407,14 +407,13 @@ impl Render for PathField {
         let choose = crate::ui::button("choose")
             .icon(IconName::FolderOpen)
             .ghost()
-            .xsmall()
+            .small()
             .tooltip(match self.pick {
                 Pick::Folder => "Choose a folder",
                 _ => "Choose a file",
             })
             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx)));
         Input::new(&self.input)
-            .small()
             .aria_label(self.label)
             .list(&self.names)
             .suffix(choose)

@@ -369,7 +369,7 @@ fn choose(connection: Uuid, schema: String, window: &mut Window, cx: &mut App) {
     let all = NEW.into_iter().filter(|(_, new)| new.is_there(&has));
     let all: Vec<_> = all.collect();
     let title = SharedString::from(format!("New in {schema}"));
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::ui::open_dialog(window, cx, move |dialog, _, _| {
         let button = |(name, new): (&'static str, New)| {
             let schema = schema.clone();
             crate::ui::button(name)

@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _, h_flex,
+        ActiveTheme as _, Sizable as _, h_flex,
         input::{Input, InputEvent, InputState},
         spinner::Spinner,
         v_flex,
@@ -299,7 +299,7 @@ pub fn show(connection: Uuid, table: ObjectName, window: &mut Window, cx: &mut A
 fn open(form: Entity<GenerateForm>, window: &mut Window, cx: &mut App) {
     let title = format!("Test data for {}", form.read(cx).table.name);
     let start = form.read(cx).rows.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title(title.clone())

@@ -8,11 +8,8 @@ use std::ops::Range;
 use async_channel::{Receiver, Sender, bounded};
 use gpui_kit::{
     component::{
-        ActiveTheme as _, WindowExt as _,
-        button::ButtonVariants as _,
-        dialog::{DialogAction, DialogClose, DialogFooter},
-        h_flex,
-        input::{Editor, EditorState, Input, InputState},
+        WindowExt as _, h_flex,
+        input::{Editor, EditorState, InputState},
         v_flex,
     },
     prelude::*,
@@ -25,7 +22,11 @@ use otterbase_core::{
 };
 use uuid::Uuid;
 
-use crate::{shell, state::State, ui};
+use crate::{
+    shell,
+    state::State,
+    ui::{self, ActiveLook as _, Letters as _, NoteKind, size},
+};
 
 /// Longer SQL is read on another thread.
 const SMALL: usize = 64 * 1024;
@@ -273,21 +274,14 @@ impl Request {
             wrong: false,
         });
         let name = form.read(cx).name.clone();
-        let dialog = window.open_dialog(cx, move |dialog, _, cx| {
+        let dialog = ui::open_dialog(window, cx, move |dialog, _, cx| {
             let (yes, submitted) = (yes.clone(), form.clone());
             dialog
                 .title(form.read(cx).request.title.clone())
-                .w(px(560.))
+                .w(px(520.))
                 .overlay_closable(false)
                 .child(form.clone())
-                .footer(
-                    DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                        .child(
-                            DialogAction::new()
-                                .child(ui::button("run-anyway").label(label).danger()),
-                        ),
-                )
+                .footer(ui::danger_footer("run-anyway", label))
                 .on_ok(move |_, _, cx| {
                     let agreed = submitted.update(cx, |form, cx| form.check(cx));
                     if agreed {
@@ -348,38 +342,29 @@ impl Confirmation {
 
 impl Render for Confirmation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let look = *cx.look();
         let request = &self.request;
-        let quoted = request.statements.iter().map(|sql| {
-            div()
-                .p_2()
-                .rounded(theme.radius)
-                .bg(theme.muted)
-                .font_family(theme.mono_font_family.clone())
-                .text_sm()
-                .max_h(px(110.))
-                .overflow_hidden()
-                .child(sql.clone())
+        let statements = request.statements.iter();
+        let quoted = statements.map(|sql| ui::code_block(sql.clone(), cx));
+        let quoted: Vec<_> = quoted.collect();
+        let warnings = request.warnings.iter();
+        let warnings = warnings.map(|text| ui::note(NoteKind::Danger, text.clone(), cx));
+        let warnings: Vec<_> = warnings.collect();
+        let always = request.always.as_ref().map(|(when, _)| {
+            let text = format!("This will run again and again, without asking you: {when}.");
+            ui::note(NoteKind::Warning, text, cx)
         });
         v_flex()
-            .gap_3()
-            .text_sm()
+            .gap(size(14.))
+            .body()
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(size(8.))
                     .children(ui::environment_tag(request.environment, cx))
                     .child(div().min_w_0().truncate().child(request.name.clone())),
             )
-            .children(
-                request
-                    .warnings
-                    .iter()
-                    .map(|warning| div().text_color(danger).child(warning.clone())),
-            )
-            .children(request.always.as_ref().map(|(when, _)| {
-                format!("This will run again and again, without asking you: {when}.")
-            }))
+            .children(warnings)
+            .children(always)
             .children(self.all.as_ref().map(|sql| {
                 Editor::new(sql)
                     .readonly(true)
@@ -389,22 +374,22 @@ impl Render for Confirmation {
             .when(self.all.is_none(), |this| this.children(quoted))
             .when(self.all.is_none() && request.more > 0, |this| {
                 let more = ui::count(request.more, "more change", "more changes");
-                this.child(div().text_color(muted).child(format!("and {more}")))
+                let more = format!("and {more}");
+                this.child(div().text_color(look.quiet).child(more))
             })
             .when(request.wants_name(), |this| {
-                this.child(
-                    v_flex()
-                        .gap_1p5()
-                        .child("Type the name of the connection to go on.")
-                        .child(Input::new(&self.name).aria_label("Name of the connection"))
-                        .when(self.wrong, |this| {
-                            this.child(
-                                div()
-                                    .text_color(danger)
-                                    .child("This isn't the name of the connection."),
-                            )
-                        }),
-                )
+                let hint = format!("Type “{}” to go on.", request.name);
+                let field = ui::field(&self.name, cx).aria_label("Name of the connection");
+                this.child(v_flex().gap(size(8.)).child(hint).child(field).when(
+                    self.wrong,
+                    |this| {
+                        this.child(
+                            div()
+                                .text_color(look.danger)
+                                .child("This isn't the name of the connection."),
+                        )
+                    },
+                ))
             })
     }
 }

@@ -366,7 +366,7 @@ pub(super) fn show_value(
             }
         })
         .detach();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let theme = cx.theme();
         let note = match (variable.is_cut, variable.can_set) {
             (true, _) => Some("This is only the start of the value, so it can't be changed here."),

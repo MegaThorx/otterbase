@@ -4,19 +4,24 @@
 use std::sync::OnceLock;
 
 use gpui_kit::{
-    App, SharedString, Window,
+    App, Hsla, IntoElement, Role, SharedString, Window,
+    base::TestSupportExt as _,
     component::{
-        Theme, ThemeMode, ThemeRegistry,
-        setting::{NumberFieldOptions, SettingField, SettingItem},
+        Theme, ThemeMode, ThemeRegistry, h_flex,
+        setting::{SettingField, SettingItem},
+        v_flex,
     },
+    div, hsla,
+    prelude::*,
     px,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    registry::{Registry, Setting, SettingRow, choice, number},
+    registry::{Registry, Setting, SettingRow, pixels, segments, switch},
+    shell::WATER_MOVES,
     state::settings::SettingValues,
-    ui::{self, Look},
+    ui::{self, ActiveLook as _, Letters as _, Look, size},
 };
 
 mod themes;
@@ -47,54 +52,46 @@ const DEFAULT: &str = "Default";
 const PLAIN: (&str, &str) = ("plain", "Plain");
 
 pub fn register(registry: &mut Registry) {
+    let dark = |_: &App| schemes_row(&DARK_SCHEME, PLAIN, DARK);
+    let light = |_: &App| schemes_row(&LIGHT_SCHEME, ("", DEFAULT), LIGHT);
+    registry.setting(SettingRow::new(PAGE, dark).heading("Dark colors"));
+    registry.setting(SettingRow::new(PAGE, light).heading("Light colors"));
     let rows: [fn(&App) -> SettingItem; 6] = [
         |_| {
-            choice(
+            segments(
                 &APPEARANCE,
-                "Theme",
-                "Light or dark.",
+                "Light or dark",
+                "The system can decide.",
                 &[
-                    (Appearance::System, "Same as the system"),
+                    (Appearance::System, "System"),
                     (Appearance::Light, "Light"),
                     (Appearance::Dark, "Dark"),
                 ],
             )
         },
         |_| {
-            scheme_row(
-                &LIGHT_SCHEME,
-                [("", DEFAULT)],
-                LIGHT,
-                "Light colors",
-                "Used while it is light.",
-            )
-        },
-        |_| {
-            scheme_row(
-                &DARK_SCHEME,
-                [PLAIN],
-                DARK,
-                "Dark colors",
-                "Used while it is dark.",
-            )
-        },
-        |_| {
-            size_row(
+            pixels(
                 &INTERFACE_SIZE,
-                "Interface size",
-                "The size of text outside the editor. Everything grows with it.",
-                12.,
-                24.,
+                "Size of the interface",
+                "Everything grows with it.",
+                12..=24,
             )
         },
         font_row,
         |_| {
-            size_row(
+            pixels(
                 &EDITOR_SIZE,
-                "Editor font size",
-                "The size of SQL in the editor.",
-                8.,
-                32.,
+                "Size in the editor",
+                "The letters of SQL.",
+                8..=32,
+            )
+        },
+        |_| switch(&ui::SHOW_OTTERS, "Otters", "They appear on empty pages."),
+        |_| {
+            switch(
+                &WATER_MOVES,
+                "Moving waterline",
+                "It moves while a statement runs. It stays still if your system asks for less motion.",
             )
         },
     ];
@@ -115,32 +112,85 @@ pub fn register(registry: &mut Registry) {
     });
 }
 
-fn size_row(
-    setting: &'static Setting<u32>,
-    title: &'static str,
-    description: &'static str,
-    min: f64,
-    max: f64,
+/// All schemes side by side, each with some of its colors.
+fn schemes_row(
+    setting: &'static Setting<String>,
+    of_toolkit: (&'static str, &'static str),
+    schemes: &'static [Scheme],
 ) -> SettingItem {
-    let options = NumberFieldOptions { min, max, step: 1. };
-    number(setting, title, description, options)
+    let item = SettingItem::render(move |_, _, cx| {
+        let chosen = setting.get(cx);
+        // What the toolkit brings has no scheme to take the colors from.
+        let gray = [0.96, 1., 0.1, 0.45].map(|light| hsla(0., 0., light, 1.));
+        let plain = match setting.key == DARK_SCHEME.key {
+            true => [0.09, 0.04, 0.96, 0.6].map(|light| hsla(0., 0., light, 1.)),
+            false => gray,
+        };
+        let known = schemes.iter();
+        let known = known.map(|scheme| (scheme.id, scheme.name, scheme.colors()));
+        let mut all: Vec<_> = known.collect();
+        all.push((of_toolkit.0, of_toolkit.1, plain));
+        // The default comes first.
+        all.sort_by_key(|(id, ..)| !id.is_empty());
+        let is_known = all.iter().any(|(id, ..)| *id == chosen);
+        let cards = all.into_iter().map(|(id, name, colors)| {
+            // One that is gone is the same as none.
+            let is_chosen = chosen == id || (!is_known && id.is_empty());
+            scheme_card(setting, id, name, colors, is_chosen, cx)
+        });
+        h_flex()
+            .id(setting.key)
+            .role(Role::RadioGroup)
+            .flex_wrap()
+            .gap(size(12.))
+            .children(cards)
+    });
+    let names = schemes.iter().map(|scheme| scheme.name);
+    item.keywords(names.chain([of_toolkit.1, "colors", "scheme", "theme"]))
+        .on_reset(
+            |cx| !setting.get(cx).is_empty(),
+            |_, cx| setting.set(String::new(), cx),
+        )
 }
 
-fn scheme_row(
+fn scheme_card(
     setting: &'static Setting<String>,
-    of_toolkit: [(&'static str, &'static str); 1],
-    schemes: &'static [Scheme],
-    title: &'static str,
-    description: &'static str,
-) -> SettingItem {
-    let names = schemes.iter().map(|scheme| (scheme.id, scheme.name));
-    let mut options: Vec<_> = of_toolkit.into_iter().chain(names).collect();
-    // The default comes first.
-    options.sort_by_key(|(id, _)| !id.is_empty());
-    let options = options
-        .into_iter()
-        .map(|(id, name)| (id.into(), name.into()));
-    text_row(setting, options.collect(), title, description)
+    id: &'static str,
+    name: &'static str,
+    [around, page, accent, other]: [Hsla; 4],
+    is_chosen: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let look = *cx.look();
+    let part = |color: Hsla| div().h_full().w(size(16.)).bg(color);
+    v_flex()
+        .id(SharedString::from(name))
+        .test_support()
+        .role(Role::RadioButton)
+        .aria_label(name)
+        .aria_selected(is_chosen)
+        .w(size(150.))
+        .p(size(10.))
+        .gap(size(8.))
+        .rounded(size(14.))
+        .bg(look.window)
+        .border_2()
+        .border_color(if is_chosen { look.accent } else { look.line })
+        .on_click(move |_, _, cx| setting.set(id.to_owned(), cx))
+        .child(
+            h_flex()
+                .h(size(46.))
+                .rounded(size(8.))
+                .border_1()
+                .border_color(look.line)
+                .overflow_hidden()
+                .bg(page)
+                .child(part(around).w(size(32.)))
+                .child(ui::gap())
+                .child(part(accent))
+                .child(part(other)),
+        )
+        .child(div().title_font().body().child(name))
 }
 
 fn font_row(cx: &App) -> SettingItem {
@@ -151,8 +201,8 @@ fn font_row(cx: &App) -> SettingItem {
     text_row(
         &EDITOR_FONT,
         options.collect(),
-        "Editor font",
-        "Fonts on this computer whose letters are all equally wide.",
+        "Font of the editor",
+        "Only fonts with one width are listed.",
     )
 }
 

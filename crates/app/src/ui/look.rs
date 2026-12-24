@@ -156,7 +156,10 @@ fn readable(color: Hsla, on: &[Hsla]) -> Hsla {
     };
     let steps = (0..=50).flat_map(|step| {
         let by = step as f32 / 50.;
-        [color.blend(black().opacity(by)), color.blend(white().opacity(by))]
+        [
+            color.blend(black().opacity(by)),
+            color.blend(white().opacity(by)),
+        ]
     });
     let mut steps = steps.filter(|color| worst(*color) >= 4.5);
     steps.next().unwrap_or(color)

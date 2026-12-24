@@ -4,7 +4,10 @@ use std::fmt::Display;
 
 use gpui_kit::{App, AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 
-use super::{State, notices};
+use super::{
+    State, notices,
+    work::{self, Work},
+};
 
 #[derive(Default)]
 pub struct Jobs {
@@ -29,6 +32,7 @@ pub struct Job {
     pub asks: bool,
     /// Dropping it stops the job.
     _work: Task<()>,
+    _busy: Work,
 }
 
 /// Lets a job say how far it is.
@@ -57,7 +61,7 @@ impl JobHandle {
 
 /// Starts a job. An error it returns is shown to the user.
 ///
-/// `work` runs on the interface thread between its waits, so anything heavy
+/// `run` runs on the interface thread between its waits, so anything heavy
 /// goes to [`Core::spawn`](otterbase_core::Core::spawn) or
 /// `cx.background_spawn`. Cancelling drops it at its next wait, which also
 /// cancels the queries and [`Pending`](otterbase_core::Pending) results it
@@ -65,7 +69,7 @@ impl JobHandle {
 pub fn start<E: Display>(
     title: impl Into<SharedString>,
     cx: &mut App,
-    work: impl AsyncFnOnce(JobHandle, &mut AsyncApp) -> Result<(), E> + 'static,
+    run: impl AsyncFnOnce(JobHandle, &mut AsyncApp) -> Result<(), E> + 'static,
 ) -> u64 {
     let title = title.into();
     let jobs = State::global(cx).jobs.clone();
@@ -78,7 +82,7 @@ pub fn start<E: Display>(
         };
         let name = title.clone();
         let task = cx.spawn(async move |this, cx| {
-            let result = work(handle, cx).await;
+            let result = run(handle, cx).await;
             let running = this.update(cx, |jobs, cx| jobs.remove(id, cx)).is_ok();
             // Work also fails because the app is closing.
             if let Err(error) = result
@@ -94,6 +98,7 @@ pub fn start<E: Display>(
             progress: None,
             asks: false,
             _work: task,
+            _busy: work::start(cx),
         });
         cx.emit(JobsEvent::Changed);
         id

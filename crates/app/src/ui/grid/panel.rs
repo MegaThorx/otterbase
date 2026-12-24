@@ -11,7 +11,6 @@ use gpui_kit::{
         h_flex,
         input::{Editor, EditorState, Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
-        tab::{Tab, TabBar},
         v_flex,
     },
     prelude::*,
@@ -30,7 +29,7 @@ use super::{
     model::{Cell, Model},
     values,
 };
-use crate::ui;
+use crate::ui::{self, ActiveLook as _, Letters as _, size};
 
 /// Longer text would make the editor slow. It can still be saved to a file.
 const MAX_TEXT: usize = 1 << 20;
@@ -802,8 +801,7 @@ impl Panel {
                     .map(|label| label.clone().into())
                     .collect(),
             };
-            let input = Input::new(&field.input)
-                .small()
+            let input = ui::field(&field.input, cx)
                 .readonly(is_locked || opens || !choices.is_empty())
                 .aria_label(info.name.clone());
             let set = |value: fn() -> NewValue| {
@@ -816,14 +814,14 @@ impl Panel {
             };
             v_flex()
                 .id(("field", column))
-                .gap_0p5()
+                .gap(size(4.))
                 .child(
                     h_flex()
                         .gap_2()
-                        .text_xs()
+                        .small_text()
                         .child(
                             div()
-                                .text_sm()
+                                .body()
                                 .when(is_changed, |name| name.text_color(theme.warning))
                                 .child(info.name.clone()),
                         )
@@ -1266,6 +1264,7 @@ impl Panel {
         } else {
             locked.clone()
         };
+        let panel = cx.entity();
         let modes = self.modes.clone();
         let selected = modes.iter().position(|mode| *mode == self.mode);
         v_flex()
@@ -1301,21 +1300,19 @@ impl Panel {
                     ),
             )
             .when(modes.len() > 1, |view| {
-                let modes = modes.clone();
-                view.child(
-                    div().px_3().pb_1().child(
-                        TabBar::new("value-modes")
-                            .segmented()
-                            .xsmall()
-                            .selected_index(selected.unwrap_or_default())
-                            .children(modes.iter().map(|mode| Tab::new().label(mode.title())))
-                            .on_click(cx.listener(move |this, ix: &usize, window, cx| {
-                                this.apply_soon(window, cx);
-                                this.mode = modes[*ix];
-                                cx.notify();
-                            })),
-                    ),
-                )
+                let (modes, panel) = (modes.clone(), panel.clone());
+                view.child(div().px_3().pb_1().child(ui::segments(
+                    "value-modes",
+                    modes.clone().into_iter().map(Mode::title),
+                    selected,
+                    move |ix, window, cx| {
+                        panel.update(cx, |this, cx| {
+                            this.apply_soon(window, cx);
+                            this.mode = modes[ix];
+                            cx.notify();
+                        });
+                    },
+                )))
             })
             .children(note.map(|note: SharedString| {
                 h_flex()
@@ -1491,28 +1488,26 @@ impl Render for Panel {
             false => self.value_view(cx).into_any_element(),
         };
         let theme = cx.theme();
+        let panel = cx.entity();
         v_flex()
             .id("grid-panel-view")
             .size_full()
             .border_l_1()
             .border_color(theme.border)
-            .child(
-                div().flex_shrink_0().px_3().py_1p5().child(
-                    TabBar::new("panel-tabs")
-                        .segmented()
-                        .small()
-                        .selected_index(usize::from(self.shows_row))
-                        .child(Tab::new().label("Value"))
-                        .child(Tab::new().label("Row"))
-                        .on_click(cx.listener(|this, ix: &usize, window, cx| match ix {
-                            0 => {
-                                this.shows_row = false;
-                                cx.notify();
-                            }
-                            _ => this.show_row(window, cx),
-                        })),
-                ),
-            )
+            .child(h_flex().flex_shrink_0().p(size(12.)).child(ui::segments(
+                "panel-tabs",
+                ["Value", "Row"],
+                usize::from(self.shows_row),
+                move |ix, window, cx| {
+                    panel.update(cx, |this, cx| match ix {
+                        0 => {
+                            this.shows_row = false;
+                            cx.notify();
+                        }
+                        _ => this.show_row(window, cx),
+                    });
+                },
+            )))
             .child(div().flex_1().min_h_0().child(content))
     }
 }

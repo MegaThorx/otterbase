@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     Hsla,
-    component::{ThemeConfig, ThemeMode},
+    component::{Colorize as _, ThemeConfig, ThemeMode},
     rgb,
 };
 use serde_json::{Map, Value, json};
@@ -44,6 +44,15 @@ pub struct Scheme {
     sql: Option<[&'static str; 5]>,
     /// Parts of the theme that differ from what follows from the colors.
     own: &'static [(&'static str, &'static [&'static str])],
+}
+
+impl Scheme {
+    /// What a picture of it shows: around, page, and the two colors that stand
+    /// out most.
+    pub fn colors(&self) -> [Hsla; 4] {
+        let color = |hex: &str| Hsla::parse_hex(hex).unwrap_or_default();
+        [self.bar, self.background, self.accent, self.orange].map(color)
+    }
 }
 
 /// The dark colors that come with the app, taken from its icon. See

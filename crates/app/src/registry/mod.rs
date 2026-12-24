@@ -17,7 +17,7 @@ use gpui_kit::{AnyElement, App, Global, Window};
 
 pub use commands::{Command, FixedKeys, Menu, Place, RunCommand};
 pub use documents::{Document, DocumentEvent, DocumentType, Saved};
-pub use settings::{Setting, SettingRow, choice, number, switch, text};
+pub use settings::{Setting, SettingRow, choice, number, pixels, segments, switch, text};
 pub use status::{Side, StatusItem};
 pub use tools::{Tool, ToolType};
 pub use tree_actions::{TreeAction, TreeNode};

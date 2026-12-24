@@ -5,7 +5,7 @@ use std::path::Path;
 use gpui_kit::{
     assets::IconName,
     component::{
-        Sizable as _, WindowExt as _, h_flex,
+        Sizable as _, h_flex,
         input::{InputEvent, InputState},
         spinner::Spinner,
         v_flex,
@@ -32,7 +32,7 @@ use super::{
 use crate::{
     registry::Setting,
     state::State,
-    ui::{self, Choice, grid::LoadedRows},
+    ui::{self, Choice, Letters as _, grid::LoadedRows, size},
 };
 
 /// So many rows are shown before the export.
@@ -80,7 +80,7 @@ enum Kind {
 const KINDS: [(Kind, &str); 5] = [
     (Kind::Csv, "CSV"),
     (Kind::Json, "JSON"),
-    (Kind::JsonLines, "JSON, one row per line"),
+    (Kind::JsonLines, "JSON lines"),
     (Kind::Sql, "SQL"),
     (Kind::Excel, "Excel"),
 ];
@@ -142,18 +142,17 @@ pub fn show(connection: Uuid, subject: Subject, window: &mut Window, cx: &mut Ap
 
 fn open(form: Entity<ExportForm>, window: &mut Window, cx: &mut App) {
     let start = form.read(cx).path.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
-        let (submitted, scheduled) = (form.clone(), form.clone());
-        dialog
-            .title("Export")
-            .w(px(980.))
-            .overlay_closable(false)
-            .child(form.clone())
-            .footer(run::footer("Export", move |cx| {
-                scheduled.update(cx, ExportForm::submit)
-            }))
-            .on_ok(move |_, _, cx| submitted.update(cx, ExportForm::submit))
-    });
+    let about = form.read(cx).about(cx);
+    let (submitted, scheduled) = (form.clone(), form.clone());
+    let drawer = ui::Drawer::new("Export", move |_, _| form.clone())
+        .about(about)
+        .left(move |_, _| {
+            let form = scheduled.clone();
+            run::schedule_button(move |cx| form.update(cx, ExportForm::submit))
+        })
+        .buttons(|_, _| ui::drawer_buttons("Export"))
+        .on_ok(move |_, cx| submitted.update(cx, ExportForm::submit));
+    ui::open_drawer(drawer, window, cx);
     start.update(cx, |path, cx| {
         path.input().clone().update(cx, |i, cx| i.focus(window, cx))
     });
@@ -626,117 +625,147 @@ impl ExportForm {
     fn options(&self, cx: &mut Context<Self>) -> Div {
         let kind = self.kind.value(cx).unwrap_or(Kind::Csv);
         let kept = &self.kept;
-        let page = v_flex()
-            .gap_2()
-            .children(self.rows_choice(cx))
-            .child(parts::row("Format", self.kind.field("Format").small()));
-        let page = match kind {
-            Kind::Csv => page
-                .child(parts::row(
-                    "Separator",
-                    self.delimiter.field("Separator").small(),
-                ))
-                .child(parts::input("NULL as", &self.null))
-                .child(self.option(
-                    "header",
-                    "Names of the columns first",
-                    kept.csv.header,
-                    |kept, on| kept.csv.header = on,
-                    cx,
-                ))
-                .child(self.option(
-                    "quote",
-                    "Quotes around every value",
-                    kept.csv.quote_all,
-                    |kept, on| kept.csv.quote_all = on,
-                    cx,
-                ))
-                .child(self.option(
-                    "bom",
-                    "Mark as UTF-8, for Excel",
-                    kept.csv.bom,
-                    |kept, on| kept.csv.bom = on,
-                    cx,
-                ))
-                .child(self.option(
-                    "crlf",
-                    "Lines end as on Windows",
-                    kept.csv.crlf,
-                    |kept, on| kept.csv.crlf = on,
-                    cx,
-                )),
-            Kind::Json | Kind::JsonLines => page.child(self.option(
-                "names",
-                "Values only, without names",
-                kept.without_names,
-                |kept, on| kept.without_names = on,
-                cx,
-            )),
-            Kind::Sql => page
-                .child(parts::input("Rows per INSERT", &self.batch))
-                .child(self.option(
-                    "transaction",
-                    "In one transaction",
-                    kept.insert.transaction,
-                    |kept, on| kept.insert.transaction = on,
-                    cx,
-                ))
-                .when(self.can_define(), |page| {
-                    page.child(self.option(
-                        "definitions",
-                        "Create the tables, too",
-                        kept.insert.definitions,
-                        |kept, on| kept.insert.definitions = on,
+        let at = KINDS.iter().position(|(other, _)| *other == kind);
+        let form = cx.entity();
+        let kinds = ui::segments("kind", KINDS.map(|(_, name)| name), at, {
+            move |ix, window, cx| {
+                let kind = form.read(cx).kind.state().clone();
+                kind.update(cx, |state, cx| {
+                    state.set_selected_value(&KINDS[ix].0, window, cx);
+                    cx.notify();
+                });
+            }
+        });
+        let fields = v_flex().flex_1().min_w_0().gap(size(10.));
+        let fields = fields.children(self.rows_choice(cx));
+        let checks = v_flex().flex_1().min_w_0().gap(size(10.));
+        let (fields, checks) = match kind {
+            Kind::Csv => (
+                fields
+                    .child(parts::row("Separator", self.delimiter.field("Separator")))
+                    .child(parts::input("NULL as", &self.null)),
+                checks
+                    .child(self.option(
+                        "header",
+                        "Names of the columns first",
+                        kept.csv.header,
+                        |kept, on| kept.csv.header = on,
                         cx,
                     ))
-                }),
-            Kind::Excel => page
-                .child(self.option(
-                    "excel-header",
-                    "Names of the columns first",
-                    kept.excel.header,
-                    |kept, on| kept.excel.header = on,
-                    cx,
-                ))
-                .child(self.option(
-                    "excel-dates",
-                    "Dates as Excel writes them",
-                    kept.excel.dates,
-                    |kept, on| kept.excel.dates = on,
-                    cx,
-                ))
-                .child(parts::hint(
-                    "Numbers that Excel would round, and those with zeros in front, stay text.",
+                    .child(self.option(
+                        "quote",
+                        "Quotes around every value",
+                        kept.csv.quote_all,
+                        |kept, on| kept.csv.quote_all = on,
+                        cx,
+                    ))
+                    .child(self.option(
+                        "bom",
+                        "Mark as UTF-8, for Excel",
+                        kept.csv.bom,
+                        |kept, on| kept.csv.bom = on,
+                        cx,
+                    ))
+                    .child(self.option(
+                        "crlf",
+                        "Lines end as on Windows",
+                        kept.csv.crlf,
+                        |kept, on| kept.csv.crlf = on,
+                        cx,
+                    )),
+            ),
+            Kind::Json | Kind::JsonLines => (
+                fields,
+                checks.child(self.option(
+                    "names",
+                    "Values only, without names",
+                    kept.without_names,
+                    |kept, on| kept.without_names = on,
                     cx,
                 )),
+            ),
+            Kind::Sql => (
+                fields.child(parts::input("Rows per INSERT", &self.batch)),
+                checks
+                    .child(self.option(
+                        "transaction",
+                        "In one transaction",
+                        kept.insert.transaction,
+                        |kept, on| kept.insert.transaction = on,
+                        cx,
+                    ))
+                    .when(self.can_define(), |page| {
+                        page.child(self.option(
+                            "definitions",
+                            "Create the tables, too",
+                            kept.insert.definitions,
+                            |kept, on| kept.insert.definitions = on,
+                            cx,
+                        ))
+                    }),
+            ),
+            Kind::Excel => (
+                fields,
+                checks
+                    .child(self.option(
+                        "excel-header",
+                        "Names of the columns first",
+                        kept.excel.header,
+                        |kept, on| kept.excel.header = on,
+                        cx,
+                    ))
+                    .child(self.option(
+                        "excel-dates",
+                        "Dates as Excel writes them",
+                        kept.excel.dates,
+                        |kept, on| kept.excel.dates = on,
+                        cx,
+                    ))
+                    .child(parts::note(
+                        "Numbers that Excel would round, and those with zeros in front, stay text.",
+                        cx,
+                    )),
+            ),
         };
-        page.when(kind != Kind::Excel, |page| {
-            page.child(parts::row(
+        let fields = fields.when(kind != Kind::Excel, |fields| {
+            fields.child(parts::row(
                 "Compression",
-                self.compression.field("Compression").small(),
+                self.compression.field("Compression"),
             ))
-        })
+        });
+        v_flex().gap(size(16.)).child(h_flex().child(kinds)).child(
+            h_flex()
+                .items_start()
+                .gap(size(28.))
+                .child(fields)
+                .child(checks),
+        )
+    }
+
+    /// What is written, next to the title.
+    fn about(&self, cx: &App) -> SharedString {
+        match &self.tables {
+            Some(tables) => ui::count(tables.read(cx).picked().count(), "table", "tables").into(),
+            None => self.title.clone(),
+        }
     }
 }
 
 impl Render for ExportForm {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_many = self.path.read(cx).pick() == Pick::Folder;
         let label = if is_many { "Folder" } else { "File" };
-        let left = v_flex()
-            .id("options")
-            .w(px(420.))
-            .flex_shrink_0()
-            .overflow_y_scroll()
-            .gap_3()
-            .children(
-                self.tables
-                    .clone()
-                    .map(|tables| div().h(px(210.)).child(tables)),
-            )
+        let preview = match &self.preview {
+            Ok(text) => parts::text_view("preview", text.clone(), cx).into_any_element(),
+            Err(message) => parts::note(message.clone(), cx).into_any_element(),
+        };
+        let tables = self.tables.clone();
+        v_flex()
+            .gap(size(12.))
+            .children(tables.map(|tables| div().h(px(210.)).child(tables)))
             .child(self.options(cx))
             .child(parts::row(label, self.path.clone()))
-            .when(self.exists, |left| {
+            .when(self.exists, |this| {
                 let replace = ui::checkbox("replace", "This file exists. Replace it")
                     .checked(self.replace)
                     .on_click(cx.listener(|this, checked, _, cx| {
@@ -744,37 +773,19 @@ impl Render for ExportForm {
                         this.error = None;
                         cx.notify();
                     }));
-                left.child(parts::indented(replace))
-            });
-        let preview = match &self.preview {
-            Ok(text) => parts::text_view("preview", text.clone(), cx).into_any_element(),
-            Err(message) => parts::note(message.clone(), cx).into_any_element(),
-        };
-        let right = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_1p5()
+                this.child(parts::indented(replace))
+            })
+            .child(parts::problem(self.error.clone(), cx))
             .child(
                 h_flex()
-                    .h(px(20.))
-                    .gap_2()
-                    .child(parts::heading("Preview"))
+                    .h(size(20.))
+                    .gap(size(8.))
+                    .child(div().part_title().child("Preview"))
                     .when(self.previewing.is_some(), |this| {
                         this.child(Spinner::new().xsmall())
                     }),
             )
-            .child(div().flex_1().min_h_0().child(preview));
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .h(parts::content_height(window).min(px(500.)))
-                    .items_stretch()
-                    .gap_5()
-                    .child(left)
-                    .child(right),
-            )
-            .child(parts::problem(self.error.clone(), cx))
+            .child(div().h(size(220.)).child(preview))
     }
 }
 

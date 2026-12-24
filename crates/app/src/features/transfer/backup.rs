@@ -8,7 +8,7 @@ use std::{
 use async_channel::Receiver;
 use gpui_kit::{
     assets::IconName,
-    component::{Sizable as _, WindowExt as _, h_flex, input::InputState, v_flex},
+    component::{Sizable as _, h_flex, input::InputState, v_flex},
     prelude::*,
     *,
 };
@@ -225,7 +225,7 @@ pub fn show(
 fn open(form: Entity<BackupForm>, window: &mut Window, cx: &mut App) {
     let title = format!("Back up {}", name_of(form.read(cx).connection, cx));
     let start = form.read(cx).target.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title(title.clone())
@@ -785,7 +785,7 @@ pub fn restore(connection: Uuid, window: &mut Window, cx: &mut App) {
 fn open_restore(form: Entity<RestoreForm>, window: &mut Window, cx: &mut App) {
     let title = format!("Restore into {}", name_of(form.read(cx).connection, cx));
     let start = form.read(cx).file.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title(title.clone())

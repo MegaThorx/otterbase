@@ -4,7 +4,7 @@ use std::{collections::HashSet, ops::Range, rc::Rc};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Sizable as _,
         button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
@@ -64,7 +64,7 @@ pub fn open(
         picker.read(cx);
         picker
     });
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (picked, privileges) = (picker.clone(), privileges.clone());
         dialog
             .title("Grant on")

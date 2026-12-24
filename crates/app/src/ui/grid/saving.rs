@@ -6,7 +6,6 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, WindowExt as _,
         button::ButtonVariants as _,
-        dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex,
         input::{Editor, EditorState},
         v_flex,
@@ -161,7 +160,7 @@ impl GridView {
                 .default_value(sql)
         });
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        ui::open_dialog(window, cx, move |dialog, _, cx| {
             let (saved, seen) = (this.clone(), seen.clone());
             let hint = match count > PREVIEWED {
                 true => format!(
@@ -209,12 +208,7 @@ impl GridView {
                         ),
                 )
                 .footer(match is_production {
-                    true => DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                        .child(
-                            DialogAction::new()
-                                .child(ui::button("ok").label("Save to production").danger()),
-                        ),
+                    true => ui::danger_footer("ok", "Save to production"),
                     false => ui::dialog_footer("Save"),
                 })
                 .on_ok(move |_, window, cx| {
@@ -458,7 +452,7 @@ impl GridView {
             .collect();
         let rows = Rc::new(rows);
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        ui::open_dialog(window, cx, move |dialog, _, cx| {
             let choose = |id: &'static str, label: &'static str, keep: bool| {
                 let this = this.clone();
                 ui::button(id)
@@ -508,8 +502,7 @@ impl GridView {
                         .children(entries.collect::<Vec<_>>()),
                 )
                 .footer(
-                    DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                    ui::footer()
                         .child(choose("take-theirs", "Drop my changes", false))
                         .child(choose("keep-mine", "Keep my changes", true).primary()),
                 )

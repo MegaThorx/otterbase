@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Icon, Sizable as _,
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -72,7 +72,7 @@ pub fn choose(
     });
     let filter = picker.read(cx).filter.clone();
     let done = std::rc::Rc::new(done);
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let (chosen, done) = (picker.clone(), done.clone());
         dialog
             .title("Add tables")

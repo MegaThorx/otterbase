@@ -3,7 +3,7 @@
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Sizable as _,
+        Sizable as _,
         button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -19,7 +19,7 @@ use otterbase_core::{
 };
 
 use super::{GridEvent, GridView};
-use crate::ui;
+use crate::ui::{self, ActiveLook as _, Letters as _, size};
 
 /// What an operator is called, which depends on the values.
 fn title(operator: Operator, category: TypeCategory) -> &'static str {
@@ -192,13 +192,12 @@ impl FilterBar {
         let columns = self.columns.clone();
         let (this, that) = (cx.weak_entity(), cx.weak_entity());
         let operator = row.operator;
-        let theme = cx.theme();
+        let look = *cx.look();
         h_flex()
             .id(("condition", ix))
-            .h(px(28.))
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius)
+            .h(size(28.))
+            .rounded(size(14.))
+            .bg(look.raised)
             .child(
                 ui::button(("condition-column", ix))
                     .label(row.column.clone())
@@ -271,12 +270,7 @@ impl FilterBar {
                         ),
                     )
                     .when(!hint.is_empty(), |group| {
-                        group.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(hint),
-                        )
+                        group.child(div().text_xs().text_color(look.quiet).child(hint))
                     })
             })
             .child(
@@ -299,24 +293,21 @@ impl Render for FilterBar {
         let conditions: Vec<_> = (0..self.rows.len())
             .map(|ix| self.condition(ix, cx).into_any_element())
             .collect();
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let look = *cx.look();
         let this = cx.weak_entity();
         let columns = self.columns.clone();
         let any = self.any;
         v_flex()
             .id("filter-bar")
             .flex_shrink_0()
-            .px_2()
-            .py_1p5()
-            .gap_1p5()
-            .border_b_1()
-            .border_color(theme.border)
-            .text_sm()
+            .px(size(12.))
+            .pb(size(8.))
+            .gap(size(6.))
+            .body()
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap_1p5()
+                    .gap(size(6.))
                     .when(self.rows.len() > 1, |line| {
                         line.child(
                             ui::button("filter-any")
@@ -324,7 +315,7 @@ impl Render for FilterBar {
                                     true => "Rows that meet any of",
                                     false => "Rows that meet all of",
                                 })
-                                .xsmall()
+                                .small()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.any = !this.any;
                                     this.apply(window, cx);
@@ -336,7 +327,7 @@ impl Render for FilterBar {
                         ui::button("filter-add")
                             .icon(IconName::Plus)
                             .label("Condition")
-                            .xsmall()
+                            .small()
                             .ghost()
                             .dropdown_menu(move |mut menu, _, _| {
                                 for (name, _) in &columns {
@@ -356,13 +347,13 @@ impl Render for FilterBar {
                     .child(
                         ui::button("filter-apply")
                             .label("Apply")
-                            .xsmall()
+                            .small()
                             .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx))),
                     )
                     .child(
                         ui::button("filter-clear")
                             .label("Clear")
-                            .xsmall()
+                            .small()
                             .ghost()
                             .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
                     ),
@@ -370,17 +361,17 @@ impl Render for FilterBar {
             .children(self.sql.as_ref().map(|sql| {
                 h_flex()
                     .gap_2()
-                    .child(div().text_xs().text_color(muted).child("WHERE"))
+                    .child(div().small_text().text_color(look.quiet).child("WHERE"))
                     .child(
                         div()
                             .flex_1()
-                            .child(Input::new(sql).xsmall().aria_label("Condition in SQL")),
+                            .child(ui::field(sql, cx).small().aria_label("Condition in SQL")),
                     )
             }))
             .children(
                 self.error
                     .clone()
-                    .map(|error| div().text_color(cx.theme().danger).child(error)),
+                    .map(|error| div().text_color(look.danger).child(error)),
             )
     }
 }

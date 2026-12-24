@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use async_channel::{Receiver, bounded};
 use gpui_kit::{
     component::{
-        ActiveTheme as _, WindowExt as _, h_flex,
+        ActiveTheme as _, h_flex,
         input::{Input, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
@@ -195,7 +195,7 @@ pub fn ask(
         }
     });
     let first = std::cell::Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    ui::open_dialog(window, cx, move |dialog, window, cx| {
         if first.replace(false)
             && let Some(row) = form.read(cx).rows.first()
         {

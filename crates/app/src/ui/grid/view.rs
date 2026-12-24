@@ -23,7 +23,10 @@ use super::{
     panel::Panel,
     summary::Totals,
 };
-use crate::shell;
+use crate::{
+    shell,
+    state::work::{self, Work},
+};
 
 /// A grid with everything around it: a bar for changes and tools, a filter, a
 /// panel for single values and rows, and a line about how it all is.
@@ -55,6 +58,8 @@ pub struct GridView {
     /// What is being done right now, such as saving. Dropping it stops it.
     pub(super) work: Option<(SharedString, Task<()>)>,
     is_loading: bool,
+    /// Moves the water until the rows are there.
+    loading: Option<Work>,
     /// For rows of a query: how the session wrote their values. Unknown as long
     /// as `settling` is open.
     pub(super) settings: Option<Vec<String>>,
@@ -176,6 +181,7 @@ impl GridView {
             summing: Task::ready(()),
             work: None,
             is_loading: false,
+            loading: None,
             settings: None,
             settling: None,
             is_bar_stale: false,
@@ -392,6 +398,7 @@ impl GridView {
             self.work = None;
         }
         self.is_loading = is_loading;
+        self.loading = is_loading.then(|| work::start(cx));
         cx.notify();
     }
 

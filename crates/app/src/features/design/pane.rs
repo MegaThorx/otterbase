@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex,
+        ActiveTheme as _, Icon, Sizable as _, h_flex,
         input::{Editor, EditorState},
         v_flex,
     },
@@ -250,7 +250,7 @@ pub fn review(
     });
     let pane = with_plan(plan, window, cx);
     let yes = Rc::new(yes);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         let (yes, shown) = (yes.clone(), pane.clone());
         dialog
             .title(title.clone())
@@ -276,7 +276,7 @@ pub fn review(
 /// Shows a plan only to read it.
 pub fn look_at(title: &'static str, plan: Plan, window: &mut Window, cx: &mut App) {
     let pane = with_plan(Rc::new(plan), window, cx);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    ui::open_dialog(window, cx, move |dialog, _, cx| {
         dialog.title(title).w(px(760.)).child(framed(&pane, cx))
     });
 }

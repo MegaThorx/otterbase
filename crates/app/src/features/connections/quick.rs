@@ -45,7 +45,7 @@ pub fn show(window: &mut Window, cx: &mut App) {
         error: None,
     });
     let url = form.read(cx).url.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let submitted = form.clone();
         dialog
             .title("Open a database URL")

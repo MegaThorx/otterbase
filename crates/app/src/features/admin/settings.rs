@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _, h_flex,
+        ActiveTheme as _, Sizable as _, h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
@@ -43,7 +43,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        ui::open_dialog(window, cx, move |dialog, _, cx| {
             let theme = cx.theme();
             let (this, changed) = (this.clone(), choice.clone());
             dialog

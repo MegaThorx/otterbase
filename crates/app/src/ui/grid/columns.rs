@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, WindowExt as _,
+        ActiveTheme as _,
         input::{Input, InputState},
         v_flex,
     },
@@ -111,7 +111,7 @@ impl GridView {
         let first = Cell::new(true);
         let loaded = self.model(cx).rows();
         let has_more = self.grid(cx).is_waiting_for_more();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        ui::open_dialog(window, cx, move |dialog, window, cx| {
             if first.replace(false) {
                 number.update(cx, |number, cx| number.focus(window, cx));
             }

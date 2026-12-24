@@ -4,9 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     component::{
-        Disableable as _, WindowExt as _,
-        button::ButtonVariants as _,
-        dialog::{DialogAction, DialogClose, DialogFooter},
+        Disableable as _, WindowExt as _, button::ButtonVariants as _, dialog::DialogAction,
         h_flex, v_flex,
     },
     prelude::*,
@@ -105,7 +103,7 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
         asked
     });
     let shown = asked.clone();
-    let id = window.open_dialog(cx, move |dialog, _, cx| {
+    let id = ui::open_dialog(window, cx, move |dialog, _, cx| {
         let this = shown.read(cx);
         let busy = this.runner.read(cx).is_running();
         let ready = !busy && !this.is_over && this.pane.read(cx).plan.is_some();
@@ -122,11 +120,7 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
             .w(px(640.))
             .overlay_closable(false)
             .child(shown.clone())
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(DialogAction::new().child(button)),
-            )
+            .footer(ui::footer().child(DialogAction::new().child(button)))
             .on_ok(move |_, _, cx| {
                 on_ok.update(cx, |this, cx| this.run(cx));
                 // It closes once everything has worked.
