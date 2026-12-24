@@ -353,21 +353,40 @@ impl Comparison {
         &self.now
     }
 
-    /// `model` with these as the database has them.
-    pub fn take(&self, model: &Model, chosen: &BTreeSet<ObjectName>) -> Model {
-        let back = self.schema.as_ref();
+    /// The database with the name that the schema has in the model.
+    fn now_as_in_model(&self) -> Catalog {
         let mut now = self.now.clone();
-        if let Some((own, there)) = back {
+        if let Some((own, there)) = &self.schema {
             // Another schema could have that name already.
             now.schemas.retain(|schema| schema.name != *own);
             now = self.ddl.rename(&now, &to_schema(there, own));
         }
-        let own = |name: &ObjectName| match back {
+        now
+    }
+
+    /// What the model calls something of the database.
+    fn own(&self, name: &ObjectName) -> ObjectName {
+        match &self.schema {
             Some((own, there)) if name.schema == *there => {
                 ObjectName::new(own.clone(), name.name.clone())
             }
             _ => name.clone(),
-        };
+        }
+    }
+
+    /// After these were brought into the database, `model` takes over how it
+    /// writes them. See [`Model::settle`].
+    pub fn settle(&self, model: &Model, tables: &BTreeSet<ObjectName>) -> Model {
+        let tables = tables.iter().map(|name| self.own(name)).collect();
+        let mut model = model.clone();
+        model.settle(&self.now_as_in_model(), &tables);
+        model
+    }
+
+    /// `model` with these as the database has them.
+    pub fn take(&self, model: &Model, chosen: &BTreeSet<ObjectName>) -> Model {
+        let now = self.now_as_in_model();
+        let own = |name: &ObjectName| self.own(name);
         let mut model = model.clone();
         // What has another name there gets it back, also where others refer
         // to it.

@@ -204,10 +204,22 @@ impl DiagramView {
         &self.look
     }
 
-    /// Takes over another look, such as that of an earlier state.
-    pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
+    /// Shows another state as a whole, such as an earlier one. What is in view
+    /// stays in view.
+    pub fn show_state(&mut self, graph: Graph, mut look: Look, cx: &mut Context<Self>) {
+        look.camera = self.look.camera;
+        let is_same = look == self.look && graph == self.drawing.graph && self.is_drawn;
         self.look = look;
-        self.draw_again(self.drawing.graph.clone(), cx);
+        if !is_same {
+            self.draw_again(graph, cx);
+        }
+    }
+
+    /// A table is about to be shown under another name.
+    pub fn rename(&mut self, old: &ObjectName, new: &ObjectName) {
+        if self.selected.remove(old) {
+            self.selected.insert(new.clone());
+        }
     }
 
     pub fn drawing(&self) -> &Arc<Drawing> {
@@ -224,6 +236,7 @@ impl DiagramView {
     }
 
     /// Whether everything is in its place.
+    #[cfg(test)]
     pub fn is_ready(&self) -> bool {
         self.is_drawn && self.work.is_none()
     }
@@ -409,6 +422,7 @@ impl DiagramView {
     pub fn reveal(&mut self, table: &ObjectName, cx: &mut Context<Self>) {
         let Some(ix) = self.drawing.graph.place_of(table) else {
             self.wanted = Some(table.clone());
+            self.selected = BTreeSet::from([table.clone()]);
             return;
         };
         self.link = None;

@@ -12,6 +12,7 @@ use lsp_types::{
     CompletionTriggerKind, Documentation, TextEdit,
 };
 use otterbase_core::{
+    Dialect,
     catalog::Catalog,
     driver,
     sql::complete::{Completions, ItemKind, Request, complete},
@@ -37,6 +38,8 @@ pub struct Scope {
     pub before: String,
     /// In place of the catalog of the connection.
     pub catalog: Option<Arc<Catalog>>,
+    /// In place of the dialect of the connection.
+    pub dialect: Option<&'static dyn Dialect>,
 }
 
 type FindScope = Rc<dyn Fn(&App) -> Option<Scope>>;
@@ -137,6 +140,7 @@ pub(in crate::features) fn find(
         search_path,
         before,
         catalog,
+        dialect,
     } = scope;
     // Virtual keys are as good for joins as real ones.
     let linked = match catalog {
@@ -146,8 +150,8 @@ pub(in crate::features) fn find(
     let state = State::global(cx);
     let connections = state.connections.read(cx);
     // Keywords are the same everywhere, so any dialect is better than none.
-    let dialect = connection
-        .and_then(|id| connections.dialect(id))
+    let dialect = dialect
+        .or_else(|| connections.dialect(connection?))
         .or_else(|| Some(driver::by_id("postgres")?.dialect()))?;
     let (keywords, aliases) = (KEYWORDS.get(cx), ALIASES.get(cx));
     let snippets = snippets::abbreviations(connection, cx);

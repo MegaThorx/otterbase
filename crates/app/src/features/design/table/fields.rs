@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use gpui_kit::{App, SharedString, assets::IconName};
 use otterbase_core::{
+    Dialect,
     catalog::*,
     ddl::{DdlWriter, TableDesign},
 };
@@ -64,7 +65,9 @@ impl Page {
 }
 
 pub struct Model {
-    pub connection: Uuid,
+    /// None for a table that is only planned.
+    pub connection: Option<Uuid>,
+    pub dialect: Option<&'static dyn Dialect>,
     pub design: TableDesign,
     pub ddl: &'static dyn DdlWriter,
     /// What else the connection has, for suggestions.
@@ -324,7 +327,8 @@ impl Model {
         // Whatever comes next can use the columns of the table.
         let table = self.ddl.name(name);
         Scope {
-            connection: Some(self.connection),
+            connection: self.connection,
+            dialect: self.dialect,
             before: format!("SELECT * FROM {table} WHERE "),
             catalog: Some(Arc::new(catalog)),
             ..Scope::default()

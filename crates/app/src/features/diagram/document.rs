@@ -26,7 +26,7 @@ use super::{
     saved::{self, Kept},
 };
 use crate::{
-    features::{object_tree, virtual_keys},
+    features::{model, object_tree, virtual_keys},
     registry::{Document, DocumentEvent, Saved},
     state::{
         State,
@@ -639,6 +639,14 @@ fn target_menu(
                 ));
             }
             let (chosen, hidden) = (all.clone(), all.clone());
+            if let Some(connection) = connection.filter(|id| model::can_model(*id, cx)) {
+                let what = model::What::Tables(all.iter().cloned().collect());
+                menu = menu.item(PopupMenuItem::new("New model of the selection").on_click(
+                    move |_, window, cx| {
+                        model::of_database(connection, what.clone(), window, cx);
+                    },
+                ));
+            }
             menu.item(item(
                 "New diagram of the selection",
                 Box::new(move |this, window, cx| {

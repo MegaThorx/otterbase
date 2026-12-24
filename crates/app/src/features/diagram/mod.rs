@@ -1,8 +1,8 @@
 //! Diagrams of the tables of a database and how they refer to each other.
 
 mod document;
-mod export;
-mod picker;
+pub mod export;
+pub mod picker;
 mod saved;
 #[cfg(test)]
 mod tests;
@@ -15,7 +15,7 @@ use otterbase_core::{
 use uuid::Uuid;
 
 use crate::{
-    features::table_data,
+    features::{model::ModelDocument, table_data},
     registry::{Command, Menu, Registry, TreeAction, TreeNode},
     shell,
     state::{State, links},
@@ -106,8 +106,11 @@ pub fn register(registry: &mut Registry) {
 
 /// The diagram in the active tab.
 fn current(cx: &App) -> Option<Entity<DiagramView>> {
-    let document = shell::active::<DiagramDocument>(cx)?;
-    Some(document.read(cx).view.clone())
+    if let Some(document) = shell::active::<DiagramDocument>(cx) {
+        return Some(document.read(cx).view.clone());
+    }
+    let model = shell::active::<ModelDocument>(cx)?;
+    Some(model.read(cx).view.clone())
 }
 
 fn with_view(

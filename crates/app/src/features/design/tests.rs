@@ -785,8 +785,12 @@ fn a_save_can_take_a_while(cx: &mut TestAppContext) {
         assert!(tab.is_locked(cx));
     });
     block_on(second.fetch("rollback")).unwrap();
-    setup.click("refresh");
-    setup.app.wait(|_, cx| !tab.read(cx).is_locked(cx));
+    // The list of objects couldn't be read either, and the message about that
+    // may lie on top of the button.
+    setup.app.wait(|window, cx| {
+        window.click("refresh", cx);
+        !tab.read(cx).is_locked(cx)
+    });
     setup.app.update(|_, cx| {
         let tab = tab.read(cx);
         assert!(tab.problem().is_none());
