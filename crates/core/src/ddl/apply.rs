@@ -44,7 +44,7 @@ pub enum ApplyError {
         /// The step that failed. `None` if it wasn't any of them, as when the
         /// server finds something wrong at the very end of a transaction.
         step: Option<usize>,
-        error: QueryError,
+        error: Box<QueryError>,
         /// The connection broke at a moment when the server may have finished
         /// the steps after those or not.
         uncertain: bool,
@@ -113,7 +113,7 @@ impl Apply {
         Err(ApplyError::Failed {
             applied: 0,
             step: None,
-            error: QueryError::new("The connection was closed."),
+            error: QueryError::new("The connection was closed.").into(),
             uncertain: true,
             restored: None,
         })
@@ -225,7 +225,7 @@ impl Work {
             return Err(ApplyError::Failed {
                 applied: self.applied,
                 step: None,
-                error,
+                error: error.into(),
                 uncertain,
                 restored: None,
             });
@@ -368,7 +368,7 @@ impl Work {
         ApplyError::Failed {
             applied,
             step,
-            error,
+            error: error.into(),
             uncertain,
             restored,
         }

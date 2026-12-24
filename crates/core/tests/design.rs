@@ -122,7 +122,7 @@ fn a_new_table_is_made() {
         let label = design.add_column(2);
         design.names[2] = "label".into();
         design.table.columns[2].type_name = "text".into();
-        assert!(design.move_column(2, 1));
+        assert!(design.move_column(shop.ddl, 2, 1));
         let id = design.table.columns[0].name.clone();
         design.table.constraints.push(Constraint {
             kind: ConstraintKind::PrimaryKey,

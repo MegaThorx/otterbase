@@ -13,6 +13,40 @@ create table t (d int, id int primary key, b varchar(20) not null default 'x', e
 -- check select e from t order by id => 5;5
 -- has ADD COLUMN `d` int
 -- lacks MODIFY
+--- a column takes the name of one that goes
+-- from
+create table t (id int primary key, title int, heading varchar(20), key k (title), key h (heading));
+insert into t values (1, 5, 'kept');
+create view v as select title, heading from t;
+-- to
+create table t (id int primary key, title varchar(20), key k (title));
+create view v as select title from t;
+-- rename column|otter_alter.t|heading|title
+-- check select title from v => kept
+--- a referring column takes the name of one that goes
+-- both
+create table other (id int primary key);
+insert into other values (7);
+-- from
+create table t (id int primary key, a int, b int, constraint far foreign key (b) references other (id));
+insert into t values (1, 5, 7);
+-- to
+create table t (id int primary key, a int, constraint far foreign key (a) references other (id));
+-- rename column|otter_alter.t|b|a
+-- check select a from t => 7
+--- a column that others need gets another name while a view shows it
+-- from
+create table t (id int primary key, a int, j json, twice int generated always as (a * 2) virtual, check (a > 0));
+insert into t (id, a, j) values (1, 5, '[1]');
+create view v as select x.a as c0, x.j as c1 from t x;
+create view w as select count(c0) as n, count(c1) as m from v;
+-- to
+create table t (id int primary key, b int, k json, twice int generated always as (b * 2) virtual, more int, check (b > 0));
+create view v as select x.b as c0, x.k as c1 from t x;
+create view w as select count(c0) as n, count(c1) as m from v;
+-- rename column|otter_alter.t|a|b
+-- rename column|otter_alter.t|j|k
+-- check select c0, twice, c1 from v join t => 5,10,[1]
 --- the order of columns
 -- from
 create table t (a int, b int, c int, d int, e int);
@@ -254,6 +288,7 @@ create trigger tr before insert on `t 2` for each row set new.a = 1;
 -- rename table|otter_alter.t|otter_alter.t 2
 -- check select id from w => 1
 --- a table gets another name and more
+-- only mysql
 -- from
 create table t (id int primary key, a int);
 insert into t values (1, 1);
@@ -261,6 +296,15 @@ insert into t values (1, 1);
 create table u (id int primary key, a bigint, b int) comment 'x';
 -- rename table|otter_alter.t|otter_alter.u
 -- steps 1
+--- a table gets another name and more on MariaDB, which would keep the old one
+-- only maria
+-- from
+create table `t 1` (id int primary key, a int);
+insert into `t 1` values (1, 1);
+-- to
+create table u (id int primary key, a bigint, b int) comment 'x';
+-- rename table|otter_alter.t 1|otter_alter.u
+-- steps 2
 --- tables change places
 -- from
 create table a (x int);

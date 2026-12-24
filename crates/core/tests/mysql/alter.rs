@@ -18,10 +18,9 @@ use crate::{
 };
 
 const CASES: &str = include_str!("../fixtures/alter_mysql.sql");
-pub const SCHEMA: &str = "otter_alter";
 
 #[derive(Default, Clone)]
-struct Case {
+pub struct Case {
     name: String,
     /// `mysql` or `maria`.
     only: Option<String>,
@@ -135,26 +134,30 @@ pub struct Bench<'a> {
     pub connection: Connection,
     pub ddl: &'static dyn DdlWriter,
     pub major: u32,
+    /// The database it all happens in.
+    schema: &'static str,
 }
 
 impl<'a> Bench<'a> {
-    pub fn new(server: &'a Server) -> Self {
+    pub fn new(server: &'a Server, schema: &'static str) -> Self {
         let connection = server.open(|profile| profile.params.database.clear());
         let info = server.session.server();
         Self {
             ddl: connection.dialect().ddl_for(info).unwrap(),
             major: info.major,
             session: &server.session,
+            schema,
             connection,
         }
     }
 
     pub fn fill(&self, sql: &str) -> Result<(), String> {
+        let schema = self.schema;
         run(
             self.session,
             &format!(
-                "drop database if exists {SCHEMA}; create database {SCHEMA} \
-                 collate utf8mb4_general_ci; use {SCHEMA}"
+                "drop database if exists {schema}; create database {schema} \
+                 collate utf8mb4_general_ci; use {schema}"
             ),
         );
         let result = fetch(self.session, sql).map(|_| ());
@@ -164,14 +167,17 @@ impl<'a> Bench<'a> {
 
     pub fn read(&self) -> Catalog {
         let what = Introspect {
-            schemas: Schemas::Named(vec![SCHEMA.into()]),
+            schemas: Schemas::Named(vec![self.schema.into()]),
             server_objects: true,
             definitions: true,
             only: None,
             dependents: false,
         };
         let read = self.connection.introspect(what);
-        read.recv_blocking().unwrap().unwrap()
+        let mut catalog = read.recv_blocking().unwrap().unwrap();
+        // Those of tests that run at the same time come and go.
+        catalog.schemas.retain(|schema| schema.name == self.schema);
+        catalog
     }
 
     pub fn plan(&self, from: &Catalog, to: &Catalog, renames: &Renames) -> Plan {
@@ -217,8 +223,7 @@ impl<'a> Bench<'a> {
             }
             // MariaDB takes nothing along with this, and it is quick by itself.
             // Nor does it matter for a table without rows.
-            let is_special =
-                sql.contains("\n  ADD PARTITION (") || sql.contains(" ADD PARTITION (");
+            let is_special = sql.contains(" ADD PARTITION (") || sql.ends_with(" ENABLE KEYS");
             if let Some(rest) = sql.strip_prefix("ALTER TABLE ")
                 && !is_special
                 && !created.contains(&step.step.object)
@@ -239,7 +244,7 @@ impl<'a> Bench<'a> {
 
 impl Drop for Bench<'_> {
     fn drop(&mut self) {
-        let sql = format!("drop database if exists {SCHEMA}");
+        let sql = format!("drop database if exists {}", self.schema);
         let _ = fetch(self.connection.metadata(), &sql);
     }
 }
@@ -257,7 +262,7 @@ fn end_of_name(sql: &str) -> usize {
     sql.len()
 }
 
-fn try_pair(
+pub fn try_pair(
     bench: &Bench<'_>,
     from: &str,
     to: &str,
@@ -321,7 +326,7 @@ fn one_definition_becomes_another() {
     let only = std::env::var("OTTERBASE_ALTER_CASE").ok();
     let failures = std::cell::RefCell::new(Vec::new());
     each("alter_cases", |server| {
-        let bench = Bench::new(server);
+        let bench = Bench::new(server, "otter_alter");
         let own = if server.is_maria { "maria" } else { "mysql" };
         let setting = "select @@global.innodb_file_per_table";
         let rows = fetch(&server.session, setting).unwrap();

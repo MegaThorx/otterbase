@@ -195,11 +195,18 @@ impl TableDesign {
         });
     }
 
-    /// Only the order of columns that are new can be chosen.
-    pub fn move_column(&mut self, from: usize, to: usize) -> bool {
-        let columns = &self.table.columns;
-        let is_new = |ix: usize| columns.get(ix).is_some_and(|c| !self.exists(&c.name));
-        if !is_new(from) || !is_new(to) {
+    /// Whether these two can change places. Most databases only let one choose
+    /// the order of columns that are new.
+    pub fn can_move(&self, ddl: &dyn DdlWriter, from: usize, to: usize) -> bool {
+        let moves = |ix: usize| {
+            let column = self.table.columns.get(ix);
+            column.is_some_and(|c| ddl.features().column_order || !self.exists(&c.name))
+        };
+        moves(from) && moves(to)
+    }
+
+    pub fn move_column(&mut self, ddl: &dyn DdlWriter, from: usize, to: usize) -> bool {
+        if !self.can_move(ddl, from, to) {
             return false;
         }
         let column = self.table.columns.remove(from);
@@ -625,12 +632,13 @@ impl TableDesign {
 fn splice(old: &str, new: &str) -> Option<String> {
     let parts = |sql: &str| {
         let open = sql.find('(')?;
-        let (mut depth, mut quoted) = (0, false);
+        let (mut depth, mut quote) = (0, None);
         for (at, c) in sql.char_indices().skip_while(|(at, _)| *at < open) {
             match c {
-                '"' => quoted = !quoted,
-                '(' if !quoted => depth += 1,
-                ')' if !quoted => {
+                c if quote == Some(c) => quote = None,
+                '"' | '`' if quote.is_none() => quote = Some(c),
+                '(' if quote.is_none() => depth += 1,
+                ')' if quote.is_none() => {
                     depth -= 1;
                     if depth == 0 {
                         let (head, rest) = sql.split_at(open);
@@ -687,9 +695,13 @@ fn merge<T: Clone + PartialEq>(
 }
 
 fn mentions(sql: &str, name: &str) -> bool {
-    let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+    let quoted = ['"', '`'].map(|quote| {
+        let twice = String::from_iter([quote, quote]);
+        format!("{quote}{}{quote}", name.replace(quote, &twice))
+    });
     let is_plain = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    sql.contains(&quoted) || sql.split(|c: char| !is_plain(c)).any(|word| word == name)
+    quoted.iter().any(|quoted| sql.contains(quoted))
+        || sql.split(|c: char| !is_plain(c)).any(|word| word == name)
 }
 
 fn only(schema: &str, relation: Relation) -> Catalog {
@@ -824,6 +836,7 @@ pub fn same_objects(a: &Catalog, b: &Catalog) -> bool {
                 || !schema.routines.is_empty()
                 || !schema.sequences.is_empty()
                 || !schema.types.is_empty()
+                || !schema.events.is_empty()
         });
         filled.collect()
     };

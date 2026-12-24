@@ -18,8 +18,8 @@ use crate::{
     Dialect as _,
     catalog::*,
     ddl::{
-        Action, Change, DdlWriter, Options, Part, Plan, PlanStep, Renames, RoutineHeader, Script,
-        Step, TextChange, TextHeader, order,
+        Action, Change, DdlWriter, Features, Options, Part, Plan, PlanStep, Renames, RoutineHeader,
+        Script, Step, TextChange, TextHeader, order,
     },
     dialect::{Token, TokenKind, tokens},
 };
@@ -91,6 +91,70 @@ const STRICTLY: (&str, &str) = (
     "set session sql_mode = @otterbase_sql_mode",
 );
 
+const FEATURES: Features = Features {
+    databases: false,
+    owners: false,
+    cascade: false,
+    materialized_views: false,
+    trigger_functions: false,
+    rules: false,
+    policies: false,
+    events: true,
+    types: false,
+    extensions: false,
+    partition_tables: false,
+    deferrable: false,
+    exclusions: false,
+    idle_checks: true,
+    unique_constraints: false,
+    partial_indexes: false,
+    concurrent_indexes: false,
+    idle_indexes: true,
+    identity: false,
+    column_order: true,
+    engines: &["InnoDB", "MyISAM", "MEMORY", "ARCHIVE", "CSV"],
+    sequences: &[],
+    largest_number: i64::MAX,
+    defaults: &[
+        "NULL",
+        "CURRENT_TIMESTAMP",
+        "CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+        "(uuid())",
+        "0",
+        "''",
+    ],
+    collations: &[
+        "utf8mb4_0900_ai_ci",
+        "utf8mb4_0900_as_cs",
+        "utf8mb4_0900_bin",
+        "utf8mb4_unicode_ci",
+        "utf8mb4_general_ci",
+        "utf8mb4_bin",
+        "latin1_swedish_ci",
+        "ascii_general_ci",
+        "ascii_bin",
+    ],
+};
+
+const ON_MARIADB: Features = Features {
+    idle_checks: false,
+    engines: &["InnoDB", "Aria", "MyISAM", "MEMORY", "ARCHIVE", "CSV"],
+    sequences: &["tinyint", "smallint", "mediumint", "int", "bigint"],
+    // One less than fits.
+    largest_number: i64::MAX - 1,
+    collations: &[
+        "utf8mb4_uca1400_ai_ci",
+        "utf8mb4_uca1400_as_cs",
+        "utf8mb4_unicode_ci",
+        "utf8mb4_general_ci",
+        "utf8mb4_bin",
+        "latin1_swedish_ci",
+        "ascii_general_ci",
+        "ascii_bin",
+    ],
+    ..FEATURES
+};
+
 /// For one of the two servers.
 pub struct MySqlDdl {
     is_maria: bool,
@@ -149,6 +213,28 @@ impl DdlWriter for MySqlDdl {
 
     fn name(&self, name: &ObjectName) -> String {
         qualified(name)
+    }
+
+    fn features(&self) -> Features {
+        if self.is_maria { ON_MARIADB } else { FEATURES }
+    }
+
+    fn has_comment(&self, kind: ObjectKind) -> bool {
+        match kind {
+            ObjectKind::Relation(kind) => kind != RelationKind::View,
+            ObjectKind::Schema => self.is_maria,
+            ObjectKind::Index
+            | ObjectKind::Column
+            | ObjectKind::Routine(_)
+            | ObjectKind::Sequence
+            | ObjectKind::Event => true,
+            _ => false,
+        }
+    }
+
+    /// Everything would have to move to another database one by one.
+    fn can_rename(&self, kind: ObjectKind) -> bool {
+        !matches!(kind, ObjectKind::Schema | ObjectKind::Database)
     }
 
     fn can_alter(&self) -> bool {

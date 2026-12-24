@@ -15,7 +15,8 @@ use crate::{
     catalog::*,
     ddl::{Changed, Options, Plan, PlanStep, Renames, Rescue, TextChange, TextHeader, Warning},
     dialect::{Token, TokenKind, tokens},
-    mysql::dialect::RULES,
+    mysql::dialect::{MySqlDialect, RULES},
+    sql::analysis::{ReferenceKind, analyze},
 };
 
 type Steps = Vec<(PlanStep, Settings)>;
@@ -407,7 +408,7 @@ fn clauses(sql: &str) -> Option<Schedule<'_>> {
     let mut depth = 0;
     // Where each clause starts, with its place in the list.
     let mut starts: Vec<(usize, usize)> = Vec::new();
-    for ix in 0..tokens.len() {
+    for (ix, token) in tokens.iter().enumerate() {
         let kind = match () {
             () if is(ix, "(") => {
                 depth += 1;
@@ -425,7 +426,7 @@ fn clauses(sql: &str) -> Option<Schedule<'_>> {
             () if is(ix, "do") => 4,
             () => continue,
         };
-        starts.push((kind, tokens[ix].range.start));
+        starts.push((kind, token.range.start));
         if kind == 4 {
             break;
         }
@@ -596,14 +597,31 @@ fn completed(sql: &str, schema: &str, owner: Option<&str>) -> String {
     sql
 }
 
+/// A view that names a table without its schema means the one it is in itself.
+/// The server would look in whichever database the session uses.
+fn use_schema(object: &ObjectRef, sql: &str) -> Steps {
+    if !matches!(object.kind, ObjectKind::Relation(_)) {
+        return Steps::new();
+    }
+    let analysis = analyze(sql, 0..sql.len(), &MySqlDialect);
+    let mut names = analysis.references.iter();
+    if !names.any(|name| name.kind == ReferenceKind::Table && name.path.len() == 1) {
+        return Steps::new();
+    }
+    let sql = format!("USE {}", quoted(&object.name.schema));
+    let step = PlanStep::new(object.clone(), sql).session();
+    vec![(step, Settings::new())]
+}
+
 /// How to save what somebody has written.
 pub fn save_text(change: &TextChange<'_>, is_maria: bool) -> Result<Plan, String> {
     let object = change.object;
     let schema = &object.name.schema;
     let Some((catalog, old)) = change.old else {
         let sql = completed(change.sql, schema, None);
-        let step = PlanStep::new(object.clone(), sql);
-        return Ok(alter::finish(vec![(step, Settings::new())]));
+        let mut steps = use_schema(object, &sql);
+        steps.push((PlanStep::new(object.clone(), sql), Settings::new()));
+        return Ok(alter::finish(steps));
     };
     let gone = || "It isn't there any longer.".to_owned();
     let place = catalog.schema(&old.name.schema).ok_or_else(gone)?;
@@ -633,7 +651,8 @@ pub fn save_text(change: &TextChange<'_>, is_maria: bool) -> Result<Plan, String
                 .filter(|option| option.starts_with("collation_connection="))
                 .cloned()
                 .collect();
-            let mut steps = vec![(PlanStep::new(object.clone(), sql), settings(&collation))];
+            let mut steps = use_schema(object, &sql);
+            steps.push((PlanStep::new(object.clone(), sql), settings(&collation)));
             if name.schema != old.name.schema {
                 let step = PlanStep::new(old.clone(), super::drop(old));
                 steps.push((step, Settings::new()));

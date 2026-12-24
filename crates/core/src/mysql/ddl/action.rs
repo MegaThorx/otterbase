@@ -39,7 +39,7 @@ pub fn act(action: &Action<'_>) -> Vec<PlanStep> {
         Action::CreateDatabase { name, encoding, .. } => {
             let mut sql = format!("CREATE DATABASE {}", quoted(name));
             if !encoding.is_empty() {
-                sql += &format!(" CHARACTER SET {}", quoted(encoding));
+                sql += &format!(" COLLATE {}", quoted(encoding));
             }
             vec![PlanStep::new(ObjectRef::schema(*name), sql)]
         }

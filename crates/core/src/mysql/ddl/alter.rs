@@ -71,7 +71,7 @@ pub fn alter(change: Change<'_>, is_maria: bool) -> Plan {
         server: None,
     };
     let mut from = settle(change.from);
-    let names = Names::new(change.renames, is_maria);
+    let names = Names::new(&with_columns_aside(&from, change), is_maria);
     let displaced = make_room(&mut from, change.renames);
     let old = names.project(&from, Reach::Server);
     let mut alter = Alter {
@@ -97,6 +97,37 @@ pub fn alter(change: Change<'_>, is_maria: bool) -> Plan {
         .into_iter()
         .map(|(_, step, settings)| (step, settings));
     finish(steps.collect())
+}
+
+/// The renames, and another name for each column that goes while a different one
+/// gets its name. Otherwise there would be two of that name, and the wrong one
+/// could stay.
+fn with_columns_aside(from: &Catalog, change: Change<'_>) -> Renames {
+    let mut renames = change.renames.clone();
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    for schema in &from.schemas {
+        for table in &schema.relations {
+            let name = named(&schema.name, &table.name);
+            let own = change.renames.columns.iter();
+            let own: Vec<_> = own.filter(|(table, ..)| *table == name).collect();
+            for column in &table.columns {
+                let is_renamed = own.iter().any(|(_, old, _)| same(old, &column.name));
+                let is_wanted = own.iter().any(|(_, _, new)| same(new, &column.name));
+                if is_renamed || !is_wanted {
+                    continue;
+                }
+                let near = named(&schema.name, &column.name);
+                let aside = objects::free_name(&near, |name| {
+                    let known = table.columns.iter().any(|c| same(&c.name, &name.name));
+                    known || own.iter().any(|(_, _, new)| same(new, &name.name))
+                });
+                renames
+                    .columns
+                    .push((name.clone(), column.name.clone(), aside.name));
+            }
+        }
+    }
+    renames
 }
 
 /// Takes out what has a name that something else gets by a rename, and isn't
@@ -463,7 +494,10 @@ impl Alter<'_> {
             .map(|(name, object)| (name.clone(), self.names.relation(&name), object))
             .filter(|(old, new, _)| old != new)
             .collect();
-        if let [(old, new, _)] = open.as_slice()
+        // MariaDB can leave the whole old table behind if it copies one and
+        // renames it at once.
+        if !self.is_maria
+            && let [(old, new, _)] = open.as_slice()
             && !taken.contains(new)
             && let Some((_, changes)) = changes.iter_mut().find(|(name, _)| name == new)
             && changes.first.is_empty()
@@ -541,6 +575,7 @@ impl Alter<'_> {
             partitions,
             partitions_alone,
             last,
+            mut reopens,
             renamed_from,
         } = changes;
         let was = self.was(name);
@@ -548,6 +583,14 @@ impl Alter<'_> {
             |stage: Stage, name: &ObjectName, clauses: Vec<Clause>, end: Option<Clause>| {
                 if clauses.is_empty() && end.is_none() {
                     return;
+                }
+                if reopens && matches!(stage, Stage::Columns | Stage::Alter) {
+                    reopens = false;
+                    // This only means something for other engines, and takes no
+                    // more than the right to change the table.
+                    let sql = format!("ALTER TABLE {} ENABLE KEYS", qualified(name));
+                    let step = PlanStep::new(object.clone(), sql).session();
+                    self.steps.push((stage, step, Settings::new()));
                 }
                 let mut sql = format!("ALTER TABLE {}", qualified(name));
                 let mut parts: Vec<String> =

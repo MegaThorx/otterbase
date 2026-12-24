@@ -20,13 +20,55 @@ use crate::{
     Dialect as _,
     catalog::*,
     ddl::{
-        Action, Change, DdlWriter, Options, Part, Plan, PlanStep, Renames, RoutineHeader, Script,
-        Step, TextHeader, Warning, order,
+        Action, Change, DdlWriter, Features, Options, Part, Plan, PlanStep, Renames, RoutineHeader,
+        Script, Step, TextHeader, Warning, order,
     },
     dialect::{TokenKind, tokens},
 };
 
 pub struct PostgresDdl;
+
+const FEATURES: Features = Features {
+    databases: true,
+    owners: true,
+    cascade: true,
+    materialized_views: true,
+    trigger_functions: true,
+    rules: true,
+    policies: true,
+    events: false,
+    types: true,
+    extensions: true,
+    partition_tables: true,
+    deferrable: true,
+    exclusions: true,
+    idle_checks: false,
+    unique_constraints: true,
+    partial_indexes: true,
+    concurrent_indexes: true,
+    idle_indexes: false,
+    identity: true,
+    column_order: false,
+    engines: &[],
+    sequences: &["smallint", "integer", "bigint"],
+    largest_number: i64::MAX,
+    defaults: &[
+        "now()",
+        "CURRENT_DATE",
+        "gen_random_uuid()",
+        "true",
+        "false",
+        "0",
+        "''",
+    ],
+    collations: &[
+        "\"C\"",
+        "\"POSIX\"",
+        "\"und-x-icu\"",
+        "\"en-x-icu\"",
+        "\"de-x-icu\"",
+    ],
+};
 
 impl DdlWriter for PostgresDdl {
     fn create(&self, catalog: &Catalog, object: &ObjectRef, options: Options) -> Option<Script> {
@@ -185,6 +227,10 @@ impl DdlWriter for PostgresDdl {
         // Reading and changing rows goes on until the first real change.
         let mode = "SHARE UPDATE EXCLUSIVE MODE";
         is_table.then(|| format!("LOCK TABLE {} IN {mode}", qualified(&object.name)))
+    }
+
+    fn features(&self) -> Features {
+        FEATURES
     }
 
     fn can_alter(&self) -> bool {

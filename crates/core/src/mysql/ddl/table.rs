@@ -90,6 +90,8 @@ pub struct Changes {
     pub partitions_alone: Option<Clause>,
     /// After all tables have changed.
     pub last: Vec<Clause>,
+    /// The server has to open the table anew first.
+    pub reopens: bool,
     /// The table gets its new name along with `main`.
     pub renamed_from: Option<ObjectName>,
 }
@@ -449,7 +451,12 @@ impl Pair<'_> {
                     .is_some_and(|sql| sql.starts_with('(') && touches(sql))
         }) || self.raw.partitions.as_deref().is_some_and(touches);
         let raw_check = raw_checks.any(|check| touches(&check.definition));
-        let is_split = in_keys && !raw_texts && !raw_check;
+        // A new index on a column would mean the one that had its name.
+        let is_reused = renamed.iter().any(|(old, _)| {
+            find(self.new, old).is_some() && !renamed.iter().any(|(_, new)| new == old)
+        });
+        let is_split = (in_keys || is_reused) && !raw_texts && !raw_check;
+        changes.reopens = self.is_maria && self.renames_what_is_used(&renamed);
         let gives_up_keys = in_keys && !is_split;
 
         self.keys_of_others(&mut changes, own_name, about, is_taken, gives_up_keys);
@@ -466,7 +473,104 @@ impl Pair<'_> {
         if changes.main.is_empty() && changes.partitions.is_none() {
             changes.main.append(&mut changes.renames);
         }
+        if self.shifts_virtual_columns(&changes.main) || self.loses_hidden_key() {
+            let copy = self.copy();
+            for clause in &mut changes.main {
+                clause.cost.copies |= copy.copies;
+                clause.cost.blocks |= copy.blocks;
+            }
+        }
         changes
+    }
+
+    /// Whether something in the table is about a column with a new name. If a view
+    /// has shown such a column, MariaDB can't find it anymore when the table is
+    /// changed.
+    fn renames_what_is_used(&self, renamed: &[(String, String)]) -> bool {
+        let is_used = |sql: &str| self.names.touches(&self.was, sql);
+        let is_json = renamed.iter().any(|(old, _)| {
+            let column = self.raw.column(old);
+            column.is_some_and(|column| column.type_name == "json")
+        });
+        let in_column = |column: &Column| match &column.generated {
+            Generated::Stored(sql) | Generated::Virtual(sql) => is_used(sql),
+            _ => column.default.as_deref().is_some_and(is_used),
+        };
+        let mut checks = self.raw.constraints.iter();
+        is_json
+            || self.raw.columns.iter().any(in_column)
+            || checks.any(|check| check.kind == ConstraintKind::Check && is_used(&check.definition))
+    }
+
+    /// Without a primary key, InnoDB sorts the rows by a unique one that has a
+    /// value in every row. If that goes, it has to write all of them again.
+    fn loses_hidden_key(&self) -> bool {
+        let keys = |table: &Relation| -> Vec<String> {
+            let fits = |index: &&Index| {
+                let mut columns = index.columns.iter();
+                let is_whole = !index.keys.iter().any(|key| key.expression.ends_with(')'));
+                index.unique
+                    && is_whole
+                    && columns.all(|name| {
+                        let column = name.as_deref().and_then(|name| find(table, name));
+                        column.is_some_and(|column| !column.nullable)
+                    })
+            };
+            let all = table.indexes.iter().filter(fits);
+            all.map(|index| index.name.to_lowercase()).collect()
+        };
+        if [self.old, self.new]
+            .iter()
+            .any(|t| t.primary_key().is_some())
+        {
+            return false;
+        }
+        let (old, new) = (keys(self.old), keys(self.new));
+        let is_lost = old.iter().any(|name| !new.contains(name));
+        is_lost
+            && match self.is_maria {
+                true => new.is_empty(),
+                false => new.iter().all(|name| old.contains(name)),
+            }
+    }
+
+    /// InnoDB copies the table if a virtual column comes or goes and anything
+    /// else happens in the same statement. In MariaDB, it also does if one gets
+    /// another place.
+    fn shifts_virtual_columns(&self, clauses: &[Clause]) -> bool {
+        if !self.is_maria {
+            let is_virtual = |column: &&Column| Self::kind(column) == 2;
+            let comes_or_goes = |other: &Relation, column: &Column| {
+                find(other, &column.name).is_none() || self.has_to_go(&column.name)
+            };
+            let gone = self.old.columns.iter().filter(is_virtual);
+            let gone = gone.filter(|column| comes_or_goes(self.new, column));
+            let added = self.new.columns.iter().filter(is_virtual);
+            let added = added.filter(|column| comes_or_goes(self.old, column));
+            let count = gone.count() + added.count();
+            let others = clauses.iter().filter(|clause| match clause.rank {
+                Rank::DropIndex => clause.sql.starts_with("DROP PRIMARY"),
+                Rank::Index => !clause.sql.starts_with("ADD") || clause.cost.copies,
+                _ => true,
+            });
+            return count > 0 && others.count() > count;
+        }
+        let place = |table: &Relation, name: &str| {
+            let mut columns = table.columns.iter();
+            columns.position(|column| is_same_name(&column.name, name))
+        };
+        let is_virtual = |column: &&Column| Self::kind(column) == 2;
+        let mut virtuals = self.old.columns.iter().chain(&self.new.columns);
+        let shifts = virtuals
+            .any(|c| is_virtual(&c) && place(self.old, &c.name) != place(self.new, &c.name));
+        let is_simple = clauses.iter().all(|clause| match clause.rank {
+            Rank::DropColumn | Rank::DropIndex => true,
+            Rank::Column => clause.sql.starts_with("ADD COLUMN"),
+            _ => false,
+        });
+        let mut added = self.new.columns.iter();
+        let adds_others = added.any(|c| !is_virtual(&c) && find(self.old, &c.name).is_none());
+        shifts && (!is_simple || adds_others)
     }
 
     fn keys_of_others(
@@ -625,15 +729,21 @@ impl Pair<'_> {
     fn columns(&self, changes: &mut Changes, is_split: bool) {
         let gone = |name: &str| find(self.new, name).is_none() || self.has_to_go(name);
         for old in self.old.columns.iter().filter(|column| gone(&column.name)) {
-            // Under the new name if it was renamed before.
+            let raw = self.raw_name(&old.name);
+            // Under the new name if it was renamed before, be it only to make
+            // room.
             let name = match is_split {
                 true => old.name.clone(),
-                false => self.raw_name(&old.name),
+                false => raw.clone(),
             };
+            if is_split && raw != name && find(self.new, &name).is_none() {
+                let sql = format!("RENAME COLUMN {} TO {}", quoted(&raw), quoted(&name));
+                changes.renames.push(Clause::new(Rank::Column, sql, FREE));
+            }
             let sql = format!("DROP COLUMN {}", quoted(&name));
             let mut clause = Clause::new(Rank::DropColumn, sql, self.cheap(FREE));
             if Self::kind(old) == 0 {
-                let text = format!("The values of {} are lost.", old.name);
+                let text = format!("The values of {raw} are lost.");
                 clause = clause.warn(Warning::LosesData(text));
             }
             changes.main.push(clause);
@@ -712,6 +822,7 @@ impl Pair<'_> {
             let mut clause = Clause::new(Rank::Column, sql, FREE);
             if moves {
                 clause.cost = match self.is_maria {
+                    true if Self::kind(new) == 1 => self.copy(),
                     true => self.cheap(FREE),
                     false => self.cheap(REBUILD),
                 };
@@ -801,6 +912,10 @@ impl Pair<'_> {
             _ => None,
         };
         let is_computed_now = expression(new).is_some();
+        // It works out all values again, whatever changes.
+        if self.is_maria && Self::kind(new) == 1 {
+            add(self.copy());
+        }
         if is_stale || expression(old) != expression(new) {
             let in_index = self.new.indexes.iter().any(|index| {
                 let mut columns = index.columns.iter().flatten();

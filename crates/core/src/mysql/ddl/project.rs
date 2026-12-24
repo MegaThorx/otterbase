@@ -349,10 +349,9 @@ impl Names {
             let edits = self.qualified_edits(&index.definition, &[]);
             index.definition = apply(&index.definition, edits);
         }
-        for text in [&mut new.partitions, &mut new.partition_key] {
-            if let Some(text) = text {
-                *text = own(text);
-            }
+        let texts = [&mut new.partitions, &mut new.partition_key];
+        for text in texts.into_iter().flatten() {
+            *text = own(text);
         }
         for trigger in &mut new.triggers {
             trigger.definition = self.trigger(&trigger.definition, name, reach);

@@ -12,6 +12,7 @@ mod action;
 mod apply;
 mod design;
 mod edit;
+mod features;
 pub(crate) mod order;
 mod plan;
 mod text;
@@ -19,13 +20,15 @@ mod text;
 use std::fmt;
 
 use crate::catalog::{
-    Catalog, Column, Constraint, ForeignKey, Index, IndexKey, ObjectName, ObjectRef, Policy,
+    Catalog, Column, Constraint, ForeignKey, Index, IndexKey, ObjectKind, ObjectName, ObjectRef,
+    Policy,
 };
 
 pub use action::{Action, Bound};
 pub use apply::{Applied, Apply, ApplyError, ApplyEvent, Baseline, apply};
 pub use design::{DesignColumn, Problem, TableDesign, same_objects};
 pub use edit::{Changed, TypeDesign, TypePart};
+pub use features::Features;
 pub use plan::{Change, ChangeOptions, Plan, PlanStep, Renames, Rescue, Warning};
 pub use text::{TextChange, TextHeader, TextPlan, definition, has_text, place_in_text, save_text};
 
@@ -53,6 +56,19 @@ pub trait DdlWriter: Send + Sync + 'static {
     /// nothing that changes objects is offered.
     fn can_alter(&self) -> bool {
         false
+    }
+
+    fn features(&self) -> Features {
+        Features::default()
+    }
+
+    /// Whether objects of this kind can have a comment.
+    fn has_comment(&self, _kind: ObjectKind) -> bool {
+        true
+    }
+
+    fn can_rename(&self, _kind: ObjectKind) -> bool {
+        true
     }
 
     /// Turns one state into the other, with as little as possible. `None` if

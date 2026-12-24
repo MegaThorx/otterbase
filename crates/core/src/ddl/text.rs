@@ -58,7 +58,9 @@ pub fn definition(ddl: &dyn DdlWriter, catalog: &Catalog, object: &ObjectRef) ->
     let options = super::Options {
         owners: false,
         privileges: false,
-        comments: false,
+        // Some databases have them as a part of the statement. Saving a text
+        // that leaves them out would delete them.
+        comments: true,
     };
     let script = ddl.create(catalog, object, options)?;
     // Others set the session up for it.
