@@ -5750,6 +5750,7 @@ dependencies = [
  "tokio-rustls",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
  "x509-parser",
  "zip",
  "zstd",
@@ -5765,10 +5766,12 @@ dependencies = [
  "oo7",
  "otterbase-core",
  "rusqlite",
+ "security-framework",
  "serde",
  "serde_json",
  "tempfile",
  "uuid",
+ "windows-sys 0.61.2",
  "zbus 6.8.0",
 ]
 

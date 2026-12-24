@@ -12,12 +12,13 @@ use tempfile::TempDir;
 use tokio::{process::Command, sync::watch};
 
 use super::{
-    door::{Door, DoorError, foreign_variables, write_private},
+    door::{Door, DoorError, foreign_variables},
     programs::{installed, major},
 };
 use crate::{
     Connection, Pending,
     catalog::ObjectName,
+    private::write_private,
     process::{self, Said},
     transfer::{
         Archive, ArchiveItem, Backup, BackupFormat, BackupTerms, BackupTools, Content, Control,
@@ -610,6 +611,7 @@ fn parse_list(text: &str) -> Archive {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn script(folder: &Path, name: &str, version: &str) {
         use std::os::unix::fs::PermissionsExt as _;
         let path = folder.join(name);
@@ -621,6 +623,8 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    // Only there a script can stand in for a program.
+    #[cfg(unix)]
     #[test]
     fn says_what_is_missing() {
         let folder = tempfile::tempdir().unwrap();

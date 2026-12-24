@@ -1,6 +1,6 @@
 //! What a program that uses `libpq` needs to connect like we do.
 
-use std::{ffi::OsString, fmt, fs, io, io::Write as _, path::Path};
+use std::{ffi::OsString, fmt, io, path::Path};
 
 use tempfile::TempDir;
 
@@ -8,7 +8,12 @@ use super::{
     proxy::{PORT, Proxy},
     url::{APPLICATION_NAME, OPTIONS},
 };
-use crate::{Connection, client::ClientError, error::ConnectError, process};
+use crate::{
+    Connection,
+    client::ClientError,
+    error::ConnectError,
+    private::{private_folder, write_private},
+};
 
 #[derive(Debug)]
 pub enum DoorError {
@@ -62,7 +67,7 @@ pub struct Door {
 impl Door {
     pub async fn open(connection: &Connection) -> Result<Self, DoorError> {
         let proxy = Proxy::open(connection).await?;
-        let folder = process::private_folder()?;
+        let folder = private_folder()?;
         let mut door = Self {
             proxy,
             folder,
@@ -142,14 +147,6 @@ fn pass_line(host: &str, user: &str, password: &str) -> Result<String, DoorError
     };
     let (host, password) = (escape(host), escape(password));
     Ok(format!("{host}:*:*:{user}:{password}\n"))
-}
-
-/// Writes a new file that nobody else can read.
-pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true).mode(0o600);
-    options.open(path)?.write_all(content)
 }
 
 #[cfg(test)]

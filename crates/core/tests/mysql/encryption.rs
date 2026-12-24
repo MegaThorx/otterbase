@@ -11,11 +11,14 @@ use crate::{
 };
 use otterbase_core::{
     ConnectError, ConnectErrorKind, Connection, ConnectionProfile, Core, Credentials, Identity,
-    Password, QueryEvent, Question, SshSettings, parse_url, transport::askpass,
+    Password, QueryEvent, Question, parse_url,
 };
+#[cfg(unix)]
+use otterbase_core::{SshSettings, transport::askpass};
 
 const MYSQL: u16 = 55341;
 const MARIADB: u16 = 55342;
+#[cfg(unix)]
 const SSH: u16 = 55322;
 
 struct Servers {
@@ -62,6 +65,7 @@ impl Servers {
     }
 
     /// An answer to every question about the tunnel's host key.
+    #[cfg(unix)]
     fn tunnel(&self, host: &str, login: &str) -> Result<Connection, ConnectError> {
         askpass::set_helper(PathBuf::from(env!("CARGO_BIN_EXE_otterbase-askpass")));
         let home = tempfile::tempdir().unwrap();

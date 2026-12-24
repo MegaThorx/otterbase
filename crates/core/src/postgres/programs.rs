@@ -3,7 +3,6 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use crate::{process, transfer::Program};
@@ -17,16 +16,14 @@ pub fn installed(name: &str, folder: Option<&Path>) -> Vec<Program> {
     };
     let mut found: Vec<Program> = Vec::new();
     for folder in folders {
-        let path = folder.join(name);
+        let path = process::program_in(&folder, name);
         if !path.is_file() || found.iter().any(|known| same(&known.path, &path)) {
             continue;
         }
         // Answers at once, without looking for a server.
-        let output = Command::new(&path).arg("--version").output();
-        let Some(output) = output.ok().filter(|output| output.status.success()) else {
+        let Some(text) = process::answer(&path, &["--version"]) else {
             continue;
         };
-        let text = String::from_utf8_lossy(&output.stdout);
         let version = version(&text);
         if major(version) > 0 {
             found.push(Program {
@@ -70,14 +67,14 @@ fn usual_folders() -> Vec<PathBuf> {
         ("/Applications/Postgres.app/Contents/Versions", "", "bin"),
         ("/Library/PostgreSQL", "", "bin"),
     ] {
-        let entries = fs::read_dir(parent).into_iter().flatten().flatten();
-        let mut fitting: Vec<_> = entries
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(start))
-            .map(|entry| entry.path().join(inner))
-            .filter(|folder| folder.is_dir())
-            .collect();
-        fitting.sort();
-        folders.extend(fitting);
+        folders.extend(process::versions_in(Path::new(parent), start, inner));
+    }
+    for programs in process::program_files() {
+        folders.extend(process::versions_in(
+            &programs.join("PostgreSQL"),
+            "",
+            "bin",
+        ));
     }
     folders.extend(["/usr/bin", "/usr/local/bin"].map(PathBuf::from));
     folders

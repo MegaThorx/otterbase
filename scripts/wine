@@ -4,6 +4,8 @@
 # menus. HIDDEN_TIMEOUT sets how many seconds it may take, 600 by default.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+# Tests skip what Wine lacks, which are sockets in folders and fonts.
+export OTTERBASE_TEST_WINE=yes
 export WINEPREFIX="$here/../target/wine" WINEDEBUG="${WINEDEBUG:--all}"
 # No entries in menus, and no questions about parts that nothing here needs.
 export WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree=d;mshtml=d"

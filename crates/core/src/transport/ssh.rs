@@ -4,20 +4,39 @@
 //! One `ssh` process per connection forwards a private Unix socket to each
 //! server. Every session and every cancel request is one more stream through
 //! it, so the user logs in once. The process ends with the last session.
+//!
+//! The `ssh` that comes with Windows can only forward TCP ports, which every
+//! user of the computer could connect to. So there each stream has a process of
+//! its own, and goes through its input and output.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use tokio::sync::watch;
 
 use super::{Target, Transport};
 use crate::{Access, ConnectError, ConnectionParams, SshSettings};
 
-#[cfg(unix)]
 mod messages;
+mod said;
+mod streams;
 #[cfg(unix)]
 mod tunnel;
 
-#[cfg(unix)]
+static ONE_FOR_EACH: AtomicBool = AtomicBool::new(cfg!(windows));
+
+/// Starts one `ssh` for each stream, as Windows needs it, on every system. For
+/// tests.
+#[doc(hidden)]
+pub fn start_one_for_each_stream() {
+    ONE_FOR_EACH.store(true, Ordering::Relaxed);
+}
+
 pub(super) fn transport(
     settings: &SshSettings,
     params: &ConnectionParams,
@@ -32,6 +51,20 @@ pub(super) fn transport(
     if settings.host.trim().is_empty() {
         return Err(ConnectError::invalid("The SSH tunnel has no host."));
     }
+    if ONE_FOR_EACH.load(Ordering::Relaxed) {
+        return Ok(Arc::new(streams::Ssh::new(
+            arguments(settings, params),
+            settings.host.trim().to_owned(),
+            targets,
+            forwards,
+            params.connect_timeout(),
+            access,
+            stop,
+        )?));
+    }
+    #[cfg(windows)]
+    unreachable!();
+    #[cfg(unix)]
     Ok(Arc::new(tunnel::Ssh::new(
         arguments(settings, params),
         settings.host.trim().to_owned(),
@@ -41,19 +74,6 @@ pub(super) fn transport(
         access,
         stop,
     )))
-}
-
-#[cfg(not(unix))]
-pub(super) fn transport(
-    _: &SshSettings,
-    _: &ConnectionParams,
-    _: Vec<Target>,
-    _: Arc<Access>,
-    _: watch::Sender<bool>,
-) -> Result<Arc<dyn Transport>, ConnectError> {
-    Err(ConnectError::unsupported(
-        "SSH tunnels aren't supported on this system yet.",
-    ))
 }
 
 /// What comes after the socket in `ssh -L socket:…`.
@@ -81,7 +101,6 @@ fn destination(target: &Target) -> Result<String, ConnectError> {
 
 /// Everything but the forwards and the host. Options given here win over the
 /// user's configuration, so these are only the ones the tunnel relies on.
-#[cfg(unix)]
 fn arguments(settings: &SshSettings, params: &ConnectionParams) -> Vec<String> {
     let mut arguments: Vec<String> = ["-N", "-T", "-S", "none"].map(Into::into).into();
     let mut option = |text: String| arguments.extend(["-o".to_owned(), text]);
@@ -123,13 +142,12 @@ fn arguments(settings: &SshSettings, params: &ConnectionParams) -> Vec<String> {
     arguments
 }
 
-#[cfg(unix)]
 fn expand(file: &str) -> String {
     let path: PathBuf = super::tls::home_path(file);
     path.to_string_lossy().into_owned()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
