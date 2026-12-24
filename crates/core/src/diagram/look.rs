@@ -55,15 +55,28 @@ impl Look {
             taken.extend(old.renamed(now, &places.0));
         }
         for (old, new) in &taken {
-            for places in self.spots.values_mut() {
-                if let Some(spot) = places.0.remove(old) {
-                    places.0.insert(new.clone(), spot);
-                }
-            }
-            if let Some(color) = self.colors.remove(old) {
-                self.colors.insert(new.clone(), color);
+            self.rename(old, new);
+        }
+    }
+
+    /// A table has another name now and keeps what it had.
+    pub fn rename(&mut self, old: &ObjectName, new: &ObjectName) {
+        for places in self.spots.values_mut() {
+            if let Some(spot) = places.0.remove(old) {
+                places.0.insert(new.clone(), spot);
             }
         }
+        if let Some(color) = self.colors.remove(old) {
+            self.colors.insert(new.clone(), color);
+        }
+    }
+
+    /// Drops everything about a table.
+    pub fn forget(&mut self, table: &ObjectName) {
+        for places in self.spots.values_mut() {
+            places.0.remove(table);
+        }
+        self.colors.remove(table);
     }
 }
 

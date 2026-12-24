@@ -18,6 +18,7 @@ pub mod diagram;
 pub mod dialect;
 pub mod driver;
 mod error;
+pub mod model;
 mod mysql;
 mod params;
 mod postgres;
