@@ -197,7 +197,7 @@ mod tests {
             parse("mysql://me:p%40%2Fss@a:1,b/shop?ssl-mode=VERIFY_IDENTITY&charset=utf8").unwrap();
         assert_eq!(credentials.password.unwrap().reveal(), "p@/ss");
         assert!(params.hosts().eq([("a", 1), ("b", 3306)]));
-        assert_eq!(params.label(), "me@a/shop");
+        assert_eq!(params.label(), "me@a:1/shop");
         assert_eq!(params.tls.mode, TlsMode::VerifyFull);
         assert!(!format!("{params:?}").contains("p@"));
     }
@@ -224,11 +224,11 @@ mod tests {
         for (url, label) in [
             (
                 "jdbc:mysql://h:1/d?user=me&password=x&useSSL=true",
-                "me@h/d",
+                "me@h:1/d",
             ),
-            ("  'mysql2://me:x@h:1/d' ", "me@h/d"),
-            ("MySQL+pymysql://me:x@h:1/d?charset=utf8mb4", "me@h/d"),
-            ("jdbc:mariadb://h:1/?user=me&password=x", "me@h"),
+            ("  'mysql2://me:x@h:1/d' ", "me@h:1/d"),
+            ("MySQL+pymysql://me:x@h:1/d?charset=utf8mb4", "me@h:1/d"),
+            ("jdbc:mariadb://h:1/?user=me&password=x", "me@h:1"),
         ] {
             assert!(recognizes(url), "{url}");
             let (params, credentials) = parse(url).unwrap();

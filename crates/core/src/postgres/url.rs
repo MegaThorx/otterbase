@@ -433,7 +433,7 @@ mod tests {
         .unwrap();
         assert_eq!(credentials.password.unwrap().reveal(), "p@ss");
         assert!(params.hosts().eq([("a", 1), ("b", 2)]));
-        assert_eq!(params.label(), "me@a/shop");
+        assert_eq!(params.label(), "me@a:1/shop");
         assert_eq!(params.tls.mode, TlsMode::VerifyFull);
         assert_eq!(params.tls.ca_file.as_deref(), Some("/ca.pem"));
         assert_eq!(params.tls.key_file.as_deref(), Some("k"));
@@ -473,7 +473,7 @@ mod tests {
             assert!(recognizes(text), "{text}");
             let (params, credentials) = parse(text).unwrap();
             assert!(params.hosts().eq([("h", 7)]), "{text}");
-            assert_eq!(params.label(), "me@h/d", "{text}");
+            assert_eq!(params.label(), "me@h:7/d", "{text}");
             assert_eq!(credentials.password.unwrap().reveal(), "a", "{text}");
         }
         for text in ["", "select 1", "a=b", "mysql://h/d", "select a='b'", "host"] {

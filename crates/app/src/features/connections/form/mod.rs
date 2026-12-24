@@ -835,7 +835,7 @@ mod tests {
         );
         let params = profile.params;
         assert_eq!((params.driver.as_str(), params.port), ("mysql", 1));
-        assert_eq!(params.label(), "a@db/shop");
+        assert_eq!(params.label(), "a@db:1/shop");
         assert_eq!(params.tls.mode, TlsMode::Disable);
         assert_eq!(credentials.password.unwrap().reveal(), "x");
         let option = app.update(|_, cx| form.read(cx).trust_option()).unwrap();
