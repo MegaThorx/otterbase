@@ -360,6 +360,8 @@ impl Comparison {
         names.extend(objects.map(|object| object.name.schema.clone()));
         let mut now = self.now.clone();
         now.schemas.retain(|schema| names.contains(&schema.name));
+        // Roles and the like may have been read along.
+        now.server = None;
         Baseline {
             what: Introspect {
                 schemas: Schemas::Named(names.into_iter().collect()),
