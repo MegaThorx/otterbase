@@ -22,7 +22,9 @@ pub struct Server {
 impl Server {
     pub fn new(url: &str, prefix: &str) -> Self {
         let (core, admin) = open_url(url, |_| {});
-        let names = ["a", "b"].map(|end| format!("otterbase_{prefix}_{end}"));
+        // Others may run the same tests on the same servers.
+        let run_id = std::process::id();
+        let names = ["a", "b"].map(|end| format!("otterbase_{prefix}_{run_id}_{end}"));
         let mut databases = Vec::new();
         for name in &names {
             let sql = format!("drop database if exists {name} with (force)");

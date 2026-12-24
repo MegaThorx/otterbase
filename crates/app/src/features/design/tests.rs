@@ -5,12 +5,14 @@ use std::{
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
     thread::Thread,
+    time::Duration,
 };
 
 use gpui_kit::{Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
 use otterbase_core::{
-    Session,
+    ConnectionProfile, Environment, Session,
     catalog::{DataTypeKind, ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
+    parse_url,
 };
 use otterbase_store::Store;
 use uuid::Uuid;
@@ -26,7 +28,7 @@ use crate::{
     registry::Document as _,
     shell,
     state::State,
-    tests::{TestApp, connect},
+    tests::{TestApp, connect_to},
 };
 
 struct Unpark(Thread);
@@ -60,8 +62,24 @@ struct Setup {
 impl Setup {
     /// `sql` prepares the schema, which it calls `$s`.
     fn start(name: &str, sql: &str, cx: &mut TestAppContext) -> Option<Self> {
+        Self::start_as(Environment::default(), name, sql, cx)
+    }
+
+    fn start_as(
+        environment: Environment,
+        name: &str,
+        sql: &str,
+        cx: &mut TestAppContext,
+    ) -> Option<Self> {
+        let Ok(url) = std::env::var("OTTERBASE_TEST_URL") else {
+            eprintln!("skipped: OTTERBASE_TEST_URL is not set");
+            return None;
+        };
         let mut app = TestApp::start(Store::in_memory(), cx);
-        let id = connect(&mut app)?;
+        let mut profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+        profile.name = "Live".into();
+        profile.environment = environment;
+        let id = connect_to(&mut app, profile);
         let opened = app.update(|_, cx| {
             let connections = State::global(cx).connections.read(cx);
             connections.connection(id).unwrap().open_session()
@@ -520,8 +538,9 @@ fn tables_are_copied_emptied_and_dropped(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_function_is_run_with_a_form(cx: &mut TestAppContext) {
-    let sql = "create function $s.sum(a int, b int default 5) returns int language sql as \
-               'select a + b'";
+    let sql = "create table $s.sums (n int); \
+               create function $s.sum(a int, b int default 5) returns int language sql as \
+               'insert into $s.sums values (a + b) returning n'";
     let Some(mut setup) = Setup::start("run", sql, cx) else {
         return;
     };
@@ -544,6 +563,18 @@ fn a_function_is_run_with_a_form(cx: &mut TestAppContext) {
             text.contains("sum('37'::integer)")
         })
     });
+    let count = format!("select max(n)::text from {}.sums", setup.schema);
+    let mut result = None;
+    for _ in 0..200 {
+        let rows = block_on(setup.session.fetch(&count)).unwrap();
+        result = rows.iter().next().and_then(|row| row.string(0));
+        if result.is_some() {
+            break;
+        }
+        setup.app.pass(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(result.as_deref(), Some("42"));
     setup.finish();
 }
 
@@ -602,5 +633,35 @@ fn partitions_enums_and_policies(cx: &mut TestAppContext) {
     setup.app.wait(|_, cx| !tab.read(cx).is_changed);
     let policy = "select qual from pg_policies where schemaname = '$s'";
     assert_eq!(setup.sql(policy).as_deref(), Some("(id > 0)"));
+    setup.finish();
+}
+
+#[gpui_kit::test]
+fn production_asks_before_anything_runs(cx: &mut TestAppContext) {
+    let sql = "create table $s.book (id int primary key, title text)";
+    let Some(mut setup) = Setup::start_as(Environment::Production, "guard", sql, cx) else {
+        return;
+    };
+    let tab = setup.design("book");
+    setup.fill(&tab, "comment title", "On the cover");
+    setup.plan(&tab, "On the cover");
+    setup.app.press("secondary-s");
+    setup.wait_for_dialog(true);
+    let comment = "select col_description('$s.book'::regclass, 2)";
+    assert_eq!(setup.sql(comment), None);
+    setup.app.press("escape");
+    setup.wait_for_dialog(false);
+    setup.app.wait(|_, cx| !tab.read(cx).is_locked(cx));
+    assert_eq!(setup.sql(comment), None);
+    assert!(setup.app.update(|_, cx| tab.read(cx).is_changed));
+
+    setup.app.press("secondary-s");
+    setup.wait_for_dialog(true);
+    setup
+        .app
+        .wait(|window, _| window.try_find("run-anyway").is_some());
+    setup.click("run-anyway");
+    setup.app.wait(|_, cx| !tab.read(cx).is_changed);
+    assert_eq!(setup.sql(comment).as_deref(), Some("On the cover"));
     setup.finish();
 }

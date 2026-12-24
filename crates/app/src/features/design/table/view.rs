@@ -120,7 +120,7 @@ impl TableDesigner {
             .when(exists, |bar| {
                 bar.child(
                     tool("refresh", IconName::RefreshCw, "Read it again")
-                        .disabled(busy)
+                        .disabled(self.is_working(cx))
                         .on_click(cx.listener(|this, _, window, cx| this.read(window, cx))),
                 )
             })

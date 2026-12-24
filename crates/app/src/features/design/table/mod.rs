@@ -217,7 +217,7 @@ impl Document for TableDesigner {
 
     fn closing(&self, cx: &App) -> Option<SharedString> {
         if self.runner.read(cx).is_running() {
-            return Some("The changes are being saved right now. They go on without it.".into());
+            return Some("The changes are still being saved.".into());
         }
         self.is_changed.then(|| match &self.table {
             Some(table) => {
@@ -225,6 +225,11 @@ impl Document for TableDesigner {
             }
             None => "The new table hasn't been created yet.".into(),
         })
+    }
+
+    fn is_kept(&self, cx: &App) -> bool {
+        // Quitting would stop it.
+        !self.runner.read(cx).is_running()
     }
 
     fn connection(&self) -> Option<Uuid> {
@@ -555,7 +560,12 @@ impl TableDesigner {
     }
 
     fn is_busy(&self, cx: &App) -> bool {
-        self.is_locked(cx) || matches!(self.reading, Reading::Now(_))
+        self.is_stale || self.is_working(cx)
+    }
+
+    /// If reading after saving has failed, one can still try again.
+    fn is_working(&self, cx: &App) -> bool {
+        self.runner.read(cx).is_running() || matches!(self.reading, Reading::Now(_))
     }
 
     /// Runs the SQL that is shown.

@@ -598,14 +598,14 @@ fn actions_work() {
             shop.value("select extversion > '1.5' from pg_extension where extname = 'pg_trgm'"),
             "t"
         );
-        let database = "otterbase_design_new'\"db";
+        let database = &format!("otterbase_design_{}'\"db", std::process::id());
         act(Action::CreateDatabase {
             name: database,
             owner: "",
             template: "template0",
             encoding: "UTF8",
         });
-        let renamed = "otterbase_design_newer";
+        let renamed = &format!("otterbase_design_{}_renamed", std::process::id());
         act(Action::RenameDatabase {
             name: database,
             to: renamed,

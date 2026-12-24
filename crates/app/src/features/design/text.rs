@@ -235,7 +235,7 @@ impl Document for DefinitionEditor {
 
     fn closing(&self, cx: &App) -> Option<SharedString> {
         if self.runner.read(cx).is_running() {
-            return Some("This is being saved right now. It goes on without the tab.".into());
+            return Some("The changes are still being saved.".into());
         }
         self.is_changed.then(|| match &self.object {
             Some(object) => format!(
@@ -246,6 +246,11 @@ impl Document for DefinitionEditor {
             .into(),
             None => "The new object hasn't been created yet.".into(),
         })
+    }
+
+    fn is_kept(&self, cx: &App) -> bool {
+        // Quitting would stop it.
+        !self.runner.read(cx).is_running()
     }
 
     fn connection(&self) -> Option<Uuid> {
@@ -386,7 +391,14 @@ impl DefinitionEditor {
     }
 
     fn is_busy(&self, cx: &App) -> bool {
-        self.is_locked(cx) || matches!(self.reading, Reading::Now(_))
+        self.is_stale || self.is_working(cx)
+    }
+
+    /// If reading after saving has failed, one can still try again.
+    fn is_working(&self, cx: &App) -> bool {
+        self.planning.is_some()
+            || self.runner.read(cx).is_running()
+            || matches!(self.reading, Reading::Now(_))
     }
 
     fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -649,7 +661,7 @@ impl DefinitionEditor {
                         .ghost()
                         .tooltip("Read it again")
                         .accessibility_label("Read it again")
-                        .disabled(busy)
+                        .disabled(self.is_working(cx))
                         .on_click(cx.listener(|this, _, window, cx| this.read(window, cx))),
                 )
             })
