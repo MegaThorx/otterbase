@@ -1,6 +1,7 @@
 //! Opening files, and what every session sets up first.
 
 use std::{
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -130,6 +131,28 @@ pub(super) fn open(
             .map_err(fail)?;
     }
     Ok(connection)
+}
+
+/// Whether a file is a database, which leaves the locks alone that sessions of
+/// this process may have on it.
+///
+/// Unix drops them all as soon as the process closes the file once, however it
+/// was opened. SQLite keeps count and waits with closing. So nothing else may
+/// ever open a file that could be a database.
+pub(crate) fn is_database(path: &Path) -> bool {
+    let is_file = std::fs::metadata(path).is_ok_and(|found| found.is_file() && found.len() > 0);
+    let Some(text) = path.to_str().filter(|_| is_file) else {
+        return false;
+    };
+    let Ok(path) = place::absolute(text) else {
+        return false;
+    };
+    // Looks at nothing but this file, and makes none next to it.
+    let uri = place::uri(&path, "immutable=1");
+    let connection = Connection::open_with_flags(uri, flags(true));
+    let version = connection
+        .and_then(|open| open.query_row("pragma schema_version", [], |row| row.get::<_, i64>(0)));
+    version.is_ok()
 }
 
 fn attach(

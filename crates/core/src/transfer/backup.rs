@@ -421,9 +421,7 @@ pub fn is_archive(file: &Path) -> Result<bool, JobError> {
             ))),
         };
     }
-    let mut start = Vec::new();
-    let mut input = std::io::Read::take(std::fs::File::open(file).map_err(failed)?, 512);
-    std::io::Read::read_to_end(&mut input, &mut start).map_err(failed)?;
+    let start = crate::driver::read_start(file).map_err(failed)?;
     let is_tar = start.starts_with(b"toc.dat\0");
     let is_file = crate::driver::ALL.iter().any(|it| it.starts_file(&start));
     Ok(start.starts_with(b"PGDMP") || is_tar || is_file)

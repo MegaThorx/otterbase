@@ -45,21 +45,32 @@ pub fn by_url(url: &str) -> Option<&'static dyn Driver> {
 /// The driver for a file on the disk, by its first bytes or by its name if it
 /// is empty. Reads the disk.
 pub fn by_file(path: &Path) -> Option<&'static dyn Driver> {
-    use std::io::Read as _;
     // Opening anything else, such as a pipe, could wait forever.
     if !path.metadata().ok()?.is_file() {
         return None;
     }
-    let mut start = Vec::new();
-    let read = File::open(path).and_then(|file| file.take(64).read_to_end(&mut start));
+    let start = read_start(path).unwrap_or_default();
     let ending = path.extension().and_then(|ending| ending.to_str());
     let ending = ending.unwrap_or_default().to_ascii_lowercase();
     ALL.iter().copied().find(|driver| {
         let has_ending = driver.file_endings().contains(&ending.as_str());
         // A name that promises a database gets a better message when it is
         // opened than anybody could give here.
-        driver.is_file() && (read.is_ok() && driver.starts_file(&start) || has_ending)
+        driver.is_file() && (driver.starts_file(&start) || has_ending)
     })
+}
+
+/// The first bytes of a file, by which its kind can be told. Open files with
+/// this and with [`open_input`](crate::transfer::open_input) only: see
+/// [`sqlite::is_database`](crate::sqlite::is_database).
+pub fn read_start(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    if crate::sqlite::is_database(path) {
+        return Ok(crate::sqlite::START.to_vec());
+    }
+    let mut start = Vec::new();
+    File::open(path)?.take(512).read_to_end(&mut start)?;
+    Ok(start)
 }
 
 #[async_trait]

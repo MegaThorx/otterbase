@@ -37,7 +37,7 @@ const TERMS: BackupTerms = BackupTerms {
     copies_file: true,
 };
 
-const START: &[u8] = b"SQLite format 3\0";
+pub(crate) const START: &[u8] = b"SQLite format 3\0";
 
 impl BackupTools for SqliteTools {
     fn terms(&self) -> BackupTerms {

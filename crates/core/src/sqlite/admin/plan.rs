@@ -103,6 +103,19 @@ fn step(detail: &str) -> PlanNode {
     if !is_table {
         if let Some(rest) = detail.strip_prefix("USE TEMP B-TREE FOR ") {
             node.kind = format!("Sort for {rest}");
+        } else if word == "MATERIALIZE" && !rest.is_empty() {
+            node.kind = "Work out first".into();
+            node.target = Some(rest.to_owned());
+        } else if word == "CO-ROUTINE" && !rest.is_empty() {
+            node.kind = "Work out row by row".into();
+            node.target = Some(rest.to_owned());
+        } else if let Some(rest) = detail.strip_prefix("BLOOM FILTER ON ") {
+            // Tells quickly which rows need no look into the other table.
+            node.kind = "Leave out early".into();
+            let (target, condition) = rest.split_once(" (").unwrap_or((rest, ""));
+            node.target = Some(target.to_owned());
+            let condition = condition.trim_end_matches(')');
+            node.index_condition = (!condition.is_empty()).then(|| condition.to_owned());
         } else {
             let mut chars = detail.chars();
             let first: String = chars.next().into_iter().collect();
@@ -272,7 +285,7 @@ mod tests {
             steps,
             [
                 step(0, "Result"),
-                step(1, "MATERIALIZE totals"),
+                step(1, "Work out first on totals"),
                 step(2, "Read all rows by index on orders"),
                 step(1, "Read all rows on c"),
                 step(1, "Find by temporary index on totals"),

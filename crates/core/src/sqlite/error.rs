@@ -164,12 +164,31 @@ pub(super) fn problem(path: &str) -> Option<String> {
         }
         Err(error) => Some(format!("{path} can't be read: {error}")),
         Ok(found) if found.is_dir() => Some(format!("{path} is a folder.")),
-        Ok(_) => match std::fs::File::open(file) {
+        // Never by opening it: closing it again would drop the locks that all
+        // sessions of this process have on it.
+        Ok(_) => match may_read(file) {
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 Some(format!("You don't have permission to read {path}."))
             }
             Err(error) => Some(format!("{path} can't be read: {error}")),
-            Ok(_) => None,
+            Ok(()) => None,
         },
     }
+}
+
+#[cfg(unix)]
+fn may_read(file: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = std::ffi::CString::new(file.as_os_str().as_bytes())?;
+    // SAFETY: the path ends with a zero and lives until the call is over.
+    match unsafe { libc::access(path.as_ptr(), libc::R_OK) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// Only Unix ties locks to the process.
+#[cfg(not(unix))]
+fn may_read(file: &Path) -> std::io::Result<()> {
+    std::fs::File::open(file).map(drop)
 }

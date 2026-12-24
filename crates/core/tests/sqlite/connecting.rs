@@ -4,7 +4,7 @@ use otterbase_core::{
     ConnectError, ConnectErrorKind, ConnectionProfile, Core, Credentials, parse_url,
 };
 
-use crate::{File, all, common::fetch, one, setup};
+use crate::{File, all, common::fetch, one, run, setup};
 
 fn fails(url: &str) -> ConnectError {
     fails_with(url, |_| {})
@@ -206,4 +206,54 @@ fn settings_hold_for_every_session() {
     assert_eq!(schemas, [["main"], ["old one"]]);
     let usual = File::new("");
     assert_eq!(one(&usual.session(), "pragma foreign_keys"), "1");
+}
+
+#[test]
+#[ignore = "only runs for the test below"]
+fn another_process() {
+    let Ok(path) = std::env::var("OTTERBASE_TEST_FILE") else {
+        return;
+    };
+    let can_write = crate::other(Path::new(&path)).execute_batch("begin immediate");
+    println!("can write: {}", can_write.is_ok());
+}
+
+/// The system drops all locks of a process on a file as soon as it closes that
+/// file once, however it was opened. Another program could then write into the
+/// middle of a transaction.
+#[test]
+fn looking_at_a_file_keeps_its_locks() {
+    let file = File::new("create table t (a)");
+    let writer = file.session();
+    run(&writer, "begin immediate; insert into t values (1)");
+    // Another process, as locks are shared within one.
+    let is_locked = || {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "connecting::another_process",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("OTTERBASE_TEST_FILE", &file.path)
+            .output();
+        let text = String::from_utf8(output.unwrap().stdout).unwrap();
+        assert!(text.contains("can write: "), "{text}");
+        text.contains("can write: false")
+    };
+    assert!(is_locked());
+    let path = Path::new(&file.path);
+    file.session();
+    assert!(is_locked(), "opening a session");
+    assert_eq!(
+        otterbase_core::driver::by_file(path).unwrap().id(),
+        "sqlite"
+    );
+    assert!(is_locked(), "recognizing the file");
+    assert!(otterbase_core::transfer::is_archive(path).unwrap());
+    assert!(is_locked(), "recognizing a backup");
+    assert!(otterbase_core::transfer::open_input(path).is_err());
+    assert!(is_locked(), "reading it as a file with rows");
+    run(&writer, "commit");
+    assert!(!is_locked());
 }

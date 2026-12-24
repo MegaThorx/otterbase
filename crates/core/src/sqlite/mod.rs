@@ -41,7 +41,9 @@ use crate::{
     transport::{Target, Transport},
 };
 
+pub(crate) use backup::START;
 pub use dialect::SqliteDialect;
+pub(crate) use open::is_database;
 
 pub struct Sqlite;
 

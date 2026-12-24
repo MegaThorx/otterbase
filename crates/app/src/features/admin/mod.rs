@@ -72,7 +72,7 @@ impl Section {
             Self::Locks => "Locks",
             Self::Statements => "Slowest queries",
             Self::Maintenance => "Maintenance",
-            Self::Settings => "Settings",
+            Self::Settings => "Database settings",
             Self::Roles => "Roles",
         }
     }
@@ -128,7 +128,7 @@ pub fn register(registry: &mut Registry) {
         "admin.locks", "Locks", Locks;
         "admin.statements", "Slowest queries", Statements;
         "admin.maintenance", "Maintenance", Maintenance;
-        "admin.settings", "Settings of the database", Settings;
+        "admin.settings", "Database settings", Settings;
         "admin.roles", "Roles and privileges", Roles;
     }
     registry.command(

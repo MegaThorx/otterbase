@@ -334,6 +334,12 @@ pub struct Input {
 /// Opens a file and unpacks gzip and zstd, which it recognizes by content.
 pub fn open_input(path: &Path) -> Result<Input, JobError> {
     let error = |error: io::Error| JobError::file(path, "read", &error);
+    if crate::sqlite::is_database(path) {
+        return Err(JobError::invalid(format!(
+            "{} is an SQLite database. Open it as a connection to get at its tables.",
+            path.display()
+        )));
+    }
     let file = File::open(path).map_err(error)?;
     let metadata = file.metadata().map_err(error)?;
     if metadata.is_dir() {

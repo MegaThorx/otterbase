@@ -47,13 +47,21 @@ pub async fn tables(session: &Session) -> Result<Vec<TableHealth>, QueryError> {
         for (_, table) in tables_of(&catalog).filter(|(owner, _)| *owner == schema.name) {
             let size = sizes.iter().find(|size| size.name == table.name);
             let has_index = !table.indexes.is_empty();
+            let mut rows = size.and_then(|size| size.estimated_rows);
+            if rows.is_none() {
+                // What a virtual table has can't be seen from its pages.
+                let sql = format!(
+                    "select count(*) from {}",
+                    super::qualified(&ObjectName::new(&schema.name, &table.name))
+                );
+                let counted = session.fetch(&sql).await.ok();
+                rows = counted.and_then(|counted| counted.iter().next()?.parse(0));
+            }
             found.push(TableHealth {
                 name: ObjectName::new(&schema.name, &table.name),
                 bytes: size.map(|size| size.table as f64),
                 index_bytes: size.map(|size| size.indexes as f64),
-                live_rows: size
-                    .and_then(|size| size.estimated_rows)
-                    .unwrap_or_default() as f64,
+                live_rows: rows.unwrap_or_default() as f64,
                 // When it was isn't written down. Without an index there is
                 // nothing to choose from, and so no need.
                 hides_analyze: analyzed.contains(&table.name) || !has_index,
@@ -182,7 +190,11 @@ pub fn report(rows: &Rows) -> MaintenanceReport {
                     row.text(2)
                 )
             }
-            1 if row.text(0) != "ok" => row.text(0).to_owned(),
+            1 if row.text(0) == "ok" => {
+                report.notes.push("No damage was found.".into());
+                continue;
+            }
+            1 => row.text(0).to_owned(),
             _ => continue,
         });
     }

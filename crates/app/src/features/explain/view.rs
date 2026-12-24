@@ -87,6 +87,10 @@ impl Document for PlanView {
         let explained = Explained::restore(&saved).map(Rc::new);
         let plan = explained.as_ref().map(|explained| &explained.plan);
         let heaviest = plan.and_then(|plan| {
+            if !plan.has_numbers() {
+                // The first one below the result.
+                return plan.nodes.len().checked_sub(1).map(|last| last.min(1));
+            }
             let steps = 0..plan.nodes.len();
             steps.max_by(|a, b| plan.share(*a).total_cmp(&plan.share(*b)))
         });
@@ -190,7 +194,7 @@ impl PlanView {
                 this.child(div().text_sm().text_color(theme.muted_foreground).child(
                     match plan.has_numbers() {
                         true => "Only estimated: it didn't run",
-                        false => "The steps that the database would take. It didn't run.",
+                        false => "The steps the database would take, from top to bottom",
                     },
                 ))
             })

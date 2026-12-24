@@ -451,10 +451,7 @@ fn list_contents(args: &RestoreArgs) -> Result<u8, Failure> {
             "This is a file with SQL. Read it to see what is in it.",
         ));
     }
-    let mut start = Vec::new();
-    if let Ok(input) = std::fs::File::open(&file) {
-        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(input, 512), &mut start);
-    }
+    let start = driver::read_start(&file).unwrap_or_default();
     // A copy of a database is for the driver that knows it.
     let mut drivers = driver::ALL.iter();
     let own = drivers.find(|driver| driver.starts_file(&start));
