@@ -78,7 +78,7 @@ impl Schedules<'_> {
     pub fn list(&self) -> Reply<Vec<Schedule>> {
         self.0.run(|db| {
             let mut statement =
-                db.prepare("select id, plan, is_paused from schedules order by created, id")?;
+                db.prepare("select id, plan, is_paused from schedules order by created, rowid")?;
             let mut rows = statement.query([])?;
             let mut found = Vec::new();
             while let Some(row) = rows.next()? {
