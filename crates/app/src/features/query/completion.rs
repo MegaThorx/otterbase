@@ -1,10 +1,10 @@
 //! Connects the editor's completion menu with the completion of the core.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc, sync::Arc};
 
 use anyhow::Result;
 use gpui_kit::{
-    component::input::{CompletionProvider, Position, Rope, RopeExt as _},
+    component::input::{CompletionProvider, EditorState, Position, Rope, RopeExt as _},
     *,
 };
 use lsp_types::{
@@ -12,9 +12,11 @@ use lsp_types::{
     CompletionTriggerKind, Documentation, TextEdit,
 };
 use otterbase_core::{
+    catalog::Catalog,
     driver,
     sql::complete::{Completions, ItemKind, Request, complete},
 };
+use uuid::Uuid;
 
 use super::{ALIASES, KEYWORDS, QueryEditor, SUGGEST, placeholders};
 use crate::{features::snippets, state::State};
@@ -22,8 +24,55 @@ use crate::{features::snippets, state::State};
 /// Longer texts are only completed on request, as each key would make a copy.
 const MAX_AUTOMATIC: usize = 2_000_000;
 
+/// What is known about the place that a text belongs to.
+#[derive(Clone, Default)]
+pub struct Scope {
+    pub connection: Option<Uuid>,
+    /// The schemas whose names need no schema before them.
+    pub search_path: Arc<[String]>,
+    /// SQL that stands before the text, if it is only a part of a statement.
+    pub before: String,
+    /// In place of the catalog of the connection.
+    pub catalog: Option<Arc<Catalog>>,
+}
+
+/// Completes in any editor that can say what its text is about.
 pub struct Provider {
-    pub editor: WeakEntity<QueryEditor>,
+    scope: Rc<dyn Fn(&App) -> Option<Scope>>,
+    /// Hears what has to follow after an item was inserted.
+    follow: Rc<dyn Fn(Vec<Follow>, &mut App)>,
+}
+
+impl Provider {
+    pub fn new(scope: impl Fn(&App) -> Option<Scope> + 'static) -> Self {
+        Self {
+            scope: Rc::new(scope),
+            follow: Rc::new(|_, _| {}),
+        }
+    }
+
+    pub fn for_query(editor: WeakEntity<QueryEditor>) -> Self {
+        let asked = editor.clone();
+        let mut this = Self::new(move |cx| {
+            let scope = asked.read_with(cx, |editor, _| editor.completion_scope());
+            let (connection, search_path) = scope.ok()?;
+            Some(Scope {
+                connection,
+                search_path,
+                ..Scope::default()
+            })
+        });
+        this.follow = Rc::new(move |follow, cx| {
+            let _ = editor.update(cx, |editor, _| editor.follow = follow);
+        });
+        this
+    }
+
+    pub fn attach(self, editor: &mut EditorState) {
+        let lsp = editor.lsp_mut();
+        lsp.completion_provider = Some(Rc::new(self));
+        lsp.set_completion_highlighter(Rc::new(highlight));
+    }
 }
 
 /// What still has to happen after an item was inserted, since the menu can
@@ -49,15 +98,15 @@ impl CompletionProvider for Provider {
         if automatic && text.len() > MAX_AUTOMATIC {
             return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
         }
-        let (text, editor) = (text.clone(), self.editor.clone());
+        let (text, scope, tell) = (text.clone(), self.scope.clone(), self.follow.clone());
         // Whoever asks may be changing the tab right now, so it is read later.
         cx.spawn(async move |cx| {
-            let work = cx.update(|cx| find(&editor, text, offset, automatic, cx));
+            let work = cx.update(|cx| find(scope(cx)?, text, offset, automatic, cx));
             let (items, follow) = match work {
                 Some(work) => work.await,
                 None => Default::default(),
             };
-            let _ = editor.update(cx, |editor, _| editor.follow = follow);
+            cx.update(|cx| tell(follow, cx));
             Ok(CompletionResponse::Array(items))
         })
     }
@@ -70,17 +119,21 @@ impl CompletionProvider for Provider {
 
 /// Collects what is known and searches it on another thread.
 fn find(
-    editor: &WeakEntity<QueryEditor>,
+    scope: Scope,
     text: Rope,
     offset: usize,
     automatic: bool,
     cx: &mut App,
 ) -> Option<Task<(Vec<CompletionItem>, Vec<Follow>)>> {
-    let (connection, search_path) = editor
-        .read_with(cx, |editor, _| editor.completion_scope())
-        .ok()?;
+    let Scope {
+        connection,
+        search_path,
+        before,
+        catalog,
+    } = scope;
     let state = State::global(cx);
-    let catalog = connection.and_then(|id| state.catalogs.read(cx).catalog(id));
+    let known = |id| state.catalogs.read(cx).catalog(id);
+    let catalog = catalog.or_else(|| connection.and_then(known));
     let open = connection.and_then(|id| state.connections.read(cx).connection(id));
     // Keywords are the same everywhere, so any dialect is better than none.
     let dialect = open
@@ -90,15 +143,18 @@ fn find(
     let snippets = snippets::abbreviations(connection, cx);
     Some(cx.background_spawn(async move {
         let sql = text.to_string();
-        let found = complete(&Request {
-            sql: &sql,
-            offset,
+        let whole = format!("{before}{sql}");
+        let mut found = complete(&Request {
+            sql: &whole,
+            offset: before.len() + offset,
             dialect,
             catalog: &catalog.unwrap_or_default(),
             search_path: &search_path,
             keywords,
             aliases,
         });
+        found.range = found.range.start.saturating_sub(before.len())
+            ..found.range.end.saturating_sub(before.len());
         let typed = &sql[found.range.start..offset];
         if automatic && !worth_showing(&found, typed, &sql[..found.range.start]) {
             return (Vec::new(), Vec::new());

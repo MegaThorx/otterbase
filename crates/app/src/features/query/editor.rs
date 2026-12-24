@@ -1,4 +1,4 @@
-use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{
     assets::IconName,
@@ -132,9 +132,7 @@ impl Document for QueryEditor {
                 .language("sql")
                 .line_number(true)
                 .default_value(saved.text);
-            let lsp = editor.lsp_mut();
-            lsp.completion_provider = Some(Rc::new(completion::Provider { editor: this }));
-            lsp.set_completion_highlighter(Rc::new(completion::highlight));
+            completion::Provider::for_query(this).attach(&mut editor);
             let end = editor.text().len();
             let clip = |at: usize| editor.text().floor_char_boundary(at.min(end));
             let (from, to) = (clip(selection.start), clip(selection.end));
