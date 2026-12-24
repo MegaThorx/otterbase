@@ -288,6 +288,7 @@ impl Reader {
                 let node = &mut plan.nodes[ix];
                 node.total_cost = node.total_cost.max(cost);
                 node.estimated_rows = rows;
+                node.has_no_estimate = true;
             }
         }
         plan.analyzed = plan.nodes.iter().any(|node| node.actual.is_some());

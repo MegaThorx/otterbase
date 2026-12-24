@@ -2,7 +2,6 @@
 //! else uses. Each test only touches what it created.
 
 use std::{
-    collections::HashMap,
     pin::pin,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
@@ -23,7 +22,7 @@ use uuid::Uuid;
 use super::{Administration, Section, activity, maintenance, open, server::Server};
 use crate::{
     features::{explain::PlanView, query, query::QueryEditor, value_search},
-    registry::{Registry, TreeNode, commands},
+    registry::{TreeNode, commands},
     shell,
     state::State,
     tests::{TestApp, connect_to},
@@ -65,8 +64,11 @@ impl Setup {
             eprintln!("SKIPPED: OTTERBASE_TEST_ADMIN is not set");
             return None;
         };
+        Self::start_at(urls.split_whitespace().last().unwrap(), environment, cx)
+    }
+
+    fn start_at(url: &str, environment: Environment, cx: &mut TestAppContext) -> Option<Self> {
         let mut app = TestApp::start(Store::in_memory(), cx);
-        let url = urls.split_whitespace().last().unwrap();
         let mut profile = ConnectionProfile::new(parse_url(url).unwrap().0);
         profile.name = "Live".into();
         profile.environment = environment;
@@ -580,65 +582,135 @@ fn a_value_leads_to_its_row(cx: &mut TestAppContext) {
     setup.sql("drop schema app_find cascade");
 }
 
-/// There is no administration for them yet, so nothing may lead there.
-fn offers_no_administration(variable: &str, cx: &mut TestAppContext) {
-    let Ok(url) = std::env::var(variable) else {
-        eprintln!("skipped: {variable} is not set");
+/// The same views on MySQL and MariaDB, from the servers of
+/// `scripts/test-admin up mysql`.
+fn looks_after_mysql(which: usize, cx: &mut TestAppContext) {
+    let Ok(urls) = std::env::var("OTTERBASE_TEST_ADMIN_MYSQL") else {
+        eprintln!("SKIPPED: OTTERBASE_TEST_ADMIN_MYSQL is not set");
         return;
     };
-    let mut app = TestApp::start(Store::in_memory(), cx);
-    let profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
-    let id = profile.id;
-    let connections = app.update(|_, cx| State::global(cx).connections.clone());
-    app.update(|window, cx| {
-        connections.update(cx, |connections, cx| {
-            connections.save(profile, cx);
-            connections.set_active(id, cx);
-        });
-        query::open("select 1", Some(id), window, cx);
-    });
-    let hidden = |app: &mut TestApp| {
-        app.update(|_, cx| {
-            let names = Registry::global(cx)
-                .commands
-                .iter()
-                .map(|command| command.id);
-            let enabled: HashMap<_, _> = names.zip(commands::enabled(cx)).collect();
-            for command in [
-                "admin.dashboard",
-                "admin.sessions",
-                "admin.locks",
-                "admin.statements",
-                "admin.maintenance",
-                "admin.roles",
-                "search.values",
-                "query.explain",
-                "query.explain_analyze",
-            ] {
-                assert!(!enabled[command], "{command}");
-            }
-            assert!(enabled["query.run"]);
-        });
+    let url = urls.split_whitespace().nth(which).unwrap();
+    let is_maria = url.starts_with("mariadb");
+    let Some(mut setup) = Setup::start_at(url, Environment::default(), cx) else {
+        return;
     };
-    hidden(&mut app);
-    app.update(|_, cx| connections.update(cx, |c, cx| drop(c.open(id, cx))));
-    app.wait(|_, cx| connections.read(cx).connection(id).is_some());
-    hidden(&mut app);
-    // A tab could still come from somewhere, and has to say so.
-    let tab = app.update(|window, cx| open(id, Section::Dashboard, window, cx));
-    app.wait(|_, cx| tab.read(cx).server.read(cx).problem().is_some());
-    app.update(|_, cx| {
-        let problem = tab.read(cx).server.read(cx).problem().unwrap();
-        assert!(problem.contains("can't administrate"), "{problem}");
+    let id = setup.id;
+    setup.sql("drop database if exists app_admin");
+    setup.sql("create database app_admin");
+    setup.sql("use app_admin");
+    setup.sql("create table kept (id int primary key, n int)");
+    setup.sql("insert into kept values (1, 1), (2, 2)");
+    setup.sql("create table old (id int primary key) engine = MyISAM");
+    setup.sql("insert into old values (1), (2)");
+
+    for section in [
+        Section::Dashboard,
+        Section::Locks,
+        Section::Statements,
+        Section::Maintenance,
+    ] {
+        let tab = setup.open(section);
+        setup.app.pass(Duration::from_secs(3));
+        for _ in 0..10 {
+            setup.app.update(|_, _| ());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let problem = setup.app.update(|_, cx| {
+            let problem = tab.read(cx).server.read(cx).problem();
+            problem.map(|problem| problem.to_string())
+        });
+        assert_eq!(problem, None);
+    }
+
+    // A statement is stopped, and then the session.
+    let editor = setup.app.update(|window, cx| {
+        let editor = query::open("select sleep(30)", Some(id), window, cx);
+        editor.update(cx, QueryEditor::run);
+        editor
     });
+    let tab = setup.open(Section::Sessions);
+    let find = |tab: &Entity<Administration>, cx: &gpui_kit::App| {
+        let activity = tab.read(cx).activity.read(cx).activity();
+        let sleeping =
+            |session: &&ServerSession| session.statement.as_deref() == Some("select sleep(30)");
+        activity.sessions.iter().find(sleeping).cloned()
+    };
+    let shown = tab.clone();
+    setup.app.wait(move |_, cx| find(&shown, cx).is_some());
+    let session = setup.app.update(|_, cx| find(&tab, cx).unwrap());
+    let there = format!(
+        "from information_schema.processlist where id = {}",
+        session.id
+    );
+    setup.app.update(|window, cx| {
+        let server = tab.read(cx).server.clone();
+        activity::cancel(&server, session.clone(), window, cx);
+    });
+    setup.wait_for_dialog(true);
+    setup.click("ok");
+    let running = editor.clone();
+    setup
+        .app
+        .wait(move |_, cx| !running.read(cx).is_running(cx));
+    setup.wait_for(&format!("select if(count(*) = 1, 't', 'f') {there}"));
+    setup.app.update(|window, cx| {
+        let server = tab.read(cx).server.clone();
+        activity::end(&server, session, window, cx);
+    });
+    setup.wait_for_dialog(true);
+    setup.click("ok");
+    setup.wait_for(&format!("select if(count(*) = 0, 't', 'f') {there}"));
+
+    // Tables are looked after in a job.
+    setup.app.update(|window, cx| {
+        let target = MaintenanceTarget::Table(ObjectName::new("app_admin", "old"));
+        maintenance::ask(id, MaintenanceTask::Repair, Some(target), window, cx);
+    });
+    setup.wait_for_dialog(true);
+    setup.click("ok");
+    let jobs = setup.app.update(|_, cx| State::global(cx).jobs.clone());
+    setup
+        .app
+        .wait(move |_, cx| jobs.read(cx).running().is_empty());
+    let log = setup.log();
+    let repaired = log.iter().find(|entry| entry.sql.starts_with("repair"));
+    assert_eq!(repaired.unwrap().origin, Origin::User);
+
+    // Changes that are measured don't stay, and what can't be undone is only
+    // offered as such.
+    let measured = "insert into app_admin.kept select id + 10, n from app_admin.kept";
+    let _ = explain(&mut setup, measured, true);
+    setup.wait_for_dialog(true);
+    setup.click("roll-back");
+    let plan = wait_for_plan(&mut setup);
+    assert!(
+        setup
+            .app
+            .update(|_, cx| plan.read(cx).explained().unwrap().plan.analyzed)
+    );
+    let count = "select count(*) from app_admin.kept";
+    assert_eq!(setup.sql(count).as_deref(), Some("2"));
+    if is_maria {
+        let _ = explain(&mut setup, "delete from app_admin.old", true);
+        setup.wait_for_dialog(true);
+        let can_roll_back = setup
+            .app
+            .update(|window, _| !window.find_all("roll-back").is_empty());
+        assert!(!can_roll_back);
+        setup.app.press("escape");
+        setup.wait_for_dialog(false);
+    }
+    let count = "select count(*) from app_admin.old";
+    assert_eq!(setup.sql(count).as_deref(), Some("2"));
+    setup.sql("drop database app_admin");
 }
 
 #[gpui_kit::test]
-fn mysql_offers_no_administration(cx: &mut TestAppContext) {
-    offers_no_administration("OTTERBASE_TEST_MYSQL_URL", cx);
+fn looks_after_mysql_8(cx: &mut TestAppContext) {
+    looks_after_mysql(0, cx);
 }
 
 #[gpui_kit::test]
-fn mariadb_offers_no_administration(cx: &mut TestAppContext) {
-    offers_no_administration("OTTERBASE_TEST_MARIADB_URL", cx);
+fn looks_after_mariadb(cx: &mut TestAppContext) {
+    looks_after_mysql(1, cx);
 }

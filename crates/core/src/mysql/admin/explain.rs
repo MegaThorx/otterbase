@@ -185,7 +185,7 @@ pub async fn measuring(session: &Session, sql: &str) -> Result<Measuring, QueryE
         return Ok(Measuring {
             about: "To measure this statement, MySQL looks for the rows as if it ran, but doesn't \
                     change them. Functions it calls do run. In a transaction that is rolled back, \
-                    their changes don't stay either."
+                    what they change doesn't stay either, except in tables without transactions."
                 .to_owned(),
             can_roll_back: true,
             changes_rows: false,

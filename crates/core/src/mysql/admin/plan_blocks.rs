@@ -105,6 +105,8 @@ impl Reader {
             parent,
             depth,
             kind: kind.to_owned(),
+            // Only tables have one, and what follows from them.
+            has_no_estimate: true,
             ..PlanNode::default()
         });
         self.operations.push(kind.to_owned());
@@ -311,6 +313,7 @@ impl Reader {
             let is_skipped = below.loops == 0.;
             out.actual_rows *= if is_skipped { 0. } else { below.actual_rows };
         }
+        self.nodes[ix].has_no_estimate = false;
         self.close(ix, out, 0., 0.)
     }
 
@@ -348,6 +351,7 @@ impl Reader {
             _ => None,
         };
         let node = &mut self.nodes[ix];
+        node.has_no_estimate = false;
         // `<derived2>` is the result of another query.
         node.relation =
             (!name.starts_with('<') && !name.is_empty()).then(|| ObjectName::new("", name.clone()));

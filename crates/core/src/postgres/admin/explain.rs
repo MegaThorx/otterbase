@@ -249,6 +249,7 @@ impl Reader {
             total_cost: get("Total Cost").unwrap_or_default(),
             own_cost: 0.,
             estimated_rows: get("Plan Rows").unwrap_or_default(),
+            has_no_estimate: false,
             width: get("Plan Width").unwrap_or_default(),
             actual,
             buffers: buffers(map),

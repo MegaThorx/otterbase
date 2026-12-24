@@ -21,8 +21,9 @@ pub const MYSQL: Terms = Terms {
     ],
     explains_without_values: false,
     has_dead_rows: false,
-    tables_note: "Rows are an estimate. Free space is what the file of a table holds for later. \
-                  Tables that share one file all show the same.",
+    tables_note: "Rows are an estimate. Wasted is what the file of a table holds for later, \
+                  without the few MB that InnoDB always keeps. Tables that share one file all \
+                  show the same.",
     not_maintainable: "",
 };
 

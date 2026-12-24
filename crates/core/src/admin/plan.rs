@@ -81,6 +81,9 @@ pub struct PlanNode {
     pub own_cost: f64,
     /// For each time it runs.
     pub estimated_rows: f64,
+    /// The server said nothing about this step, so the rows are only those
+    /// expected from the steps below.
+    pub has_no_estimate: bool,
     pub width: f64,
     pub actual: Option<Actual>,
     /// Only of this step.
@@ -179,6 +182,9 @@ impl PlanNode {
     /// above 1 either way. `None` if it didn't run.
     pub fn misjudged(&self) -> Option<Misjudged> {
         let actual = self.actual.filter(|actual| !actual.is_skipped())?;
+        if self.has_no_estimate {
+            return None;
+        }
         // The server never expects less than one row.
         let (came, expected) = (actual.rows.max(1.), self.estimated_rows.max(1.));
         Some(match came >= expected {

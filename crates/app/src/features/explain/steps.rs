@@ -35,7 +35,10 @@ const COST: Column = Column {
 const ESTIMATED: Column = Column {
     title: "Rows expected",
     width: 104.,
-    text: |node| rows(node.estimated_rows),
+    text: |node| match node.actual.is_some() && node.has_no_estimate {
+        true => String::new(),
+        false => rows(node.estimated_rows),
+    },
     is_known: |_| true,
 };
 const BUFFERS: Column = Column {

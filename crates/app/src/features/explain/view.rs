@@ -384,7 +384,9 @@ fn facts(node: &PlanNode, blocks: &str) -> Vec<(String, String)> {
             add("Rows of all loops", rows(actual.total_rows()));
         }
     }
-    add("Rows expected", rows(node.estimated_rows));
+    if node.actual.is_none() || !node.has_no_estimate {
+        add("Rows expected", rows(node.estimated_rows));
+    }
     if node.total_cost > 0. {
         add(
             "Cost",

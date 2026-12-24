@@ -52,8 +52,7 @@ pub async fn tables(session: &Session) -> Result<Vec<TableHealth>, QueryError> {
             bytes,
             index_bytes: row.parse(4),
             live_rows: row.parse(5).unwrap_or_default(),
-            // Of the whole file, next to what the rows take up.
-            bloat_bytes: row.parse(6),
+            bloat_bytes: row.parse(6).map(|free| wasted(&engine, bytes, free)),
             can_maintain: true,
             engine,
             name,
@@ -61,6 +60,15 @@ pub async fn tables(session: &Session) -> Result<Vec<TableHealth>, QueryError> {
         }
     });
     Ok(tables.collect())
+}
+
+/// Free space in the file of a table that is worth getting back. InnoDB always
+/// keeps some, so that it doesn't have to grow the file for every row.
+fn wasted(engine: &str, bytes: Option<f64>, free: f64) -> f64 {
+    const KEPT: f64 = 6. * 1024. * 1024.;
+    let is_kept = engine.eq_ignore_ascii_case("InnoDB")
+        && free <= f64::max(KEPT, bytes.unwrap_or_default() * 0.02);
+    if is_kept { 0. } else { free }
 }
 
 fn indexes_query() -> String {

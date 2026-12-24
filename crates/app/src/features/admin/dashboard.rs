@@ -170,13 +170,19 @@ impl Dashboard {
             (
                 "Version",
                 overview.map_or_else(unknown, |overview| {
-                    let words = overview.version.split_whitespace();
-                    words.take(1).collect()
+                    let mut words = overview.version.split([' ', '-']);
+                    words.next().unwrap_or_default().to_owned()
                 }),
                 match overview {
                     Some(overview) if !overview.sources.is_empty() => "replica".into(),
                     Some(overview) if overview.is_standby => "standby".into(),
-                    _ => String::new(),
+                    // `11.8.2-MariaDB`
+                    Some(overview) => {
+                        let mut parts = overview.version.split('-').skip(1);
+                        let is_name = |part: &&str| part.chars().all(char::is_alphabetic);
+                        parts.next().filter(is_name).unwrap_or_default().to_owned()
+                    }
+                    None => String::new(),
                 },
                 false,
             ),
