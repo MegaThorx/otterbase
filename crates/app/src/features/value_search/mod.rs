@@ -70,8 +70,7 @@ pub fn register(registry: &mut Registry) {
 /// Without a connection nobody knows, so the tab says it.
 fn can_search(id: Uuid, cx: &App) -> bool {
     let connections = State::global(cx).connections.read(cx);
-    let connection = connections.connection(id);
-    connection.is_none_or(|connection| connection.capabilities().value_search)
+    connections.can_administrate(id, |can| can.value_search)
 }
 
 /// Opens a tab that searches everything, or only a schema or table.

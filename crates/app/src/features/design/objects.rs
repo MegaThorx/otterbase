@@ -18,7 +18,6 @@ use super::{
 use crate::{
     features::object::full_name,
     state::{State, notices},
-    ui,
 };
 
 type Step = Vec<otterbase_core::ddl::PlanStep>;
@@ -39,7 +38,7 @@ impl Place {
         let open = state.connections.read(cx).connection(connection)?;
         Some(Self {
             connection,
-            ddl: open.dialect().ddl()?,
+            ddl: super::writer(connection, cx)?,
             known: state.catalogs.read(cx).catalog(connection)?,
             major: open.server().major,
         })
@@ -203,7 +202,7 @@ fn described(catalog: &Catalog, object: &ObjectRef) -> Option<(String, Option<St
             (relation.owner.clone(), relation.comment.clone())
         }
         ObjectKind::Routine(_) => {
-            let routine = schema.routine(name, part)?;
+            let routine = schema.routine(object.kind, name, part)?;
             (routine.owner.clone(), routine.comment.clone())
         }
         ObjectKind::Sequence => {
@@ -1574,6 +1573,5 @@ pub fn edit(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut A
 /// Whether the connection can be used for any of this right now.
 pub fn is_open(connection: Uuid, cx: &App) -> bool {
     let connections = State::global(cx).connections.read(cx);
-    connections.connection(connection).is_some()
-        && ui::dialect(connection, cx).is_some_and(|dialect| dialect.ddl().is_some())
+    connections.connection(connection).is_some() && super::writer(connection, cx).is_some()
 }

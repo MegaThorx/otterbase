@@ -3,6 +3,7 @@
 use std::{
     fmt,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use super::{Plan, design::same_objects};
@@ -11,6 +12,10 @@ use crate::{
     catalog::{Catalog, Introspect},
     session::{Origin, Request},
 };
+
+/// How long to try to read the objects again while somebody has them locked.
+const PATIENCE: Duration = Duration::from_secs(10);
+const PAUSE: Duration = Duration::from_millis(50);
 
 /// What a plan was made for. If the server has something else by now, nothing
 /// is run.
@@ -199,25 +204,21 @@ impl Work {
 
     /// Fails if the objects aren't what they were.
     async fn compare(&self, baseline: &Baseline) -> Result<(), ApplyError> {
-        let ddl = self.session.driver().dialect().ddl();
-        let lock = baseline.what.only.as_ref();
-        let lock = lock.and_then(|object| ddl?.lock(object));
-        let mut is_gone = false;
-        if let Some(lock) = lock
-            && let Err(error) = self.session.fetch(&lock).await
-        {
-            // It may be gone altogether.
-            if self.session.is_closed() || error.code.as_deref() != Some("42P01") {
+        let started = Instant::now();
+        let (is_gone, read) = loop {
+            let error = match self.read(baseline).await? {
+                Ok(read) => break read,
+                Err(error) => error,
+            };
+            // Reading waits for nobody, see `prepare` of the Postgres driver.
+            // In a transaction, it can't try again by itself.
+            let is_busy = matches!(error.code.as_deref(), Some("55P03" | "40P01"));
+            if !is_busy || started.elapsed() > PATIENCE || self.is_stopped() {
                 return Err(self.failed(None, error).await);
             }
             self.own("rollback").await?;
-            self.own("begin").await?;
-            is_gone = true;
-        }
-        let driver = self.session.driver();
-        let read = match driver.introspect(&self.session, &baseline.what).await {
-            Ok(read) => read,
-            Err(error) => return Err(self.failed(None, error).await),
+            tokio::time::sleep(PAUSE).await;
+            self.begin().await?;
         };
         let (old, new) = (baseline.catalog.clone(), Arc::new(read));
         let other = new.clone();
@@ -228,10 +229,45 @@ impl Work {
             return Err(ApplyError::Changed(new));
         }
         // What somebody wrote can use names without their schema.
-        if let Some(sql) = ddl.and_then(|ddl| ddl.usual_names()) {
+        let dialect = self.session.driver().dialect();
+        if let Some(sql) = dialect.ddl().and_then(|ddl| ddl.usual_names()) {
             self.own(sql).await?;
+            // That was undone too.
+            if let Some(prepare) = dialect.prepare_saving() {
+                self.own(prepare).await?;
+            }
         }
         Ok(())
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stop.state.lock().is_ok_and(|state| state.1)
+    }
+
+    /// Locks and reads the objects of the baseline. The first value is whether
+    /// they are gone. The inner error leaves the transaction open.
+    async fn read(
+        &self,
+        baseline: &Baseline,
+    ) -> Result<Result<(bool, Catalog), QueryError>, ApplyError> {
+        let ddl = self.session.driver().dialect().ddl();
+        let lock = baseline.what.only.as_ref();
+        let lock = lock.and_then(|object| ddl?.lock(object));
+        let mut is_gone = false;
+        if let Some(lock) = lock
+            && let Err(error) = self.session.fetch(&lock).await
+        {
+            // It may be gone altogether.
+            if self.session.is_closed() || error.code.as_deref() != Some("42P01") {
+                return Ok(Err(error));
+            }
+            self.own("rollback").await?;
+            self.own("begin").await?;
+            is_gone = true;
+        }
+        let driver = self.session.driver();
+        let read = driver.introspect(&self.session, &baseline.what).await;
+        Ok(read.map(|read| (is_gone, read)))
     }
 
     async fn step(&self, ix: usize) -> Result<(), ApplyError> {

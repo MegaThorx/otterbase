@@ -152,11 +152,7 @@ fn active(cx: &App) -> Option<Uuid> {
 /// Whether the server supports it. Before we are connected, nobody knows.
 fn can_show(connection: Option<Uuid>, section: Section, cx: &App) -> bool {
     let connections = State::global(cx).connections.read(cx);
-    let Some(id) = connection.filter(|id| connections.profile(*id).is_some()) else {
-        return false;
-    };
-    let open = connections.connection(id);
-    open.is_none_or(|open| section.is_supported(open.capabilities()))
+    connection.is_some_and(|id| connections.can_administrate(id, |can| section.is_supported(can)))
 }
 
 fn show_active(section: Section, window: &mut Window, cx: &mut App) {

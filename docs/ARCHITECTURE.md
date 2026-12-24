@@ -24,10 +24,12 @@ crates/core/src
   data/        rows as text, files, and SQL; filters; saving changed rows
   ddl/         DDL written from the catalog, comparing catalogs, and running the changes
   admin/       sessions, metrics, plans, roles, maintenance, value search: the trait and its model
+  transfer/    export, import, backup, and test data, as jobs that are plain data
   chart/       charts from rows: reading, grouping, axes, shapes, and SVG
   sql/         understanding SQL without a server: analysis, completion, format, parameters
   transport/   byte streams: direct, through SSH, encrypted with TLS
   postgres/    the first driver, including introspection and administration
+  mysql/       MySQL and MariaDB, with its own client for the network protocol
 crates/store
   migrations/  one file per change
   src/         one file per table: connections, history, snippets, documents, ...
@@ -39,6 +41,7 @@ crates/app/src
   shell/       window, dock, tabs, saving and restoring
   ui/          views and helpers that several features use
   guard.rs     asks before SQL changes production
+  cli/         the command line mode, which opens no window
 ```
 
 ## How a statement runs
@@ -67,6 +70,12 @@ So only the last result of a run can load more when you scroll. The others are c
 their first page, and the last one as soon as the session is needed again: for the next run, a
 commit, or when its tab closes. That is `Query::finish`. Rows that arrived stay, pinned or not,
 and the statement still takes full effect. `Query::cancel` and dropping a query do stop it.
+
+To cut a query off, the server is stopped only if that changes nothing: `Dialect::only_reads`
+has to agree, which knows the text, and `Driver::only_reads`, which looks up in the catalog
+what views, row policies, operators, and casts call. That runs on the connection's own session
+while the rest of the rows is already being read, so it costs no time if they are few. In
+doubt all of them are read and thrown away.
 
 ### Runs from the editor
 
@@ -258,6 +267,48 @@ text, `suggest` picks columns, `prepare` groups, adds up, or samples them into a
 and again, such as sessions. Implement `Record`, whose key keeps the selection on the same
 entry after a refresh.
 
+## Moving many rows
+
+`otterbase_core::transfer` exports, imports, backs up, restores, and makes test data. A `Job` is
+plain data: it can be saved as JSON and run by the window, the command line, or a schedule. It
+never holds a password.
+
+```rust
+let mut running = Job::Export(export).start(connection);
+while let Some(progress) = running.progress().await { .. }
+let report = running.result().await?;
+```
+
+- A job runs on a thread of its own and may block there. It waits only through
+  `Control::wait`, which ends when the job is cancelled, and tells how far it is with
+  `Control::progress`. Dropping `Running` cancels it. `stop_all` is for the end of the program.
+- `Job::sql` is what the guard asks about. Always pass it on before a job starts.
+- Files are written under another name next to the target and renamed at the end, by `Output`.
+  Nothing that fails or is cancelled leaves half a file, or harms the one that was there.
+- `transfer::read` reads CSV, Excel, JSON, and XML row by row. `sample`, `guess`, and `convert`
+  are what the preview of an import uses.
+- Rows go in with `Session::copy_in`, which goes through the same gate as every statement, so
+  read-only connections hold. `COPY` can't skip or update rows, so for that they go to a
+  temporary table first. A driver without `COPY` leaves `copy_in` and `copy_out` alone.
+
+### Backups
+
+`Driver::backup_tools` returns a `BackupTools`. For PostgreSQL that is `postgres/tools.rs`, which
+picks the oldest installed `pg_dump` or `pg_restore` that fits the server. The programs never
+see how to reach it: `Door` in the same file opens a socket in a private folder (`postgres/proxy.rs`)
+whose other side goes through the connection's SSH tunnel and TLS. It also holds the environment
+for them and a password file that only the user can read. Never put a password into arguments.
+
+### Command line
+
+`cli/args.rs` has the arguments, `cli/jobs.rs` turns them into a `Job`. It runs before anything
+that needs a display. Results go to standard output, everything else to standard error. The exit
+codes are part of the interface: scripts rely on them, so never change one. They are listed in
+`otterbase --help`.
+
+In the app, `features/transfer/run.rs` runs any `Job` with the guard, progress, and a notice, and
+keeps what became of it for the panel “Transfers”.
+
 ## App-wide state
 
 `State::global(cx)` has these entities. Subscribe to them instead of polling.
@@ -328,8 +379,9 @@ Write a module next to `postgres/` and add it to `driver::ALL`. Nothing in the a
 database. It needs
 
 - a `Dialect`: start with `LexRules` for strings, quotes, and comments. The splitter, the
-  quoting helpers, and the read-only check all build on it.
-- `Driver`: `parse_url`, `connect`, `introspect`, and `resolve_columns`.
+  quoting helpers, and the read-only check all build on it. `Vocabulary` has the words
+  that completion offers. `only_reads` must say no to anything that isn't known.
+- `Driver`: `parse_url`, `connect`, `introspect`, `resolve_columns`, and `only_reads`.
 - `DriverConnection::run`, which runs one statement and passes everything to `Output`:
   `start_result`, `row`, `notice`. `Output::row` returns when the next row is wanted; that is
   the paging. `Output::next` waits for the server or a cancel, whichever is first. Return
@@ -340,8 +392,8 @@ Open streams only through `transport::for_params`, and use `Transport::reopen` f
 request, so that both take the same way. Values are passed on as the server's own text.
 Names for messages come from `ConnectionParams`, never from the URL, which can hold a password.
 
-`COPY` data needs a
-new method on `DriverConnection`.
+`copy_in` and `copy_out` move many rows at once, and `Driver::backup_tools` knows the programs for
+backups. Both are optional.
 
 ### Encryption and SSH
 
@@ -364,6 +416,35 @@ sends a `Prompt` there and waits; time the user takes doesn't count towards the 
 a prompt declines it. `Core::open` has nobody to ask and fails instead. The app shows them in
 `features/connections/prompts.rs`.
 
+### MySQL and MariaDB
+
+One driver serves both. `mysql/stream.rs` and `mysql/packets.rs` speak the text protocol
+themselves, because the usual clients open their own streams or read results to the end when
+they are dropped; `mysql_common` only does the handshake and the login methods. A few things
+work differently from Postgres:
+
+- A schema of the catalog is a database. `use name` is what the search path is there.
+- The server has no portals. A result waits because nobody reads its socket, so the session
+  sets `net_write_timeout` high enough that the server doesn't give up.
+- Cancel sends `kill query` over a second connection to the same server and waits for the
+  answer before the statement counts as done, so it can't hit the next one.
+- Definitions commit. The transaction state comes from the flags in each answer of the
+  server, and from a ping after an error, which carries none.
+- Read-only is `set session transaction read only`. As functions can switch that off on
+  MariaDB, it is set again before every statement, and the dialect refuses whatever it
+  doesn't know to only read.
+- `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES` are switched off for the session, because they
+  change how SQL is read.
+- Without encryption, a password is only encrypted with the server's own key if that key can't
+  come from somebody else: on this machine, through a tunnel, or if the connection's settings
+  allow it. Otherwise connecting fails and says what to do.
+- `information_schema` isn't read in one snapshot, not even in a transaction. A read that finds
+  a table without the indexes its columns speak of is done again (`mysql/introspect`).
+- A function and a procedure can have the same name and arguments, so `Schema::routine` wants
+  the kind.
+- There is no `Administration` yet. The capabilities that it would serve are off, even though
+  the servers could do it, so that the interface doesn't offer them.
+
 ### Catalog
 
 `Catalog` is shared by completion, DDL, diagrams, and comparison. Add fields there with
@@ -382,7 +463,12 @@ apart from the catalog because it is slow on large schemas.
 with everything that belongs to it, `create_all` the whole catalog in an order that works. `column`
 is a column as `CREATE TABLE` and `ADD COLUMN` want it. The result is a `Script` of single statements, so that a
 preview can show them and a migration can run them one by one. Whatever the writer needs has to be
-in the catalog: the tests write a database, run the DDL in an empty one, and compare both catalogs.
+in the catalog, never in the answer of `SHOW CREATE`: the tests write a database, run the DDL in an empty one, and compare both catalogs.
+
+MySQL and MariaDB keep the `sql_mode`, collation, and time zone of whoever creates a routine,
+trigger, event, or view. Their scripts set these for each object and restore them at the end. If a
+statement has a `;` in its body, `Script::delimiter` makes the text use `DELIMITER`, which both
+our editor and the `mysql` program understand. Users are written locked, as passwords can't be read.
 
 ### Changing a schema
 
@@ -402,7 +488,8 @@ let apply = ddl::apply(&connection, plan, Some(Baseline { what, catalog }));
   plan with a `Warning::is_serious` runs. `recreated` says what is dropped and made again.
 - `alone` marks what can't run in a transaction. `transactions` groups the other steps.
 - `apply` reads the objects again in its first transaction and stops with `Changed` if somebody
-  else was faster. `Failed` says how many steps are final.
+  else was faster. `Failed` says how many steps are final. Reading lets go of locks after a
+  moment, so it is done again while somebody is busy; the steps themselves wait longer.
 - `act` writes what isn't a difference: copying, emptying, dropping, partitions, extensions,
   schemas, and databases.
 - `TableDesign` is a table while somebody changes it. Columns go by a key that stays, and
@@ -414,8 +501,9 @@ let apply = ddl::apply(&connection, plan, Some(Baseline { what, catalog }));
   makes it again with all that depends on it, for when the server refuses to replace it.
 
 The Postgres part is in `postgres/ddl/alter`: `fates.rs` decides what can stay, `tables.rs`,
-`columns.rs`, and `objects.rs` write the steps, and `order.rs` sorts them. Another database
-implements `DdlWriter`. The interface needs `alter`, `act`, `name`, and `read_name` from it.
+`columns.rs`, and `objects.rs` write the steps, and `ddl/order.rs` sorts them. Another database
+implements `DdlWriter`. The interface needs `alter`, `act`, `name`, and `read_name` from it, and
+offers changes only if `can_alter` says so. MySQL and MariaDB can't do it yet.
 
 A new rule needs a case in `crates/core/tests/fixtures/alter.sql`. The test runs each case there
 and back, from nothing and to nothing, and compares the result with the target.
@@ -476,6 +564,10 @@ let resolver = Resolver { analysis: &analysis, catalog: &catalog, search_path: &
   from `scripts/test-admin`. They are skipped without `OTTERBASE_TEST_ADMIN`.
 - Encryption and SSH: `crates/core/tests/tls.rs` and `ssh.rs`, against the servers from
   `scripts/test-conn`. They are skipped, and say so, without `OTTERBASE_TEST_CONN`.
+- MySQL and MariaDB: `crates/core/tests/mysql`, where each test runs on both, and
+  `mysql_tests.rs` next to the features of the app.
+- A million rows: `crates/core/tests/million.rs` also checks the memory of its process. It takes
+  about a minute in a debug build.
 - Store: `crates/store/tests`, on a temporary folder or `Store::in_memory()`.
   The keychain is tested on a mock with a bus of its own, never on the user's.
 - The app: `TestApp` in `crates/app/src/tests` runs all of it in a window without a screen.

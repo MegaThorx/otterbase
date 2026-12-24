@@ -20,6 +20,18 @@ all, as each connection says. Only Linux has a keychain so far, through the Secr
 A connection is encrypted if the server offers it. For databases outside your own machine or a
 trusted network, choose “Verify the authority and the host” in its settings.
 
+## From a script
+
+```bash
+otterbase export -c Shop public.orders -o orders.csv.zst
+otterbase import -c Shop customers.xlsx public.customers
+otterbase backup -c Shop -o shop.dump
+```
+
+These open no window. `-c` names a saved connection; `OTTERBASE_URL` and `OTTERBASE_PASSWORD` work
+as well. Changes to a production connection need `--allow-production`. `otterbase --help` lists
+everything, including the exit codes.
+
 ## Layout
 
 - `crates/core`: drivers, sessions, and the catalog. Knows nothing about the interface.
@@ -39,6 +51,8 @@ docker run -d --rm --name otterbase-test -p 127.0.0.1:55432:5432 -e POSTGRES_HOS
 ```bash
 OTTERBASE_TEST_URL=postgres://postgres@127.0.0.1:55432/postgres cargo test
 ```
+
+MySQL and MariaDB have variables of their own, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 Measure the real window against the speed targets:
 

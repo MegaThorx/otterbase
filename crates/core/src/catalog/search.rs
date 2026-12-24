@@ -74,7 +74,12 @@ pub struct NameQuery {
 impl NameQuery {
     pub fn new(text: &str) -> Self {
         let words = text.split(|c: char| c.is_whitespace() || c == '.');
-        let words = words.map(|word| word.chars().filter(|c| *c != '"').map(fold).collect());
+        let words = words.map(|word| {
+            word.chars()
+                .filter(|c| !matches!(c, '"' | '`'))
+                .map(fold)
+                .collect()
+        });
         let mut words: Vec<Vec<char>> = words.filter(|word: &Vec<char>| !word.is_empty()).collect();
         let last = words.pop().unwrap_or_default();
         Self {
@@ -218,6 +223,9 @@ impl NameIndex {
             for sequence in &schema.sequences {
                 add(ObjectKind::Sequence, "", &sequence.name, "");
             }
+            for event in &schema.events {
+                add(ObjectKind::Event, "", &event.name, "");
+            }
             for data_type in &schema.types {
                 add(ObjectKind::Type(data_type.kind), "", &data_type.name, "");
             }
@@ -356,7 +364,9 @@ impl NameIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{Column, Relation, Routine, Schema};
+    use std::sync::Arc;
+
+    use crate::catalog::{Column, Event, Relation, Routine, Schema};
 
     fn word(text: &str) -> Vec<char> {
         text.chars().collect()
@@ -479,6 +489,22 @@ mod tests {
         assert_eq!(search("find", KindFilter::Columns), Vec::<String>::new());
         assert_eq!(search("", KindFilter::All), Vec::<String>::new());
         assert_eq!(search("\"customers\"", KindFilter::Relations).len(), 2);
+    }
+
+    #[test]
+    fn quotes_and_events() {
+        let mut catalog = catalog(1);
+        let event = Event {
+            name: "nightly".into(),
+            ..Event::default()
+        };
+        let shop = catalog.schemas.iter_mut().find(|s| s.name == "shop");
+        Arc::make_mut(shop.unwrap()).events.push(event);
+        let index = NameIndex::new(&catalog);
+        for text in ["`shop`.`nightly`", "\"shop\".night"] {
+            let found = index.search(&NameQuery::new(text), KindFilter::All, 9);
+            assert_eq!(found[0].object.kind, ObjectKind::Event, "{text}");
+        }
     }
 
     #[test]

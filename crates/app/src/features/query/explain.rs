@@ -21,7 +21,7 @@ use super::{QueryEditor, What};
 use crate::{
     features::explain::{self, Explained},
     guard,
-    state::notices,
+    state::{State, notices},
     ui,
 };
 
@@ -73,6 +73,12 @@ enum Changes {
 }
 
 impl QueryEditor {
+    pub(super) fn can_explain(&self, cx: &App) -> bool {
+        let connections = State::global(cx).connections.read(cx);
+        self.connection
+            .is_none_or(|id| connections.can_administrate(id, |can| can.explain))
+    }
+
     /// Shows how the server would run the statement at the cursor, or runs it
     /// and measures. What it changes is undone, unless the user wants it.
     pub fn explain(&mut self, analyze: bool, cx: &mut Context<Self>) {

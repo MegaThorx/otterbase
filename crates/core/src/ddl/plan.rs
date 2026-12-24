@@ -163,6 +163,7 @@ impl Plan {
     /// Without the warnings.
     pub fn script(&self) -> Script {
         Script {
+            delimiter: None,
             steps: self.steps.iter().map(|step| step.step.clone()).collect(),
         }
     }

@@ -25,6 +25,9 @@ pub struct Relation {
     /// How the table is divided, such as `RANGE (created)`.
     pub partition_key: Option<String>,
     pub partition_of: Option<Partition>,
+    /// The whole `PARTITION BY` clause, where partitions are no tables of their
+    /// own.
+    pub partitions: Option<String>,
     /// The server's guess, which can be old. `None` if it never counted.
     pub estimated_rows: Option<u64>,
     /// The query of a view, if definitions were asked for.
@@ -37,7 +40,7 @@ pub struct Relation {
     /// The tables it takes columns from, in their order. The table a
     /// partition belongs to is in `partition_of` instead.
     pub inherits: Vec<ObjectName>,
-    /// Storage parameters, such as `fillfactor=70`.
+    /// Storage parameters, such as `fillfactor=70`, or `engine=InnoDB`.
     pub options: Vec<String>,
     /// Only set if it isn't the default one of the database.
     pub tablespace: Option<String>,
@@ -321,6 +324,9 @@ pub struct Trigger {
     /// Comes from a parent table and isn't declared here.
     pub inherited: bool,
     pub comment: Option<String>,
+    /// What the session was set to when it was created, if it keeps that, such
+    /// as `sql_mode=ANSI_QUOTES`.
+    pub settings: Vec<String>,
 }
 
 /// A rule about which rows a role may see or change.

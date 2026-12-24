@@ -115,7 +115,8 @@ impl CompletionProvider for Provider {
     }
 
     fn is_completion_trigger(&self, _: usize, text: &str, cx: &mut App) -> bool {
-        let typed_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '"' | ' ' | '(');
+        let typed_name =
+            |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '"' | '`' | ' ' | '(');
         SUGGEST.get(cx) && text.chars().count() == 1 && text.chars().all(typed_name)
     }
 }
@@ -137,10 +138,10 @@ fn find(
     let state = State::global(cx);
     let known = |id| state.catalogs.read(cx).catalog(id);
     let catalog = catalog.or_else(|| connection.and_then(known));
-    let open = connection.and_then(|id| state.connections.read(cx).connection(id));
+    let connections = state.connections.read(cx);
     // Keywords are the same everywhere, so any dialect is better than none.
-    let dialect = open
-        .map(|open| open.dialect())
+    let dialect = connection
+        .and_then(|id| connections.dialect(id))
         .or_else(|| Some(driver::by_id("postgres")?.dialect()))?;
     let (keywords, aliases) = (KEYWORDS.get(cx), ALIASES.get(cx));
     let snippets = snippets::abbreviations(connection, cx);

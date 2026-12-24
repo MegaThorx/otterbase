@@ -9,7 +9,6 @@ mod action;
 mod alter;
 mod names;
 mod objects;
-mod order;
 mod parts;
 mod relation;
 mod server;
@@ -22,7 +21,7 @@ use crate::{
     catalog::*,
     ddl::{
         Action, Change, DdlWriter, Options, Part, Plan, PlanStep, Renames, RoutineHeader, Script,
-        Step, TextHeader, Warning,
+        Step, TextHeader, Warning, order,
     },
     dialect::{TokenKind, tokens},
 };
@@ -41,7 +40,10 @@ impl DdlWriter for PostgresDdl {
             }
             ObjectKind::Routine(_) => {
                 let signature = object.detail.as_deref().unwrap_or_default();
-                writer.routine(schema?, schema?.routine(&object.name.name, signature)?);
+                writer.routine(
+                    schema?,
+                    schema?.routine(object.kind, &object.name.name, signature)?,
+                );
             }
             ObjectKind::Sequence => {
                 let sequence = schema?.sequence(&object.name.name)?;
@@ -185,8 +187,12 @@ impl DdlWriter for PostgresDdl {
         is_table.then(|| format!("LOCK TABLE {} IN {mode}", qualified(&object.name)))
     }
 
+    fn can_alter(&self) -> bool {
+        true
+    }
+
     fn usual_names(&self) -> Option<&'static str> {
-        Some("RESET search_path; RESET jit")
+        Some("RESET search_path; RESET jit; RESET lock_timeout")
     }
 
     fn define(&self, part: Part<'_>) -> String {
@@ -274,6 +280,7 @@ fn drop(object: &ObjectRef) -> String {
             object.detail.as_deref().unwrap_or_default()
         ),
         ObjectKind::Sequence => format!("DROP SEQUENCE {name}"),
+        ObjectKind::Event => format!("DROP EVENT {name}"),
         ObjectKind::Type(DataTypeKind::Domain) => format!("DROP DOMAIN {name}"),
         ObjectKind::Type(_) => format!("DROP TYPE {name}"),
         ObjectKind::Extension => format!("DROP EXTENSION {}", id(&object.name.name)),

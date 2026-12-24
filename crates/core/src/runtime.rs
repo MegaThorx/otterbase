@@ -1,4 +1,4 @@
-use std::{future::Future, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use async_channel::{Receiver, RecvError, bounded};
 use tokio::{runtime::Runtime, sync::watch, task::AbortHandle};
@@ -70,6 +70,35 @@ impl Core {
         ))
     }
 
+    /// Hears when the user or the system asks the program to end, for programs
+    /// without a window. A second request ends it at once.
+    pub fn interrupted(&self) -> Receiver<()> {
+        let (tx, rx) = bounded(1);
+        self.runtime.spawn(async move {
+            #[cfg(unix)]
+            let mut terminated = {
+                use tokio::signal::unix::{SignalKind, signal};
+                match signal(SignalKind::terminate()) {
+                    Ok(terminated) => terminated,
+                    Err(_) => return,
+                }
+            };
+            loop {
+                #[cfg(unix)]
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminated.recv() => {}
+                }
+                #[cfg(not(unix))]
+                let _ = tokio::signal::ctrl_c().await;
+                if tx.try_send(()).is_err() {
+                    std::process::exit(130);
+                }
+            }
+        });
+        rx
+    }
+
     /// Ends every SSH process, and waits for that for a moment. Call it when
     /// the app quits.
     pub fn shut_down(&self) {
@@ -88,9 +117,8 @@ impl Core {
             let (params, credentials) = parsed?;
             let profile = ConnectionProfile::new(params);
             let access = Access::new(profile.id, credentials, None);
-            Way::new(profile, access, log, handle, stop)?
-                .open_session()
-                .await
+            let way = Way::new(profile, access, log, handle, stop)?;
+            Arc::new(way).open_session().await
         })
     }
 }

@@ -23,7 +23,6 @@ use crate::{
     registry::{Document, DocumentEvent, Saved},
     shell,
     state::{State, catalogs::CatalogEvent, connections::ConnectionsEvent},
-    ui,
 };
 pub use fields::Page;
 use fields::{Model, fields};
@@ -253,7 +252,7 @@ impl TableDesigner {
     }
 
     fn ddl(&self, cx: &App) -> Option<&'static dyn DdlWriter> {
-        ui::dialect(self.connection?, cx)?.ddl()
+        super::writer(self.connection?, cx)
     }
 
     fn major(&self, cx: &App) -> u32 {
@@ -372,7 +371,20 @@ impl TableDesigner {
     }
 
     /// Reads the table, or looks whether it is still the same.
+    /// Why there is nothing to work with.
+    #[cfg(test)]
+    pub fn problem(&self) -> Option<SharedString> {
+        match &self.reading {
+            Reading::Failed(error) => Some(error.clone()),
+            _ => None,
+        }
+    }
+
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.connection.and_then(|id| super::unavailable(id, cx)) {
+            self.reading = Reading::Failed(text);
+            return cx.notify();
+        }
         let connections = State::global(cx).connections.read(cx);
         let open = self.connection.and_then(|id| connections.connection(id));
         let Some(open) = open.cloned() else {

@@ -214,7 +214,16 @@ struct Ready {
 }
 
 impl TableData {
-    #[cfg(test)]
+    /// The table with what the user chose to see of it.
+    pub fn source(&self) -> otterbase_core::transfer::Source {
+        otterbase_core::transfer::Source::Table {
+            table: self.place.table.clone(),
+            columns: Vec::new(),
+            filter: self.place.filter.clone(),
+            sort: self.place.sort.clone(),
+        }
+    }
+
     pub fn table(&self) -> &ObjectName {
         &self.place.table
     }
@@ -373,6 +382,7 @@ impl TableData {
         let columns = details.columns();
         // A key is a better way to find a row, and views have no addresses.
         let with_address = details.keys.is_empty()
+            && !dialect.row_address().is_empty()
             && matches!(
                 details.relation.kind,
                 RelationKind::Table | RelationKind::PartitionedTable
@@ -384,6 +394,7 @@ impl TableData {
             columns: columns.clone(),
             filter: self.place.filter.clone(),
             sort: self.place.sort.clone(),
+            index: details.index_for(&self.place.sort),
             with_address,
             cut_after: Some(CUT_AFTER),
         };

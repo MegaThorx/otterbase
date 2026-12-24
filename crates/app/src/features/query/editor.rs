@@ -334,11 +334,11 @@ impl QueryEditor {
 
     pub fn dialect(&self, cx: &App) -> &'static dyn Dialect {
         let connections = State::global(cx).connections.read(cx);
-        let open = self.connection.and_then(|id| connections.connection(id));
-        match (&self.session, open) {
+        let known = self.connection.and_then(|id| connections.dialect(id));
+        match (&self.session, known) {
             (Some(session), _) => session.driver().dialect(),
-            (None, Some(open)) => open.dialect(),
-            // Splitting and formatting work before there is a connection.
+            (None, Some(dialect)) => dialect,
+            // Splitting and formatting work without a connection.
             (None, None) => {
                 let driver = driver::by_id("postgres").expect("it is always there");
                 driver.dialect()
@@ -876,6 +876,8 @@ impl QueryEditor {
     /// the first query is written.
     fn want_names(&self, cx: &mut Context<Self>) {
         if let Some(id) = self.next_connection(cx) {
+            let dialect = State::global(cx).connections.read(cx).dialect(id);
+            let built_in = dialect.and_then(|dialect| dialect.vocabulary().built_in);
             let catalogs = State::global(cx).catalogs.clone();
             catalogs.update(cx, |catalogs, cx| {
                 let unread = catalogs.catalog(id).is_some_and(|catalog| {
@@ -889,7 +891,9 @@ impl QueryEditor {
                     };
                     catalogs.read(id, what, cx);
                 }
-                catalogs.want_schema(id, "pg_catalog", cx);
+                if let Some(schema) = built_in {
+                    catalogs.want_schema(id, schema, cx);
+                }
             });
         }
     }

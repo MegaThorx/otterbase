@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::TableColumn;
+use super::{Sort, TableColumn};
 use crate::{
     Dialect,
-    catalog::{ForeignKey, ObjectName, Relation, RelationKind},
+    catalog::{ForeignKey, Generated, Index, ObjectName, Relation, RelationKind},
     dialect::{TokenKind, tokens},
 };
 
@@ -27,6 +27,8 @@ pub struct TableDetails {
     pub may_delete: bool,
     /// Columns this user may change.
     pub may_update: BTreeSet<String>,
+    /// The table is kept in a way that can't undo anything.
+    pub is_final: bool,
 }
 
 /// A foreign key, seen from the table it points at.
@@ -43,6 +45,21 @@ impl TableDetails {
             .iter()
             .map(TableColumn::from)
             .collect()
+    }
+
+    /// An index with the rows in this order.
+    pub fn index_for(&self, sort: &[Sort]) -> Option<String> {
+        let is_sorted = |index: &&Index| {
+            index.valid
+                && index.columns.len() >= sort.len()
+                && index
+                    .columns
+                    .iter()
+                    .zip(sort)
+                    .all(|(column, sort)| column.as_ref() == Some(&sort.column))
+        };
+        let index = self.relation.indexes.iter().find(is_sorted)?;
+        (!sort.is_empty()).then(|| index.name.clone())
     }
 }
 
@@ -70,9 +87,31 @@ pub struct EditTarget {
     pub name: ObjectName,
     pub columns: Vec<TableColumn>,
     pub locator: Locator,
+    /// The column that the server numbers by itself, unless told otherwise.
+    pub numbered: Option<String>,
+    /// See [`TableDetails::is_final`].
+    pub is_final: bool,
 }
 
 impl EditTarget {
+    /// For rows that are found this way.
+    pub fn new(details: &TableDetails, locator: Locator) -> Self {
+        let mut columns = details.relation.columns.iter();
+        let numbered = columns.find(|column| {
+            matches!(
+                column.generated,
+                Generated::IdentityAlways | Generated::IdentityByDefault
+            )
+        });
+        Self {
+            name: details.name.clone(),
+            columns: details.columns(),
+            locator,
+            numbered: numbered.map(|column| column.name.clone()),
+            is_final: details.is_final,
+        }
+    }
+
     /// Whether rows that show the columns `shown` can be changed. If not, the
     /// error says why, ready for the user. `with_address` says that the rows
     /// were read with [`Dialect::row_address`].
@@ -118,11 +157,7 @@ impl EditTarget {
                 });
             }
         };
-        Ok(Self {
-            name: details.name.clone(),
-            columns: details.columns(),
-            locator,
-        })
+        Ok(Self::new(details, locator))
     }
 
     fn type_name(&self, column: &str) -> &str {
@@ -161,13 +196,7 @@ impl EditTarget {
             Some(text) if dialect.compares_exactly(type_name) => {
                 format!("{name} = {}", dialect.literal(type_name, text))
             }
-            Some(text) => {
-                format!(
-                    "{} = {}",
-                    dialect.printed(&name),
-                    dialect.quote_literal(text)
-                )
-            }
+            Some(text) => dialect.prints(&name, type_name, text),
         }
     }
 
@@ -196,7 +225,10 @@ impl EditTarget {
         };
         let condition = |change: &Change| {
             let mut conditions = vec![self.locate(change.locator(), dialect)];
-            let known = |column: &str| change.locator().iter().any(|(key, _)| key == column);
+            let known = |column: &str| {
+                (dialect.has_exact_keys() || dialect.compares_exactly(self.type_name(column)))
+                    && change.locator().iter().any(|(key, _)| key == column)
+            };
             let compared = change
                 .compared()
                 .iter()
@@ -208,7 +240,7 @@ impl EditTarget {
         };
         let sql = match change {
             Change::Insert { values } if values.is_empty() => {
-                format!("insert into {table} default values")
+                format!("insert into {table} {}", dialect.insert_defaults())
             }
             Change::Insert { values } => {
                 let columns = values
@@ -234,11 +266,58 @@ impl EditTarget {
                 return format!("delete from {table}\nwhere {}", condition(change));
             }
         };
+        if !dialect.has_returning() {
+            return sql;
+        }
         let returned = self.locator.columns().iter();
         let returned: Vec<_> = returned
             .map(|column| self.column(column, dialect))
             .collect();
         format!("{sql}\nreturning {}", returned.join(", "))
+    }
+
+    /// Without `returning`: a query for the locator of the row that a change has
+    /// just written, right after it. `None` if there is no telling which it is.
+    pub(super) fn find_written(&self, change: &Change, dialect: &dyn Dialect) -> Option<String> {
+        let set = match change {
+            Change::Insert { values } => values,
+            Change::Update { set, .. } => set,
+            Change::Delete { .. } => return None,
+        };
+        let conditions = self.locator.columns().iter().map(|column| {
+            let name = self.column(column, dialect);
+            let is_numbered = self.numbered.as_ref() == Some(column);
+            let old = change.locator().iter().find(|(old, _)| old == column);
+            let new = set.iter().find(|(new, _)| new == column);
+            let text = match (new, old) {
+                (Some((_, value)), _) => value.text(),
+                (None, Some((_, value))) => value.as_deref(),
+                (None, None) => None,
+            };
+            let is_insert = matches!(change, Change::Insert { .. });
+            match text {
+                Some(text) => {
+                    let literal = dialect.literal(self.type_name(column), text);
+                    Some(match is_numbered && is_insert {
+                        true => format!("{name} = {}", dialect.numbered(Some(&literal))),
+                        false => format!("{name} = {literal}"),
+                    })
+                }
+                None if is_numbered && is_insert => {
+                    Some(format!("{name} = {}", dialect.numbered(None)))
+                }
+                None => None,
+            }
+        });
+        let conditions = conditions.collect::<Option<Vec<_>>>()?;
+        let columns = self.locator.columns().iter();
+        let columns: Vec<_> = columns.map(|name| self.column(name, dialect)).collect();
+        Some(format!(
+            "select {}\nfrom {}\nwhere {}",
+            columns.join(", "),
+            self.table(dialect),
+            conditions.join(" and ")
+        ))
     }
 
     /// Every change [`save`](super::save) would run, for the user to read.
@@ -335,6 +414,12 @@ impl Change {
 /// with itself, values from two different rows can stand side by side, and
 /// nobody could tell which of them to change.
 pub fn reads_table_once(query: &str, table: &str, dialect: &dyn Dialect) -> bool {
+    // The server runs what such a comment says.
+    let is_run = |text: &str| text.starts_with("/*!") || text.starts_with("/*M!");
+    let mut comments = tokens(query, dialect.lex_rules());
+    if comments.any(|token| is_run(&query[token.range])) {
+        return false;
+    }
     let words: Vec<_> = tokens(query, dialect.lex_rules())
         .filter(|token| token.kind != TokenKind::Comment)
         .map(|token| (token.kind, &query[token.range]))
@@ -353,8 +438,11 @@ pub fn reads_table_once(query: &str, table: &str, dialect: &dyn Dialect) -> bool
                 // Any other way of writing a name is too much to understand.
                 let quotes = text.chars().next().zip(text.chars().last());
                 match quotes {
-                    Some(('"', '"') | ('`', '`')) if text.len() > 1 => {
+                    Some(('"', '"')) if text.len() > 1 => {
                         text[1..text.len() - 1].replace("\"\"", "\"") == table
+                    }
+                    Some(('`', '`')) if text.len() > 1 => {
+                        text[1..text.len() - 1].replace("``", "`") == table
                     }
                     _ => return false,
                 }

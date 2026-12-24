@@ -21,6 +21,7 @@ pub fn group_of(kind: ObjectKind) -> Option<(&'static str, bool)> {
         ObjectKind::Routine(RoutineKind::Procedure) => ("Procedures", false),
         ObjectKind::Routine(RoutineKind::Aggregate) => ("Aggregates", false),
         ObjectKind::Sequence => ("Sequences", false),
+        ObjectKind::Event => ("Events", false),
         ObjectKind::Type(_) => ("Types", false),
         ObjectKind::Column => ("Columns", true),
         ObjectKind::Constraint => ("Keys and checks", false),
@@ -56,6 +57,7 @@ pub fn icon_of(kind: ObjectKind) -> IconName {
         ObjectKind::Routine(RoutineKind::Aggregate) => IconName::Sigma,
         ObjectKind::Routine(_) => IconName::SquareFunction,
         ObjectKind::Sequence => IconName::ListOrdered,
+        ObjectKind::Event => IconName::CalendarClock,
         ObjectKind::Type(_) => IconName::Shapes,
         ObjectKind::Extension => IconName::Puzzle,
         ObjectKind::Role => IconName::UserRound,
@@ -167,6 +169,15 @@ pub fn schema(builder: &mut Builder, schema: &Schema, parent: u64, depth: usize)
             muted: sequence.extension.is_some(),
             relation: None,
         }
+    });
+    let events: Vec<_> = schema.events.iter().collect();
+    group(builder, schema, parent, depth, &events, |event| Item {
+        kind: ObjectKind::Event,
+        name: &event.name,
+        detail: with_comment(event.schedule.to_lowercase(), event.comment.as_deref()),
+        signature: None,
+        muted: !event.enabled,
+        relation: None,
     });
     let types = schema.types.iter();
     let types: Vec<_> = types.filter(|t| is_shown(&t.extension)).collect();

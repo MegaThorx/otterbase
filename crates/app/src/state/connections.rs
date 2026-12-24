@@ -5,8 +5,8 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use async_channel::{Receiver, Sender, bounded};
 use gpui_kit::{AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use otterbase_core::{
-    ConnectError, ConnectErrorKind, Connection, ConnectionParams, ConnectionProfile, Core,
-    Credentials, Pending, Prompt, Prompts, Remember,
+    Capabilities, ConnectError, ConnectErrorKind, Connection, ConnectionParams, ConnectionProfile,
+    Core, Credentials, Dialect, Pending, Prompt, Prompts, Remember, driver,
 };
 use otterbase_store::{Folder, Known, SecretError, Store, Vault};
 use uuid::Uuid;
@@ -223,6 +223,23 @@ impl Connections {
             Some(Status::Open { connection, .. }) => Some(connection),
             _ => None,
         }
+    }
+
+    /// How SQL for a connection is written, which is known before it is open.
+    pub fn dialect(&self, id: Uuid) -> Option<&'static dyn Dialect> {
+        let driver = driver::by_id(&self.profile(id)?.params.driver)?;
+        Some(driver.dialect())
+    }
+
+    /// Whether a server supports something of [`driver::Driver::administration`].
+    /// Before it is connected, only the kind of database can rule it out.
+    pub fn can_administrate(&self, id: Uuid, supports: impl Fn(&Capabilities) -> bool) -> bool {
+        if let Some(open) = self.connection(id) {
+            return supports(open.capabilities());
+        }
+        let driver = self.profile(id).map(|profile| &profile.params.driver);
+        let driver = driver.and_then(|id| driver::by_id(id));
+        driver.is_some_and(|driver| driver.administration().is_some())
     }
 
     /// The connection the user works with right now, open or not. New tabs

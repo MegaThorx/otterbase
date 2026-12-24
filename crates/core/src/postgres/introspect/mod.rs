@@ -7,7 +7,7 @@ mod scope;
 
 pub(super) use build::{relation_kind, routine_kind, type_kind};
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{
     QueryError, Rows, Session, TransactionState,
@@ -19,6 +19,23 @@ use scope::Scope;
 const MAX_ATTEMPTS: u32 = 20;
 /// Longer after each attempt.
 const PAUSE: Duration = Duration::from_millis(5);
+/// How long to try if somebody has something locked.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Makes a session ready for [`read`].
+///
+/// - The server leaves out the schema of names on the search path. Without
+///   one, names read the same for every user and database.
+/// - Compiling these queries takes the server longer than running them.
+/// - A query here locks many tables for a moment, so it can end up in a
+///   deadlock with somebody who drops some of them. After a second, the server
+///   cancels one of the two. It must not be the other one, so we let go sooner
+///   and try again.
+pub(super) async fn prepare(session: &Session) -> Result<(), QueryError> {
+    let sql = "select set_config('search_path', '', false), set_config('jit', 'off', false), \
+               set_config('lock_timeout', '50ms', false)";
+    session.fetch(sql).await.map(drop)
+}
 
 /// The answers to [`queries`].
 struct Answers {
@@ -58,12 +75,7 @@ pub(super) async fn introspect(
     session: &Session,
     what: &Introspect,
 ) -> Result<Catalog, QueryError> {
-    // The server leaves out the schema of names on the search path. Without
-    // one, names read the same for every user and database.
-    // Compiling these queries takes the server longer than running them.
-    session
-        .fetch("select set_config('search_path', '', false), set_config('jit', 'off', false)")
-        .await?;
+    prepare(session).await?;
     let major = session.server().major;
     let schemas = read(session, &queries::schemas()).await?;
     let mut scope = Scope::new(what, major, session.driver().dialect());
@@ -108,7 +120,7 @@ pub(super) async fn describe_table(
 ) -> Result<Option<TableDetails>, QueryError> {
     let dialect = session.driver().dialect();
     let scope = Scope::table(table, session.server().major, dialect);
-    session.fetch("set search_path = ''").await?;
+    prepare(session).await?;
     let relations = read(session, &queries::relations(&scope)).await?;
     let Some(id) = relations.iter().next().and_then(|row| row.parse::<u32>(1)) else {
         return Ok(None);
@@ -152,22 +164,41 @@ async fn contents(session: &Session, scope: &Scope) -> Result<Contents, QueryErr
 /// Runs one of the queries here, again if an object went away meanwhile.
 /// Functions such as `pg_get_viewdef` look at the present, not at the rows the
 /// query has found, so they fail if somebody else drops a table at that moment.
+/// It also tries again if somebody has something locked, see [`prepare`].
 pub(super) async fn read(session: &Session, sql: &str) -> Result<Rows, QueryError> {
-    let mut attempts = 1;
+    let started = Instant::now();
+    let mut dropped = 0;
+    let mut locked = 0;
     loop {
-        match session.fetch(sql).await {
+        let error = match session.fetch(sql).await {
+            Ok(rows) => return Ok(rows),
             // After an error, an open transaction takes no more queries.
-            Err(error)
-                if attempts < MAX_ATTEMPTS
-                    && is_about_a_dropped_object(&error)
-                    && session.transaction() == TransactionState::None =>
-            {
-                tokio::time::sleep(PAUSE * attempts).await;
-                attempts += 1;
+            Err(error) if session.transaction() != TransactionState::None => return Err(error),
+            Err(error) => error,
+        };
+        let attempts = if is_about_a_lock(&error) {
+            if started.elapsed() > PATIENCE {
+                return Err(QueryError {
+                    message: "Somebody has changed a table here and not committed it yet, or \
+                              is still changing it. Try again when that is done."
+                        .to_owned(),
+                    ..error
+                });
             }
-            result => return result,
-        }
+            &mut locked
+        } else if is_about_a_dropped_object(&error) && dropped + 1 < MAX_ATTEMPTS {
+            &mut dropped
+        } else {
+            return Err(error);
+        };
+        *attempts += 1;
+        tokio::time::sleep(PAUSE * (*attempts).min(MAX_ATTEMPTS)).await;
     }
+}
+
+/// Gave up waiting for one, or was in a deadlock.
+fn is_about_a_lock(error: &QueryError) -> bool {
+    matches!(error.code.as_deref(), Some("55P03" | "40P01"))
 }
 
 fn is_about_a_dropped_object(error: &QueryError) -> bool {

@@ -4,6 +4,7 @@
 //! SQL, from the editor to introspection, goes through [`Session::run`], which
 //! splits the text, enforces read-only mode, and writes the statement log.
 
+mod copy;
 mod log;
 mod output;
 mod query;
@@ -18,6 +19,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use futures_util::{FutureExt as _, future::BoxFuture};
 use tokio::{
     runtime::Handle,
     sync::{Mutex, OwnedMutexGuard},
@@ -26,9 +28,11 @@ use uuid::Uuid;
 
 use crate::{
     Driver, DriverConnection, Outcome, QueryError, QueryEvent, ServerInfo, StatementSummary,
+    connection::Way,
     dialect::{Statement, StatementClass, redact},
 };
 
+pub use copy::{CopyChunk, CopyError, CopyIn, CopyOut, CopySink, CopySource, CopyStep};
 pub use log::{LogEntry, Origin, StatementLog};
 use output::Ending;
 pub use output::{Output, Step};
@@ -44,6 +48,9 @@ pub(crate) struct Context {
     pub read_only: bool,
     pub log: StatementLog,
     pub handle: Handle,
+    /// Leads to a session that can look something up in the catalog while this
+    /// one is busy. `None` for that session itself.
+    pub way: Option<Arc<Way>>,
 }
 
 /// SQL to run, and what for.
@@ -54,8 +61,8 @@ pub struct Request {
     /// After this many rows the server is made to wait for
     /// [`Query::fetch_more`].
     pub page: usize,
-    /// For committing by hand: the statement that starts a transaction, which
-    /// is sent ahead of each statement that would run outside of one.
+    /// For committing by hand: what starts a transaction, which is sent ahead
+    /// of each statement that would run outside of one.
     pub begin: Option<String>,
 }
 
@@ -191,15 +198,15 @@ fn app_request(sql: &str) -> Request {
 async fn collect(query: Query) -> Result<Rows, QueryError> {
     let events = query.events();
     let mut rows = Rows::default();
-    let mut affected = 0;
+    let (mut affected, mut tag) = (0, None);
     while let Ok(event) = events.recv().await {
         match event {
             QueryEvent::Columns(columns) => rows = Rows::new(columns),
             QueryEvent::Rows(batch) => rows.push(batch),
             QueryEvent::Failed(error) => return Err(error),
-            QueryEvent::StatementDone(done) => affected = done.rows,
+            QueryEvent::StatementDone(done) => (affected, tag) = (done.rows, done.tag),
             QueryEvent::Finished { .. } => {
-                rows.set_affected(affected);
+                rows.finish(affected, tag);
                 return Ok(rows);
             }
             QueryEvent::Paused | QueryEvent::Notice(_) => {}
@@ -265,11 +272,7 @@ impl Inner {
             }
             // What the statements before did can matter as well: a function
             // may have made the session writable.
-            if self.context.read_only && self.status.is_writable() {
-                let error = QueryError::new(
-                    "This connection is read-only, but the session was made writable. \
-                     Connect again to go on.",
-                );
+            if let Some(error) = self.made_writable() {
                 return output.emit(QueryEvent::Failed(error)).await;
             }
             let text = &sql[statement.range.clone()];
@@ -284,13 +287,14 @@ impl Inner {
                     return output.emit(QueryEvent::Failed(error)).await;
                 }
             }
+            // Stopping it would break an open transaction, and take back what
+            // its functions have written.
+            let can_stop = class == StatementClass::Query
+                && self.status.transaction() == TransactionState::None
+                && self.driver.dialect().only_reads(text);
             output.start_statement(Ending {
                 more_statements: ix + 1 < statements.len(),
-                // Stopping it would break an open transaction, and take back
-                // what its functions have written.
-                can_stop: class == StatementClass::Query
-                    && self.status.transaction() == TransactionState::None
-                    && self.driver.dialect().only_reads(text),
+                can_stop: can_stop.then(|| self.only_reads(text)).flatten(),
             });
             let (started_at, started, paused) =
                 (SystemTime::now(), Instant::now(), output.paused());
@@ -327,6 +331,20 @@ impl Inner {
         output.emit(QueryEvent::Finished { elapsed }).await;
     }
 
+    /// Asks the server whether a statement that seems to only read really
+    /// does.
+    fn only_reads(&self, statement: &str) -> Option<BoxFuture<'static, bool>> {
+        let (driver, statement) = (self.driver, statement.to_owned());
+        let way = self.context.way.clone()?;
+        let check = async move {
+            match way.metadata().await {
+                Ok(session) => driver.only_reads(session, &statement).await,
+                Err(_) => false,
+            }
+        };
+        Some(check.boxed())
+    }
+
     async fn begin(
         &self,
         connection: &mut dyn DriverConnection,
@@ -334,7 +352,13 @@ impl Inner {
         output: &mut Output,
     ) -> Result<(), QueryError> {
         let (started_at, started) = (SystemTime::now(), Instant::now());
-        let result = connection.run(sql, output).await;
+        let mut result = Ok(Outcome::default());
+        for statement in self.driver.dialect().split(sql) {
+            result = connection.run(&sql[statement.range], output).await;
+            if result.is_err() {
+                break;
+            }
+        }
         let request = Request {
             sql: sql.to_owned(),
             origin: Origin::App,
@@ -366,6 +390,15 @@ impl Inner {
             let mut error = QueryError::new(message);
             error.offset = Some(statement.body.start);
             Some((statement, error))
+        })
+    }
+
+    fn made_writable(&self) -> Option<QueryError> {
+        (self.context.read_only && self.status.is_writable()).then(|| {
+            QueryError::new(
+                "This connection is read-only, but the session was made writable. \
+                 Connect again to go on.",
+            )
         })
     }
 

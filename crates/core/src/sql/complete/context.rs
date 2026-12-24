@@ -3,7 +3,7 @@ use std::ops::Range;
 use super::Request;
 use crate::{
     dialect::{Token, TokenKind, tokens},
-    sql::analysis::{Analysis, Clause, Name, ScopeId, ScopeKind, analyze},
+    sql::analysis::{Analysis, Clause, Name, ScopeId, ScopeKind, analyze, unquote},
 };
 
 /// Where the cursor stands, and what fits there.
@@ -50,6 +50,8 @@ pub(super) enum Wanted {
     /// Columns both sides of a join have.
     SharedColumn,
     Type,
+    /// The name of a schema and nothing else.
+    Schema,
     /// Only a keyword fits, after what the clause has already.
     Keyword(Clause),
     /// In `over (…)`.
@@ -68,7 +70,8 @@ impl Place {
     /// The request must be about a single statement.
     pub fn find(request: &Request) -> Option<Self> {
         let (sql, offset, dialect) = (request.sql, request.offset, request.dialect);
-        let all: Vec<Token> = tokens(sql, dialect.lex_rules()).collect();
+        let rules = dialect.lex_rules();
+        let all: Vec<Token> = tokens(sql, rules).collect();
         // The token around the cursor or directly before it.
         let after = all.partition_point(|token| token.range.end < offset);
         let around = all[after..]
@@ -85,7 +88,8 @@ impl Place {
                 .last()
                 .is_some_and(|last| is_quoted(last) && !last.finished)
         {
-            let repaired = format!("{}\"{}", &sql[..offset], &sql[offset..]);
+            let quote = if rules.backtick_identifiers { '`' } else { '"' };
+            let repaired = format!("{}{quote}{}", &sql[..offset], &sql[offset..]);
             let mut place = Self::find(&Request {
                 sql: &repaired,
                 ..*request
@@ -105,7 +109,7 @@ impl Place {
                     before = around?;
                 }
                 TokenKind::QuotedIdentifier if inside => {
-                    typed = sql[token.range.start + 1..offset].replace("\"\"", "\"");
+                    typed = unquote(&sql[token.range.start..offset]);
                     quoted = true;
                     // Without an end it reaches too far.
                     let end = if token.finished {
@@ -119,7 +123,7 @@ impl Place {
                 TokenKind::QuotedIdentifier | TokenKind::Number => return None,
                 TokenKind::Comment
                     if inside
-                        || sql[token.range.clone()].starts_with("--")
+                        || !sql[token.range.clone()].starts_with("/*")
                             && !sql[..offset].ends_with('\n') =>
                 {
                     return None;
@@ -145,7 +149,7 @@ impl Place {
         {
             return None;
         }
-        if matches!(text(0), "{" | "$") {
+        if matches!(text(0), "{" | "$") || (rules.mysql && text(0) == "@") {
             return None;
         }
 
@@ -158,7 +162,7 @@ impl Place {
             };
             let name = sql[token.range.clone()].to_owned();
             let text = match token.kind {
-                TokenKind::QuotedIdentifier => name.trim_matches('"').replace("\"\"", "\""),
+                TokenKind::QuotedIdentifier => unquote(&name),
                 TokenKind::Word => dialect.fold(&name),
                 _ => break,
             };
@@ -338,11 +342,11 @@ fn wanted(
         return Wanted::Window;
     }
     let is_source = || Wanted::Source {
-        join: last == "join" || (last == "lateral" && word(1) == "join"),
+        join: matches!(last, "join" | "straight_join") || (last == "lateral" && word(1) == "join"),
     };
     match clause {
         Clause::From => match last {
-            "from" | "join" | "," | "lateral" | "only" | "using" => is_source(),
+            "from" | "join" | "straight_join" | "," | "lateral" | "only" | "using" => is_source(),
             "(" => match word(1) {
                 "from" | "join" | "," | "lateral" | "using" | "(" => is_source(),
                 _ => Wanted::Value(clause),
@@ -356,6 +360,7 @@ fn wanted(
         },
         Clause::Into | Clause::Target => match last {
             "into" | "update" | "from" | "only" => Wanted::Table,
+            "join" | "straight_join" => is_source(),
             _ => Wanted::Keyword(clause),
         },
         Clause::InsertColumns => match last {
@@ -366,7 +371,7 @@ fn wanted(
         Clause::Set => {
             let in_list = group.is_some_and(|at| matches!(word(at + 1), "set" | ","));
             match last {
-                "set" => Wanted::TargetColumn { list: false },
+                "set" | "update" => Wanted::TargetColumn { list: false },
                 "," if group.is_none() || in_list => Wanted::TargetColumn { list: false },
                 "(" if in_list => Wanted::TargetColumn { list: false },
                 _ if value_before => Wanted::Keyword(clause),
@@ -389,6 +394,15 @@ fn wanted(
         },
         Clause::Other => match last {
             _ if scope.kind == ScopeKind::Select => Wanted::Keyword(clause),
+            "use" if words.len() == 1 => Wanted::Schema,
+            "describe" | "desc" if words.len() == 1 => Wanted::Table,
+            // In the body of a routine.
+            ";" | "begin" | "then" | "else" | "loop"
+                if words.last().is_some_and(|word| word == "create")
+                    && words.iter().any(|word| word == "begin") =>
+            {
+                Wanted::Statement
+            }
             "table" | "view" | "references" | "truncate" | "copy" | "vacuum" | "analyze"
             | "inherits" => Wanted::Table,
             "exists" | "only" if words.iter().any(|word| word == "table" || word == "view") => {

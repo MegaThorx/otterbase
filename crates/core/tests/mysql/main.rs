@@ -1,0 +1,17 @@
+//! The MySQL driver, against real servers. See docs/DEVELOPMENT.md for how to
+//! start them. Every test runs against each server whose variable is set, and
+//! is skipped, loudly, if there is none.
+#[path = "../common/mod.rs"]
+mod common;
+
+mod catalog;
+mod data;
+mod ddl;
+mod encryption;
+mod read_only;
+mod runs;
+mod server;
+mod usages;
+mod values;
+
+use server::{Server, cell, done, each, series, until_paused};

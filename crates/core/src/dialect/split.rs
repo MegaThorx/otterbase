@@ -140,6 +140,7 @@ mod tests {
         backtick_identifiers: true,
         bracket_identifiers: false,
         routine_bodies: false,
+        mysql: true,
     };
 
     fn pieces<'a>(sql: &'a str, rules: &LexRules) -> Vec<&'a str> {

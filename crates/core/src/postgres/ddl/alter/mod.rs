@@ -566,7 +566,7 @@ where
                 && step.sql.starts_with("CREATE ")
                 && !texts.iter().any(|(text, _)| text == object)
                 && schema
-                    .and_then(|schema| schema.routine(&object.name.name, signature))
+                    .and_then(|schema| schema.routine(object.kind, &object.name.name, signature))
                     .is_some_and(|routine| routine.language == "sql")
         };
         let mut plan = self.writer.plan();

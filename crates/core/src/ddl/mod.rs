@@ -12,6 +12,7 @@ mod action;
 mod apply;
 mod design;
 mod edit;
+pub(crate) mod order;
 mod plan;
 mod text;
 
@@ -47,6 +48,12 @@ pub trait DdlWriter: Send + Sync + 'static {
 
     /// A column as it is written in `CREATE TABLE` or `ADD COLUMN`.
     fn column(&self, column: &Column) -> String;
+
+    /// Whether [`alter`](Self::alter) and [`act`](Self::act) work here. If not,
+    /// nothing that changes objects is offered.
+    fn can_alter(&self) -> bool {
+        false
+    }
 
     /// Turns one state into the other, with as little as possible. `None` if
     /// this isn't supported.
@@ -203,6 +210,9 @@ impl Default for Options {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Script {
     pub steps: Vec<Step>,
+    /// What stands behind statements that hold semicolons themselves, for
+    /// databases whose tools need that said with `DELIMITER`.
+    pub delimiter: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,7 +243,10 @@ impl fmt::Display for Script {
             {
                 writeln!(f)?;
             }
-            writeln!(f, "{};", step.sql)?;
+            match self.delimiter.filter(|_| step.sql.contains(';')) {
+                Some(end) => writeln!(f, "DELIMITER {end}\n{}{end}\nDELIMITER ;", step.sql)?,
+                None => writeln!(f, "{};", step.sql)?,
+            }
             before = Some(step);
         }
         Ok(())
@@ -250,6 +263,22 @@ mod tests {
     use crate::catalog::{ObjectKind, ObjectName};
 
     #[test]
+    fn bodies_stand_between_delimiters() {
+        let step = |sql: &str| Step {
+            object: ObjectRef::schema("s"),
+            sql: sql.into(),
+        };
+        let mut script = Script {
+            steps: vec![step("CREATE a"), step("CREATE b; END")],
+            delimiter: Some("//"),
+        };
+        let expected = "CREATE a;\nDELIMITER //\nCREATE b; END//\nDELIMITER ;\n";
+        assert_eq!(script.to_string(), expected);
+        script.delimiter = None;
+        assert_eq!(script.to_string(), "CREATE a;\nCREATE b; END;\n");
+    }
+
+    #[test]
     fn short_statements_stand_together() {
         let step = |name: &str, sql: &str| Step {
             object: ObjectRef::new(ObjectKind::Sequence, ObjectName::new("s", name)),
@@ -263,6 +292,7 @@ mod tests {
                 step("b", "COMMENT 3"),
                 step("b", "CREATE (\n)"),
             ],
+            delimiter: None,
         };
         assert_eq!(
             script.to_string(),

@@ -169,6 +169,9 @@ pub fn open(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut A
     let Some(open) = connections.connection(connection) else {
         return;
     };
+    let Some(ddl) = super::writer(connection, cx) else {
+        return;
+    };
     let dialect = open.dialect();
     let pending = open.introspect(Introspect::object(&object));
     window
@@ -178,12 +181,12 @@ pub fn open(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut A
                 Ok(Ok(catalog)) => {
                     let schema = catalog.schema(&object.name.schema);
                     let signature = object.detail.as_deref().unwrap_or_default();
-                    let routine = schema.and_then(|s| s.routine(&object.name.name, signature));
+                    let routine =
+                        schema.and_then(|s| s.routine(object.kind, &object.name.name, signature));
                     let header = routine
                         .and_then(|routine| routine.definition.as_deref())
-                        .zip(dialect.ddl())
-                        .and_then(|(sql, ddl)| ddl.routine_header(sql));
-                    let Some((header, ddl)) = header.zip(dialect.ddl()) else {
+                        .and_then(|sql| ddl.routine_header(sql));
+                    let Some(header) = header else {
                         return notices::error("Nothing to run", "It isn't there any longer.", cx);
                     };
                     if routine.is_some_and(|r| r.returns.as_deref() == Some("trigger")) {

@@ -12,6 +12,11 @@ pub fn clock(time: SystemTime) -> String {
     local(time).map_or_else(String::new, |time| time.strftime("%H:%M:%S").to_string())
 }
 
+/// `2026-12-24`, for the names of files.
+pub fn today() -> String {
+    local(SystemTime::now()).map_or_else(String::new, |time| time.date().to_string())
+}
+
 /// `14:03:22` if it was today, `22 Dec, 14:03` or `22 Dec 2025, 14:03` if not.
 pub fn moment(time: SystemTime) -> String {
     let (Some(time), Some(now)) = (local(time), local(SystemTime::now())) else {

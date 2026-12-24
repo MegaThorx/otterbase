@@ -1,4 +1,5 @@
 mod bench;
+mod cli;
 mod features;
 mod guard;
 mod registry;
@@ -8,22 +9,30 @@ mod state;
 mod tests;
 mod ui;
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    process::ExitCode,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{component::Theme, *};
-use otterbase_core::Core;
+use otterbase_core::{Core, transfer};
 use otterbase_store::{NoSecrets, Store, Vault};
 use registry::{Registry, commands};
 use shell::Workspace;
 
-fn main() {
+fn main() -> ExitCode {
     otterbase_core::transport::askpass::answer_if_asked();
+    // Before anything that needs a display.
+    if let Some(code) = cli::run() {
+        return code;
+    }
     let started = Instant::now();
     let core = match Core::new() {
         Ok(core) => core,
         Err(error) => {
             eprintln!("Otterbase couldn't start its network threads: {error}");
-            std::process::exit(1);
+            return ExitCode::FAILURE;
         }
     };
     let bench = std::env::args().any(|arg| arg == "--bench");
@@ -53,6 +62,12 @@ fn main() {
                 false => otterbase_store::keychain(),
             };
             init(core, store, Vault::new(keychain), cx);
+            App::on_app_quit(cx, |_| {
+                // They need their connections to stop, so they go first.
+                transfer::stop_all(Duration::from_secs(3));
+                async {}
+            })
+            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -81,6 +96,7 @@ fn main() {
             })
             .detach_and_log_err(cx);
         });
+    ExitCode::SUCCESS
 }
 
 /// Sets up everything that doesn't need a window.

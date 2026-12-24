@@ -1,0 +1,19 @@
+#!/bin/sh
+# Starts MySQL or MariaDB with our certificate, inside a container. $1 is the
+# name of the server's program.
+set -eu
+mkdir -p /tls && cp /conn/ca.crt /conn/server.crt /conn/server.key /tls/
+chown -R mysql /tls && chmod 600 /tls/server.key
+cat >/docker-entrypoint-initdb.d/users.sql <<'SQL'
+create user encrypted_only identified by 'otter' require ssl;
+create user cert_user identified by '' require subject '/CN=cert_user';
+create user password_user identified by 'otter';
+SQL
+if [ "$1" = mysqld ]; then
+    cat >/docker-entrypoint-initdb.d/methods.sql <<'SQL'
+create user sha256_user identified with sha256_password by 'otter';
+SQL
+fi
+exec docker-entrypoint.sh "$@" --socket=/var/lib/mysql/server.sock --performance-schema=OFF \
+    --innodb-buffer-pool-size=64M --innodb-flush-log-at-trx-commit=0 \
+    --ssl-ca=/tls/ca.crt --ssl-cert=/tls/server.crt --ssl-key=/tls/server.key

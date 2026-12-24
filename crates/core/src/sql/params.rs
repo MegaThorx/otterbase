@@ -105,7 +105,15 @@ pub fn parameters(sql: &str, dialect: &dyn Dialect) -> Vec<Parameter> {
                     let named = tokens
                         .get(ix + 1)
                         .is_some_and(|next| next.kind == TokenKind::Word);
-                    if named && touches(ix) && !is_cast && !is_slice {
+                    // `again: loop`
+                    let is_label = dialect.lex_rules().mysql
+                        && ix > 0
+                        && tokens[ix - 1].kind == TokenKind::Word
+                        && touches(ix - 1)
+                        && ["begin", "loop", "repeat", "while"]
+                            .iter()
+                            .any(|word| text(ix + 1).eq_ignore_ascii_case(word));
+                    if named && touches(ix) && !is_cast && !is_slice && !is_label {
                         ix += 1;
                         add(text(ix), token.range.start..tokens[ix].range.end);
                     }

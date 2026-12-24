@@ -7,10 +7,11 @@ mod mentions;
 mod redact;
 mod risk;
 mod split;
+mod vocabulary;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{TypeCategory, ddl::DdlWriter};
+use crate::{QueryError, TypeCategory, catalog::ObjectName, ddl::DdlWriter};
 
 pub use class::StatementClass;
 pub use lexer::{LexRules, Token, TokenKind, tokens};
@@ -18,12 +19,18 @@ pub use mentions::{Mention, mentions};
 pub use redact::redact;
 pub use risk::{Destruction, Risk, risks};
 pub use split::{Statement, split, statement_at};
+pub use vocabulary::Vocabulary;
 
 pub trait Dialect: Send + Sync + 'static {
     fn lex_rules(&self) -> &'static LexRules;
 
     /// Every keyword, lower case and sorted.
     fn keywords(&self) -> &'static [Keyword];
+
+    /// What completion offers besides keywords and the catalog.
+    fn vocabulary(&self) -> &'static Vocabulary {
+        &Vocabulary::EMPTY
+    }
 
     /// Always quotes, so the result is safe whatever the name holds.
     fn quote_identifier(&self, name: &str) -> String;
@@ -41,8 +48,21 @@ pub trait Dialect: Send + Sync + 'static {
 
     /// Text that is exactly what a result shows for this expression, unless it
     /// is NULL. A cast to text can differ, for example for booleans.
-    fn printed(&self, expression: &str) -> String {
+    fn printed(&self, expression: &str, _type_name: &str) -> String {
         format!("cast({expression} as char)")
+    }
+
+    /// Whether what is [`printed`](Self::printed) is exactly this text, down to
+    /// upper and lower case.
+    fn prints(&self, expression: &str, type_name: &str, text: &str) -> String {
+        let printed = self.printed(expression, type_name);
+        format!("{printed} = {}", self.quote_literal(text))
+    }
+
+    /// Whether the server takes any text for a number, and reads 0 where there
+    /// is none in it.
+    fn guesses_numbers(&self) -> bool {
+        false
     }
 
     /// Whether a value is NULL as a whole. `is null` alone is also true for
@@ -55,6 +75,40 @@ pub trait Dialect: Send + Sync + 'static {
     /// differently. If not, compare what is [`printed`](Self::printed).
     fn compares_exactly(&self, _type_name: &str) -> bool {
         false
+    }
+
+    /// Whether a unique key tells apart all that is shown differently. Under
+    /// some collations `A` and `a` are the same key.
+    fn has_exact_keys(&self) -> bool {
+        true
+    }
+
+    /// Whether `returning` gives back what a statement has written.
+    fn has_returning(&self) -> bool {
+        true
+    }
+
+    /// The number that the last `insert` on this session made up for a row, or
+    /// the number `given` if that was one. Only asked without `returning`.
+    fn numbered(&self, given: Option<&str>) -> String {
+        given.unwrap_or("null").to_owned()
+    }
+
+    /// What goes after the table to insert a row full of defaults.
+    fn insert_defaults(&self) -> &'static str {
+        "default values"
+    }
+
+    /// Goes after a `select` that has to see rows as they are now, not as they
+    /// were when the transaction started.
+    fn read_latest(&self) -> &'static str {
+        ""
+    }
+
+    /// How many rows an `update` found, given how many the server says it
+    /// changed, and what else it says.
+    fn found_rows(&self, changed: u64, _tag: Option<&str>) -> u64 {
+        changed
     }
 
     /// Whether the text matches a `LIKE` pattern, ignoring upper and lower
@@ -93,9 +147,21 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Goes after the table to have its rows sorted by reading this index. `None`
+    /// if the server does that by itself.
+    fn sorted_by_index(&self, _index: &str) -> Option<String> {
+        None
+    }
+
     /// Run at the start of a transaction that saves changes. It should keep
     /// the server from waiting for other people's locks forever.
     fn prepare_saving(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Undoes [`prepare_saving`](Self::prepare_saving) if that outlasts the
+    /// transaction. Only then it is also run within a transaction of the user.
+    fn finish_saving(&self) -> Option<&'static str> {
         None
     }
 
@@ -145,6 +211,11 @@ pub trait Dialect: Send + Sync + 'static {
         }
     }
 
+    /// The name of a role or user, as the catalog has it, for SQL.
+    fn role(&self, name: &str) -> String {
+        self.identifier(name)
+    }
+
     /// Whether this keyword doesn't work as a name everywhere.
     fn needs_quotes(&self, word: &str) -> bool {
         self.keyword(word).is_some()
@@ -155,7 +226,60 @@ pub trait Dialect: Send + Sync + 'static {
         name.to_lowercase()
     }
 
-    /// The statement that starts a transaction.
+    /// Whether names that only differ in case are the same.
+    fn ignores_case(&self) -> bool {
+        false
+    }
+
+    /// The statement that takes rows for these columns of a table from
+    /// [`Session::copy_in`](crate::Session::copy_in), written with
+    /// [`bulk_row`](Dialect::bulk_row). `None` if inserting is all there is.
+    /// The names must be quoted already.
+    fn bulk_load(&self, _table: &str, _columns: &[String]) -> Option<String> {
+        None
+    }
+
+    /// Adds one row to what [`bulk_load`](Dialect::bulk_load) reads.
+    fn bulk_row(&self, _row: &[Option<&str>], _out: &mut Vec<u8>) {}
+
+    /// How rows get into a table that may have some of them already, or that
+    /// takes no rows in bulk. `None` if this database can't.
+    fn merge(&self, _merge: &Merge) -> Option<MergeSql> {
+        None
+    }
+
+    /// Whether an error is about the rows of a statement, so that it could
+    /// work without some of them.
+    fn is_row_error(&self, error: &QueryError) -> bool {
+        let code = error.code.as_deref().unwrap_or_default();
+        code.starts_with("22") || code.starts_with("23")
+    }
+
+    /// Makes the sequence behind a column go on after the highest value in the
+    /// table, once rows came with values of their own.
+    fn continue_sequence(&self, _table: &ObjectName, _column: &str) -> Option<String> {
+        None
+    }
+
+    /// The usual type for new columns with such values.
+    fn type_for(&self, kind: ValueKind) -> &'static str {
+        match kind {
+            ValueKind::Boolean => "boolean",
+            ValueKind::Integer => "integer",
+            ValueKind::BigInteger => "bigint",
+            ValueKind::Decimal => "numeric",
+            ValueKind::Float => "double precision",
+            ValueKind::Date => "date",
+            ValueKind::Time => "time",
+            ValueKind::DateTime => "timestamp",
+            ValueKind::DateTimeZone => "timestamp",
+            ValueKind::Uuid => "varchar(36)",
+            ValueKind::Json => "json",
+            ValueKind::Text => "text",
+        }
+    }
+
+    /// Starts a transaction, with more than one statement if need be.
     fn begin(&self, isolation: Isolation) -> String {
         match isolation {
             Isolation::Default => "begin".to_owned(),
@@ -196,6 +320,55 @@ pub trait Dialect: Send + Sync + 'static {
     fn split(&self, sql: &str) -> Vec<Statement> {
         split(sql, self.lex_rules())
     }
+}
+
+/// Rows for a table that go through another one first. Names are quoted
+/// already.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merge<'a> {
+    pub table: &'a str,
+    pub columns: &'a [String],
+    pub on_conflict: OnConflict<'a>,
+    pub overrides_identity: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnConflict<'a> {
+    Fail,
+    /// The row that is there stays.
+    Skip,
+    /// The row with the same values in these columns is changed.
+    Update(&'a [String]),
+}
+
+/// See [`Dialect::merge`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeSql {
+    /// Creates the other table, which only this session sees.
+    pub create: String,
+    pub table: String,
+    /// Its columns: those of the target, then one that numbers the rows. If a
+    /// key comes twice, the last row counts.
+    pub columns: Vec<String>,
+    pub merge: String,
+    pub clear: String,
+}
+
+/// What values look like, for choosing a type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ValueKind {
+    Boolean,
+    Integer,
+    BigInteger,
+    Decimal,
+    Float,
+    Date,
+    Time,
+    DateTime,
+    DateTimeZone,
+    Uuid,
+    Json,
+    Text,
 }
 
 /// See [`Dialect::shortened`].

@@ -78,7 +78,7 @@ pub fn create(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<DefinitionEditor>> {
-    let ddl = ui::dialect(connection, cx)?.ddl()?;
+    let ddl = super::writer(connection, cx)?;
     let text = template.text(ddl, schema, table);
     let kept = Kept {
         opened: Some(text.clone()),
@@ -260,6 +260,7 @@ impl Document for DefinitionEditor {
 
 impl DefinitionEditor {
     fn dialect(&self, cx: &App) -> Option<&'static dyn Dialect> {
+        super::writer(self.connection?, cx)?;
         ui::dialect(self.connection?, cx)
     }
 
@@ -272,7 +273,20 @@ impl DefinitionEditor {
     }
 
     /// Reads the object, or looks whether it is still the same.
+    /// Why there is nothing to work with.
+    #[cfg(test)]
+    pub fn problem(&self) -> Option<SharedString> {
+        match &self.reading {
+            Reading::Failed(error) => Some(error.clone()),
+            _ => None,
+        }
+    }
+
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.connection.and_then(|id| super::unavailable(id, cx)) {
+            self.reading = Reading::Failed(text);
+            return cx.notify();
+        }
         let connections = State::global(cx).connections.read(cx);
         let open = self.connection.and_then(|id| connections.connection(id));
         let Some(open) = open.cloned() else {

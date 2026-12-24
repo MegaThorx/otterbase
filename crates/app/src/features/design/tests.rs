@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     features::query::QueryEditor,
-    registry::Document as _,
+    registry::{Document as _, Registry, TreeNode, commands},
     shell,
     state::State,
     tests::{TestApp, connect_to},
@@ -667,4 +667,87 @@ fn production_asks_before_anything_runs(cx: &mut TestAppContext) {
     setup.app.wait(|_, cx| !tab.read(cx).is_changed);
     assert_eq!(setup.sql(comment).as_deref(), Some("On the cover"));
     setup.finish();
+}
+
+/// There is no designer for them yet. Nothing may lead there, as it would write
+/// SQL for Postgres.
+fn offers_no_changes(variable: &str, cx: &mut TestAppContext) {
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("skipped: {variable} is not set");
+        return;
+    };
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let id = connect_to(&mut app, ConnectionProfile::new(parse_url(&url).unwrap().0));
+    app.wait(|_, cx| State::global(cx).catalogs.read(cx).catalog(id).is_some());
+    let relation = ObjectKind::Relation;
+    let kinds = [
+        ObjectKind::Schema,
+        TABLE,
+        relation(RelationKind::View),
+        relation(RelationKind::PartitionedTable),
+        ObjectKind::Column,
+        ObjectKind::Constraint,
+        ObjectKind::ForeignKey,
+        ObjectKind::Index,
+        ObjectKind::Trigger,
+        ObjectKind::Event,
+        ObjectKind::Sequence,
+        ObjectKind::Routine(RoutineKind::Function),
+        ObjectKind::Routine(RoutineKind::Procedure),
+    ];
+    let mut nodes = vec![TreeNode::Connection(id)];
+    nodes.extend(kinds.map(|kind| TreeNode::Object {
+        connection: id,
+        object: ObjectRef::new(kind, ObjectName::new("test", "t")),
+    }));
+    let table = ObjectName::new("test", "t");
+    app.update(|window, cx| {
+        let mut registry = Registry::default();
+        super::actions::register(&mut registry);
+        assert!(registry.tree_actions.len() > 15);
+        for (node, action) in nodes.iter().flat_map(|node| {
+            registry
+                .tree_actions
+                .iter()
+                .map(move |action| (node, action))
+        }) {
+            assert!(!(action.applies)(node, cx), "{}: {node:?}", action.title);
+        }
+        let commands = Registry::global(cx).commands.iter();
+        let mut enabled = commands.map(|c| c.id).zip(commands::enabled(cx));
+        assert!(enabled.any(|(id, enabled)| id == "design.new_table" && !enabled));
+        // What asks for a name first does nothing at all.
+        objects::drop_object(id, ObjectRef::new(TABLE, table.clone()), window, cx);
+        objects::new_schema(id, window, cx);
+        assert!(!window.has_active_dialog(cx));
+        assert!(text::create(id, Template::View, "test", None, window, cx).is_none());
+    });
+    // A tab could still come from somewhere, and has to say so.
+    let (designer, editor) = app.update(|window, cx| {
+        let object = ObjectRef::new(relation(RelationKind::View), table.clone());
+        (
+            table::open(id, table.clone(), window, cx),
+            text::open(id, object, window, cx),
+        )
+    });
+    for problem in app.update(|_, cx| [designer.read(cx).problem(), editor.read(cx).problem()]) {
+        let problem = problem.unwrap();
+        assert!(problem.contains("isn't available for MySQL"), "{problem}");
+    }
+    let new = app.update(|window, cx| table::create(id, "test", window, cx));
+    app.update(|window, cx| new.update(cx, |tab, cx| tab.save_changes(window, cx)));
+    app.update(|_, cx| {
+        assert!(new.read(cx).problem().is_some());
+        assert!(!new.read(cx).runner.read(cx).is_running());
+    });
+}
+
+#[gpui_kit::test]
+fn mysql_offers_no_changes(cx: &mut TestAppContext) {
+    offers_no_changes("OTTERBASE_TEST_MYSQL_URL", cx);
+}
+
+#[gpui_kit::test]
+fn mariadb_offers_no_changes(cx: &mut TestAppContext) {
+    offers_no_changes("OTTERBASE_TEST_MARIADB_URL", cx);
 }

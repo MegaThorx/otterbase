@@ -4,7 +4,7 @@ use std::{
 };
 
 use async_channel::Sender;
-use futures_util::{FutureExt as _, Stream, StreamExt as _};
+use futures_util::{FutureExt as _, Stream, StreamExt as _, future::BoxFuture};
 use tokio::sync::{Semaphore, watch};
 
 use super::query::Wish;
@@ -35,12 +35,13 @@ pub struct Output {
 }
 
 /// How a statement may end after its first page.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct Ending {
     /// Another statement waits, so there is no pause for more rows.
     pub more_statements: bool,
-    /// Stopping the server changes nothing but the time it takes.
-    pub can_stop: bool,
+    /// Finds out whether stopping the server changes nothing but the time it
+    /// takes. It only starts once that matters. `None` if it is known not to.
+    pub can_stop: Option<BoxFuture<'static, bool>>,
 }
 
 /// What a driver should do next. See [`Output::next`].
@@ -77,11 +78,20 @@ impl Output {
     /// which is reported once. Rows already received are passed on meanwhile.
     pub async fn next<S: Stream + Unpin>(&mut self, messages: &mut S) -> Step<Option<S::Item>> {
         loop {
-            if !self.cancel_reported
-                && (self.is_cancelled() || (self.skipping && self.ending.can_stop))
-            {
+            if !self.cancel_reported && self.is_cancelled() {
                 self.cancel_reported = true;
                 return Step::Cancel;
+            }
+            let check = self.ending.can_stop.as_mut();
+            let mut check = check.filter(|_| self.skipping && !self.cancel_reported);
+            // Rows go on being read until there is an answer.
+            if let Some(can_stop) = check.as_mut().and_then(|check| check.now_or_never()) {
+                self.ending.can_stop = None;
+                self.cancel_reported = can_stop;
+                match can_stop {
+                    true => return Step::Cancel,
+                    false => continue,
+                }
             }
             // What already arrived is taken without setting up a timer.
             if let Some(message) = messages.next().now_or_never() {
@@ -90,6 +100,10 @@ impl Output {
             let flush_at = self.batch_started + FLUSH_AFTER;
             let rows_wait = tokio::select! {
                 message = messages.next() => return Step::Message(message),
+                can_stop = async { check.unwrap().await }, if check.is_some() => {
+                    self.ending.can_stop = Some(std::future::ready(can_stop).boxed());
+                    false
+                }
                 _ = self.wish.wait_for(|wish| *wish == Wish::Cancel), if !self.cancel_reported => false,
                 // While rows are waiting, a slow server must not hold them back.
                 _ = tokio::time::sleep_until(flush_at.into()), if self.batch.rows() > 0 => true,

@@ -94,9 +94,11 @@ pub fn complete(request: &Request) -> Completions {
         return found;
     }
     let statements = request.dialect.split(request.sql);
-    let ended = statements
-        .iter()
-        .rfind(|statement| statement.end <= offset && request.sql[..statement.end].ends_with(';'));
+    let ended = statements.iter().rfind(|statement| {
+        // Without a semicolon, only white space can be behind it.
+        let mark = &request.sql[statement.range.end..statement.end];
+        statement.end <= offset && !mark.trim().is_empty()
+    });
     let from = ended.map_or(0, |statement| statement.end);
     let to = statements
         .iter()
@@ -274,9 +276,8 @@ impl Found<'_> {
     /// a quote was typed already.
     fn quoted(&self, name: &str) -> String {
         let dialect = self.request.dialect;
-        let plain = name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && dialect.fold(name) == name
             && !name.starts_with(|c: char| c.is_ascii_digit())
             && !name.is_empty()
             && !dialect.keyword(name).is_some_and(|word| word.reserved);

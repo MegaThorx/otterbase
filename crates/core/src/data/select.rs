@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+#[cfg(doc)]
+use super::TableDetails;
 use super::{Filter, Grouping};
 use crate::{
     Dialect, TypeCategory,
@@ -45,6 +47,9 @@ pub struct TableQuery {
     /// column at the very end then has a `1` for each column that was cut in
     /// this row and a `0` for the others.
     pub cut_after: Option<usize>,
+    /// The index that has the rows in the order of `sort`, for servers that
+    /// would rather sort them all. See [`TableDetails::index_for`].
+    pub index: Option<String>,
 }
 
 impl TableQuery {
@@ -113,6 +118,13 @@ impl TableQuery {
     pub fn select(&self, dialect: &dyn Dialect) -> Result<String, String> {
         let columns = self.expressions(dialect).join(", ");
         let mut sql = format!("select {columns}\n{}", self.tail(dialect)?);
+        // With a filter it could mean to go through the whole index.
+        let index = self.index.as_ref().filter(|_| self.filter.is_empty());
+        if !self.sort.is_empty()
+            && let Some(hint) = index.and_then(|index| dialect.sorted_by_index(index))
+        {
+            sql.push_str(&hint);
+        }
         if !self.sort.is_empty() {
             let sort = self.sort.iter().map(|sort| {
                 let name = dialect.quote_identifier(&sort.column);
@@ -144,7 +156,10 @@ impl TableQuery {
         columns.push(format!("count(*) as {}", dialect.quote_identifier("count")));
         for aggregate in &grouping.aggregates {
             let alias = dialect.quote_identifier(&aggregate.title());
-            columns.push(format!("{} as {alias}", aggregate.sql(dialect)));
+            columns.push(format!(
+                "{} as {alias}",
+                aggregate.sql(&self.columns, dialect)
+            ));
         }
         let mut sql = format!("select {}\n{}", columns.join(", "), self.tail(dialect)?);
         if !by.is_empty() {

@@ -2,6 +2,7 @@
 //! else uses. Each test only touches what it created.
 
 use std::{
+    collections::HashMap,
     pin::pin,
     sync::Arc,
     task::{Context, Poll, Wake, Waker},
@@ -22,7 +23,7 @@ use uuid::Uuid;
 use super::{Administration, Section, activity, maintenance, open, server::Server};
 use crate::{
     features::{explain::PlanView, query, query::QueryEditor, value_search},
-    registry::{TreeNode, commands},
+    registry::{Registry, TreeNode, commands},
     shell,
     state::State,
     tests::{TestApp, connect_to},
@@ -577,4 +578,67 @@ fn a_value_leads_to_its_row(cx: &mut TestAppContext) {
     let searched = log.iter().filter(|entry| entry.sql.contains("row 77"));
     assert!(searched.count() >= 2);
     setup.sql("drop schema app_find cascade");
+}
+
+/// There is no administration for them yet, so nothing may lead there.
+fn offers_no_administration(variable: &str, cx: &mut TestAppContext) {
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("skipped: {variable} is not set");
+        return;
+    };
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let profile = ConnectionProfile::new(parse_url(&url).unwrap().0);
+    let id = profile.id;
+    let connections = app.update(|_, cx| State::global(cx).connections.clone());
+    app.update(|window, cx| {
+        connections.update(cx, |connections, cx| {
+            connections.save(profile, cx);
+            connections.set_active(id, cx);
+        });
+        query::open("select 1", Some(id), window, cx);
+    });
+    let hidden = |app: &mut TestApp| {
+        app.update(|_, cx| {
+            let names = Registry::global(cx)
+                .commands
+                .iter()
+                .map(|command| command.id);
+            let enabled: HashMap<_, _> = names.zip(commands::enabled(cx)).collect();
+            for command in [
+                "admin.dashboard",
+                "admin.sessions",
+                "admin.locks",
+                "admin.statements",
+                "admin.maintenance",
+                "admin.roles",
+                "search.values",
+                "query.explain",
+                "query.explain_analyze",
+            ] {
+                assert!(!enabled[command], "{command}");
+            }
+            assert!(enabled["query.run"]);
+        });
+    };
+    hidden(&mut app);
+    app.update(|_, cx| connections.update(cx, |c, cx| drop(c.open(id, cx))));
+    app.wait(|_, cx| connections.read(cx).connection(id).is_some());
+    hidden(&mut app);
+    // A tab could still come from somewhere, and has to say so.
+    let tab = app.update(|window, cx| open(id, Section::Dashboard, window, cx));
+    app.wait(|_, cx| tab.read(cx).server.read(cx).problem().is_some());
+    app.update(|_, cx| {
+        let problem = tab.read(cx).server.read(cx).problem().unwrap();
+        assert!(problem.contains("can't administrate"), "{problem}");
+    });
+}
+
+#[gpui_kit::test]
+fn mysql_offers_no_administration(cx: &mut TestAppContext) {
+    offers_no_administration("OTTERBASE_TEST_MYSQL_URL", cx);
+}
+
+#[gpui_kit::test]
+fn mariadb_offers_no_administration(cx: &mut TestAppContext) {
+    offers_no_administration("OTTERBASE_TEST_MARIADB_URL", cx);
 }

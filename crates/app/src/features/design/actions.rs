@@ -22,7 +22,7 @@ pub fn register(registry: &mut Registry) {
     add(
         "Design table",
         "1 open",
-        |node, _| is(node, is_table),
+        |node, cx| is(node, cx, is_table),
         |node, window, cx| {
             with(node, |id, object| {
                 table::open(id, object.name.clone(), window, cx);
@@ -32,8 +32,8 @@ pub fn register(registry: &mut Registry) {
     add(
         "Design",
         "1 open",
-        |node, _| {
-            is(node, |kind| {
+        |node, cx| {
+            is(node, cx, |kind| {
                 matches!(
                     kind,
                     ObjectKind::Column
@@ -49,7 +49,7 @@ pub fn register(registry: &mut Registry) {
     add(
         "Edit definition",
         "1 open",
-        |node, _| is(node, text::has_text),
+        |node, cx| is(node, cx, text::has_text),
         |node, window, cx| {
             with(node, |id, object| {
                 text::open(id, object.clone(), window, cx);
@@ -59,7 +59,7 @@ pub fn register(registry: &mut Registry) {
     add(
         "Edit…",
         "1 open",
-        |node, _| is(node, objects::can_edit),
+        |node, cx| is(node, cx, objects::can_edit),
         |node, window, cx| {
             with(node, |id, object| {
                 objects::edit(id, object.clone(), window, cx)
@@ -69,7 +69,7 @@ pub fn register(registry: &mut Registry) {
     add(
         "Run…",
         "1 open",
-        |node, _| is(node, execute::can_run),
+        |node, cx| is(node, cx, execute::can_run),
         |node, window, cx| {
             with(node, |id, object| {
                 execute::open(id, object.clone(), window, cx)
@@ -77,7 +77,7 @@ pub fn register(registry: &mut Registry) {
         },
     );
 
-    let is_schema = |node: &TreeNode, _: &App| is(node, |kind| kind == ObjectKind::Schema);
+    let is_schema = |node: &TreeNode, cx: &App| is(node, cx, |kind| kind == ObjectKind::Schema);
     add("New table", "4 new", is_schema, |node, window, cx| {
         with(node, |id, object| {
             table::create(id, &object.name.schema, window, cx);
@@ -113,8 +113,8 @@ pub fn register(registry: &mut Registry) {
             objects::install_extension(node.connection(), window, cx);
         },
     );
-    let has_triggers = |node: &TreeNode, _: &App| {
-        is(node, |kind| {
+    let has_triggers = |node: &TreeNode, cx: &App| {
+        is(node, cx, |kind| {
             is_table(kind) || kind == ObjectKind::Relation(RelationKind::View)
         })
     };
@@ -124,8 +124,8 @@ pub fn register(registry: &mut Registry) {
     add("New rule", "4 new", has_triggers, |node, window, cx| {
         from_template(node, Template::Rule, window, cx);
     });
-    let is_divided = |node: &TreeNode, _: &App| {
-        is(node, |kind| {
+    let is_divided = |node: &TreeNode, cx: &App| {
+        is(node, cx, |kind| {
             kind == ObjectKind::Relation(RelationKind::PartitionedTable)
         })
     };
@@ -168,7 +168,7 @@ pub fn register(registry: &mut Registry) {
     add(
         "Duplicate…",
         "8 edit",
-        |node, _| is(node, is_own_table),
+        |node, cx| is(node, cx, is_own_table),
         |node, window, cx| {
             with(node, |id, object| {
                 objects::duplicate(id, object.name.clone(), window, cx)
@@ -183,7 +183,7 @@ pub fn register(registry: &mut Registry) {
     add(
         "Update…",
         "8 edit",
-        |node, _| is(node, |kind| kind == ObjectKind::Extension),
+        |node, cx| is(node, cx, |kind| kind == ObjectKind::Extension),
         |node, window, cx| {
             with(node, |id, object| {
                 objects::update_extension(id, &object.name.name, window, cx);
@@ -193,7 +193,7 @@ pub fn register(registry: &mut Registry) {
     add(
         "Delete all rows…",
         "9 remove",
-        |node, _| is(node, is_own_table),
+        |node, cx| is(node, cx, is_own_table),
         |node, window, cx| {
             with(node, |id, object| {
                 objects::truncate(id, object.name.clone(), window, cx)
@@ -203,7 +203,7 @@ pub fn register(registry: &mut Registry) {
     add(
         "Drop…",
         "9 remove",
-        |node, _| is(node, objects::can_drop),
+        |node, cx| is(node, cx, objects::can_drop),
         |node, window, cx| {
             with(node, |id, object| {
                 objects::drop_object(id, object.clone(), window, cx)
@@ -212,8 +212,11 @@ pub fn register(registry: &mut Registry) {
     );
 }
 
-fn is(node: &TreeNode, matches: fn(ObjectKind) -> bool) -> bool {
+/// Whether it is an object of such a kind, in a database that can be changed
+/// here.
+fn is(node: &TreeNode, cx: &App, matches: fn(ObjectKind) -> bool) -> bool {
     matches!(node, TreeNode::Object { object, .. } if matches(object.kind))
+        && super::writer(node.connection(), cx).is_some()
 }
 
 fn with(node: &TreeNode, act: impl FnOnce(Uuid, &ObjectRef)) {
@@ -233,8 +236,8 @@ fn is_table(kind: ObjectKind) -> bool {
     is_own_table(kind) || kind == ObjectKind::Relation(RelationKind::ForeignTable)
 }
 
-fn can_describe(node: &TreeNode, _: &App) -> bool {
-    is(node, objects::can_describe)
+fn can_describe(node: &TreeNode, cx: &App) -> bool {
+    is(node, cx, objects::can_describe)
 }
 
 fn is_partition(node: &TreeNode, cx: &App) -> bool {
@@ -243,7 +246,7 @@ fn is_partition(node: &TreeNode, cx: &App) -> bool {
     };
     let catalog = State::global(cx).catalogs.read(cx).catalog(*connection);
     let table = catalog.as_ref().and_then(|c| c.relation(&object.name));
-    is_table(object.kind) && table.is_some_and(|table| table.partition_of.is_some())
+    is(node, cx, is_table) && table.is_some_and(|table| table.partition_of.is_some())
 }
 
 fn from_template(node: &TreeNode, template: Template, window: &mut Window, cx: &mut App) {

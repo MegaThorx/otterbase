@@ -90,7 +90,8 @@ pub(super) fn settled(from: &Catalog, to: &Catalog, include: Options) -> Catalog
             }
         }
         for new in &mut schema.routines {
-            if let Some(old) = old.routine(&new.name, &new.signature) {
+            if let Some(old) = old.routine(ObjectKind::Routine(new.kind), &new.name, &new.signature)
+            {
                 settle(
                     Some((&mut new.owner, &old.owner)),
                     Some((&mut new.privileges, &old.privileges)),

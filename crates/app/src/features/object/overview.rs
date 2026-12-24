@@ -104,9 +104,10 @@ pub fn lines(
             ObjectKind::Schema => self::schema(&mut lines, schema),
             ObjectKind::Routine(_) => {
                 let signature = object.detail.as_deref().unwrap_or_default();
-                routine(&mut lines, schema.routine(name, signature)?);
+                routine(&mut lines, schema.routine(object.kind, name, signature)?);
             }
             ObjectKind::Sequence => sequence(&mut lines, schema.sequence(name)?),
+            ObjectKind::Event => event(&mut lines, schema.event(name)?),
             ObjectKind::Type(_) => data_type(&mut lines, schema.data_type(name)?),
             _ => relation(&mut lines, catalog, schema, schema.relation(name)?, size),
         }
@@ -178,10 +179,19 @@ fn schema(lines: &mut Lines, schema: &Schema) {
     lines.properties(vec![
         ("Owner", cell(&schema.owner)),
         ("Comment", optional(&schema.comment)),
+        ("Collation", optional(&schema.collation)),
         ("Tables and views", count(schema.relations.len())),
         ("Functions and procedures", count(schema.routines.len())),
         ("Sequences", count(schema.sequences.len())),
         ("Types", count(schema.types.len())),
+        (
+            "Events",
+            match schema.events.len() {
+                // Only some databases have them at all.
+                0 => Cell::default(),
+                number => count(number),
+            },
+        ),
     ]);
     lines.privileges(&schema.privileges);
 }
@@ -194,6 +204,7 @@ fn routine(lines: &mut Lines, routine: &Routine) {
         ("Language", cell(&routine.language)),
         ("Owner", cell(&routine.owner)),
         ("From extension", optional(&routine.extension)),
+        ("Settings", cell(routine.settings.join(", "))),
         ("Comment", optional(&routine.comment)),
     ]);
     lines.privileges(&routine.privileges);
@@ -217,6 +228,16 @@ fn sequence(lines: &mut Lines, sequence: &Sequence) {
         ("Comment", optional(&sequence.comment)),
     ]);
     lines.privileges(&sequence.privileges);
+}
+
+fn event(lines: &mut Lines, event: &Event) {
+    lines.properties(vec![
+        ("Runs", cell(event.schedule.to_lowercase())),
+        ("Enabled", yes(event.enabled)),
+        ("Owner", cell(&event.owner)),
+        ("Settings", cell(event.settings.join(", "))),
+        ("Comment", optional(&event.comment)),
+    ]);
 }
 
 fn data_type(lines: &mut Lines, data_type: &DataType) {
@@ -278,6 +299,7 @@ fn role(lines: &mut Lines, role: &Role) {
     });
     const GROUPS: Columns = &[("Role", 1.), ("May add others", 4.)];
     lines.table("Member of", GROUPS, groups.collect());
+    lines.privileges(&role.privileges);
 }
 
 fn relation(
@@ -303,7 +325,13 @@ fn relation(
         ),
         ("Size", bytes_of(RelationSize::total)),
         ("Rows take up", bytes_of(|size| size.table)),
-        ("Long values take up", bytes_of(|size| size.toast)),
+        (
+            "Long values take up",
+            cell(
+                size.and_then(|size| size.toast)
+                    .map_or(String::new(), bytes),
+            ),
+        ),
         ("Indexes take up", bytes_of(|size| size.indexes)),
         ("Partitioned by", optional(&relation.partition_key)),
         (

@@ -2,7 +2,7 @@ use std::{collections::HashMap, hash::BuildHasher as _};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Summarizer, Summary};
+use super::{Summarizer, Summary, TableColumn};
 use crate::{Dialect, RowBatch, TypeCategory};
 
 /// How rows are put together into groups. Each group also gets its number of
@@ -82,12 +82,16 @@ impl Aggregate {
         format!("{} of {}", self.function.title(), self.column)
     }
 
-    pub(super) fn sql(&self, dialect: &dyn Dialect) -> String {
+    pub(super) fn sql(&self, columns: &[TableColumn], dialect: &dyn Dialect) -> String {
         let column = dialect.quote_identifier(&self.column);
         match self.function {
             Function::Count => format!("count({column})"),
             // Works for types without an equality, too.
-            Function::Distinct => format!("count(distinct {})", dialect.printed(&column)),
+            Function::Distinct => {
+                let known = columns.iter().find(|known| known.name == self.column);
+                let type_name = known.map_or("", |known| &known.type_name);
+                format!("count(distinct {})", dialect.printed(&column, type_name))
+            }
             Function::Sum => format!("sum({column})"),
             Function::Average => format!("avg({column})"),
             Function::Min => format!("min({column})"),

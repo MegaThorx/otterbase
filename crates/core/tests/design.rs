@@ -289,6 +289,47 @@ fn others_are_not_overwritten() {
     });
 }
 
+/// Reading lets go of locks after a moment, see `introspect::prepare`. Saving
+/// has to try again, and to wait for its own statements.
+#[test]
+fn others_may_be_busy_for_a_moment() {
+    on_each("design_busy", |server| {
+        let shop = Shop::new(server, SHOP);
+        let session = server.databases[0].0.open_session();
+        let session = session.recv_blocking().unwrap().unwrap();
+        run(
+            shop.session(),
+            "create view shop.seen as select l.* from shop.lines l join shop.orders o on true",
+        );
+        for (sql, comment) in [
+            // Reading the view has to wait for this one,
+            ("lock table shop.lines in access exclusive mode", "one"),
+            // and changing the table for this one.
+            ("insert into shop.orders (customer) values (1)", "two"),
+        ] {
+            let mut design = shop.open("orders");
+            design.table.comment = Some(comment.into());
+            design.add_column(design.table.columns.len());
+            let ix = design.table.columns.len() - 1;
+            design.names[ix] = comment.into();
+            design.table.columns[ix].type_name = "integer".into();
+            let plan = shop.plan(&design);
+            run(&session, "begin");
+            run(&session, sql);
+            let result = std::thread::scope(|scope| {
+                let other = scope.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    run(&session, "commit");
+                });
+                let result = shop.apply(&design, plan);
+                other.join().unwrap();
+                result
+            });
+            result.unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        }
+    });
+}
+
 #[test]
 fn a_failure_says_how_far_it_got() {
     on_each("design_fail", |server| {

@@ -163,7 +163,11 @@ impl Names {
                     ObjectName::new(schema.name.clone(), name.name.clone()),
                     signature.clone(),
                 );
-                if schema.routine(&name.name, &signature).is_some()
+                let is_taken = schema
+                    .routines
+                    .iter()
+                    .any(|routine| routine.name == name.name && routine.signature == signature);
+                if is_taken
                     && !self.routines.contains_key(&at)
                     && self.routine(&at.0, &signature) == name
                 {

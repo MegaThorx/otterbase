@@ -18,11 +18,37 @@ mod templates;
 mod tests;
 pub mod text;
 
+use gpui_kit::{App, SharedString};
+use otterbase_core::{ddl::DdlWriter, driver};
+use uuid::Uuid;
+
 use crate::{
     registry::{Command, Menu, Registry},
     shell,
     state::State,
+    ui,
 };
+
+/// Writes the SQL for changes. `None` for databases whose objects can't be
+/// changed here yet: nothing of this is offered for them.
+fn writer(connection: Uuid, cx: &App) -> Option<&'static dyn DdlWriter> {
+    ui::dialect(connection, cx)?
+        .ddl()
+        .filter(|ddl| ddl.can_alter())
+}
+
+/// Says it for tabs that were opened all the same.
+fn unavailable(connection: Uuid, cx: &App) -> Option<SharedString> {
+    if ui::dialect(connection, cx).is_none() || writer(connection, cx).is_some() {
+        return None;
+    }
+    let profile = State::global(cx).connections.read(cx).profile(connection)?;
+    let name = match driver::by_id(&profile.params.driver)? {
+        driver if driver.id() == "mysql" => "MySQL and MariaDB",
+        driver => driver.name(),
+    };
+    Some(format!("Changing objects isn't available for {name} yet.").into())
+}
 
 /// The key context of the designer and of the editor for definitions.
 const CONTEXT: &str = "Design";

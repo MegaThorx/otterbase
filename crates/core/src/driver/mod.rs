@@ -15,8 +15,10 @@ use crate::{
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     data::TableDetails,
     dialect::Dialect,
+    mysql::MySql,
     postgres::Postgres,
-    session::{Output, Session, Status},
+    session::{CopyError, CopySink, CopySource, Output, Session, Status},
+    transfer::BackupTools,
     transport::{Target, Transport},
 };
 
@@ -24,7 +26,7 @@ pub use capabilities::Capabilities;
 
 /// Every driver in this build.
 pub const ALL: &[&dyn Driver] = &[
-    &Postgres,
+    &Postgres, &MySql,
     //
 ];
 
@@ -56,6 +58,13 @@ pub trait Driver: Send + Sync + 'static {
     fn default_port(&self) -> u16;
 
     fn dialect(&self) -> &'static dyn Dialect;
+
+    /// The name in [`ConnectionParams::options`] that, with the value `true`,
+    /// lets a password go to a server that can't prove who it is without
+    /// encryption. `None` if a login never needs that.
+    fn trust_option(&self) -> Option<&'static str> {
+        None
+    }
 
     /// What it can do for looking after a server, if anything.
     fn administration(&self) -> Option<&'static dyn Administration> {
@@ -104,6 +113,12 @@ pub trait Driver: Send + Sync + 'static {
         columns: &mut [ColumnInfo],
     ) -> Result<(), QueryError>;
 
+    /// Whether a statement for which [`Dialect::only_reads`] is true really
+    /// changes nothing, given what the catalog says about the names in it. A
+    /// view can call a function that writes. Any doubt means no, which only
+    /// takes longer. `session` is another one than runs the statement.
+    async fn only_reads(&self, session: &Session, statement: &str) -> bool;
+
     /// Reads what is needed to show and change the rows of one table. `None`
     /// if there is no such table.
     async fn describe_table(
@@ -111,6 +126,11 @@ pub trait Driver: Send + Sync + 'static {
         session: &Session,
         table: &ObjectName,
     ) -> Result<Option<TableDetails>, QueryError>;
+
+    /// The programs that back up and restore, if there are any for it.
+    fn backup_tools(&self) -> Option<&'static dyn BackupTools> {
+        None
+    }
 }
 
 /// An open connection. Only [`Session`] uses it, and only for one statement at
@@ -126,6 +146,27 @@ pub trait DriverConnection: Send {
     /// is entirely done with it, including a cancel request, so that nothing
     /// can leak into the next statement.
     async fn run(&mut self, statement: &str, output: &mut Output) -> Result<Outcome, QueryError>;
+
+    /// Runs one statement that reads rows from the client, and returns once
+    /// the server is done, like [`run`](DriverConnection::run). Rows of a
+    /// source that aborts must not be kept.
+    async fn copy_in(
+        &mut self,
+        _statement: &str,
+        _rows: &mut CopySource,
+    ) -> Result<Outcome, CopyError> {
+        Err(QueryError::new("This database can't take rows in bulk.").into())
+    }
+
+    /// Runs one statement that writes rows to the client, in pieces that end
+    /// with a whole row.
+    async fn copy_out(
+        &mut self,
+        _statement: &str,
+        _rows: &mut CopySink,
+    ) -> Result<Outcome, CopyError> {
+        Err(QueryError::new("This database can't send rows in bulk.").into())
+    }
 }
 
 /// How a statement ended.

@@ -69,6 +69,8 @@ impl ConnectionParams {
     /// `user@host/database`.
     pub fn label(&self) -> String {
         let database = match self.database.is_empty() {
+            // Only Postgres has a default, which is named like the user.
+            true if self.driver == "mysql" => return format!("{}@{}", self.user, self.host),
             true => &self.user,
             false => &self.database,
         };

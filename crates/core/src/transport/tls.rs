@@ -37,6 +37,15 @@ pub struct Encrypted {
     pub binding: Option<Vec<u8>>,
 }
 
+/// What clients of one kind of server have in common.
+#[derive(Clone, Copy)]
+pub struct Custom {
+    /// The name of the protocol spoken inside, if servers want to hear it.
+    pub protocol: Option<&'static [u8]>,
+    /// Where in the user's home such clients look for files that aren't named.
+    pub folder: Option<&'static str>,
+}
+
 /// What proves the server to be the right one.
 enum Trust {
     Anyone,
@@ -52,13 +61,15 @@ enum Trust {
 
 impl Tls {
     /// Reads the files, and asks for the passphrase of the client's key if it
-    /// has one. `alpn` names the protocol spoken inside.
+    /// has one.
     pub async fn new(
         settings: &TlsSettings,
         access: &Access,
-        alpn: &[u8],
+        custom: Custom,
     ) -> Result<Self, ConnectError> {
-        let defaults = std::env::home_dir().map(|home| home.join(".postgresql"));
+        let defaults = custom
+            .folder
+            .and_then(|folder| Some(std::env::home_dir()?.join(folder)));
         let trust = {
             let (settings, defaults) = (settings.clone(), defaults.clone());
             files::blocking(move || trust(&settings, defaults.as_deref())).await?
@@ -88,7 +99,7 @@ impl Tls {
                     })?,
                 None => builder.with_no_client_auth(),
             };
-        config.alpn_protocols = vec![alpn.to_vec()];
+        config.alpn_protocols = custom.protocol.map(<[u8]>::to_vec).into_iter().collect();
         Ok(Self {
             connector: TlsConnector::from(Arc::new(config)),
             identity,

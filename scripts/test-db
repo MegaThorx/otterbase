@@ -1,15 +1,59 @@
 #!/bin/sh
-# scripts/test-db up|down: throwaway databases for tests, limited to CPU cores 0-3.
+# scripts/test-db up|down [postgres|mysql|mariadb]: throwaway databases for tests,
+# limited to CPU cores 0-3. `up` prints the URL. Without a name it means Postgres.
 set -eu
+server="${2:-postgres}"
+case "$server" in
+postgres) name=otterbase-test ;;
+mysql | mariadb) name="otterbase-$server" ;;
+*) set -- help ;;
+esac
+# Small enough for a test server, and nothing in it has to survive a crash.
+# What is stored counts towards the memory as well.
+tuning="--performance-schema=OFF --skip-log-bin --innodb-file-per-table=OFF
+    --innodb-buffer-pool-size=128M --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=OFF
+    --log-bin-trust-function-creators=ON --event-scheduler=OFF"
 case "${1:-}" in
 up)
-    docker inspect otterbase-test >/dev/null 2>&1 || docker run -d --rm --name otterbase-test \
-        --cpuset-cpus 0-3 -p 127.0.0.1:55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
-        --tmpfs /var/lib/postgresql postgres:18.1-bookworm \
-        -c shared_preload_libraries=pg_stat_statements >/dev/null
-    until docker exec otterbase-test pg_isready -h 127.0.0.1 -q; do sleep 0.3; done
-    echo "postgres://postgres@127.0.0.1:55432/postgres"
+    docker inspect "$name" >/dev/null 2>&1 || case "$server" in
+    postgres)
+        docker run -d --rm --name "$name" \
+            --cpuset-cpus 0-3 -p 127.0.0.1:55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
+            --tmpfs /var/lib/postgresql postgres:18.1-bookworm \
+            -c shared_preload_libraries=pg_stat_statements >/dev/null
+        ;;
+    mysql)
+        # shellcheck disable=SC2086
+        docker run -d --rm --name "$name" --cpuset-cpus 0-3 --memory 2560m \
+            -p 127.0.0.1:55306:3306 -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=test \
+            --tmpfs /var/lib/mysql mysql:8.4 $tuning >/dev/null
+        ;;
+    mariadb)
+        # shellcheck disable=SC2086
+        docker run -d --rm --name "$name" --cpuset-cpus 0-3 --memory 2560m \
+            -p 127.0.0.1:55307:3306 -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes \
+            -e MARIADB_DATABASE=test --tmpfs /var/lib/mysql mariadb:11 $tuning >/dev/null
+        ;;
+    esac
+    # Over TCP, as the images first start a server for themselves on a socket.
+    case "$server" in
+    postgres)
+        until docker exec "$name" pg_isready -h 127.0.0.1 -q; do sleep 0.3; done
+        echo "postgres://postgres@127.0.0.1:55432/postgres"
+        ;;
+    mysql)
+        until docker exec "$name" mysqladmin -h 127.0.0.1 ping >/dev/null 2>&1; do sleep 0.3; done
+        echo "mysql://root@127.0.0.1:55306/test"
+        ;;
+    mariadb)
+        until docker exec "$name" mariadb-admin -h 127.0.0.1 ping >/dev/null 2>&1; do sleep 0.3; done
+        echo "mariadb://root@127.0.0.1:55307/test"
+        ;;
+    esac
     ;;
-down) docker stop otterbase-test >/dev/null ;;
-*) echo "usage: scripts/test-db up|down" >&2; exit 2 ;;
+down) docker stop "$name" >/dev/null ;;
+*)
+    echo "usage: scripts/test-db up|down [postgres|mysql|mariadb]" >&2
+    exit 2
+    ;;
 esac

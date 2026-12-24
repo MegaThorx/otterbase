@@ -281,11 +281,7 @@ impl Source {
                 Some(key) => Some(Locator::Key(key.clone())),
                 None => address_at.map(|_| address()),
             };
-            Some(EditTarget {
-                name: details.name.clone(),
-                columns: details.columns(),
-                locator: locator.filter(|_| !has_twice)?,
-            })
+            Some(EditTarget::new(&details, locator.filter(|_| !has_twice)?))
         });
         Self {
             dialect,

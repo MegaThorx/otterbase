@@ -425,6 +425,19 @@ impl GridView {
                         columns_menu(&view, menu, cx)
                     }),
             )
+            .when(!is_grouped, |tools| {
+                tools.child(
+                    Button::new("grid-export")
+                        .icon(IconName::Download)
+                        .small()
+                        .ghost()
+                        .tooltip(commands::with_shortcut("Export", "transfer.export", cx))
+                        .accessibility_label("Export")
+                        .on_click(|_, window, cx| {
+                            commands::run("transfer.export", window, cx);
+                        }),
+                )
+            })
             .child(
                 Button::new("grid-copy")
                     .icon(IconName::Copy)

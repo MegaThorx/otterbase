@@ -25,6 +25,12 @@ pub struct LexRules {
     pub bracket_identifiers: bool,
     /// The body of a routine may be `begin … end` with semicolons inside.
     pub routine_bodies: bool,
+    /// The parts that only MySQL and its relatives have, such as `@name`.
+    ///
+    /// `/*! code */` is run, so it is a [`TokenKind::Symbol`] and no comment.
+    /// Two dashes only start a comment before white space, and only a line
+    /// feed ends one.
+    pub mysql: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,7 +44,7 @@ pub enum TokenKind {
     /// `$1`
     Parameter,
     Semicolon,
-    /// Any other single character.
+    /// Any other single character, or a whole `/*! … */`.
     Symbol,
 }
 
@@ -101,8 +107,13 @@ impl Lexer<'_> {
     fn scan(&mut self, first: u8) -> (TokenKind, bool) {
         let rules = self.rules;
         match (first, self.peek(1)) {
-            (b'-', Some(b'-')) => (TokenKind::Comment, self.line_comment()),
+            (b'-', Some(b'-')) if self.dashes_comment() => {
+                (TokenKind::Comment, self.line_comment())
+            }
             (b'#', _) if rules.hash_comments => (TokenKind::Comment, self.line_comment()),
+            (b'/', Some(b'*')) if rules.mysql && self.is_conditional() => {
+                (TokenKind::Symbol, self.conditional())
+            }
             (b'/', Some(b'*')) => (TokenKind::Comment, self.block_comment()),
             (b'\'', _) => (
                 TokenKind::String,
@@ -151,8 +162,43 @@ impl Lexer<'_> {
     }
 
     fn line_comment(&mut self) -> bool {
-        self.skip_while(|b| b != b'\n' && b != b'\r');
+        let only_line_feed = self.rules.mysql;
+        self.skip_while(|b| b != b'\n' && (only_line_feed || b != b'\r'));
         true
+    }
+
+    /// Whether two dashes here start a comment. In MySQL, `1--1` is 2.
+    fn dashes_comment(&self) -> bool {
+        !self.rules.mysql || self.peek(2).is_none_or(|b| b <= b' ' || b == 0x7f)
+    }
+
+    /// Whether the comment here is one whose content MySQL or MariaDB runs.
+    fn is_conditional(&self) -> bool {
+        matches!(
+            (self.peek(2), self.peek(3)),
+            (Some(b'!'), _) | (Some(b'M'), Some(b'!'))
+        )
+    }
+
+    /// Reads `/*! … */`. What is inside is SQL, so its strings and comments can
+    /// hold the closing characters.
+    fn conditional(&mut self) -> bool {
+        self.at += 3;
+        while let Some(byte) = self.peek(0) {
+            match (byte, self.peek(1)) {
+                (b'*', Some(b'/')) => {
+                    self.at += 2;
+                    return true;
+                }
+                (b'\'' | b'"', _) => _ = self.quoted(byte, true),
+                (b'`', _) => _ = self.quoted(byte, false),
+                (b'/', Some(b'*')) => _ = self.block_comment(),
+                (b'#', _) => _ = self.line_comment(),
+                (b'-', Some(b'-')) if self.dashes_comment() => _ = self.line_comment(),
+                _ => self.at += 1,
+            }
+        }
+        false
     }
 
     fn block_comment(&mut self) -> bool {
@@ -272,11 +318,15 @@ impl Lexer<'_> {
                 TokenKind::String,
                 self.quoted(b'\'', self.rules.backslash_in_strings),
             ),
-            ([b'u' | b'U'], Some(b'&')) if self.peek(1) == Some(b'\'') => {
+            ([b'u' | b'U'], Some(b'&'))
+                if self.rules.escape_strings && self.peek(1) == Some(b'\'') =>
+            {
                 self.at += 1;
                 (TokenKind::String, self.quoted(b'\'', false))
             }
-            ([b'u' | b'U'], Some(b'&')) if self.peek(1) == Some(b'"') => {
+            ([b'u' | b'U'], Some(b'&'))
+                if self.rules.escape_strings && self.peek(1) == Some(b'"') =>
+            {
                 self.at += 1;
                 (TokenKind::QuotedIdentifier, self.quoted(b'"', false))
             }

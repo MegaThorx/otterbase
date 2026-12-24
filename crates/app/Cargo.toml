@@ -11,14 +11,17 @@ otterbase-store.workspace = true
 gpui-kit.workspace = true
 anyhow = "1"
 async-channel.workspace = true
+clap = { version = "4", features = ["derive", "wrap_help"] }
 futures-lite = "2"
 jiff.workspace = true
 lsp-types.workspace = true
+rpassword = "7"
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 gpui-kit = { workspace = true, features = ["test-support"] }
 
 [features]

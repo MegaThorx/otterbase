@@ -59,8 +59,13 @@ impl<'a> Resolver<'a> {
     /// Finds a table or view by its name, with or without a schema.
     pub fn relation(&self, path: &[Name]) -> Option<(&'a Schema, &'a Relation)> {
         let (name, schema) = split(path)?;
-        self.schemas(schema)
-            .find_map(|schema| Some((schema, schema.relation(&name.text)?)))
+        self.schemas(schema).find_map(|schema| {
+            let relation = schema.relation(&name.text).or_else(|| {
+                let mut all = schema.relations.iter();
+                all.find(|relation| self.differs_in_case(&relation.name, &name.text))
+            });
+            Some((schema, relation?))
+        })
     }
 
     /// Finds the functions with a name. There can be several, with different
@@ -79,13 +84,27 @@ impl<'a> Resolver<'a> {
                 .iter()
                 .take_while(|routine| routine.name == name.text);
             found.extend(same.map(|routine| (schema, routine)));
+            let others = schema.routines.iter();
+            let others = others.filter(|other| self.differs_in_case(&other.name, &name.text));
+            found.extend(others.map(|routine| (schema, routine)));
         }
         found
     }
 
+    /// Whether names are the same only because case doesn't count.
+    fn differs_in_case(&self, a: &str, b: &str) -> bool {
+        self.analysis.ignores_case && a != b && self.analysis.same(a, b)
+    }
+
     /// One schema, or those of the search path.
     fn schemas(&self, name: Option<&Name>) -> impl Iterator<Item = &'a Schema> + use<'a> {
-        let find = |name: &str| self.catalog.schema(name).map(|schema| &**schema);
+        let find = |name: &str| {
+            let schema = self.catalog.schema(name).or_else(|| {
+                let mut all = self.catalog.schemas.iter();
+                all.find(|schema| self.differs_in_case(&schema.name, name))
+            });
+            schema.map(|schema| &**schema)
+        };
         let found: Vec<_> = match name {
             Some(name) => find(&name.text).into_iter().collect(),
             None => self
@@ -179,7 +198,7 @@ impl<'a> Resolver<'a> {
                     let sources = scope
                         .sources
                         .iter()
-                        .filter(|source| matches_path(source, path));
+                        .filter(|source| matches_path(self.analysis, source, path));
                     for source in sources {
                         columns.extend(self.columns_at(query, source, depth + 1)?);
                     }
@@ -221,10 +240,10 @@ impl<'a> Resolver<'a> {
         let (name, table) = path.split_last()?;
         self.analysis
             .sources(scope)
-            .filter(|(_, source)| matches_path(source, table))
+            .filter(|(_, source)| matches_path(self.analysis, source, table))
             .find_map(|(id, source)| {
                 let mut columns = self.columns_at(id, source, depth)?.into_iter();
-                let column = columns.find(|column| column.name == name.text)?;
+                let column = columns.find(|column| self.analysis.same(&column.name, &name.text))?;
                 Some((source, column))
             })
     }
@@ -237,20 +256,22 @@ fn split(path: &[Name]) -> Option<(&Name, Option<&Name>)> {
 }
 
 /// Whether `t.*` or `schema.t.*` means this table. An empty path means all.
-fn matches_path(source: &Source, path: &[Name]) -> bool {
+fn matches_path(analysis: &Analysis, source: &Source, path: &[Name]) -> bool {
     let Some((name, schema)) = split(path) else {
         // `excluded` has to be named.
         return !source.range.is_empty();
     };
-    if source.name() != Some(name.text.as_str()) {
+    if !source
+        .name()
+        .is_some_and(|own| analysis.same(own, &name.text))
+    {
         return false;
     }
     match (schema, &source.kind) {
         (None, _) => true,
         // Without a schema in `from`, any may be meant.
-        (Some(schema), SourceKind::Table(path)) if source.alias.is_none() => {
-            split(path).is_some_and(|(_, own)| own.is_none_or(|own| own.text == schema.text))
-        }
+        (Some(schema), SourceKind::Table(path)) if source.alias.is_none() => split(path)
+            .is_some_and(|(_, own)| own.is_none_or(|own| analysis.same(&own.text, &schema.text))),
         _ => false,
     }
 }
