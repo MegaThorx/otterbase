@@ -34,6 +34,9 @@ const SETTINGS: &str = "set statement_timeout = 0; set lock_timeout = 0; \
      set tcp_keepalives_idle = 30; set tcp_keepalives_interval = 10; \
      set tcp_keepalives_count = 3";
 
+/// The first half of an advisory lock whose second is the number of a target.
+const MARK: i32 = 0x0077_6b64;
+
 /// Longer than any command that the target answers at once.
 const LONG: Duration = Duration::from_millis(250);
 
@@ -224,24 +227,44 @@ impl Proxy {
             .fetch(&format!("set statement_timeout = {round}"))
             .await?;
         self.session.fetch("savepoint calm").await?;
-        let sql = format!("select pldbg_wait_for_target({})", self.listener);
-        loop {
+        // The round may end right after somebody came. The number is lost then,
+        // and they would wait for us forever. But a lock on it stays.
+        let sql = format!(
+            "select pg_try_advisory_lock_shared({MARK}, pldbg_wait_for_target({}))",
+            self.listener
+        );
+        let pid = loop {
             match self.ask(&sql).await {
-                Err(error) if error.code.as_deref() == Some("57014") => {}
-                Err(error) => return Err(error),
-                Ok(rows) => {
-                    self.session.fetch("set statement_timeout = 0").await?;
-                    self.session.fetch("savepoint calm").await?;
-                    // A timer that isn't needed any more still goes off.
-                    if rest {
-                        let rest = format!("select pg_sleep({round} / 1000.0 + 0.02)");
-                        self.session.fetch(&rest).await?;
+                Ok(_) => break self.marked().await?.ok_or_else(garbled)?,
+                Err(error) if error.code.as_deref() == Some("57014") => {
+                    if let Some(pid) = self.marked().await? {
+                        break pid;
                     }
-                    let pid = rows.iter().next().and_then(|row| row.parse(0));
-                    return pid.ok_or_else(garbled);
                 }
+                Err(error) => return Err(error),
             }
+        };
+        self.session.fetch("set statement_timeout = 0").await?;
+        self.session
+            .fetch("select pg_advisory_unlock_all()")
+            .await?;
+        self.session.fetch("savepoint calm").await?;
+        // A timer that isn't needed any more still goes off.
+        if rest {
+            let rest = format!("select pg_sleep({round} / 1000.0 + 0.02)");
+            self.session.fetch(&rest).await?;
         }
+        Ok(pid)
+    }
+
+    /// The number of the target that [`Self::attach`] left a lock on.
+    async fn marked(&self) -> Result<Option<i32>, QueryError> {
+        let sql = format!(
+            "select objid from pg_locks where locktype = 'advisory' \
+             and pid = pg_backend_pid() and classid = {MARK} and objsubid = 2"
+        );
+        let rows = self.session.fetch(&sql).await?;
+        Ok(rows.iter().next().and_then(|row| row.parse(0)))
     }
 
     /// Where the target stopped first.

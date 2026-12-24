@@ -715,6 +715,9 @@ The extension is easy to break, so these rules matter:
   database. `Proxy::recover` reads the answer that was left if a step had been running for a while.
   Otherwise half an answer may be waiting, which the extension can't cope with, so the debugging
   ends and says why.
+- The wait for a target ends in rounds, as the server only notices between statements that the app is
+  gone. A round can end right after a target was accepted, whose number is lost then, and which would
+  wait forever. So the statement also takes an advisory lock on the number, which outlives it.
 - The proxy has to `settle` the target before it goes away. With the wrong `errno` left over, the
   target would read from the closed connection forever, and not even `pg_terminate_backend` ends it.
 - Waiting for a target takes turns with a short time limit. A waiting proxy doesn't notice that the
@@ -723,8 +726,7 @@ The extension is easy to break, so these rules matter:
 - There are 50 places for debugged sessions on the whole server. The extension keeps the place of a
   call that ended well, and without one, a call runs without any stop. So `Actor::reserve` takes the
   place with an empty `DO` block (function 0, the only block that a read-only session
-  may send) before the call, and `Actor::release` runs that block
-  again when the proxy is gone, as only a failed connection frees a place. The sessions of others
+  may send) before the call, and `Actor::release` runs that block again when the proxy is gone, as only a failed connection frees a place. The sessions of others
   can't be made to do that, so a server that debugs many of them needs a restart at some point.
 - There is room for about 20 breakpoints on the whole server, and only superusers may set them.
 
