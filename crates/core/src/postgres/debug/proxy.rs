@@ -202,7 +202,9 @@ impl Proxy {
     /// Waits for a session to run into a breakpoint, and returns its number.
     /// The server only notices that we are gone when a statement ends, so none
     /// takes longer than `round`.
-    pub async fn attach(&self, round: Duration) -> Result<i32, QueryError> {
+    ///
+    /// Without a `rest` after it, only short things may follow.
+    pub async fn attach(&self, round: Duration, rest: bool) -> Result<i32, QueryError> {
         let round = round.as_millis();
         self.session
             .fetch(&format!("set statement_timeout = {round}"))
@@ -217,8 +219,10 @@ impl Proxy {
                     self.session.fetch("set statement_timeout = 0").await?;
                     self.session.fetch("savepoint calm").await?;
                     // A timer that isn't needed any more still goes off.
-                    let rest = format!("select pg_sleep({round} / 1000.0 + 0.02)");
-                    self.session.fetch(&rest).await?;
+                    if rest {
+                        let rest = format!("select pg_sleep({round} / 1000.0 + 0.02)");
+                        self.session.fetch(&rest).await?;
+                    }
                     let pid = rows.iter().next().and_then(|row| row.parse(0));
                     return pid.ok_or_else(garbled);
                 }

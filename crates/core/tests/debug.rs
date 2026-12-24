@@ -821,3 +821,42 @@ fn says_what_is_missing() {
         );
     }
 }
+
+/// The extension only has room for 50 sessions, and never frees any of them
+/// by itself.
+#[test]
+fn gives_its_place_back() {
+    let _one = one_at_a_time();
+    let Some(server) = servers().last() else {
+        return;
+    };
+    for round in 1..=60 {
+        let mut debugged = server.call("inner_f", "select otter_debug.inner_f(1)");
+        let started = Instant::now();
+        debugged.stop();
+        if round == 1 {
+            eprintln!("the first stop took {:?}", started.elapsed());
+        }
+        debugged.debugging.as_ref().unwrap().stop();
+        debugged.ended();
+    }
+    server.assert_clean(1);
+}
+
+/// Whoever looks at a stopped call hears at once that it is gone.
+#[test]
+fn notices_that_the_call_was_ended() {
+    let _one = one_at_a_time();
+    for server in servers() {
+        let mut debugged = server.call("inner_f", "select otter_debug.inner_f(1)");
+        debugged.stop();
+        run(
+            &server.watcher,
+            "select pg_terminate_backend(pid) from pg_stat_activity \
+             where application_name = 'otter-debugged' and query like '%inner_f(1)%'",
+        );
+        assert!(debugged.end().error.is_some());
+        debugged.ended();
+        server.assert_clean(1);
+    }
+}

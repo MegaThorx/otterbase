@@ -185,8 +185,9 @@ Each phase ends with something usable.
 
 ## Known constraints
 
-- 7.6 needs the `pldbgapi` extension installed and preloaded on the server, so it won't
-  work on every hosted database.
+- 7.6 needs the `pldbgapi` extension installed and preloaded on the server, and a superuser, so it
+  won't work on every hosted database. It is for PostgreSQL 14 and newer, and was tried with 15 to
+  18. Records, `NEW`, and `OLD` can't be read, as the extension doesn't give them out.
 - 7.8 needs `pg_stat_statements` preloaded and enabled on the server, and for MySQL and MariaDB
   the performance schema, which MariaDB has off by default.
 - 6.7 needs a second database type, so it can't come before MySQL.

@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    features::{object_tree, query},
+    features::{debugger, object_tree, query},
     registry::{Document, DocumentEvent, Registry, Saved, TreeAction, TreeNode},
     shell,
     state::{State, connections::ConnectionsEvent},
@@ -472,6 +472,8 @@ impl ObjectTab {
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let debugged = self.connection.zip(self.object.clone());
+        let debugged = debugged.filter(|(id, object)| debugger::applies(*id, object, cx));
         let has_overview = self
             .object
             .as_ref()
@@ -514,6 +516,18 @@ impl ObjectTab {
                 )
             })
             .child(div().flex_1())
+            .when_some(debugged, |bar, (connection, object)| {
+                bar.child(
+                    Button::new("debug")
+                        .label("Debug…")
+                        .icon(IconName::Bug)
+                        .small()
+                        .ghost()
+                        .on_click(move |_, window, cx| {
+                            debugger::open(connection, object.clone(), window, cx);
+                        }),
+                )
+            })
             .when(is_ddl, |bar| {
                 bar.child(
                     Button::new("include")

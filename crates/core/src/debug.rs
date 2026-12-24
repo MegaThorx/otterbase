@@ -115,6 +115,7 @@ pub struct Plan {
     pub page: usize,
 }
 
+/// One step that comes before the last one is over counts after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// To the next statement, also if that is in another routine.

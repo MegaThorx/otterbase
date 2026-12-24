@@ -6,7 +6,7 @@
 
 mod actions;
 mod dialog;
-mod execute;
+pub mod execute;
 mod form;
 mod known;
 mod objects;

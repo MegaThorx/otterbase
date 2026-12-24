@@ -31,6 +31,13 @@ const NO_LIMITS: &str = "set statement_timeout = 0; set lock_timeout = 0; \
 /// Not every system can do that.
 const NOTICE_LOSS: &str = "set client_connection_check_interval = '2s'";
 
+/// Does nothing. The extension knows such a block as function 0.
+const NOTHING: &str = "do 'begin perform 1; end'";
+
+const NO_ROOM: &str = "The server has no room for another debugging session, so nothing ran. Its \
+    debugger only has room for 50, and doesn't notice when some of them end. An administrator has \
+    to restart the server.";
+
 /// How often to look whether the call of another session is over.
 const LOOK: Duration = Duration::from_millis(500);
 
@@ -80,6 +87,9 @@ pub async fn run(connection: Connection, plan: Plan, controls: Controls) {
         codes: HashMap::new(),
         values: BTreeMap::new(),
         has_stopped: false,
+        over: None,
+        has_place: false,
+        next: None,
     };
     let result = tokio::select! {
         biased;
@@ -145,6 +155,12 @@ struct Actor {
     /// what has changed.
     values: BTreeMap<usize, HashMap<(String, usize), Option<String>>>,
     has_stopped: bool,
+    /// The call ended while it was stopped.
+    over: Option<Option<QueryError>>,
+    /// The target has one of the places for debugged sessions.
+    has_place: bool,
+    /// A step that was asked for while the last one wasn't over.
+    next: Option<Command>,
 }
 
 impl Actor {
@@ -162,9 +178,17 @@ impl Actor {
                 sql,
                 in_transaction,
             } => self.call(sql, in_transaction).await,
-            Launch::Wait => loop {
-                self.wait_for_call().await?;
-            },
+            Launch::Wait => {
+                let target = self.connection.new_session().await;
+                let target = target.map_err(|error| QueryError::new(error.to_string()))?;
+                self.target = Some(target.clone());
+                self.reserve(&target).await?;
+                self.release(&target).await;
+                self.target = None;
+                loop {
+                    self.wait_for_call().await?;
+                }
+            }
         }
     }
 
@@ -179,9 +203,8 @@ impl Actor {
         if target.server().major >= 17 {
             target.fetch("set transaction_timeout = 0").await?;
         }
+        self.reserve(&target).await?;
         let _ = target.fetch(NOTICE_LOSS).await;
-        let rows = target.fetch("select pg_backend_pid()").await?;
-        self.pid = rows.iter().next().and_then(|row| row.parse(0));
         self.proxy = Some(Proxy::open(&self.connection, self.quiet.clone()).await?);
         // The others follow at the first stop.
         self.arm_start().await?;
@@ -235,6 +258,54 @@ impl Actor {
         Ok(())
     }
 
+    /// A session that is debugged needs one of the few places that the
+    /// extension has. If there is none, a call would just run without a stop,
+    /// with everything it does. So the session takes its place before that,
+    /// for a block that does nothing, and keeps it.
+    async fn reserve(&mut self, target: &Session) -> Result<(), Problem> {
+        let rows = target.fetch("select pg_backend_pid()").await?;
+        self.pid = rows.iter().next().and_then(|row| row.parse(0));
+        let proxy = Proxy::open(&self.connection, self.quiet.clone()).await?;
+        self.proxy = Some(proxy.clone());
+        proxy.arm(0, -1, self.pid).await?;
+        {
+            let mut block = std::pin::pin!(target.fetch(NOTHING));
+            let attach = proxy.attach(OUR_ROUND, false);
+            tokio::select! {
+                pid = attach => { pid?; }
+                over = &mut block => {
+                    over?;
+                    return Err(QueryError::new(NO_ROOM));
+                }
+            }
+            self.has_place = true;
+            self.waits = true;
+            proxy.first_stop().await?;
+            // The timer of the wait may still interrupt this and the next. The
+            // target gets both all the same, and nobody needs the answers.
+            let _ = proxy.settle().await;
+            self.waits = false;
+            tokio::select! {
+                // Nothing stops it again, so this never answers.
+                _ = proxy.step(Move::Continue) => block.await?,
+                over = &mut block => over?,
+            };
+        }
+        self.proxy = None;
+        proxy.close(&self.connection).await
+    }
+
+    /// Gives the place back. The extension only does that when a session
+    /// can't reach its proxy. The one from [`Self::reserve`] is gone, and the
+    /// session still has its breakpoint for the block.
+    async fn release(&mut self, target: &Session) {
+        if std::mem::take(&mut self.has_place) {
+            // It would write the failure to the log of the server.
+            let _ = target.fetch("set log_min_messages = fatal").await;
+            let _ = target.fetch(NOTHING).await;
+        }
+    }
+
     /// Where in the code an error happened, by the server's own account.
     async fn place_of(&self, error: Option<&QueryError>) -> Option<Breakpoint> {
         let context = error?.context.as_deref()?;
@@ -258,6 +329,7 @@ impl Actor {
         self.pid = None;
         self.waits = false;
         self.track = Track::default();
+        self.has_stopped = false;
         self.first.clear();
         self.held.clear();
         self.values.clear();
@@ -279,7 +351,7 @@ impl Actor {
         }
         self.tell(Event::Waiting);
         let commands = self.controls.commands.clone();
-        let attach = proxy.attach(THEIR_ROUND);
+        let attach = proxy.attach(THEIR_ROUND, true);
         let mut attach = std::pin::pin!(attach);
         let pid = loop {
             tokio::select! {
@@ -349,6 +421,7 @@ impl Actor {
             false => Goal::Breakpoint,
         };
         let mut step = None;
+        self.next = None;
         loop {
             self.starts.clear();
             let place = loop {
@@ -410,6 +483,10 @@ impl Actor {
     /// Lets the target go on, or waits for its first stop, until it stops
     /// again or is done.
     async fn advance(&mut self, step: Option<Move>) -> Result<Moved, Problem> {
+        if let Some(over) = self.over.take() {
+            self.waits = false;
+            return Ok(Moved::Over(over));
+        }
         let proxy = self.proxy()?;
         if let Some(step) = step {
             self.track.moves(step != Move::Continue);
@@ -421,7 +498,7 @@ impl Actor {
                 Some(step) => proxy.step(step).await,
                 None => {
                     if is_ours {
-                        proxy.attach(OUR_ROUND).await?;
+                        proxy.attach(OUR_ROUND, true).await?;
                     }
                     proxy.first_stop().await
                 }
@@ -454,6 +531,12 @@ impl Actor {
                 }
                 command = commands.recv(), if hears => match command {
                     Ok(Command::SetBreakpoints(all)) => self.breakpoints = all,
+                    Ok(
+                        command @ (Command::StepInto
+                        | Command::StepOver
+                        | Command::StepOut
+                        | Command::Continue),
+                    ) => self.next = Some(command),
                     Ok(_) => {}
                     Err(_) => hears = false,
                 },
@@ -526,14 +609,25 @@ impl Actor {
     async fn next_move(&mut self) -> Result<(Option<Move>, Goal), Problem> {
         let proxy = self.proxy()?;
         let commands = self.controls.commands.clone();
+        let events = self.call.as_ref().map(Query::events);
         let depth = self.track.depth();
         let mut shown = 0;
         loop {
-            let command = match self.is_settled {
-                true => commands.recv().await,
-                false => match timeout(SETTLE_AFTER, commands.recv()).await {
-                    Ok(command) => command,
-                    Err(_) => {
+            let command = match self.next.take() {
+                Some(next) => Ok(next),
+                None => tokio::select! {
+                    biased;
+                    command = commands.recv() => command,
+                    // What it said just before the stop may arrive late. It
+                    // can also be ended by somebody else.
+                    event = next(events.as_ref()) => {
+                        self.over = self.heard(event);
+                        match self.over {
+                            Some(_) => return Ok((Some(Move::Continue), Goal::Breakpoint)),
+                            None => continue,
+                        }
+                    }
+                    () = tokio::time::sleep(SETTLE_AFTER), if !self.is_settled => {
                         proxy.settle().await?;
                         self.is_settled = true;
                         continue;
@@ -812,9 +906,14 @@ impl Actor {
         }
         if let Some(target) = self.target.take()
             && !target.is_closed()
-            && target.transaction() != TransactionState::None
         {
-            let _ = timeout(PATIENCE, target.fetch("rollback")).await;
+            let end = async {
+                if target.transaction() != TransactionState::None {
+                    let _ = target.fetch("rollback").await;
+                }
+                self.release(&target).await;
+            };
+            let _ = timeout(PATIENCE, end).await;
         }
     }
 }
