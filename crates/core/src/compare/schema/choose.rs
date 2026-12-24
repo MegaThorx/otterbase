@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Entry, Item, Key, SchemaDiff, State, entries, key_of, owned, shell, sorted};
+use super::{Entry, GONE, Item, Key, SchemaDiff, State, entries, key_of, owned, shell, sorted};
 use crate::{
     catalog::*,
     ddl::{Change, ChangeOptions, Plan, Renames, Warning},
@@ -105,11 +105,30 @@ impl SchemaDiff {
             .map(|item| (key_of(&item.object), item))
             .collect();
         let mut users: BTreeMap<Key, Vec<Key>> = BTreeMap::new();
+        // A table and its partitions, or those that inherit from it, change
+        // together: a column of one is a column of all.
+        let mut family: BTreeMap<Key, Vec<Key>> = BTreeMap::new();
+        for (key, (_, entry)) in now.iter().chain(&wanted) {
+            for parent in entry.parents() {
+                family.entry(key.clone()).or_default().push(parent.clone());
+                family.entry(parent).or_default().push(key.clone());
+            }
+        }
         for (key, (_, entry)) in &now {
             for need in entry.needs() {
                 users.entry(key_of(&need)).or_default().push(key.clone());
             }
         }
+        // Who has a name now that something else gets.
+        let before = entries(&self.now);
+        let holders: BTreeMap<Key, &Key> = states
+            .iter()
+            .filter_map(|(key, item)| {
+                let mut object = item.object.clone();
+                object.name = item.was.clone()?;
+                Some((key_of(&object), key))
+            })
+            .collect();
         let mut open: Vec<Key> = objects.iter().map(key_of).collect();
         open.retain(|key| states.contains_key(key));
         let mut found: HashSet<Key> = open.iter().cloned().collect();
@@ -124,6 +143,14 @@ impl SchemaDiff {
                     open.push(other);
                 }
             };
+            for other in family.get(&key).into_iter().flatten() {
+                add(other.clone(), Reason::NeededBy(item.object.clone()));
+            }
+            if let Some(holder) = holders.get(&key)
+                && before.contains_key(&key)
+            {
+                add((*holder).clone(), Reason::NeededBy(item.object.clone()));
+            }
             let (old, new) = (now.get(&key), wanted.get(&key));
             if let Some((_, new)) = new {
                 let mut needs = new.needs();
@@ -137,7 +164,7 @@ impl SchemaDiff {
                     };
                     let gains = match (now.get(&need), wanted.get(&need)) {
                         (Some((_, old)), Some((_, new))) => {
-                            other.was.is_some() || !offers(new).is_subset(&offers(old))
+                            other.is_renamed() || !offers(new).is_subset(&offers(old))
                         }
                         (None, Some(_)) => true,
                         _ => false,
@@ -237,6 +264,20 @@ impl SchemaDiff {
             let Some((object, old)) = now.get(key) else {
                 continue;
             };
+            // Without a rename that takes its name over, it still has it.
+            let has = |schema: &Schema, name: &str| match old {
+                Entry::Routine(_) => schema.routines.iter().any(|r| r.name == name),
+                Entry::Type(_) => schema.data_type(name).is_some(),
+                Entry::Sequence(_) => schema.sequence(name).is_some(),
+                _ => schema.relation(name).is_some(),
+            };
+            let mut object = object.clone();
+            if let Some(name) = object.name.name.strip_suffix(GONE)
+                && let Some(schema) = base.schema(&object.name.schema)
+                && !has(schema, &object.name.name)
+            {
+                object.name.name = name.to_owned();
+            }
             let (name, detail) = (&object.name.name, object.detail.as_deref());
             if let (Entry::Extension(old), Some(server)) = (old, &mut server) {
                 server.extensions.retain(|other| other.name != old.name);
@@ -253,10 +294,13 @@ impl SchemaDiff {
             match old {
                 Entry::Relation(_) => {
                     schema.relations.retain(|other| other.name != *name);
-                    schema.sequences.retain(|other| {
-                        let owner = other.owned_by.as_ref();
-                        owner.is_none_or(|(table, _)| *table != object.name)
-                    });
+                    // They can be in another schema for a moment.
+                    for schema in schemas.values_mut() {
+                        schema.sequences.retain(|other| {
+                            let owner = other.owned_by.as_ref();
+                            owner.is_none_or(|(table, _)| *table != object.name)
+                        });
+                    }
                 }
                 Entry::Routine(old) => schema.routines.retain(|other| {
                     let is_it = other.name == *name && Some(other.signature.as_str()) == detail;
@@ -289,6 +333,22 @@ impl SchemaDiff {
             let Some((object, new)) = wanted.get(key) else {
                 continue;
             };
+            if let Entry::Relation(_) = new {
+                // Each goes to its own schema.
+                for home in &self.wanted.schemas {
+                    let Some(schema) = schemas.get_mut(&home.name) else {
+                        continue;
+                    };
+                    let of_it = |s: &&Sequence| {
+                        let owner = s.owned_by.as_ref();
+                        owner.is_some_and(|(table, _)| *table == object.name)
+                    };
+                    for sequence in home.sequences.iter().filter(of_it) {
+                        schema.sequences.retain(|other| other.name != sequence.name);
+                        schema.sequences.push(sequence.clone());
+                    }
+                }
+            }
             if let (Entry::Extension(new), Some(server)) = (new, &mut server) {
                 server.extensions.push((*new).clone());
                 server.extensions.sort_by(|a, b| a.name.cmp(&b.name));
@@ -297,14 +357,7 @@ impl SchemaDiff {
                 continue;
             };
             match *new {
-                Entry::Relation(new) => {
-                    schema.relations.push(new.clone());
-                    let sequences = owned(&self.wanted, object).into_iter().cloned();
-                    let sequences: Vec<_> = sequences.collect();
-                    let is_new = |name: &String| sequences.iter().any(|s| s.name == *name);
-                    schema.sequences.retain(|other| !is_new(&other.name));
-                    schema.sequences.extend(sequences);
-                }
+                Entry::Relation(new) => schema.relations.push(new.clone()),
                 Entry::Routine(new) => schema.routines.push(new.clone()),
                 Entry::Sequence(new) => schema.sequences.push(new.clone()),
                 Entry::Type(new) => schema.types.push(new.clone()),

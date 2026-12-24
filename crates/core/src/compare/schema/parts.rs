@@ -12,6 +12,8 @@ pub struct PartDiff {
     pub kind: Option<ObjectKind>,
     /// The name of the part, or what the setting is about.
     pub name: String,
+    /// What it is called now, if somebody said that it is the same.
+    pub was: Option<String>,
     pub state: State,
     /// What it is, in a few words of SQL. Empty if it isn't there.
     pub now: String,
@@ -41,13 +43,7 @@ pub(super) fn compare(
                 let sequences = sequences.iter().map(|s| bare_sequence(s, include));
                 sequences.collect()
             };
-            found.list(
-                ObjectKind::Sequence,
-                &owned(now.1),
-                &owned(wanted.1),
-                |s| s.name.clone(),
-                sequence_text,
-            );
+            found.sequences(&owned(now.1), &owned(wanted.1));
             if is_table(old) && is_table(new) && order_differs(old, new) {
                 notes.push(ORDER);
             }
@@ -233,6 +229,7 @@ impl Found {
             self.parts.push(PartDiff {
                 kind: None,
                 name: name.to_owned(),
+                was: None,
                 state: State::Different,
                 now: now.to_owned(),
                 wanted: wanted.to_owned(),
@@ -245,6 +242,7 @@ impl Found {
         self.parts.push(PartDiff {
             kind: None,
             name: name.to_owned(),
+            was: None,
             state: State::Different,
             now: String::new(),
             wanted: String::new(),
@@ -288,6 +286,7 @@ impl Found {
             self.parts.push(PartDiff {
                 kind: Some(kind),
                 name,
+                was: None,
                 state,
                 now: text(now),
                 wanted: text(wanted),
@@ -308,6 +307,26 @@ impl Found {
                 push(name(old), State::Extra, Some(old), None);
             }
         }
+    }
+
+    /// They go by their columns, as nobody cares what they are called.
+    fn sequences(&mut self, now: &[Sequence], wanted: &[Sequence]) {
+        let column = |sequence: &Sequence| {
+            let owner = sequence.owned_by.as_ref();
+            let column = owner.map_or("", |(_, column)| column);
+            (column.to_owned(), sequence.identity)
+        };
+        let is_plain = |sequences: &[Sequence]| {
+            let columns: std::collections::HashSet<_> = sequences.iter().map(column).collect();
+            columns.len() == sequences.len()
+        };
+        let by_column = is_plain(now) && is_plain(wanted);
+        let name = |sequence: &Sequence| match by_column {
+            true => column(sequence).0,
+            false => sequence.name.clone(),
+        };
+        let text = |s: &Sequence| format!("{} {}", s.name, sequence_text(s));
+        self.list(ObjectKind::Sequence, now, wanted, name, text);
     }
 
     fn relation(&mut self, now: &Relation, wanted: &Relation) {

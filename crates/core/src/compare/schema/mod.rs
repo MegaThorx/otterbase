@@ -81,7 +81,8 @@ pub enum State {
 pub struct Item {
     /// By the name it has afterwards.
     pub object: ObjectRef,
-    /// What it is called now, if that is something else.
+    /// What it is called now, if that is something else. An object that goes
+    /// has another name in `object` if something else takes its own.
     pub was: Option<ObjectName>,
     pub state: State,
     /// What differs inside of it.
@@ -104,6 +105,17 @@ pub struct SchemaDiff {
     items: Vec<Item>,
     dialect: &'static dyn Dialect,
 }
+
+impl Item {
+    /// Whether it, or a part of it, only gets another name.
+    pub fn is_renamed(&self) -> bool {
+        self.was.is_some() || self.parts.iter().any(|part| part.was.is_some())
+    }
+}
+
+/// What the writers put behind the name of something whose name is taken over
+/// by something else.
+const GONE: &str = " (gone)";
 
 /// Tells objects apart. Kinds that share their names share a letter.
 type Key = (char, ObjectName, String);
@@ -138,6 +150,17 @@ enum Entry<'a> {
 }
 
 impl Entry<'_> {
+    /// The table it is a partition of, or those it inherits from.
+    fn parents(&self) -> Vec<Key> {
+        let Self::Relation(table) = self else {
+            return Vec::new();
+        };
+        let parents = table.inherits.iter();
+        let parents = parents.chain(table.partition_of.iter().map(|p| &p.parent));
+        let parents = parents.map(|name| ('r', name.clone(), String::new()));
+        parents.collect()
+    }
+
     /// What has to be there before it.
     fn needs(&self) -> Vec<ObjectRef> {
         let relation = |name: &ObjectName| {
@@ -173,10 +196,9 @@ impl Entry<'_> {
 }
 
 /// A sequence that belongs to a column goes along with its table.
-fn is_owned(schema: &Schema, sequence: &Sequence) -> bool {
-    sequence.owned_by.as_ref().is_some_and(|(table, _)| {
-        table.schema == schema.name && schema.relation(&table.name).is_some()
-    })
+fn is_owned(catalog: &Catalog, sequence: &Sequence) -> bool {
+    let owner = sequence.owned_by.as_ref();
+    owner.is_some_and(|(table, _)| catalog.relation(table).is_some())
 }
 
 /// Every object of the user's, without those that are part of another one.
@@ -207,7 +229,7 @@ fn entries(catalog: &Catalog) -> BTreeMap<Key, (ObjectRef, Entry<'_>)> {
             );
         }
         for item in schema.sequences.iter().filter(|s| own(&s.extension)) {
-            if !is_owned(schema, item) {
+            if !is_owned(catalog, item) {
                 let object = ObjectRef::new(ObjectKind::Sequence, name(&item.name));
                 add(object, Entry::Sequence(item));
             }
@@ -361,11 +383,12 @@ impl SchemaDiff {
                 });
                 continue;
             };
-            let (parts, notes) = parts::compare(
+            let (mut parts, notes) = parts::compare(
                 (*old, &owned(&self.renamed, object)),
                 (*new, &owned(&self.wanted, object)),
                 self.include,
             );
+            self.name_parts(object, &mut parts);
             let state = match parts.is_empty() {
                 true => State::Same,
                 false => State::Different,
@@ -397,7 +420,44 @@ impl SchemaDiff {
         items
     }
 
+    /// Adds the columns and labels that have another name now.
+    fn name_parts(&self, object: &ObjectRef, parts: &mut Vec<PartDiff>) {
+        for part in parts.iter_mut() {
+            if let Some(name) = part.name.strip_suffix(GONE) {
+                part.name = name.to_owned();
+            }
+        }
+        let old = self.old_name(object);
+        let old = old.unwrap_or_else(|| object.name.clone());
+        let columns = self.renames.columns.iter();
+        let columns = columns.map(|part| (ObjectKind::Column, part));
+        let labels = self.renames.labels.iter();
+        let labels = labels.map(|part| (object.kind, part));
+        for (kind, (of, was, is)) in columns.chain(labels) {
+            if *of != old || was == is {
+                continue;
+            }
+            let found = parts.iter_mut().find(|part| {
+                part.kind == Some(kind) && part.name == *is && part.state == State::Different
+            });
+            match found {
+                Some(part) => part.was = Some(was.clone()),
+                None => parts.push(PartDiff {
+                    kind: Some(kind),
+                    name: is.clone(),
+                    was: Some(was.clone()),
+                    state: State::Different,
+                    now: was.clone(),
+                    wanted: is.clone(),
+                }),
+            }
+        }
+    }
+
     fn old_name(&self, object: &ObjectRef) -> Option<ObjectName> {
+        if let Some(name) = object.name.name.strip_suffix(GONE) {
+            return Some(ObjectName::new(object.name.schema.clone(), name));
+        }
         let mut renames = self.renames.objects.iter();
         let found = renames.find(|(old, new)| {
             let renamed = ObjectRef {
@@ -412,13 +472,10 @@ impl SchemaDiff {
 
 /// The sequences that belong to a table.
 fn owned<'a>(catalog: &'a Catalog, object: &ObjectRef) -> Vec<&'a Sequence> {
-    let Some(schema) = catalog.schema(&object.name.schema) else {
-        return Vec::new();
-    };
     if !matches!(object.kind, ObjectKind::Relation(_)) {
         return Vec::new();
     }
-    let sequences = schema.sequences.iter();
+    let sequences = catalog.schemas.iter().flat_map(|schema| &schema.sequences);
     let of_it = |sequence: &&Sequence| {
         let owner = sequence.owned_by.as_ref();
         owner.is_some_and(|(table, _)| *table == object.name)
