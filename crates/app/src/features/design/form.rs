@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use crate::features::query::completion;
 
-const LABEL_WIDTH: Pixels = px(120.);
+const LABEL_WIDTH: Pixels = px(104.);
 /// More suggestions than anybody reads.
 const SUGGESTED: usize = 9;
 
@@ -589,15 +589,15 @@ impl<M: 'static> Form<M> {
             (Kind::List { get, set, options }, _) => self.list(&id, get, set, options, cx),
             (Kind::Button { icon, act }, _) => {
                 let act = act.clone();
-                Button::new(id.clone())
+                let button = Button::new(id.clone())
                     .label(field.label.clone())
                     .icon(*icon)
                     .small()
                     .ghost()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.act(id.clone(), &act, window, cx);
-                    }))
-                    .into_any_element()
+                    }));
+                h_flex().child(button).into_any_element()
             }
             (Kind::Note(text), _) => div()
                 .text_sm()
@@ -784,6 +784,8 @@ impl<M: 'static> Form<M> {
                 let (checked, set) = (get(&self.model), set.clone());
                 let text = div()
                     .id(SharedString::from(format!("text {id}")))
+                    .flex_1()
+                    .min_w_0()
                     .text_sm()
                     .cursor_pointer()
                     .child(label)

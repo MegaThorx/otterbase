@@ -26,7 +26,7 @@ use crate::{
 };
 
 const ROW: Pixels = px(32.);
-const DETAILS: Pixels = px(400.);
+const DETAILS: Pixels = px(360.);
 
 /// The columns of the list of columns. A share of the width, or a width.
 const COLUMNS: [(&str, &str, Width); 6] = [
@@ -209,14 +209,14 @@ impl TableDesigner {
         let selected = model.selected == ix;
         let default = match &column.column.generated {
             Generated::No => column.column.default.clone().unwrap_or_default(),
-            Generated::IdentityAlways => "Counted, always".into(),
-            Generated::IdentityByDefault => "Counted, if left out".into(),
+            Generated::IdentityAlways => "Identity, always".into(),
+            Generated::IdentityByDefault => "Identity, by default".into(),
             Generated::Stored(sql) | Generated::Virtual(sql) => format!("= {sql}"),
         };
         let is_written = matches!(column.column.generated, Generated::No);
         let texts = [
             column.name.to_owned(),
-            column.column.type_name.clone(),
+            short_type(&column.column.type_name),
             String::new(),
             String::new(),
             model.design.shown(model.ddl, &default),
@@ -549,6 +549,15 @@ impl TableDesigner {
                 )
             })
     }
+}
+
+/// The usual short names, as the long ones rarely fit.
+fn short_type(name: &str) -> String {
+    name.replace("timestamp with time zone", "timestamptz")
+        .replace("timestamp without time zone", "timestamp")
+        .replace("time with time zone", "timetz")
+        .replace("time without time zone", "time")
+        .replace("character varying", "varchar")
 }
 
 /// So that one can go on typing after something was added.

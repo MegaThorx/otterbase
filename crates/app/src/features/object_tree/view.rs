@@ -410,13 +410,17 @@ impl Render for ObjectTree {
                     .children(nothing)
                     .child(list)
                     .vertical_scrollbar(&self.scroll)
-                    .context_menu(move |menu, _, cx| {
+                    .context_menu(move |menu, window, cx| {
                         let node = this.update(cx, |this, _| {
                             let row = this.context.take().or(this.selected)?;
                             this.rows[this.index_of(row)?].node.clone()
                         });
                         match node.ok().flatten() {
-                            Some(node) => context_menu(&node, menu, cx),
+                            Some(node) => {
+                                let height = window.viewport_size().height - px(40.);
+                                let menu = menu.scrollable(true).max_h(height);
+                                context_menu(&node, menu, cx)
+                            }
                             None => menu,
                         }
                     }),

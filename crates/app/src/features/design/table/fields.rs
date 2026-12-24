@@ -518,13 +518,13 @@ fn column_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         "Value",
         |m: &Model| {
             let mut all = vec![
-                ("no".into(), "Written by hand".into()),
-                ("always".into(), "Counted, always".into()),
-                ("default".into(), "Counted, if left out".into()),
-                ("stored".into(), "Computed and stored".into()),
+                ("no".into(), "Plain".into()),
+                ("always".into(), "Identity, always".into()),
+                ("default".into(), "Identity, by default".into()),
+                ("stored".into(), "Computed, stored".into()),
             ];
             if m.major >= 18 {
-                all.push(("virtual".into(), "Computed when read".into()));
+                all.push(("virtual".into(), "Computed, virtual".into()));
             }
             all
         },
@@ -727,7 +727,7 @@ fn key_fields(ix: usize) -> Vec<Field<Model>> {
         ),
         Field::flag(
             format!("key deferrable {ix}"),
-            "Can be checked at the end of a transaction",
+            "Deferrable",
             move |m| of(m).deferrable,
             move |m, on| {
                 on_constraint(ix, |key| {
@@ -738,7 +738,7 @@ fn key_fields(ix: usize) -> Vec<Field<Model>> {
         ),
         Field::flag(
             format!("key deferred {ix}"),
-            "Is checked there unless told otherwise",
+            "Initially deferred",
             move |m| of(m).initially_deferred,
             move |m, on| {
                 on_constraint(ix, |key| {
@@ -773,11 +773,11 @@ fn comment(
 }
 
 const ACTIONS: [(ForeignKeyAction, &str); 5] = [
-    (ForeignKeyAction::NoAction, "Refuse"),
-    (ForeignKeyAction::Restrict, "Refuse at once"),
-    (ForeignKeyAction::Cascade, "Do the same here"),
-    (ForeignKeyAction::SetNull, "Set to NULL"),
-    (ForeignKeyAction::SetDefault, "Set to default"),
+    (ForeignKeyAction::NoAction, "NO ACTION"),
+    (ForeignKeyAction::Restrict, "RESTRICT"),
+    (ForeignKeyAction::Cascade, "CASCADE"),
+    (ForeignKeyAction::SetNull, "SET NULL"),
+    (ForeignKeyAction::SetDefault, "SET DEFAULT"),
 ];
 
 fn on_foreign_key(ix: usize, act: impl Fn(&mut ForeignKey)) -> impl Fn(&mut Model) {
@@ -908,7 +908,7 @@ fn foreign_key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
     }
     fields.push(Field::button(
         format!("fk add {ix}"),
-        "Add a pair of columns",
+        "Add a column",
         IconName::Plus,
         move |m| {
             on_foreign_key(ix, |fk| {
@@ -949,7 +949,7 @@ fn foreign_key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
     fields.extend([
         Field::flag(
             format!("fk deferrable {ix}"),
-            "Can be checked at the end of a transaction",
+            "Deferrable",
             move |m| of(m).deferrable,
             move |m, on| {
                 on_foreign_key(ix, |key| {
@@ -960,7 +960,7 @@ fn foreign_key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         ),
         Field::flag(
             format!("fk deferred {ix}"),
-            "Is checked there unless told otherwise",
+            "Initially deferred",
             move |m| of(m).initially_deferred,
             move |m, on| {
                 on_foreign_key(ix, |key| {
@@ -971,7 +971,7 @@ fn foreign_key_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         ),
         Field::flag(
             format!("fk validated {ix}"),
-            "Also holds for the rows that are there",
+            "Checked for existing rows",
             move |m| of(m).validated,
             move |m, on| on_foreign_key(ix, |key| key.validated = on)(m),
         ),
@@ -1008,7 +1008,7 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         .placeholder("Chosen by the server"),
         Field::code(
             format!("index keys {ix}"),
-            "Sorted by",
+            "Columns",
             2.,
             Model::scope,
             move |m| index_text(m, &of(m)),
@@ -1039,7 +1039,7 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         ),
         Field::list(
             format!("index include {ix}"),
-            "Also contains",
+            "Include",
             |m: &Model| m.design.names.clone(),
             move |m| m.names(&of(m).included),
             move |m, names| {
@@ -1049,7 +1049,7 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
         ),
         Field::code(
             format!("index where {ix}"),
-            "Only rows where",
+            "Where",
             2.,
             Model::scope,
             move |m| m.shown(inner(&of(m).predicate.unwrap_or_default())),
@@ -1067,7 +1067,7 @@ fn index_fields(model: &Model, ix: usize) -> Vec<Field<Model>> {
     if model.major >= 15 && of(model).unique {
         fields.push(Field::flag(
             format!("index nulls {ix}"),
-            "NULL only once",
+            "NULLs aren't distinct",
             move |m| of(m).nulls_not_distinct,
             move |m, on| on_index(ix, |index| index.nulls_not_distinct = on)(m),
         ));
@@ -1169,13 +1169,13 @@ fn policy_fields(ix: Option<usize>) -> Vec<Field<Model>> {
     let mut fields = vec![
         Field::flag(
             "row security",
-            "Rows are only seen and changed as policies allow",
+            "Row level security",
             |m: &Model| m.design.table.row_security,
             |m, on| m.design.table.row_security = on,
         ),
         Field::flag(
             "force row security",
-            "This also holds for the owner of the table",
+            "Also for the owner of the table",
             |m: &Model| m.design.table.force_row_security,
             |m, on| m.design.table.force_row_security = on,
         ),
@@ -1243,7 +1243,7 @@ fn policy_fields(ix: Option<usize>) -> Vec<Field<Model>> {
         ),
         Field::code(
             format!("policy using {ix}"),
-            "Rows that count",
+            "Using",
             3.,
             Model::scope,
             move |m| m.shown(inner(&of(m).using.unwrap_or_default())),
@@ -1254,7 +1254,7 @@ fn policy_fields(ix: Option<usize>) -> Vec<Field<Model>> {
         ),
         Field::code(
             format!("policy check {ix}"),
-            "Rows to write",
+            "With check",
             3.,
             Model::scope,
             move |m| m.shown(inner(&of(m).check.unwrap_or_default())),
@@ -1311,7 +1311,7 @@ fn table_fields(model: &Model) -> Vec<Field<Model>> {
         ),
         Field::flag(
             "table unlogged",
-            "Unlogged: faster, but empty after a crash of the server",
+            "Unlogged, so faster, but empty after a crash",
             |m: &Model| m.design.table.unlogged,
             |m, on| m.design.table.unlogged = on,
         ),
