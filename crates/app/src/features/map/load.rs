@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use gpui_kit::AsyncApp;
 use otterbase_core::{
-    Connection,
+    Connection, TypeCategory,
     geo::{Bounds, Colors, Geometry, Place, colors, to_degrees},
 };
 
@@ -25,7 +25,13 @@ pub fn columns(model: &Model) -> Vec<usize> {
             let name = name.split('(').next().unwrap_or(name);
             let name = name.rsplit('.').next().unwrap_or(name);
             let name = name.trim_matches('"');
-            name.eq_ignore_ascii_case("geometry") || name.eq_ignore_ascii_case("geography")
+            // The columns of tables in MySQL say which shapes they take, such as
+            // `point`. That one of Postgres is something else, and has a number.
+            let is_of_mysql =
+                column.info.type_id == 0 && column.info.category == TypeCategory::Geometry;
+            is_of_mysql
+                || name.eq_ignore_ascii_case("geometry")
+                || name.eq_ignore_ascii_case("geography")
         })
         .map(|(ix, _)| ix)
         .collect()

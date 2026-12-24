@@ -11,7 +11,7 @@ use otterbase_core::{
 use otterbase_store::Store;
 use uuid::Uuid;
 
-use super::document::MapDocument;
+use super::{document::MapDocument, load};
 use crate::{
     features::{
         query::{self, QueryEditor},
@@ -269,7 +269,13 @@ fn unknown_places_get_a_grid(cx: &mut TestAppContext) {
 }
 
 fn mysql_shapes(variable: &str, cx: &mut TestAppContext) {
-    let Some((mut app, id)) = start(variable, &[], cx) else {
+    let sql = [
+        "drop database if exists jobs_map",
+        "create database jobs_map",
+        "create table jobs_map.t (id int primary key, spot point, area polygon)",
+        "insert into jobs_map.t values (1, st_geomfromtext('POINT(1 2)'), null)",
+    ];
+    let Some((mut app, id)) = start(variable, &sql, cx) else {
         return;
     };
     run(
@@ -286,6 +292,15 @@ fn mysql_shapes(variable: &str, cx: &mut TestAppContext) {
             (Place::Plain, true)
         );
         assert_eq!(shapes.shapes.iter().flatten().count(), 2);
+    });
+    // Tables say more about their columns than the results of queries.
+    let table = app.update(|window, cx| {
+        let name = ObjectName::new("jobs_map", "t");
+        table_data::open(id, name, Filter::default(), window, cx)
+    });
+    app.wait(|_, cx| {
+        let grid = table.read(cx).results.read(cx).grid.read(cx);
+        load::columns(&grid.snapshot(cx)) == [1, 2]
     });
 }
 
