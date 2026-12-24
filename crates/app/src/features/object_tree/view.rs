@@ -410,7 +410,9 @@ impl Render for ObjectTree {
                     .children(nothing)
                     .child(list)
                     .vertical_scrollbar(&self.scroll)
-                    .context_menu(move |menu, _, cx| {
+                    .context_menu(move |menu, window, cx| {
+                        // Otherwise a long menu hides its end, even with room left.
+                        let menu = menu.max_h(window.viewport_size().height - px(40.));
                         let node = this.update(cx, |this, _| {
                             let row = this.context.take().or(this.selected)?;
                             this.rows[this.index_of(row)?].node.clone()
