@@ -574,4 +574,6 @@ fn creates_the_extension(cx: &mut TestAppContext) {
         .app
         .wait(|window, _| window.try_find_by_label("Create extension").is_none());
     assert_eq!(setup.sql(count), "1");
+    // It goes on with what was asked for.
+    setup.app.wait(|window, cx| window.has_active_dialog(cx));
 }

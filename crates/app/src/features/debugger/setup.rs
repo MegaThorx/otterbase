@@ -10,10 +10,14 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::debug::Readiness;
+use otterbase_core::{catalog::Introspect, debug::Readiness};
 
 use super::DebuggerTab;
-use crate::{features::admin::actions::change, state::notices, ui};
+use crate::{
+    features::admin::actions::change,
+    state::{State, notices},
+    ui,
+};
 
 struct Step {
     is_done: bool,
@@ -201,7 +205,16 @@ impl DebuggerTab {
             // search path, and so no schema for the extension.
             let result = change(&connection, &[sql], cx).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(Some(_)) => this.load(false, window, cx),
+                Ok(Some(_)) => {
+                    let id = connection.profile().id;
+                    let catalogs = State::global(cx).catalogs.clone();
+                    let what = Introspect {
+                        server_objects: true,
+                        ..Introspect::default()
+                    };
+                    catalogs.update(cx, |catalogs, cx| catalogs.read(id, what, cx));
+                    this.load(true, window, cx);
+                }
                 Ok(None) => {}
                 Err(error) => {
                     notices::error("The extension wasn't created", error.message, cx);
