@@ -3,6 +3,7 @@
 mod actions;
 mod contents;
 mod drag;
+mod hint;
 mod memory;
 mod rows;
 #[cfg(test)]
@@ -13,7 +14,10 @@ use std::{collections::HashSet, time::Duration};
 
 use gpui_kit::{
     base::dock::DockPlacement,
-    component::input::{InputEvent, InputState},
+    component::{
+        input::{InputEvent, InputState},
+        menu::PopupMenu,
+    },
     prelude::*,
     *,
 };
@@ -95,6 +99,8 @@ pub struct ObjectTree {
     active: Option<Uuid>,
     /// The row that was clicked with the right button.
     context: Option<u64>,
+    /// The menu that was last opened for a row.
+    menu: Option<WeakEntity<PopupMenu>>,
     filter: Entity<InputState>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -147,6 +153,7 @@ impl Tool for ObjectTree {
             selected: None,
             active: None,
             context: None,
+            menu: None,
             filter,
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
