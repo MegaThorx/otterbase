@@ -168,16 +168,29 @@ fn leaves_alone_what_is_being_typed(cx: &mut TestAppContext) {
 fn finds_wrong_names_before_anything_has_run(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     let schema = format!("assist_{}", Uuid::new_v4().simple());
-    let sql = format!("select o.nme from {schema}.otters o;\nselect * from {schema}.rivers");
+    let (otters, rivers) = (format!("otters_{schema}"), format!("rivers_{schema}"));
+    let sql = format!("select o.nme from {schema}.{otters} o;\nselect * from {schema}.{rivers}");
     let editor = tab(&mut app, &sql);
     let Some(id) = connect(&mut app) else { return };
     // Whoever made the schema wasn't us: the catalog is out of date.
-    let make = format!("create schema {schema}; create table {schema}.otters (id int, name text)");
+    let make =
+        format!("create schema {schema}; create table {schema}.{otters} (id int, name text)");
     behind_the_scenes(&mut app, id, &make);
+    // It may have looked just before, when there was no such schema.
+    app.update(|_, cx| {
+        editor.update(cx, |this, cx| {
+            this.forget_answers();
+            this.check_again(cx);
+        });
+    });
+    app.wait(|_, cx| {
+        let mut problems = editor.read(cx).problems();
+        problems.any(|one| one.message.contains("nme"))
+    });
 
     let found = wait_for_marks(&mut app, &editor, 2);
     assert!(found[0].starts_with("nme:"), "{found:?}");
-    assert!(found[1].contains("rivers"), "{found:?}");
+    assert!(found[1].contains(&rivers), "{found:?}");
 
     // The closest name is the first fix.
     put_cursor(&mut app, &editor, "select o.n".len());
@@ -190,7 +203,7 @@ fn finds_wrong_names_before_anything_has_run(cx: &mut TestAppContext) {
 
     // Somebody makes the other table, which nobody tells us. The next look
     // notices it, and says nothing wrong until then.
-    let make = format!("create table {schema}.rivers (id int, river text)");
+    let make = format!("create table {schema}.{rivers} (id int, river text)");
     behind_the_scenes(&mut app, id, &make);
     app.update(|_, cx| editor.update(cx, |this, _| this.forget_answers()));
     put_cursor(&mut app, &editor, 0);
@@ -206,9 +219,12 @@ fn knows_what_the_tab_has_made(cx: &mut TestAppContext) {
         return;
     }
     let schema = format!("assist_{}", Uuid::new_v4().simple());
+    // Names of their own: while others change something with the same name,
+    // nothing is said about it.
+    let (table, temp) = (format!("t_{schema}"), format!("temp_{schema}"));
     let editor = tab(
         &mut app,
-        &format!("select a, b from {schema}.t; select a, b from assist_temp"),
+        &format!("select a, b from {schema}.{table}; select a, b from {temp}"),
     );
     // Neither is there yet.
     wait_for_marks(&mut app, &editor, 2);
@@ -220,8 +236,8 @@ fn knows_what_the_tab_has_made(cx: &mut TestAppContext) {
     // Others don't see the first table until it is committed, and never the
     // second one.
     let make = format!(
-        "create temp table assist_temp (a int); begin; create schema {schema}; \
-         create table {schema}.t (a int)"
+        "create temp table {temp} (a int); begin; create schema {schema}; \
+         create table {schema}.{table} (a int)"
     );
     run(&mut app, &make);
     assert!(marks(&mut app, &editor).is_empty());
