@@ -513,6 +513,40 @@ fn tables_work_as_before() {
     }
 }
 
+/// Keys of MySQL are often larger than what counts up elsewhere, and whatever
+/// refers to them needs the same type.
+#[test]
+fn unsigned_keys_can_be_referred_to() {
+    let places = Place::all();
+    let to = places.iter().find(|place| place.is_postgres()).unwrap();
+    for from in places.iter().filter(|place| !place.is_postgres()) {
+        from.schema("copy_unsigned");
+        run(
+            &from.session,
+            "create table copy_unsigned.a (id bigint unsigned auto_increment primary key, \
+             up bigint unsigned, other bigint unsigned, foreign key (up) references copy_unsigned.a (id)); \
+             create table copy_unsigned.b (a bigint unsigned primary key, \
+             foreign key (a) references copy_unsigned.a (id)); \
+             create table copy_unsigned.c (b bigint unsigned, \
+             foreign key (b) references copy_unsigned.b (a)); \
+             insert into copy_unsigned.a values (1, null, 18446744073709551615), (2, 1, null); \
+             insert into copy_unsigned.b values (2); insert into copy_unsigned.c values (2)",
+        );
+        to.schema("copy_unsigned");
+        let table = |name: &str| {
+            let name = ObjectName::new("copy_unsigned", name);
+            CopyTable::new(name.clone(), name)
+        };
+        let job = CopyTables::new(["a", "b", "c"].map(table).to_vec());
+        assert_eq!(copy(from, to, &job).unwrap().rows, 4);
+        let sql = "select count(*) from pg_constraint where contype = 'f' \
+                   and connamespace = 'copy_unsigned'::regnamespace";
+        assert_eq!(texts(to, sql), ["3"]);
+        from.drop_schema("copy_unsigned");
+        to.drop_schema("copy_unsigned");
+    }
+}
+
 /// Whatever goes wrong, the old table stays as it was, and nothing else is
 /// left behind.
 #[test]

@@ -396,7 +396,6 @@ impl Planner<'_> {
 
     fn role(&self, table: &CopyTable, relation: &Relation, name: &str) -> Role {
         let has = |columns: &[String]| columns.iter().any(|column| column == name);
-        let column = relation.column(name);
         let is_index = |index: &Index| {
             (index.unique || self.job.indexes)
                 && index.columns.iter().flatten().any(|column| column == name)
@@ -422,8 +421,29 @@ impl Planner<'_> {
                             .iter()
                             .any(|key| key.references == table.from && has(&key.referenced_columns))
                     })),
-            is_numbered: column.is_some_and(|column| self.is_numbered(column)),
+            is_numbered: self.counts(relation, name, &mut Vec::new()),
         }
+    }
+
+    /// Whether a column counts up, or refers to one that does and so needs the
+    /// same type.
+    fn counts(&self, relation: &Relation, name: &str, seen: &mut Vec<ObjectName>) -> bool {
+        if relation.column(name).is_some_and(|c| self.is_numbered(c)) {
+            return true;
+        }
+        let keys = relation.foreign_keys.iter();
+        keys.filter(|_| self.job.foreign_keys).any(|key| {
+            let pairs = key.columns.iter().zip(&key.referenced_columns);
+            pairs.filter(|(own, _)| *own == name).any(|(_, other)| {
+                let place = ObjectName::new(key.references.to_string(), other);
+                if seen.contains(&place) {
+                    return false;
+                }
+                seen.push(place);
+                let there = self.source.relation(&key.references);
+                there.is_some_and(|there| self.counts(there, other, seen))
+            })
+        })
     }
 
     fn is_numbered(&self, column: &Column) -> bool {
