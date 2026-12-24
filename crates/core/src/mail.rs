@@ -219,6 +219,9 @@ fn explain(server: &MailServer, error: &SmtpError) -> String {
     if error.is_permanent() || error.is_transient() {
         return format!("The mail server refused it: {detail}.");
     }
+    if server.security == MailSecurity::Tls && detail.contains("InvalidContentType") {
+        return format!("The server at {place} starts without encryption. Try STARTTLS.");
+    }
     if error.is_tls() || detail.to_lowercase().contains("certificate") {
         return format!("There is no safe connection to {place}: {detail}.");
     }
