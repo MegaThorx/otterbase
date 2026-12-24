@@ -74,6 +74,14 @@ impl Introspect {
 
     /// One object with everything that a change of it can affect.
     pub fn with_dependents(object: &ObjectRef) -> Self {
+        // The server looks after all that uses a schema. If more were read,
+        // whatever others do anywhere would look like a change of it.
+        if object.kind == ObjectKind::Schema {
+            return Self {
+                server_objects: false,
+                ..Self::object(object)
+            };
+        }
         Self {
             schemas: Schemas::User,
             dependents: true,

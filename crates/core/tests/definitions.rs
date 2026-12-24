@@ -300,6 +300,32 @@ fn text_that_makes_no_sense_is_refused() {
     });
 }
 
+/// Only what happens inside of a schema matters to a change of it.
+#[test]
+fn a_schema_changes_while_others_work_elsewhere() {
+    on_each("schema_busy", |server| {
+        let shop = Shop::new(server, SHOP);
+        let object = ObjectRef::schema("shop");
+        let rename = |opened: &Opened, name: &str| {
+            let new = ObjectName::new(name, "");
+            let changed = Changed::rename(shop.ddl, &opened.catalog, &opened.object, &new);
+            changed.unwrap().plan(shop.ddl, &opened.options()).unwrap()
+        };
+        let opened = Opened::new(&shop, object.clone());
+        run(shop.session(), "create table reports.others (id int)");
+        let role = format!("otterbase_schema_busy_{}", std::process::id());
+        run(shop.session(), &format!("create role {role}"));
+        let renamed = opened.run(rename(&opened, "store"));
+        run(shop.session(), &format!("drop role {role}"));
+        renamed.unwrap_or_else(|error| panic!("{error}"));
+
+        let opened = Opened::new(&shop, ObjectRef::schema("store"));
+        run(shop.session(), "create table store.others (id int)");
+        let refused = opened.run(rename(&opened, "shop"));
+        assert!(matches!(refused, Err(ApplyError::Changed(_))));
+    });
+}
+
 #[test]
 fn small_changes_and_types() {
     on_each("edits", |server| {
