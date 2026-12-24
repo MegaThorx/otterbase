@@ -13,7 +13,7 @@ use bytes::Bytes;
 use super::{
     Content, Control, ErrorKind, JobError, Restore, RestoreErrors, export::closed, open_input,
 };
-use crate::{Connection, Dialect, Origin, QueryEvent, Request, Session, dialect::Isolation};
+use crate::{Connection, Dialect, Origin, QueryEvent, Request, Session, dialect::StatementClass};
 
 pub fn restore(
     job: &Restore,
@@ -26,14 +26,22 @@ pub fn restore(
         ));
     }
     let session = super::import::open(connection, control)?;
+    let dialect = connection.dialect();
     let run = |sql: &str| control.wait(session.fetch(sql));
     let in_one = job.on_error == RestoreErrors::TakeBack;
     if in_one {
-        run(&connection.dialect().begin(Isolation::Default))??;
+        run(dialect.begin_writing())??;
+        if let Some(defer) = dialect.defer_keys() {
+            run(defer)??;
+        }
     }
     let mut reader = Reader::open(&job.file, control)?;
     let mut problems = Vec::new();
-    while let Some(statement) = reader.statement(connection.dialect())? {
+    while let Some(statement) = reader.statement(dialect)? {
+        // The file's own transaction would end this one too early.
+        if in_one && is_frame(&statement.sql, dialect) {
+            continue;
+        }
         let first = statement.line;
         let done = match statement.has_rows {
             true => copy(&statement.sql, &session, &mut reader, control),
@@ -56,6 +64,14 @@ pub fn restore(
         run("commit")??;
     }
     Ok(problems)
+}
+
+/// Whether the statement begins or ends a transaction.
+fn is_frame(sql: &str, dialect: &dyn Dialect) -> bool {
+    let first: String = sql.chars().take_while(char::is_ascii_alphabetic).collect();
+    let words = ["begin", "start", "commit", "end"];
+    dialect.classify(sql) == StatementClass::Transaction
+        && words.iter().any(|word| first.eq_ignore_ascii_case(word))
 }
 
 fn execute(sql: &str, session: &Session, control: &Control) -> Result<(), JobError> {

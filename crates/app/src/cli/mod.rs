@@ -451,7 +451,16 @@ fn list_contents(args: &RestoreArgs) -> Result<u8, Failure> {
             "This is a file with SQL. Read it to see what is in it.",
         ));
     }
-    let tools = driver::ALL.iter().find_map(|driver| driver.backup_tools());
+    let mut start = Vec::new();
+    if let Ok(input) = std::fs::File::open(&file) {
+        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(input, 512), &mut start);
+    }
+    // A copy of a database is for the driver that knows it.
+    let mut drivers = driver::ALL.iter();
+    let own = drivers.find(|driver| driver.starts_file(&start));
+    let tools = own
+        .or(driver::ALL.first())
+        .and_then(|driver| driver.backup_tools());
     let tools = tools.ok_or_else(|| Failure::usage("Backups aren't supported here."))?;
     let archive = Running::start(move |control| tools.contents(&file, folder.as_deref(), control));
     let archive = archive.result_blocking()?;

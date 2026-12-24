@@ -18,10 +18,10 @@ use super::{
     text::CsvOptions,
 };
 use crate::{
-    Connection, Dialect, Session, TypeCategory,
+    Cell, Connection, Dialect, Session, Storage, TypeCategory,
     catalog::{ConstraintKind, Generated, ObjectName},
     data::TableDetails,
-    dialect::{Isolation, OnConflict},
+    dialect::OnConflict,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,7 +300,7 @@ impl Import {
         // begun before.
         let takes_back = connection.capabilities().transactional_ddl;
         if takes_back {
-            run(&dialect.begin(Isolation::Default))?;
+            run(dialect.begin_writing())?;
         }
         if let Some(new) = &self.create {
             run(&new.create(&self.table, dialect))?;
@@ -336,7 +336,7 @@ impl Import {
             Ok(())
         };
         if !has_begun {
-            run(&dialect.begin(Isolation::Default))?;
+            run(dialect.begin_writing())?;
         }
         if self.truncate {
             let table = dialect.qualified_name(&self.table.schema, &self.table.name);
@@ -350,6 +350,7 @@ impl Import {
         let mut loader = Loader::new(session, control, place, !in_one)?;
         let mut state = State {
             job: self,
+            dialect,
             imported: Imported::default(),
             rejects,
             places: Vec::new(),
@@ -392,7 +393,7 @@ impl Import {
                 }
                 Item::Row(record) => {
                     state.imported.read += 1;
-                    match self.convert(record, &state.places, types, &mut rows) {
+                    match self.convert(record, state, types, &mut rows) {
                         Ok(()) if state.rejects.is_some() => originals.push(record.clone()),
                         Ok(()) => {}
                         Err(reason) => {
@@ -438,7 +439,7 @@ impl Import {
             match column.generated {
                 Generated::Stored(_) | Generated::Virtual(_) => {
                     return Err(JobError::invalid(format!(
-                        "The server computes “{to}” by itself, so it can't be imported."
+                        "The database computes “{to}” by itself, so it can't be imported."
                     )));
                 }
                 Generated::IdentityAlways => overrides_identity = true,
@@ -448,6 +449,7 @@ impl Import {
                 type_name: column.type_name.clone(),
                 category: column.category,
                 from_json: matches!(self.format, InputFormat::Json(_)),
+                dynamic: connection.dialect().has_dynamic_types(),
             });
         }
         let mut is_ambiguous = false;
@@ -457,7 +459,8 @@ impl Import {
                 .insert_ending(&OnConflict::Skip, std::slice::from_ref(&self.table.name))
                 .is_some()
         {
-            is_ambiguous = self.is_ambiguous(key, &details)?;
+            is_ambiguous =
+                self.is_ambiguous(key, &details)? && !connection.dialect().finds_by_given_key();
         }
         let place = Place {
             table: self.table.clone(),
@@ -522,14 +525,31 @@ impl Import {
     fn convert(
         &self,
         record: &Record,
-        places: &[usize],
+        state: &State,
         types: &[Wanted],
         rows: &mut Rows,
     ) -> Result<(), String> {
-        for ((place, wanted), column) in places.iter().zip(types).zip(&self.columns) {
+        for ((place, wanted), column) in state.places.iter().zip(types).zip(&self.columns) {
             let (text, kind) = record.get(*place);
-            match convert(text, kind, wanted, &self.values) {
-                Ok(value) => rows.cell(value.as_deref()),
+            let value = convert(text, kind, wanted, &self.values);
+            let value = value.and_then(|value| {
+                let lost = value
+                    .as_deref()
+                    .and_then(|value| state.dialect.loses(&wanted.type_name, value));
+                lost.map_or(Ok(value), |lost| Err(lost.to_owned()))
+            });
+            match value {
+                Ok(value) => {
+                    // These formats tell the text “5” from the number.
+                    let is_text = wanted.dynamic
+                        && kind == CellKind::Quoted
+                        && wanted.category != TypeCategory::Binary
+                        && matches!(self.format, InputFormat::Json(_) | InputFormat::Excel(_));
+                    rows.stored_cell(Cell {
+                        text: value.as_deref(),
+                        storage: is_text.then_some(Storage::Text),
+                    });
+                }
                 Err(problem) => {
                     rows.discard_row();
                     let short: String = text.chars().take(80).collect();
@@ -548,7 +568,7 @@ impl Import {
 pub(super) fn clear(dialect: &dyn Dialect, table: &str, commit: Commit) -> String {
     match commit {
         Commit::AtEnd => dialect.clear_table(table),
-        Commit::EachBatch => format!("truncate table {table}"),
+        Commit::EachBatch => dialect.truncate_table(table),
     }
 }
 
@@ -571,6 +591,7 @@ pub(super) fn describe(
 /// What changes while the file is read.
 struct State<'a> {
     job: &'a Import,
+    dialect: &'static dyn Dialect,
     imported: Imported,
     rejects: Option<&'a mut Rejects>,
     /// The column of the file for each one of the table.

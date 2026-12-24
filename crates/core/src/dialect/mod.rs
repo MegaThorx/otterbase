@@ -306,8 +306,32 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// What a column of this type would lose of a value without a word, for
+    /// databases that rather change values than refuse them. It goes on after
+    /// the text of the value.
+    fn loses(&self, _type_name: &str, _text: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether [`insert_ending`](Dialect::insert_ending) only finds rows by the
+    /// key it is given.
+    fn finds_by_given_key(&self) -> bool {
+        false
+    }
+
+    /// The statement for the start of a transaction that lets rows refer to
+    /// others that only come later in it.
+    fn defer_keys(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The statement that empties a table and can be taken back.
     fn clear_table(&self, table: &str) -> String {
+        format!("truncate table {table}")
+    }
+
+    /// The fastest statement that empties a table.
+    fn truncate_table(&self, table: &str) -> String {
         format!("truncate table {table}")
     }
 

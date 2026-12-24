@@ -177,6 +177,16 @@ impl Output {
         &self.path
     }
 
+    /// The file as it is called until it is complete, for whatever writes it
+    /// by itself. `None` if it isn't a file that gets its name later.
+    pub fn temporary(&self) -> Option<&Path> {
+        let raw = match &self.writer {
+            Encoder::Plain(writer) => writer.get_ref(),
+            Encoder::Gzip(_) | Encoder::Zstd(_) => return None,
+        };
+        raw.replace.as_ref().map(|replace| &*replace.temp)
+    }
+
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), JobError> {
         let written = match &mut self.writer {
             Encoder::Plain(writer) => writer.write_all(bytes),

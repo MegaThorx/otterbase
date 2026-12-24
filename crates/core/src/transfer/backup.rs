@@ -158,6 +158,9 @@ impl Restore {
     /// What changes, for asking whether it may run. The names come from the
     /// file, so they are quoted.
     pub fn statements(&self, archive: &Archive, dialect: &dyn Dialect) -> Vec<String> {
+        if let Some(statement) = &archive.restored_by {
+            return vec![statement.clone()];
+        }
         let items = archive.items.iter().filter(|item| self.wants(item));
         let mut statements = Vec::new();
         for item in items {
@@ -302,6 +305,9 @@ pub struct Archive {
     /// When, from which database, and with which version it was made.
     pub about: Vec<(String, String)>,
     pub items: Vec<ArchiveItem>,
+    /// The one statement that restores it, if there is one. It replaces the
+    /// whole database.
+    pub restored_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,6 +344,9 @@ pub struct BackupTerms {
     /// Whether scripts are for the program as well. If not, Otterbase runs
     /// them itself.
     pub runs_scripts: bool,
+    /// Whether Otterbase does it all by itself, and [`BackupFormat::Custom`]
+    /// is a copy of the database, always whole and restored as a whole.
+    pub copies_file: bool,
 }
 
 /// The programs of one kind of database.
@@ -416,5 +425,6 @@ pub fn is_archive(file: &Path) -> Result<bool, JobError> {
     let mut input = std::io::Read::take(std::fs::File::open(file).map_err(failed)?, 512);
     std::io::Read::read_to_end(&mut input, &mut start).map_err(failed)?;
     let is_tar = start.starts_with(b"toc.dat\0");
-    Ok(start.starts_with(b"PGDMP") || is_tar)
+    let is_file = crate::driver::ALL.iter().any(|it| it.starts_file(&start));
+    Ok(start.starts_with(b"PGDMP") || is_tar || is_file)
 }

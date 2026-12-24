@@ -37,7 +37,7 @@ pub mod transfer;
 pub mod transport;
 
 pub use access::{Access, Prompt, Prompts, Question};
-pub use batch::{RowBatch, Storage, Stored};
+pub use batch::{Cell, RowBatch, Storage, Stored};
 pub use connection::Connection;
 pub use dialect::Dialect;
 pub use driver::{

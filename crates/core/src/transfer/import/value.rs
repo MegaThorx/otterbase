@@ -53,6 +53,8 @@ pub struct Wanted {
     pub category: TypeCategory,
     /// Text with quotes is a JSON string, not JSON as text.
     pub from_json: bool,
+    /// The column takes other values as well, and keeps them as they are.
+    pub dynamic: bool,
 }
 
 /// The value as the database reads it, `None` for NULL. The error says what is
@@ -65,6 +67,9 @@ pub fn convert<'a>(
 ) -> Result<Option<Cow<'a, str>>, String> {
     if kind == CellKind::Missing {
         return Ok(None);
+    }
+    if wanted.dynamic && wanted.category != TypeCategory::Text {
+        return dynamic(text, kind, wanted, options);
     }
     let is_text = matches!(wanted.category, TypeCategory::Text);
     let trimmed = text.trim();
@@ -116,6 +121,59 @@ pub fn convert<'a>(
             Cow::Owned(write_array(&array, ','))
         }
         TypeCategory::Text if options.trim => Cow::Borrowed(trimmed),
+        _ => Cow::Borrowed(text),
+    };
+    Ok(Some(value))
+}
+
+/// For a column whose type is little more than a recommendation. What it says
+/// decides how text is read, not what is refused.
+fn dynamic<'a>(
+    text: &'a str,
+    kind: CellKind,
+    wanted: &Wanted,
+    options: &ValueOptions,
+) -> Result<Option<Cow<'a, str>>, String> {
+    let trimmed = text.trim();
+    let is_empty = trimmed.is_empty();
+    if is_empty && (kind != CellKind::Quoted || options.empty_is_null) {
+        return Ok(None);
+    }
+    let base = wanted.type_name.split('(').next().unwrap_or_default();
+    let base = base.trim().to_ascii_lowercase();
+    let is_sure = kind == CellKind::Exact;
+    let value = match wanted.category {
+        _ if is_empty => Cow::Borrowed(text),
+        TypeCategory::Number => {
+            let word = trimmed.trim_start_matches(['-', '+']).to_ascii_lowercase();
+            let is_boolean = matches!(&*base, "boolean" | "bool" | "bit");
+            match boolean_word(trimmed) {
+                Some(is_true) if is_boolean || is_sure => {
+                    Cow::Borrowed(if is_true { "1" } else { "0" })
+                }
+                _ if matches!(&*word, "inf" | "infinity") => {
+                    Cow::Borrowed(if trimmed.starts_with('-') { "-Inf" } else { "Inf" })
+                }
+                _ if word == "nan" => return Err("isn't a number".into()),
+                _ if is_sure => Cow::Borrowed(trimmed),
+                _ => number(trimmed, options).ok_or("isn't a number")?,
+            }
+        }
+        // Seconds since 1970, Julian days, and what starts with the year are
+        // all fine. Only other ways to write a date would be of no use.
+        TypeCategory::DateTime => match date(trimmed, options.dates) {
+            Some((date, rest)) if !trimmed.starts_with(&date[..4]) => match rest {
+                "" => Cow::Owned(date),
+                rest => Cow::Owned(format!("{date} {rest}")),
+            },
+            _ => Cow::Borrowed(text),
+        },
+        TypeCategory::Json if wanted.from_json && kind == CellKind::Quoted => {
+            Cow::Owned(serde_json::to_string(text).unwrap_or_default())
+        }
+        TypeCategory::Json if json::check(text).is_err() && !text.starts_with("0x") => {
+            return Err("isn't valid JSON".into());
+        }
         _ => Cow::Borrowed(text),
     };
     Ok(Some(value))
@@ -332,6 +390,7 @@ mod tests {
             type_name: type_name.into(),
             category,
             from_json: false,
+            dynamic: false,
         }
     }
 

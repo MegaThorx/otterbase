@@ -14,7 +14,7 @@ use jiff::civil::Date;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use super::{ErrorKind, JobError};
-use crate::{TypeCategory, data::OutputColumn};
+use crate::{Cell, Storage, TypeCategory, data::OutputColumn};
 
 /// Excel's own limits.
 pub(super) const MAX_ROWS: u64 = 1_048_576;
@@ -136,7 +136,7 @@ impl Workbook {
 
     /// Adds a row. The caller starts another sheet once this one
     /// [is full](Sheet::is_full).
-    pub fn row(&mut self, sheet: &mut Sheet, cells: &[Option<&str>]) -> Result<(), JobError> {
+    pub fn row(&mut self, sheet: &mut Sheet, cells: &[Cell]) -> Result<(), JobError> {
         sheet.row(cells)?;
         if !sheet.started && sheet.rows > MEASURED_ROWS {
             self.start(sheet)?;
@@ -348,17 +348,32 @@ impl Sheet {
         Ok(())
     }
 
-    fn row(&mut self, cells: &[Option<&str>]) -> Result<(), JobError> {
+    fn row(&mut self, cells: &[Cell]) -> Result<(), JobError> {
         self.rows += 1;
         let _ = write!(self.out, "<row r=\"{}\">", self.rows);
         for (ix, cell) in cells.iter().enumerate() {
             // NULL is a cell that isn't there. Empty text is one that is.
-            let Some(text) = cell else { continue };
+            let Some(text) = cell.text else { continue };
             if self.rows <= MEASURED_ROWS {
                 let line = text.lines().next().unwrap_or_default();
                 self.widths[ix] = self.widths[ix].max(line.chars().take(60).count());
             }
-            match self.kinds[ix] {
+            // Where every value says what it is, the column only says how to show
+            // numbers.
+            let kind = match (cell.storage, self.kinds[ix]) {
+                (Some(Storage::Real), Kind::Text) => Kind::Float,
+                (Some(Storage::Integer), Kind::Text) => Kind::Number(0),
+                (Some(Storage::Text | Storage::Blob | Storage::BrokenText), kind)
+                    if !matches!(kind, Kind::Date | Kind::DateTime) =>
+                {
+                    Kind::Text
+                }
+                (Some(Storage::Integer | Storage::Real), Kind::Date | Kind::DateTime) => {
+                    Kind::Number(0)
+                }
+                (_, kind) => kind,
+            };
+            match kind {
                 Kind::Number(decimals) if keeps_its_value(text) => {
                     let style = if decimals == 0 {
                         0
@@ -370,8 +385,8 @@ impl Sheet {
                 Kind::Float if text.parse::<f64>().is_ok_and(f64::is_finite) => {
                     self.value(ix, 0, "", text);
                 }
-                Kind::Boolean if matches!(*text, "t" | "true") => self.value(ix, 0, "b", "1"),
-                Kind::Boolean if matches!(*text, "f" | "false") => self.value(ix, 0, "b", "0"),
+                Kind::Boolean if matches!(text, "t" | "true") => self.value(ix, 0, "b", "1"),
+                Kind::Boolean if matches!(text, "f" | "false") => self.value(ix, 0, "b", "0"),
                 kind @ (Kind::Date | Kind::DateTime) => match serial(text) {
                     Some(serial) => {
                         let style = if kind == Kind::Date { DATE } else { DATE_TIME };

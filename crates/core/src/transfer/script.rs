@@ -98,7 +98,11 @@ impl RunSql {
             Output::create(&self.target, self.if_exists, compression_of(&self.target))?;
         let session = super::import::open(connection, control)?;
         if self.transaction {
-            control.wait(session.fetch(&dialect.begin(Isolation::Default)))??;
+            let begin = match connection.profile().params.read_only {
+                true => dialect.begin(Isolation::Default),
+                false => dialect.begin_writing().to_owned(),
+            };
+            control.wait(session.fetch(&begin))??;
         }
         let query = session.run(Request {
             sql: sql.to_owned(),
@@ -134,7 +138,7 @@ impl RunSql {
                     Ok(QueryEvent::Rows(batch)) => {
                         for row in 0..batch.rows() {
                             let cells: Vec<_> =
-                                (0..columns.len()).map(|ix| batch.cell(row, ix)).collect();
+                                (0..columns.len()).map(|ix| batch.value(row, ix)).collect();
                             writer.row(&mut out, &cells);
                         }
                         output.write(out.as_bytes())?;

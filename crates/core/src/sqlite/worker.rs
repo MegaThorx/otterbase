@@ -14,6 +14,7 @@ use rusqlite::{Connection, InterruptHandle, Statement};
 use tokio::sync::oneshot;
 
 use super::{
+    copy::Copy,
     dialect::SqliteDialect,
     error::{connect_error, query_error},
     open::{self, Shared},
@@ -82,7 +83,7 @@ impl Worker {
                     return;
                 }
                 Thread {
-                    connection: &connection,
+                    connection,
                     shared: &shared,
                     status: &status,
                     current,
@@ -157,19 +158,26 @@ enum End {
 }
 
 struct Thread<'a> {
-    connection: &'a Connection,
+    connection: Connection,
     shared: &'a Shared,
     status: &'a Status,
     current: Arc<Mutex<Option<Current>>>,
 }
 
 impl Thread<'_> {
-    fn work(&self, todo: &Receiver<Job>) {
+    fn work(mut self, todo: &Receiver<Job>) {
         while let Ok(job) = todo.recv() {
             match job {
                 Job::Run(sql, pipe) => {
                     let pipe = Arc::new(pipe);
-                    let result = self.run(&sql, &pipe);
+                    let result = match Copy::read(&sql) {
+                        Some(copy) => copy.run(&mut self.connection, self.shared).map(|()| Ended {
+                            rows: 0,
+                            reads: false,
+                            left: false,
+                        }),
+                        None => self.run(&sql, &pipe),
+                    };
                     *self.lock() = None;
                     // An error can roll back the whole transaction, so only
                     // SQLite knows.
@@ -181,7 +189,10 @@ impl Thread<'_> {
                     pipe.send(Piece::Done(result));
                 }
                 Job::Examine(sql, answer) => {
-                    let result = self.prepare(&sql).map(drop);
+                    let result = match Copy::read(&sql) {
+                        Some(_) => Ok(()),
+                        None => self.prepare(&sql).map(drop),
+                    };
                     let _ = answer.send(result);
                 }
             }

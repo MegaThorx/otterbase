@@ -21,6 +21,7 @@ pub enum Destruction {
     DeleteAll,
     Truncate,
     Drop,
+    Replace,
 }
 
 impl fmt::Display for Destruction {
@@ -30,6 +31,7 @@ impl fmt::Display for Destruction {
             Self::DeleteAll => "DELETE without WHERE removes every row.",
             Self::Truncate => "TRUNCATE removes every row.",
             Self::Drop => "DROP removes something for good.",
+            Self::Replace => "Restoring replaces everything that is in the database.",
         })
     }
 }

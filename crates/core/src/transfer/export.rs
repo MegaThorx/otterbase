@@ -10,7 +10,7 @@ use super::{
     xlsx::{MAX_ROWS, Sheet, Workbook},
 };
 use crate::{
-    Connection, Dialect, Origin, Query, QueryEvent, Request, RowBatch, Session,
+    Cell, Connection, Dialect, Origin, Query, QueryEvent, Request, RowBatch, Session,
     catalog::{Generated, ObjectName},
     data::{
         Filter, Format, OutputColumn, RowWriter, Sort, SqlTarget, TableColumn, TableDetails,
@@ -358,7 +358,7 @@ pub fn preview_loaded(
     writer.start(&mut out);
     for batch in rows {
         for row in 0..batch.rows() {
-            let cells: Vec<_> = (0..columns.len()).map(|ix| batch.cell(row, ix)).collect();
+            let cells: Vec<_> = (0..columns.len()).map(|ix| batch.value(row, ix)).collect();
             writer.row(&mut out, &cells);
         }
     }
@@ -454,7 +454,7 @@ impl<'a> Reading<'a> {
             .collect();
         if is_sql && kept.is_empty() && !columns.is_empty() {
             return Err(JobError::invalid(
-                "The server computes these columns by itself.",
+                "The database computes these columns by itself.",
             ));
         }
         let columns: Vec<OutputColumn> = kept.iter().map(|ix| (&columns[*ix]).into()).collect();
@@ -502,8 +502,8 @@ impl<'a> Reading<'a> {
         }
     }
 
-    fn cells<'b>(&self, batch: &'b RowBatch, row: usize) -> Vec<Option<&'b str>> {
-        self.kept.iter().map(|ix| batch.cell(row, *ix)).collect()
+    fn cells<'b>(&self, batch: &'b RowBatch, row: usize) -> Vec<Cell<'b>> {
+        self.kept.iter().map(|ix| batch.value(row, *ix)).collect()
     }
 }
 
@@ -600,7 +600,7 @@ impl<'a> TextWriter<'a> {
         }
     }
 
-    pub fn row(&mut self, out: &mut String, cells: &[Option<&str>]) {
+    pub fn row(&mut self, out: &mut String, cells: &[Cell]) {
         match self {
             Self::Csv(_, options) => options.row(out, cells),
             Self::Rows(writer) => writer.row(out, cells),
@@ -710,6 +710,12 @@ impl<'a> Files<'a> {
         if is_first && in_transaction && !self.begins_late {
             out.push_str(&begin);
         }
+        if is_first
+            && in_transaction
+            && let Some(defer) = self.dialect.defer_keys()
+        {
+            out.push_str(&format!("{defer};\n"));
+        }
         if is_first {
             write_script(&mut out, &self.definitions.before);
         }
@@ -721,7 +727,7 @@ impl<'a> Files<'a> {
         while let Some(batch) = reading.next(control)? {
             for row in 0..batch.rows() {
                 cells.clear();
-                cells.extend(reading.kept.iter().map(|ix| batch.cell(row, *ix)));
+                cells.extend(reading.kept.iter().map(|ix| batch.value(row, *ix)));
                 writer.row(&mut out, &cells);
                 if out.len() >= FLUSH_AT {
                     output.write(out.as_bytes())?;

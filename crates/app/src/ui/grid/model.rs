@@ -5,7 +5,7 @@ use std::{
 
 use gpui_kit::{Pixels, SharedString, px};
 use otterbase_core::{
-    ColumnInfo, RowBatch, Stored, TypeCategory,
+    ColumnInfo, RowBatch, Storage, Stored, TypeCategory,
     data::{Filter, NewValue, OutputColumn, SortKey},
 };
 
@@ -34,6 +34,11 @@ impl Data {
     fn cell(&self, row: usize, column: usize) -> Option<&str> {
         let batch = self.starts.partition_point(|start| *start <= row) - 1;
         self.batches[batch].cell(row - self.starts[batch], column)
+    }
+
+    fn storage(&self, row: usize, column: usize) -> Option<Storage> {
+        let batch = self.starts.partition_point(|start| *start <= row) - 1;
+        self.batches[batch].storage(row - self.starts[batch], column)
     }
 
     fn stored(&self, row: usize, column: usize) -> Option<Stored> {
@@ -245,6 +250,21 @@ impl Model {
             return row.get(column)?.clone();
         }
         self.data.stored(row as usize, column)
+    }
+
+    /// A cell as the user sees it, with what it takes to write exactly this
+    /// value again.
+    pub fn exact(&self, row: RowId, column: usize) -> otterbase_core::Cell<'_> {
+        let text = self.cell(row, column).text();
+        let storage = match (self.edits.value(row, column), row) {
+            (Some(NewValue::Stored(value)), _) => value.storage,
+            (Some(_), _) | (None, RowId::New(_)) => None,
+            (None, RowId::Read(number)) => match self.replaced.get(&number) {
+                Some(row) => row.get(column).and_then(|v| v.as_ref()?.storage),
+                None => self.data.storage(number as usize, column),
+            },
+        };
+        otterbase_core::Cell { text, storage }
     }
 
     /// A cell as the user sees it.

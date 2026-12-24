@@ -10,6 +10,7 @@ mod data;
 mod design;
 mod rebuild;
 mod running;
+mod transfer;
 
 use std::path::Path;
 

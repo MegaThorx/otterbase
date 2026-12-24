@@ -78,6 +78,38 @@ impl From<String> for Stored {
     }
 }
 
+/// A value to write, and what it is if its column doesn't say so.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cell<'a> {
+    /// `None` for NULL.
+    pub text: Option<&'a str>,
+    pub storage: Option<Storage>,
+}
+
+impl Cell<'_> {
+    pub fn is_number(self) -> bool {
+        matches!(self.storage, Some(Storage::Integer | Storage::Real))
+    }
+}
+
+impl<'a> From<Option<&'a str>> for Cell<'a> {
+    fn from(text: Option<&'a str>) -> Self {
+        Self {
+            text,
+            storage: None,
+        }
+    }
+}
+
+impl<'a> From<&'a Stored> for Cell<'a> {
+    fn from(value: &'a Stored) -> Self {
+        Self {
+            text: Some(&value.text),
+            storage: value.storage,
+        }
+    }
+}
+
 /// A block of result rows in one compact allocation.
 ///
 /// Storing every cell as its own `String` would cost an allocation and at least
@@ -218,6 +250,17 @@ impl RowBatch {
             _ => self.ends[ix - 1] & !NULL_BIT,
         };
         Some(&self.text[start as usize..end as usize])
+    }
+
+    /// The same with what it takes to write exactly this value again.
+    ///
+    /// # Panics
+    /// If the row or column is out of range.
+    pub fn value(&self, row: usize, column: usize) -> Cell<'_> {
+        Cell {
+            text: self.cell(row, column),
+            storage: self.storage(row, column),
+        }
     }
 
     /// What a value is, if that isn't clear from its column. Means nothing for

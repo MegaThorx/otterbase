@@ -171,6 +171,10 @@ async fn schemas(session: &Session) -> Result<Vec<String>, QueryError> {
 async fn on_other_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, QueryError> {
+    // Jobs have a thread of their own, which may take its time.
+    if tokio::runtime::Handle::try_current().is_err() {
+        return Ok(work());
+    }
     let result = tokio::task::spawn_blocking(work).await;
     result.map_err(|_| QueryError::new("The catalog couldn't be read."))
 }

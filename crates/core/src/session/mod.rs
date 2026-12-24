@@ -249,7 +249,14 @@ impl Exclusive {
         let request = app_request(sql);
         let (query, output) = query::channel(request.page);
         let run = self.inner.run(&mut **self.connection, request, output);
-        let (_, rows) = tokio::join!(run, collect(query));
+        // A job on a thread of its own may be the one that waits here.
+        let mut both = std::pin::pin!(async { tokio::join!(run, collect(query)) });
+        let handle = &self.inner.context.handle;
+        let (_, rows) = std::future::poll_fn(|cx| {
+            let _runtime = handle.enter();
+            both.as_mut().poll(cx)
+        })
+        .await;
         rows
     }
 }

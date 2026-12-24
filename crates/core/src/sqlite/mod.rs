@@ -6,6 +6,8 @@
 //! wait, and a result that nobody reads on lets go of the file, so that
 //! others can write.
 
+mod backup;
+mod copy;
 mod ddl;
 mod definition;
 mod dialect;
@@ -63,7 +65,7 @@ impl Driver for Sqlite {
     }
 
     fn starts_file(&self, start: &[u8]) -> bool {
-        start.starts_with(b"SQLite format 3\0")
+        backup::is_database(start)
     }
 
     fn create_file(&self, path: &str) -> Result<(), ConnectError> {
@@ -80,6 +82,10 @@ impl Driver for Sqlite {
 
     fn dialect(&self) -> &'static dyn Dialect {
         &SqliteDialect
+    }
+
+    fn backup_tools(&self) -> Option<&'static dyn crate::transfer::BackupTools> {
+        Some(&backup::SqliteTools)
     }
 
     fn default_schema(&self, _: &ConnectionParams) -> Option<String> {

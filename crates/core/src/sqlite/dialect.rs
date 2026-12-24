@@ -1,7 +1,8 @@
 use super::{
+    copy::{Copy, Direction},
     keywords::KEYWORDS,
     split,
-    value::{Affinity, hex_digits, is_plain_integer, is_plain_number, is_plain_real},
+    value::{keeps_number, Affinity, hex_digits, is_plain_integer, is_plain_number, is_plain_real},
     vocabulary::VOCABULARY,
 };
 use crate::{
@@ -334,6 +335,23 @@ impl Dialect for SqliteDialect {
         format!("delete from {table}")
     }
 
+    fn truncate_table(&self, table: &str) -> String {
+        self.clear_table(table)
+    }
+
+    fn loses(&self, type_name: &str, text: &str) -> Option<&'static str> {
+        let is_lost = Affinity::of(type_name).is_number() && !keeps_number(text);
+        is_lost.then_some("has more digits than SQLite keeps in a column for numbers")
+    }
+
+    fn finds_by_given_key(&self) -> bool {
+        true
+    }
+
+    fn defer_keys(&self) -> Option<&'static str> {
+        Some("pragma defer_foreign_keys = on")
+    }
+
     fn is_row_error(&self, error: &QueryError) -> bool {
         let code = error.code.as_deref().unwrap_or_default();
         code.starts_with("SQLITE_CONSTRAINT") || code == "SQLITE_MISMATCH"
@@ -382,6 +400,11 @@ impl Dialect for SqliteDialect {
     }
 
     fn classify(&self, statement: &str) -> StatementClass {
+        match Copy::read(statement).map(|copy| copy.direction) {
+            Some(Direction::Backup) => return StatementClass::Query,
+            Some(Direction::Restore) => return StatementClass::Definition,
+            None => {}
+        }
         let words = Words::of(statement);
         match words.at(0) {
             // It never runs what it explains.
@@ -404,6 +427,11 @@ impl Dialect for SqliteDialect {
     }
 
     fn risk(&self, statement: &str) -> Risk {
+        match Copy::read(statement).map(|copy| copy.direction) {
+            Some(Direction::Backup) => return Risk::Reads,
+            Some(Direction::Restore) => return Risk::Destroys(Destruction::Replace),
+            None => {}
+        }
         let words = Words::of(statement);
         let destroys = match words.at(0) {
             "drop" => Some(Destruction::Drop),
@@ -425,6 +453,11 @@ impl Dialect for SqliteDialect {
     }
 
     fn read_only_violation(&self, statement: &str) -> Option<String> {
+        if let Some(copy) = Copy::read(statement)
+            && copy.direction == Direction::Backup
+        {
+            return None;
+        }
         let words = Words::of(statement);
         let refuse = |what: &str| Some(format!("This connection is read-only: {what}"));
         let first = words.at(0);

@@ -6,9 +6,9 @@ use std::ops::Range;
 use bytes::Bytes;
 
 use crate::{
-    CopyError, Dialect, QueryError, Session,
+    Cell, CopyError, Dialect, QueryError, Session, Storage,
     catalog::ObjectName,
-    dialect::{Isolation, Merge, MergeSql, OnConflict},
+    dialect::{Merge, MergeSql, OnConflict},
     transfer::{Control, ErrorKind, JobError},
 };
 
@@ -16,11 +16,14 @@ use crate::{
 pub struct Rows {
     columns: usize,
     text: String,
-    /// The end of each value, and whether it is NULL.
-    cells: Vec<(usize, bool)>,
+    /// The end of each value, and what it is. `None` for NULL.
+    cells: Vec<(usize, Option<Kept>)>,
     /// Where each row stands in its file.
     lines: Vec<u64>,
 }
+
+/// What a value is, if that was known.
+type Kept = Option<Storage>;
 
 /// A batch this large is worth the way to the server and back.
 const MAX_ROWS: usize = 20_000;
@@ -45,8 +48,13 @@ impl Rows {
     }
 
     pub fn cell(&mut self, value: Option<&str>) {
-        self.text.push_str(value.unwrap_or_default());
-        self.cells.push((self.text.len(), value.is_none()));
+        self.stored_cell(value.into());
+    }
+
+    pub fn stored_cell(&mut self, value: Cell) {
+        self.text.push_str(value.text.unwrap_or_default());
+        let kept = value.text.map(|_| value.storage);
+        self.cells.push((self.text.len(), kept));
     }
 
     pub fn end_row(&mut self, line: u64) {
@@ -62,10 +70,17 @@ impl Rows {
     }
 
     pub fn get(&self, row: usize, column: usize) -> Option<&str> {
+        self.value(row, column).text
+    }
+
+    fn value(&self, row: usize, column: usize) -> Cell<'_> {
         let ix = row * self.columns + column;
         let start = ix.checked_sub(1).map_or(0, |ix| self.cells[ix].0);
-        let (end, is_null) = self.cells[ix];
-        (!is_null).then(|| &self.text[start..end])
+        let (end, kept) = self.cells[ix];
+        Cell {
+            text: kept.map(|_| &self.text[start..end]),
+            storage: kept.flatten(),
+        }
     }
 
     fn clear(&mut self) {
@@ -271,7 +286,7 @@ impl<'a> Loader<'a> {
             return self.load_for_good(rows, refused);
         }
         if self.commits {
-            self.run(&self.dialect.begin(Isolation::Default))?;
+            self.run(self.dialect.begin_writing())?;
         }
         // What isn't sent yet, with the first rows at the end.
         let mut parts = vec![Range {
@@ -412,16 +427,22 @@ impl<'a> Loader<'a> {
         result.map_err(|error| self.failure(error, part))
     }
 
+    fn literal(&self, value: Cell, column: usize) -> String {
+        let type_name = &self.types[column];
+        match (value.text, value.storage) {
+            (Some(text), Some(kind)) => self.dialect.stored_literal(type_name, text, kind),
+            (Some(text), None) => self.dialect.literal(type_name, text),
+            (None, _) => "null".into(),
+        }
+    }
+
     fn send_inserts(&self, rows: &Rows, part: Range<usize>) -> Result<u64, Failure> {
         const MAX_SQL: usize = 512 * 1024;
         let mut sql = self.insert.clone();
         let mut first = part.start;
         let mut written = 0;
         for row in part.clone() {
-            let value = |column: usize| match rows.get(row, column) {
-                Some(text) => self.dialect.literal(&self.types[column], text),
-                None => "null".into(),
-            };
+            let value = |column| self.literal(rows.value(row, column), column);
             let values: Vec<_> = (0..rows.columns).map(value).collect();
             sql.push_str(&format!("({})", values.join(", ")));
             if row + 1 < part.end && sql.len() < MAX_SQL {
@@ -453,10 +474,7 @@ impl<'a> Loader<'a> {
             is_key,
         } = single;
         for row in part.clone() {
-            let value = |column: usize| match rows.get(row, column) {
-                Some(text) => self.dialect.literal(&self.types[column], text),
-                None => "null".into(),
-            };
+            let value = |column| self.literal(rows.value(row, column), column);
             let values: Vec<_> = (0..rows.columns).map(value).collect();
             let pairs = |of_key: bool| {
                 let all = columns.iter().zip(&values).zip(is_key);

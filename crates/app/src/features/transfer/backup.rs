@@ -13,7 +13,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    ServerInfo,
+    ConnectionParams, ServerInfo,
     catalog::ObjectName,
     driver,
     transfer::{
@@ -97,6 +97,19 @@ fn database(connection: Uuid, cx: &App) -> String {
     let connections = State::global(cx).connections.read(cx);
     let profile = connections.profile(connection);
     profile.map_or(String::new(), |profile| profile.params.database.clone())
+}
+
+/// What a backup is called after.
+fn file_stem(connection: Uuid, cx: &App) -> String {
+    let connections = State::global(cx).connections.read(cx);
+    let file = connections
+        .profile(connection)
+        .map(|profile| profile.params.file.clone())
+        .filter(|file| !file.is_empty() && file != ConnectionParams::IN_MEMORY);
+    match file.as_deref().map(Path::new).and_then(Path::file_stem) {
+        Some(stem) => stem.to_string_lossy().into_owned(),
+        None => database(connection, cx),
+    }
 }
 
 fn capitalized(text: &str) -> String {
@@ -277,7 +290,13 @@ impl BackupForm {
         let scope = Choice::new(scopes, window, cx);
         scope.select(start, window, cx);
         let formats = [
-            (BackupFormat::Custom, "One file, to restore from"),
+            (
+                BackupFormat::Custom,
+                match terms.copies_file {
+                    true => "A copy of the database",
+                    false => "One file, to restore from",
+                },
+            ),
             (BackupFormat::Directory, "Folder, written by several jobs"),
             (BackupFormat::Tar, "Tar file"),
             (BackupFormat::Sql, "SQL script"),
@@ -362,6 +381,18 @@ impl BackupForm {
         self.format.value(cx).unwrap_or_default()
     }
 
+    /// Whether it is the whole database, page by page.
+    fn is_copy(&self, cx: &App) -> bool {
+        self.terms.copies_file && self.format(cx) == BackupFormat::Custom
+    }
+
+    fn scope(&self, cx: &App) -> Scope {
+        match self.is_copy(cx) && self.scope.value(cx) != Some(Scope::Schemas) {
+            true => Scope::Everything,
+            false => self.scope.value(cx).unwrap_or(Scope::Everything),
+        }
+    }
+
     fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         let format = self.format(cx);
@@ -373,7 +404,7 @@ impl BackupForm {
         if typed.is_some() && typed != self.named {
             return;
         }
-        let database = database(self.connection, cx);
+        let database = file_stem(self.connection, cx);
         let safe = |c: char| {
             if c.is_alphanumeric() || "-_.".contains(c) {
                 c
@@ -386,6 +417,7 @@ impl BackupForm {
             name => name.chars().map(safe).collect(),
         };
         let extension = match format {
+            BackupFormat::Custom if self.terms.copies_file => ".db",
             BackupFormat::Custom => ".dump",
             BackupFormat::Directory => "",
             BackupFormat::Tar => ".tar",
@@ -437,7 +469,7 @@ impl BackupForm {
 
     fn job(&self, cx: &App) -> Result<Backup, SharedString> {
         let format = self.format(cx);
-        let scope = self.scope.value(cx).unwrap_or(Scope::Everything);
+        let scope = self.scope(cx);
         let schemas: Vec<_> = self.schemas.read(cx).picked().cloned().collect();
         let tables: Vec<_> = self.tables.read(cx).picked().cloned().collect();
         let is_empty = match scope {
@@ -449,7 +481,10 @@ impl BackupForm {
             return Err("Tick what to back up, or choose the whole database.".into());
         }
         let is_sql = format == BackupFormat::Sql;
-        let content = self.content.value(cx).unwrap_or_default();
+        let content = match self.is_copy(cx) {
+            true => Content::All,
+            false => self.content.value(cx).unwrap_or_default(),
+        };
         let job = Backup {
             format,
             if_exists: match self.replace {
@@ -477,6 +512,7 @@ impl BackupForm {
             create_database: self.create && is_sql,
             compression: match format {
                 BackupFormat::Tar | BackupFormat::Sql => None,
+                BackupFormat::Custom if self.terms.copies_file => None,
                 _ => self.compression.value(cx).flatten(),
             },
             jobs: match format {
@@ -554,6 +590,7 @@ impl Render for BackupForm {
         let format = self.format(cx);
         let is_sql = format == BackupFormat::Sql;
         let terms = self.terms;
+        let is_copy = self.is_copy(cx);
         let left = v_flex()
             .id("options")
             .w(px(470.))
@@ -578,15 +615,17 @@ impl Render for BackupForm {
                     cx,
                 ))
             })
-            .when(terms.formats == [BackupFormat::Sql], |left| {
+            .when(terms.formats == [BackupFormat::Sql] || terms.copies_file && is_sql, |left| {
                 left.child(parts::hint(
                     "With .gz or .zst at the end, it is compressed.",
                     cx,
                 ))
             })
-            .child(parts::row("Content", self.content.field("Content").small()))
+            .when(!is_copy, |left| {
+                left.child(parts::row("Content", self.content.field("Content").small()))
+            })
             .when(
-                matches!(format, BackupFormat::Custom | BackupFormat::Directory),
+                matches!(format, BackupFormat::Custom | BackupFormat::Directory) && !is_copy,
                 |left| {
                     left.child(parts::row(
                         "Compression",
@@ -597,13 +636,15 @@ impl Render for BackupForm {
             .when(format == BackupFormat::Directory, |left| {
                 left.child(parts::input("Jobs", &self.jobs))
             })
-            .child(self.tick(
-                "owners",
-                terms.owners,
-                self.owners,
-                |this, on| this.owners = on,
-                cx,
-            ))
+            .when(!terms.owners.is_empty(), |left| {
+                left.child(self.tick(
+                    "owners",
+                    terms.owners,
+                    self.owners,
+                    |this, on| this.owners = on,
+                    cx,
+                ))
+            })
             .when(terms.has_privileges, |left| {
                 left.child(self.tick(
                     "privileges",
@@ -614,13 +655,15 @@ impl Render for BackupForm {
                 ))
             })
             .when(is_sql, |left| {
-                left.child(self.tick(
-                    "inserts",
-                    terms.inserts,
-                    self.inserts,
-                    |this, on| this.inserts = on,
-                    cx,
-                ))
+                left.when(!terms.inserts.is_empty(), |left| {
+                    left.child(self.tick(
+                        "inserts",
+                        terms.inserts,
+                        self.inserts,
+                        |this, on| this.inserts = on,
+                        cx,
+                    ))
+                })
                 .child(self.tick(
                     "clean",
                     "Remove what is there first",
@@ -628,20 +671,31 @@ impl Render for BackupForm {
                     |this, on| this.clean = on,
                     cx,
                 ))
-                .child(self.tick(
-                    "create",
-                    "Create the database",
-                    self.create,
-                    |this, on| this.create = on,
-                    cx,
-                ))
+                .when(!terms.copies_file, |left| {
+                    left.child(self.tick(
+                        "create",
+                        "Create the database",
+                        self.create,
+                        |this, on| this.create = on,
+                        cx,
+                    ))
+                })
             })
-            .child(parts::row(
-                format!("{} in", terms.dump),
-                self.programs.clone(),
-            ))
-            .child(program_note(self.program.as_ref(), terms.dump, cx));
-        let list = match self.scope.value(cx).unwrap_or(Scope::Everything) {
+            .when(!terms.copies_file, |left| {
+                left.child(parts::row(
+                    format!("{} in", terms.dump),
+                    self.programs.clone(),
+                ))
+                .child(program_note(self.program.as_ref(), terms.dump, cx))
+            });
+        let list = match self.scope(cx) {
+            Scope::Everything if is_copy => parts::empty(
+                "Exactly the same database in another file. It can be opened like any other, and \
+                 others can go on writing meanwhile.",
+                false,
+                cx,
+            )
+            .into_any_element(),
             Scope::Everything => parts::empty(
                 format!("Everything in there is backed up. {}", terms.left_out),
                 false,
@@ -655,11 +709,13 @@ impl Render for BackupForm {
             .flex_1()
             .min_w_0()
             .gap_2()
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .child(self.scope.field("What to back up").small()),
-            )
+            .when(!is_copy, |right| {
+                right.child(
+                    div()
+                        .flex_shrink_0()
+                        .child(self.scope.field("What to back up").small()),
+                )
+            })
             .child(div().flex_1().min_h_0().child(list));
         v_flex()
             .gap_2()
@@ -685,6 +741,8 @@ struct RestoreForm {
     is_sql: bool,
     /// Whether the file was found.
     is_there: bool,
+    /// The archive is a database, which replaces the one that is there.
+    is_copy: bool,
     items: Entity<PickList<i32>>,
     content: Choice<Content>,
     on_error: Choice<RestoreErrors>,
@@ -750,6 +808,7 @@ impl RestoreForm {
         let kept = KEPT.get(cx).unwrap_or_default();
         let example = match terms.formats[0] {
             BackupFormat::Sql => "~/backup.sql",
+            _ if terms.copies_file => "~/backup.db",
             _ => "~/backup.dump",
         };
         let file = cx.new(|cx| PathField::new("Backup", Pick::Open, example, window, cx));
@@ -798,6 +857,7 @@ impl RestoreForm {
             archive: None,
             is_sql: terms.formats == [BackupFormat::Sql],
             is_there: false,
+            is_copy: false,
             items: cx.new(|cx| PickList::new("Objects", window, cx)),
             content: choice(CONTENTS, Content::All, window, cx),
             on_error,
@@ -845,6 +905,7 @@ impl RestoreForm {
         self.reading = None;
         self.archive = None;
         self.is_there = false;
+        self.is_copy = false;
         self.is_sql = self.terms.formats == [BackupFormat::Sql];
         cx.notify();
         let Some(path) = self.file.read(cx).path(cx) else {
@@ -898,6 +959,7 @@ impl RestoreForm {
         });
         let items: Vec<_> = items.collect();
         self.items.update(cx, |list, cx| list.set_items(items, cx));
+        self.is_copy = archive.restored_by.is_some();
         self.archive = Some(archive);
     }
 
@@ -918,6 +980,9 @@ impl RestoreForm {
         }
         if self.archive.is_none() {
             return Err("This isn't a backup that can be read.".into());
+        }
+        if self.is_copy {
+            return Ok(Restore::new(file));
         }
         let list = self.items.read(cx);
         let picked: Vec<_> = list.picked().copied().collect();
@@ -991,11 +1056,13 @@ impl Render for RestoreForm {
             .gap_2()
             .overflow_y_scroll()
             .child(parts::row("Backup", self.file.clone()))
-            .child(parts::row(
-                "After an error",
-                self.on_error.field("After an error").small(),
-            ))
-            .when(!self.is_sql, |left| {
+            .when(!self.is_copy && !(terms.copies_file && !self.is_there), |left| {
+                left.child(parts::row(
+                    "After an error",
+                    self.on_error.field("After an error").small(),
+                ))
+            })
+            .when(!self.is_sql && !terms.copies_file, |left| {
                 left.child(parts::row("Content", self.content.field("Content").small()))
                     .child(parts::input("Jobs", &self.jobs))
                     .child(self.tick(
@@ -1027,7 +1094,7 @@ impl Render for RestoreForm {
                         cx,
                     ))
             })
-            .when(!self.is_sql || terms.runs_scripts, |left| {
+            .when((!self.is_sql || terms.runs_scripts) && !terms.copies_file, |left| {
                 left.child(parts::row(
                     format!("{} in", terms.restore),
                     self.programs.clone(),
@@ -1051,6 +1118,19 @@ impl Render for RestoreForm {
                 v_flex().pt_2().gap_0p5().children(lines)
             }));
         let right = match (&self.archive, self.is_sql) {
+            (Some(archive), _) if self.is_copy => {
+                let tables = archive.items.iter().filter(|item| item.kind == "TABLE");
+                parts::empty(
+                    format!(
+                        "This is a database with {}. It replaces everything that is in the \
+                         database now.",
+                        ui::count(tables.count(), "table", "tables")
+                    ),
+                    false,
+                    cx,
+                )
+                .into_any_element()
+            }
             (Some(_), _) => self.items.clone().into_any_element(),
             (None, true) if self.is_there => {
                 parts::empty("This is an SQL script. It is run as a whole.", false, cx)
@@ -1058,6 +1138,9 @@ impl Render for RestoreForm {
             }
             (None, _) => parts::empty(
                 match terms.formats {
+                    _ if terms.copies_file => {
+                        "Choose a copy of a database, or an SQL script.".to_owned()
+                    }
                     [BackupFormat::Sql] => format!(
                         "Choose a file that {} wrote, or any other SQL script.",
                         terms.dump
