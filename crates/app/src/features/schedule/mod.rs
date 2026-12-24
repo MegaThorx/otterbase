@@ -63,10 +63,13 @@ pub fn add(connection: Uuid, mut job: Job, cx: &mut App) {
     let connections = State::global(cx).connections.read(cx);
     let profile = connections.profile(connection);
     // Those are known only to this window.
-    let is_saved = connections.base(connection) == connection
-        && !connections.is_temporary(connection)
-        && profile.is_some();
-    if !is_saved {
+    let is_saved = |id| {
+        connections.base(id) == id
+            && !connections.is_temporary(id)
+            && connections.profile(id).is_some()
+    };
+    let other = job.other().map(|other| other.connection);
+    if !is_saved(connection) || !other.is_none_or(is_saved) {
         return notices::error(
             "This connection isn't saved",
             "A job can only use a connection from the list. Save one to this database first.",

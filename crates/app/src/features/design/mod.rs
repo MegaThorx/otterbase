@@ -18,6 +18,9 @@ mod templates;
 mod tests;
 pub mod text;
 
+pub use pane::{Pane, review};
+pub use runner::{Runner, RunnerEvent, Work};
+
 use gpui_kit::{App, SharedString};
 use otterbase_core::{ddl::DdlWriter, driver};
 use uuid::Uuid;

@@ -177,10 +177,9 @@ impl Spool {
         let mut found = Vec::with_capacity(count);
         let mut buffer = Vec::new();
         let mut position = None;
-        for entry in entries.chunks_exact(16) {
-            let number = |part: &[u8]| part.try_into().map(u64::from_le_bytes);
-            let at = number(&entry[..8]).map_err(|_| broken())?;
-            let id = number(&entry[8..]).map_err(|_| broken())?;
+        let (numbers, _) = entries.as_chunks::<8>();
+        for entry in numbers.as_chunks::<2>().0 {
+            let [at, id] = entry.map(u64::from_le_bytes);
             if position != Some(at) {
                 rows.seek(SeekFrom::Start(at)).map_err(failed)?;
             }

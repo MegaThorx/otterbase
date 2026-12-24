@@ -165,6 +165,17 @@ pub fn is_scheduled(cx: &App) -> bool {
 
 /// Runs a job once the user agrees, and tells how it went.
 pub fn run(title: impl Into<SharedString>, connection: Uuid, job: Job, cx: &mut App) {
+    run_then(title, connection, job, |_, _| {}, cx);
+}
+
+/// The same, and tells `done` whether it worked, unless it was stopped.
+pub fn run_then(
+    title: impl Into<SharedString>,
+    connection: Uuid,
+    mut job: Job,
+    done: impl FnOnce(bool, &mut App) + 'static,
+    cx: &mut App,
+) {
     if is_scheduled(cx) {
         cx.remove_global::<Scheduled>();
         return schedule::add(connection, job, cx);
@@ -172,15 +183,33 @@ pub fn run(title: impl Into<SharedString>, connection: Uuid, job: Job, cx: &mut 
     let shows_output = matches!(job, Job::Backup(_) | Job::Restore(_));
     let changes = match &job {
         Job::Import(job) => Some(job.table.schema.clone()),
-        Job::Restore(_) => Some(String::new()),
+        Job::Restore(_) | Job::CompareSchemas(_) => Some(String::new()),
+        Job::Copy(job) => match &job.copy.tables[..] {
+            [table] => Some(table.to.schema.clone()),
+            _ => Some(String::new()),
+        },
         _ => None,
     };
+    // It is only read from, so nobody has to agree.
+    let other = job.other().map(|other| other.connection);
+    let other = other.map(|other| {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| connections.open(other, cx))
+    });
     start(
         title.into(),
         connection,
         shows_output,
         cx,
         async move |opened: Connection, cx| {
+            if let Some(connection) = other {
+                let connection = connection.recv().await.map_err(|_| closed())?;
+                let connection =
+                    connection.map_err(|e| JobError::new(ErrorKind::Connection, e.message))?;
+                if let Some(other) = job.other() {
+                    other.give(connection);
+                }
+            }
             let (asked, used) = (job.clone(), opened.clone());
             // This can read a file, or start a program.
             let sql = Running::start(move |control| asked.sql(&used, control));
@@ -190,7 +219,8 @@ pub fn run(title: impl Into<SharedString>, connection: Uuid, job: Job, cx: &mut 
             }
             Ok(Some(job.start(opened)))
         },
-        move |cx| {
+        move |is_done, cx| {
+            done(is_done, cx);
             // What the tree shows is no longer all there is.
             let Some(schema) = &changes else { return };
             let what = match schema.is_empty() {
@@ -204,6 +234,36 @@ pub fn run(title: impl Into<SharedString>, connection: Uuid, job: Job, cx: &mut 
             catalogs.update(cx, |catalogs, cx| catalogs.read(connection, what, cx));
         },
     );
+}
+
+/// Runs work that somebody has prepared, once the user agrees to `sql`. `seen`
+/// says that they have just had all of it before them.
+pub fn run_prepared(
+    title: impl Into<SharedString>,
+    connection: Uuid,
+    (sql, seen): (String, bool),
+    begin: impl FnOnce(Connection) -> Running<Report> + 'static,
+    done: impl FnOnce(bool, &mut App) + 'static,
+    cx: &mut App,
+) {
+    start(
+        title.into(),
+        connection,
+        false,
+        cx,
+        async move |opened: Connection, cx| {
+            let allowed = cx.update(|cx| match seen {
+                true => guard::allows_seen(connection, &sql, cx),
+                false => guard::allows(connection, &sql, cx),
+            });
+            Ok(allowed.await.then(|| begin(opened)))
+        },
+        done,
+    );
+}
+
+fn closed() -> JobError {
+    JobError::new(ErrorKind::Connection, "The connection was closed.")
 }
 
 /// Runs work that needs no connection and changes nothing in a database.
@@ -230,7 +290,7 @@ fn start(
     cx: &mut App,
     begin: impl AsyncFnOnce(Connection, &mut AsyncApp) -> Result<Option<Running<Report>>, JobError>
     + 'static,
-    done: impl FnOnce(&mut App) + 'static,
+    done: impl FnOnce(bool, &mut App) + 'static,
 ) {
     let connections = State::global(cx).connections.clone();
     let name = connections.read(cx).profile(connection);
@@ -241,7 +301,6 @@ fn start(
     let opened = connections.update(cx, |connections, cx| connections.open(connection, cx));
     let job = jobs::start(title.clone(), cx, async move |handle, cx| {
         let result = async {
-            let closed = || JobError::new(ErrorKind::Connection, "The connection was closed.");
             let opened = opened.recv().await.map_err(|_| closed())?;
             let opened =
                 opened.map_err(|error| JobError::new(ErrorKind::Connection, error.message))?;
@@ -255,9 +314,10 @@ fn start(
         }
         .await;
         let is_over = !matches!(&result, Err(error) if error.kind == ErrorKind::Cancelled);
+        let is_done = result.is_ok();
         finish(id, &title, result, cx);
         if is_over {
-            cx.update(done);
+            cx.update(|cx| done(is_done, cx));
         }
         Ok::<_, JobError>(())
     });

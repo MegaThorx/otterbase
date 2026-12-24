@@ -259,9 +259,7 @@ impl Planner<'_> {
         let from_shape = self.shape(from);
         let to_shape = self.to.1.shape(to_type, category);
         // Whatever the other side can't even compare can't be right.
-        if to_shape.meaning(&from_shape).is_none() {
-            return None;
-        }
+        to_shape.meaning(&from_shape)?;
         Some(PlannedColumn {
             from: from.name.clone(),
             to: to_name.to_owned(),

@@ -6,7 +6,7 @@ mod generate;
 mod import;
 mod panel;
 pub mod parts;
-mod run;
+pub mod run;
 
 use gpui_kit::{App, Window};
 use otterbase_core::{

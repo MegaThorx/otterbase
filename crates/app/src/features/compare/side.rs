@@ -1,0 +1,384 @@
+//! One of the two things that are compared: a connection with a schema, or a
+//! file.
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{
+    component::{Sizable as _, h_flex},
+    prelude::*,
+    *,
+};
+use otterbase_core::catalog::Catalog;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use uuid::Uuid;
+
+use crate::{
+    features::transfer::parts::{PathEvent, PathField, Pick},
+    state::State,
+    ui::{self, Choice},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Connection,
+    Snapshot,
+    Script,
+}
+
+const KINDS: [(Kind, &str); 3] = [
+    (Kind::Connection, "Connection"),
+    (Kind::Snapshot, "Snapshot"),
+    (Kind::Script, "SQL script"),
+];
+
+/// What is chosen, as it is saved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chosen {
+    pub kind: Kind,
+    pub connection: Option<Uuid>,
+    /// `None` for all of them.
+    pub schema: Option<String>,
+    pub file: Option<PathBuf>,
+}
+
+impl Chosen {
+    pub fn on(connection: Uuid, schema: Option<String>) -> Self {
+        Self {
+            connection: Some(connection),
+            schema,
+            ..Self::default()
+        }
+    }
+}
+
+/// What a page takes for a side.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    /// Also files, and all schemas at once.
+    Definitions,
+    /// One schema of a connection.
+    Schema,
+}
+
+pub struct Side {
+    label: &'static str,
+    takes: Takes,
+    kind: Choice<Kind>,
+    connection: Choice<Option<Uuid>>,
+    schema: Choice<Option<String>>,
+    file: Entity<PathField>,
+    /// The schema that is meant once the server has said what it has.
+    wish: Option<Option<String>>,
+    /// For whose schemas the choice is.
+    schemas_of: Option<Uuid>,
+    /// The schemas that can be chosen.
+    offered: Vec<String>,
+    /// What everybody was told last.
+    told: Chosen,
+    _changes: Vec<Subscription>,
+}
+
+/// Something else is chosen now.
+pub struct SideChanged;
+
+impl EventEmitter<SideChanged> for Side {}
+
+impl Side {
+    pub fn new(
+        label: &'static str,
+        takes: Takes,
+        chosen: Chosen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kind = Choice::new(KINDS.map(|(v, t)| (v, t.into())), window, cx);
+        kind.select(chosen.kind, window, cx);
+        let connection = Choice::new(connections(cx), window, cx);
+        connection.select(chosen.connection, window, cx);
+        let schema = Choice::new([(None, "".into())], window, cx);
+        let file = cx.new(|cx| PathField::new("File", Pick::Open, "Path", window, cx));
+        if let Some(path) = &chosen.file {
+            file.update(cx, |file, cx| file.set_path(path, window, cx));
+        }
+        let state = State::global(cx);
+        let (all, catalogs) = (state.connections.clone(), state.catalogs.clone());
+        let changes = vec![
+            cx.observe_in(kind.state(), window, |this, _, window, cx| {
+                this.look(window, cx);
+            }),
+            cx.observe_in(connection.state(), window, |this, _, window, cx| {
+                this.look(window, cx);
+            }),
+            cx.observe_in(schema.state(), window, |this, _, window, cx| {
+                this.look(window, cx);
+            }),
+            cx.subscribe_in(&file, window, |this, _, event, window, cx| {
+                if matches!(event, PathEvent::Settled) {
+                    this.look(window, cx);
+                }
+            }),
+            cx.observe_in(&all, window, |this, _, window, cx| {
+                let options = connections(cx);
+                this.connection.set_options(options, window, cx);
+                this.look(window, cx);
+            }),
+            cx.subscribe_in(&catalogs, window, |this, _, _, window, cx| {
+                this.look(window, cx);
+            }),
+        ];
+        let mut this = Self {
+            label,
+            takes,
+            kind,
+            connection,
+            schema,
+            file,
+            wish: Some(chosen.schema.clone()),
+            schemas_of: None,
+            offered: Vec::new(),
+            told: chosen,
+            _changes: changes,
+        };
+        this.fill(window, cx);
+        this
+    }
+
+    pub fn chosen(&self, cx: &App) -> Chosen {
+        let kind = match self.takes {
+            Takes::Definitions => self.kind.value(cx).unwrap_or_default(),
+            Takes::Schema => Kind::Connection,
+        };
+        Chosen {
+            kind,
+            connection: self.connection.value(cx).flatten(),
+            schema: match &self.wish {
+                Some(wish) => wish.clone(),
+                None => self.schema.value(cx).flatten(),
+            },
+            file: self.file.read(cx).path(cx),
+        }
+    }
+
+    pub fn set(&mut self, chosen: Chosen, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind.select(chosen.kind, window, cx);
+        self.connection.select(chosen.connection, window, cx);
+        self.schemas_of = None;
+        self.wish = Some(chosen.schema);
+        if let Some(path) = &chosen.file {
+            self.file
+                .update(cx, |file, cx| file.set_path(path, window, cx));
+        }
+        self.look(window, cx);
+    }
+
+    /// The connection that is chosen, if this side is one.
+    pub fn connection(&self, cx: &App) -> Option<Uuid> {
+        let chosen = self.chosen(cx);
+        chosen
+            .connection
+            .filter(|_| chosen.kind == Kind::Connection)
+    }
+
+    pub fn catalog(&self, cx: &App) -> Option<Arc<Catalog>> {
+        let connection = self.connection(cx)?;
+        State::global(cx).catalogs.read(cx).catalog(connection)
+    }
+
+    /// What it is called, in a few words.
+    pub fn name(&self, cx: &App) -> String {
+        let chosen = self.chosen(cx);
+        match chosen.kind {
+            Kind::Connection => {
+                let name = chosen.connection.map(|id| connection_name(id, cx));
+                let name = name.unwrap_or_default();
+                match chosen.schema {
+                    Some(schema) => format!("{schema} on {name}"),
+                    None => name,
+                }
+            }
+            _ => file_name(chosen.file.as_deref()),
+        }
+    }
+
+    /// Goes to the server that is chosen, to learn what it has.
+    fn connect(&self, cx: &mut Context<Self>) {
+        if let Some(id) = self.connection(cx) {
+            let connections = State::global(cx).connections.clone();
+            connections.update(cx, |connections, cx| drop(connections.open(id, cx)));
+        }
+    }
+
+    /// Follows what was chosen, and tells if it is something else.
+    fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let connection = self.connection.value(cx).flatten();
+        if connection != self.told.connection && connection != self.schemas_of {
+            // The schemas of the one before mean nothing now.
+            if self.schemas_of.is_some() {
+                self.wish = Some(None);
+            }
+            self.schemas_of = None;
+            self.connect(cx);
+        }
+        self.fill(window, cx);
+        let chosen = self.chosen(cx);
+        if chosen != self.told {
+            self.told = chosen;
+            cx.emit(SideChanged);
+        }
+        cx.notify();
+    }
+
+    /// Offers the schemas of the connection, once they are known.
+    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let all = || (None, SharedString::from("All schemas"));
+        let catalog = self.catalog(cx);
+        let names: Vec<String> = catalog.iter().flat_map(|c| names(c)).collect();
+        if names.is_empty() {
+            // Nothing is known yet, but what was chosen before can be shown.
+            let option = match &self.wish {
+                Some(Some(name)) => (Some(name.clone()), name.clone().into()),
+                _ if self.takes == Takes::Definitions => all(),
+                _ => (None, "".into()),
+            };
+            self.offered.clear();
+            if self.wish.is_some() && self.schema.value(cx) != Some(option.0.clone()) {
+                self.schema.set_options([option], window, cx);
+            }
+            return;
+        }
+        let connection = self.connection(cx);
+        let mut options: Vec<_> = names
+            .iter()
+            .map(|name| (Some(name.clone()), name.clone().into()))
+            .collect();
+        if self.takes == Takes::Definitions {
+            options.insert(0, all());
+        }
+        if self.schemas_of != connection || self.wish.is_some() {
+            self.schemas_of = connection;
+            let wish = self.wish.take().flatten();
+            let wish = wish.filter(|name| names.contains(name));
+            let selected = wish.or_else(|| match self.takes {
+                Takes::Definitions => self.own_database(cx),
+                Takes::Schema => self.usual(cx).or_else(|| names.first().cloned()),
+            });
+            self.schema.set_options(options, window, cx);
+            let selected = selected.filter(|name| names.contains(name));
+            let first = match self.takes {
+                Takes::Definitions => None,
+                Takes::Schema => names.first().cloned(),
+            };
+            self.schema.select(selected.or(first), window, cx);
+        } else if self.offered != names {
+            self.schema.set_options(options, window, cx);
+        }
+        self.offered = names;
+    }
+
+    /// The schema that is meant when nobody names one.
+    fn usual(&self, cx: &App) -> Option<String> {
+        let connections = State::global(cx).connections.read(cx);
+        let profile = connections.profile(self.connection(cx)?)?;
+        let driver = otterbase_core::driver::by_id(&profile.params.driver)?;
+        driver.default_schema(&profile.params)
+    }
+
+    /// Where a schema is a database, a connection is about one of them.
+    fn own_database(&self, cx: &App) -> Option<String> {
+        let connections = State::global(cx).connections.read(cx);
+        let open = connections.connection(self.connection(cx)?)?;
+        let is_one = open.capabilities().schemas_are_databases;
+        is_one.then(|| self.usual(cx)).flatten()
+    }
+}
+
+/// All schemas of the user's.
+pub fn names(catalog: &Catalog) -> Vec<String> {
+    let schemas = catalog.schemas.iter();
+    let schemas = schemas.filter(|schema| !schema.system && schema.extension.is_none());
+    schemas.map(|schema| schema.name.clone()).collect()
+}
+
+pub fn file_name(path: Option<&Path>) -> String {
+    let name = path.and_then(Path::file_name);
+    name.map_or(String::new(), |name| name.to_string_lossy().into_owned())
+}
+
+pub fn connection_name(id: Uuid, cx: &App) -> String {
+    let connections = State::global(cx).connections.read(cx);
+    let own = connections
+        .profile(id)
+        .map_or(String::new(), |profile| profile.name.clone());
+    let base = connections.base(id);
+    let mut databases = connections.databases(base);
+    match databases.find(|(_, database)| *database == id) {
+        Some((database, _)) if base != id => {
+            let server = connections.profile(base).map(|profile| &*profile.name);
+            format!("{database} on {}", server.unwrap_or_default())
+        }
+        _ => own,
+    }
+}
+
+/// Every connection, and the other databases that are known of them.
+pub fn connections(cx: &App) -> Vec<(Option<Uuid>, SharedString)> {
+    let connections = State::global(cx).connections.read(cx);
+    let mut found = vec![(None, SharedString::from("Choose a connection"))];
+    for profile in connections.profiles() {
+        if connections.base(profile.id) != profile.id {
+            continue;
+        }
+        found.push((Some(profile.id), profile.name.clone().into()));
+        for (_, id) in connections.databases(profile.id) {
+            found.push((Some(id), connection_name(id, cx).into()));
+        }
+    }
+    found
+}
+
+impl Render for Side {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chosen = self.chosen(cx);
+        let profile = chosen.connection.and_then(|id| {
+            let connections = State::global(cx).connections.read(cx);
+            connections.profile(id)
+        });
+        let environment = profile.and_then(|profile| ui::environment_tag(profile.environment));
+        let is_connection = chosen.kind == Kind::Connection;
+        h_flex()
+            .w_full()
+            .gap_2()
+            .child(div().w(px(84.)).flex_shrink_0().text_sm().child(self.label))
+            .when(self.takes == Takes::Definitions, |row| {
+                row.child(
+                    div()
+                        .w(px(120.))
+                        .flex_shrink_0()
+                        .child(self.kind.field("What it is").small()),
+                )
+            })
+            .map(|row| match is_connection {
+                true => row
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(120.))
+                            .max_w(px(300.))
+                            .child(self.connection.field("Connection").small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(100.))
+                            .max_w(px(220.))
+                            .child(self.schema.field("Schema").small()),
+                    )
+                    .children(environment),
+                false => row.child(div().flex_1().max_w(px(528.)).child(self.file.clone())),
+            })
+    }
+}

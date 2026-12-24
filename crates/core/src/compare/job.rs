@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Comparison, CopyPlan, CopyTables, Loaded, Migration, RowChoice, RowState, SchemaDiff,
+    Comparison, Copied, CopyPlan, CopyTables, Loaded, Migration, RowChoice, RowState, SchemaDiff,
     SchemaPair, Scratch, Snapshot, State, Sync, SyncOptions, TablePair, TableSync,
 };
 use crate::{
@@ -649,28 +649,31 @@ impl Copy {
             None => self.plan(connection, control)?,
         };
         let done = plan.run(self.from.opened()?, connection, control)?;
+        Ok(done.report(&plan))
+    }
+}
+
+impl Copied {
+    /// What to tell the user, with everything that wasn't carried over.
+    pub fn report(self, plan: &CopyPlan) -> Report {
         let mut notes = Vec::new();
         for table in &plan.tables {
-            notes.extend(
-                table
-                    .notes
-                    .iter()
-                    .map(|note| format!("{}: {note}", table.to)),
-            );
+            let own = table.notes.iter();
+            notes.extend(own.map(|note| format!("{}: {note}", table.to)));
         }
-        notes.extend(done.notes);
-        notes.extend(done.examples);
-        let end = if done.rows == 1 { "" } else { "s" };
-        let mut summary = format!("{} row{end} copied", done.rows);
-        if done.bad > 0 {
-            summary += &format!(", {} left out", done.bad);
+        notes.extend(self.notes);
+        notes.extend(self.examples);
+        let end = if self.rows == 1 { "" } else { "s" };
+        let mut summary = format!("{} row{end} copied", self.rows);
+        if self.bad > 0 {
+            summary += &format!(", {} left out", self.bad);
         }
-        Ok(Report {
+        Report {
             summary,
             notes,
-            is_partial: done.bad > 0,
+            is_partial: self.bad > 0,
             files: Vec::new(),
-        })
+        }
     }
 }
 

@@ -211,13 +211,16 @@ mod tests {
         let left = "a é\nb\n\nc d e\nf";
         let right = "a è x\n\nc e\ng\nh";
         let lines = side_by_side(left, right);
-        let text = |side: fn(&Line) -> &Option<(usize, Vec<Piece>)>| {
-            let lines = lines.iter().filter_map(|line| side(line).as_ref());
+        let text = |is_left: bool| {
+            let lines = lines.iter().filter_map(|line| match is_left {
+                true => line.left.as_ref(),
+                false => line.right.as_ref(),
+            });
             let lines =
                 lines.map(|(_, pieces)| pieces.iter().map(|p| p.text.as_str()).collect::<String>());
             lines.collect::<Vec<_>>().join("\n")
         };
-        assert_eq!(text(|line| &line.left), left);
-        assert_eq!(text(|line| &line.right), right);
+        assert_eq!(text(true), left);
+        assert_eq!(text(false), right);
     }
 }

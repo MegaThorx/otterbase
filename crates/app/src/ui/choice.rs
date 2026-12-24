@@ -56,6 +56,26 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
         });
     }
 
+    /// Offers other values. The selected one stays, if it is among them.
+    pub fn set_options(
+        &self,
+        options: impl IntoIterator<Item = (T, SharedString)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let items = options.into_iter();
+        let items: Vec<_> = items.map(|(value, title)| Item { value, title }).collect();
+        let selected = self.value(cx);
+        self.0.update(cx, |state, cx| {
+            let at = items
+                .iter()
+                .position(|item| Some(&item.value) == selected.as_ref());
+            let at = at.or((!items.is_empty()).then_some(0)).map(IndexPath::new);
+            state.set_items(items, window, cx);
+            state.set_selected_index(at, window, cx);
+        });
+    }
+
     pub fn field(&self, label: &'static str) -> Select<Vec<Item<T>>> {
         Select::new(&self.0).accessibility_label(label)
     }

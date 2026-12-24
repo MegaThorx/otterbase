@@ -8,7 +8,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, hash_map::Entry},
     sync::Arc,
 };
 
@@ -829,13 +829,13 @@ impl Sync {
                 let others = details.referenced_by.iter().map(|r| (&r.table, &r.key));
                 for (table, key) in own.chain(others) {
                     let id = (table.clone(), key.name.clone());
-                    if !keys.contains_key(&id) {
+                    if let Entry::Vacant(place) = keys.entry(id) {
                         let mut key = key.clone();
                         if key.references == ObjectName::default() {
                             key.references = details.name.clone();
                         }
                         let count = work.orphans(table, &key)?;
-                        keys.insert(id, (key, count));
+                        place.insert((key, count));
                     }
                 }
             }

@@ -412,7 +412,9 @@ fn is_type(text: &str) -> bool {
     let names = text.split('"').step_by(2);
     let has_capitals = |name: &str| name.chars().any(char::is_uppercase);
     let is_plain = |name: &str| name.chars().all(is_plain) && !has_capitals(name);
-    text.matches('"').count() % 2 == 0 && names.clone().all(is_plain) && !text.starts_with("reg")
+    text.matches('"').count().is_multiple_of(2)
+        && names.clone().all(is_plain)
+        && !text.starts_with("reg")
 }
 
 #[cfg(test)]

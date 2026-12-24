@@ -128,7 +128,7 @@ impl SchemaDiff {
                 self.columns(&item.object, a, b, &mut found);
             }
         }
-        found.sort_by(|a, b| b.likeness.cmp(&a.likeness));
+        found.sort_by_key(|pair| std::cmp::Reverse(pair.likeness));
         // Each thing is only one other.
         let mut taken = HashSet::new();
         found.retain(|suggestion| {
