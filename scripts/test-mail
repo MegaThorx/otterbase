@@ -1,0 +1,70 @@
+#!/bin/sh
+# scripts/test-mail up|down: throwaway mail servers that keep what they get and
+# never pass it on, limited to CPU cores 0-3. `up` prints the folder with the
+# certificate of their CA, which tests expect in OTTERBASE_TEST_MAIL.
+#
+#   55565  encrypted from the start, user otter with the password secret
+#   55587  the same with STARTTLS
+#   55525  without encryption or login
+#
+# What arrived can be read over HTTP at the ports 56565, 56587, and 56525.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+dir=${CARGO_TARGET_DIR:-$here/../target}/test-mail
+names="otterbase-jobs-mail-tls otterbase-jobs-mail-starttls otterbase-jobs-mail-open"
+
+certificates() {
+    rm -rf "$dir" && mkdir -p "$dir" && cd "$dir"
+    key="-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes"
+    # shellcheck disable=SC2086
+    {
+        openssl req -x509 $key -keyout ca.key -out ca.crt -days 30 -subj "/CN=Otterbase test mail"
+        openssl req $key -keyout server.key -out server.csr -subj "/CN=ignored"
+    }
+    echo "subjectAltName=DNS:localhost" >server.ext
+    openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -days 30 -extfile server.ext -out server.crt
+    # The server runs as somebody else. Nothing but these tests uses the key.
+    chmod 644 server.key
+    echo "otter:secret" >users
+}
+
+# start NAME PORT ARGUMENTS...
+start() {
+    name=$1 port=$2
+    shift 2
+    docker run -d --rm --name "otterbase-jobs-mail-$name" --cpuset-cpus 0-3 -v "$dir:/mail:ro" \
+        -p "127.0.0.1:$port:1025" -p "127.0.0.1:$((port + 1000)):8025" \
+        axllent/mailpit --disable-version-check "$@" >/dev/null
+}
+
+case "${1:-}" in
+up)
+    # shellcheck disable=SC2086
+    if ! docker inspect $names >/dev/null 2>&1; then
+        "$0" down
+        log=$(certificates 2>&1) || { echo "$log" >&2; exit 1; }
+        dir=$(cd "$dir" && pwd)
+        tls="--smtp-tls-cert /mail/server.crt --smtp-tls-key /mail/server.key --smtp-auth-file /mail/users"
+        # shellcheck disable=SC2086
+        {
+            start tls 55565 $tls --smtp-require-tls
+            start starttls 55587 $tls --smtp-require-starttls
+        }
+        start open 55525
+    fi
+    for port in 56565 56587 56525; do
+        tries=0
+        until curl -fs "http://127.0.0.1:$port/readyz" >/dev/null; do
+            tries=$((tries + 1))
+            [ $tries -lt 100 ] || { echo "nothing answers at $port" >&2; exit 1; }
+            sleep 0.2
+        done
+    done
+    cd "$dir" && pwd
+    ;;
+down)
+    for name in $names; do docker stop "$name" >/dev/null 2>&1 || true; done
+    while docker ps -a --format '{{.Names}}' | grep -q '^otterbase-jobs-mail-'; do sleep 0.2; done
+    ;;
+*) echo "usage: scripts/test-mail up|down" >&2; exit 2 ;;
+esac

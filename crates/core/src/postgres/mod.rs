@@ -72,6 +72,10 @@ impl Driver for Postgres {
         &PostgresDialect
     }
 
+    fn default_schema(&self, _: &ConnectionParams) -> Option<String> {
+        Some("public".into())
+    }
+
     #[cfg(unix)]
     fn client(&self) -> Option<&'static dyn ClientProgram> {
         Some(&psql::Psql)

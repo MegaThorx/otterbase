@@ -1,10 +1,12 @@
 //! Any job as plain data.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use super::{
     Backup, BackupTools, Control, Export, Exported, Generate, Import, JobError, Restore, RunSql,
-    Running, Source, is_archive,
+    Running, Source, Target, is_archive,
 };
 use crate::{Connection, dialect::Risk, dialect::risks};
 
@@ -28,6 +30,8 @@ pub struct Report {
     pub notes: Vec<String>,
     /// Some of it was left out because of errors.
     pub is_partial: bool,
+    /// What it wrote. A backup can be a folder.
+    pub files: Vec<PathBuf>,
 }
 
 impl Job {
@@ -88,6 +92,9 @@ impl Job {
         report.summary = match self {
             Self::RunSql(job) => {
                 let ran = job.run(connection, control)?;
+                if let Target::File(path) = &job.target {
+                    report.files.push(path.clone());
+                }
                 let statements = count(ran.statements, "statement");
                 format!("{statements} run, {} returned", count(ran.rows, "row"))
             }
@@ -114,6 +121,7 @@ impl Job {
             }
             Self::Backup(job) => {
                 let size = job.run(connection, control)?;
+                report.files.push(job.target.clone());
                 format!("Backed up, {}", bytes(size))
             }
             Self::Restore(job) => {
@@ -142,6 +150,7 @@ impl From<Exported> for Report {
             summary: format!("{} exported{size}", count(done.rows, "row")),
             notes: done.notes,
             is_partial: false,
+            files: done.files,
         }
     }
 }

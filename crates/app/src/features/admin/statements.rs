@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Selectable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -14,7 +14,9 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::admin::{StatementOrder, StatementStats, Statements, StatementsQuery, TurnOn};
+use otterbase_core::admin::{
+    StatementOrder, StatementStats, Statements, StatementsQuery, Terms, TurnOn,
+};
 
 use super::{
     actions::{Question, run},
@@ -55,19 +57,47 @@ fn order_name(order: StatementOrder) -> &'static str {
         StatementOrder::Rows => "Rows",
         StatementOrder::BlocksRead => "Blocks read",
         StatementOrder::TempBlocks => "Temporary blocks",
+        StatementOrder::RowsRead => "Rows read",
+        StatementOrder::WithoutIndex => "Runs without an index",
+        StatementOrder::DiskTables => "Temporary tables on the disk",
     }
 }
 
 /// The column that shows it.
-fn order_column(order: StatementOrder) -> usize {
+fn order_column(order: StatementOrder) -> &'static str {
     match order {
-        StatementOrder::TotalTime => 0,
-        StatementOrder::MeanTime => 3,
-        StatementOrder::MaxTime => 5,
-        StatementOrder::Calls => 2,
-        StatementOrder::Rows => 6,
-        StatementOrder::BlocksRead => 8,
-        StatementOrder::TempBlocks => 9,
+        StatementOrder::TotalTime => "Total time",
+        StatementOrder::MeanTime => "Average",
+        StatementOrder::MaxTime => "Longest",
+        StatementOrder::Calls => "Calls",
+        StatementOrder::Rows => "Rows",
+        StatementOrder::BlocksRead => "Blocks read",
+        StatementOrder::TempBlocks => "Temp. blocks",
+        StatementOrder::RowsRead => "Rows read",
+        StatementOrder::WithoutIndex => "Without index",
+        StatementOrder::DiskTables => "Tables on disk",
+    }
+}
+
+/// Those that not every server counts.
+const COUNTED: [StatementOrder; 5] = [
+    StatementOrder::BlocksRead,
+    StatementOrder::TempBlocks,
+    StatementOrder::RowsRead,
+    StatementOrder::WithoutIndex,
+    StatementOrder::DiskTables,
+];
+
+/// The statement to ask a plan for. `None` if the server needs values for that
+/// and has none.
+fn to_explain(stats: &StatementStats, terms: &Terms) -> Option<String> {
+    let whole = stats.sql.clone();
+    match terms.explains_without_values {
+        true => whole,
+        false => {
+            let whole = whole.filter(|sql| !sql.contains('?'));
+            stats.example.clone().or(whole)
+        }
     }
 }
 
@@ -135,6 +165,16 @@ impl Record for Row {
                 whole(row.stats.temp_blocks)
             })
             .number(|row| Some(row.stats.temp_blocks)),
+            RecordColumn::new("Rows read", 100., |row: &Self| whole(row.stats.rows_read))
+                .number(|row| Some(row.stats.rows_read)),
+            RecordColumn::new("Without index", 110., |row: &Self| {
+                whole(row.stats.without_index)
+            })
+            .number(|row| Some(row.stats.without_index)),
+            RecordColumn::new("Tables on disk", 110., |row: &Self| {
+                whole(row.stats.disk_tables)
+            })
+            .number(|row| Some(row.stats.disk_tables)),
             RecordColumn::new("Database", 100., |row: &Self| row.stats.database.clone()),
             RecordColumn::new("User", 100., |row: &Self| row.stats.user.clone()),
         ]
@@ -158,23 +198,30 @@ impl StatementsView {
         })
         .detach();
         let id = server.read(cx).id;
+        let asked = server.clone();
         let menu = move |row: &Row,
                          menu: gpui_kit::component::menu::PopupMenu,
                          _: &mut Window,
-                         _: &mut App| {
+                         cx: &mut App| {
             let Some(sql) = row.stats.sql.clone() else {
                 return menu;
             };
-            let (opened, copied) = (sql.clone(), sql.clone());
+            let (opened, copied) = (sql.clone(), sql);
+            let explained = to_explain(&row.stats, &asked.read(cx).terms());
+            let has_example = explained.is_some();
+            let (explained, database) = (explained.unwrap_or_default(), row.stats.database.clone());
             menu.item(
                 PopupMenuItem::new("Open in editor").on_click(move |_, window, cx| {
                     query::open(&opened, Some(id), window, cx);
                 }),
             )
             .item(
-                PopupMenuItem::new("Explain").on_click(move |_, window, cx| {
-                    explain::open_generic(id, sql.clone(), window, cx);
-                }),
+                PopupMenuItem::new("Explain")
+                    .disabled(!has_example)
+                    .on_click(move |_, window, cx| {
+                        let (sql, database) = (explained.clone(), database.clone());
+                        explain::open_generic(id, database, sql, window, cx);
+                    }),
             )
             .item(PopupMenuItem::new("Copy").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
@@ -182,7 +229,7 @@ impl StatementsView {
         };
         let table = record_table(menu, window, cx);
         table.set_message("No statements yet.", cx);
-        table.sort_by(0, cx);
+        table.sort_by(order_column(StatementOrder::TotalTime), cx);
         cx.subscribe(&table, |_, _, event, cx| {
             if matches!(event, TableEvent::SelectRow(_) | TableEvent::ClearSelection) {
                 cx.notify();
@@ -216,7 +263,21 @@ impl StatementsView {
                 share: stats.total_time / total_time.max(f64::MIN_POSITIVE),
                 stats: stats.clone(),
             });
-            self.table.set_rows(rows.collect(), cx);
+            let rows: Vec<_> = rows.collect();
+            let orders = self.server.read(cx).terms().statement_orders;
+            let mut hidden: Vec<_> = COUNTED
+                .into_iter()
+                .filter(|order| !orders.contains(order))
+                .map(order_column)
+                .collect();
+            if !orders.contains(&StatementOrder::BlocksRead) {
+                hidden.push("Cache hits");
+            }
+            if rows.iter().all(|row| row.stats.user.is_empty()) {
+                hidden.push("User");
+            }
+            self.table.hide(&hidden, cx);
+            self.table.set_rows(rows, cx);
         }
         self.answer = Some(Rc::new(answer));
     }
@@ -270,6 +331,7 @@ impl StatementsView {
             return h_flex();
         };
         let order = self.order;
+        let orders = self.server.read(cx).terms().statement_orders;
         let this = cx.weak_entity();
         let schema = schema.clone();
         let scopes = [
@@ -310,7 +372,7 @@ impl StatementsView {
                     .dropdown_caret(true)
                     .tooltip("Which statements the server picks")
                     .dropdown_menu(move |mut menu, _, _| {
-                        for other in StatementOrder::ALL {
+                        for &other in orders {
                             let this = this.clone();
                             menu = menu.item(
                                 PopupMenuItem::new(order_name(other))
@@ -349,18 +411,25 @@ impl StatementsView {
         let sql = stats.sql.clone()?;
         let theme = cx.theme();
         let id = self.server.read(cx).id;
+        let usual = match stats.deviation {
+            Some(deviation) => format!("usually ±{} around", time(deviation)),
+            None => "on average".to_owned(),
+        };
         let mut facts = format!(
-            "{} · {} to {}, usually ±{} around {}",
+            "{} · {} to {}, {usual} {}",
             ui::count(stats.calls as usize, "call", "calls"),
             time(stats.min_time),
             time(stats.max_time),
-            time(stats.deviation),
             time(stats.mean_time),
         );
         if stats.io_time > 0. {
             facts.push_str(&format!(" · {} spent on the disk", time(stats.io_time)));
         }
-        let (opened, explained) = (sql.clone(), sql.clone());
+        let explained = to_explain(&stats, &self.server.read(cx).terms());
+        // Not with the values, which can be personal.
+        let opened = sql.clone();
+        let has_example = explained.is_some();
+        let (explained, database) = (explained.unwrap_or_default(), stats.database.clone());
         Some(
             v_flex()
                 .flex_shrink_0()
@@ -381,8 +450,16 @@ impl StatementsView {
                                 .label("Explain")
                                 .small()
                                 .outline()
+                                .disabled(!has_example)
+                                .when(!has_example, |this| {
+                                    this.tooltip(
+                                        "The server keeps no values, and without them it has no \
+                                         plan. Open the statement in the editor and fill them in.",
+                                    )
+                                })
                                 .on_click(move |_, window, cx| {
-                                    explain::open_generic(id, explained.clone(), window, cx);
+                                    let (sql, database) = (explained.clone(), database.clone());
+                                    explain::open_generic(id, database, sql, window, cx);
                                 }),
                         )
                         .child(

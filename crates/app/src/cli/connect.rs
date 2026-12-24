@@ -3,8 +3,8 @@
 use std::io::IsTerminal as _;
 
 use otterbase_core::{
-    Connection, ConnectionProfile, Core, Credentials, Password, Prompt, Prompts, Question,
-    Remember, parse_url,
+    Connection, ConnectionParams, ConnectionProfile, Core, Credentials, Password, Prompt, Prompts,
+    Question, Remember, parse_url,
 };
 use otterbase_store::{Store, Vault};
 
@@ -86,7 +86,20 @@ pub fn choose(args: &ConnectionArgs) -> Result<(ConnectionProfile, Credentials),
     Ok((profile, credentials))
 }
 
-fn read_url(url: &str) -> Result<(otterbase_core::ConnectionParams, Credentials), Failure> {
+/// The settings of the connection that is named, if one is, without asking the
+/// keychain for a password.
+pub fn params(args: &ConnectionArgs) -> Result<Option<ConnectionParams>, Failure> {
+    if let Some(name) = &args.connection {
+        return find(name).map(|profile| Some(profile.params));
+    }
+    let set = || std::env::var(URL).ok().filter(|url| !url.is_empty());
+    let Some(url) = args.url.clone().or_else(set) else {
+        return Ok(None);
+    };
+    read_url(&url).map(|(params, _)| Some(params))
+}
+
+fn read_url(url: &str) -> Result<(ConnectionParams, Credentials), Failure> {
     parse_url(url).map_err(|error| Failure::usage(error.message))
 }
 

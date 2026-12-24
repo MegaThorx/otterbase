@@ -41,9 +41,12 @@ pub enum SecretKind {
     KeyPassphrase,
     /// [`Credentials::ssh`] as JSON: passwords and passphrases by question.
     Ssh,
+    /// Of the server that sends mail. It belongs to no connection.
+    Mail,
 }
 
 impl SecretKind {
+    /// Those of a connection.
     pub const ALL: [Self; 3] = [Self::Password, Self::KeyPassphrase, Self::Ssh];
 
     /// Written into keychains, so it never changes.
@@ -52,6 +55,7 @@ impl SecretKind {
             Self::Password => "password",
             Self::KeyPassphrase => "key-passphrase",
             Self::Ssh => "ssh",
+            Self::Mail => "mail",
         }
     }
 }
@@ -139,6 +143,7 @@ impl Vault {
                         secret.map_or_else(BTreeMap::new, |json| ssh_from_json(&json));
                     known.outdated.ssh = is_outdated;
                 }
+                SecretKind::Mail => {}
             }
         }
         known.problem = error;
@@ -238,6 +243,34 @@ impl Vault {
         result
     }
 
+    /// The password of the mail server that `target` names. One that was kept
+    /// for another server is as good as none.
+    pub fn mail_password(&self, target: &str) -> Result<Option<Password>, SecretError> {
+        let kept = self.read(MAIL, Remember::Keychain)?;
+        let bound = kept.and_then(|json| Bound::from_json(&json));
+        let bound = bound.filter(|bound| bound.target == target);
+        Ok(bound.map(|bound| Password::new(bound.secret)))
+    }
+
+    /// Keeps it in the keychain, where mails that nobody watches find it.
+    /// `None` removes it.
+    pub fn keep_mail_password(
+        &self,
+        target: &str,
+        password: Option<&Password>,
+    ) -> Result<(), SecretError> {
+        self.memory.remove(MAIL)?;
+        let Some(password) = password else {
+            return self.keychain.remove(MAIL);
+        };
+        let bound = Bound {
+            target: target.to_owned(),
+            secret: password.reveal().to_owned(),
+        };
+        self.keychain
+            .set(MAIL, "Otterbase: mail server", &bound.to_json())
+    }
+
     /// Removes everything, also from the keychain if `remembered` says that
     /// something can be there.
     pub fn forget(&self, connection: Uuid, remembered: Remember) -> Result<(), SecretError> {
@@ -256,6 +289,11 @@ impl Vault {
         }
     }
 }
+
+const MAIL: SecretKey = SecretKey {
+    connection: Uuid::nil(),
+    kind: SecretKind::Mail,
+};
 
 /// What the user sees in the keychain's own window.
 fn label(name: &str, kind: SecretKind) -> String {
@@ -296,6 +334,7 @@ fn target(kind: SecretKind, params: &ConnectionParams) -> String {
         SecretKind::Password => params.password_target(),
         SecretKind::KeyPassphrase => params.tls.key_file.clone().unwrap_or_default(),
         SecretKind::Ssh => params.ssh_target(),
+        SecretKind::Mail => String::new(),
     }
 }
 

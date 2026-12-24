@@ -19,7 +19,7 @@ use otterbase_core::ConnectionColor;
 
 pub use chart::{ChartView, chart_theme, series_color};
 pub use choice::Choice;
-pub use dialog::{ask_text, checkbox, dialog_footer, hold_focus};
+pub use dialog::{ask_text, checkbox, dialog_footer, dialog_footer_with, hold_focus};
 pub use dragged::{DragPreview, DraggedObject};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
 pub use grid::ResultGrid;
@@ -30,7 +30,7 @@ pub use records::{
 };
 pub use results::{Results, TableLoad};
 pub use statements::{StatementRow, statement_details, statement_row};
-pub use time::{clock, duration, moment, today};
+pub use time::{clock, duration, full_moment, moment, today};
 
 /// `1234567` as `1,234,567`.
 pub fn grouped(number: usize) -> String {

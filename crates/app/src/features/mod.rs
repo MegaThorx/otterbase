@@ -13,11 +13,13 @@ pub mod finder;
 pub mod grid;
 pub mod history;
 pub mod jobs;
+pub mod map;
 pub mod model;
 pub mod object;
 pub mod object_tree;
 pub mod query;
 pub mod rename;
+pub mod schedule;
 pub mod settings;
 pub mod shortcuts;
 pub mod sizes;
@@ -46,9 +48,11 @@ pub const ALL: &[fn(&mut Registry)] = &[
     history::register,
     jobs::register,
     model::register,
+    map::register,
     object::register,
     object_tree::register,
     query::register,
+    schedule::register,
     rename::register,
     settings::register,
     shortcuts::register,

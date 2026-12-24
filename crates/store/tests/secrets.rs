@@ -115,6 +115,18 @@ fn without_a_keychain_passwords_last_until_the_app_quits() {
     assert_eq!(known.problem, Some(SecretError::Unavailable));
 }
 
+#[test]
+fn the_password_for_mail_is_for_one_server() {
+    let vault = Vault::new(Arc::new(MemorySecrets::default()));
+    assert_eq!(vault.mail_password("a").unwrap(), None);
+    let secret = Password::new("x");
+    vault.keep_mail_password("a", Some(&secret)).unwrap();
+    assert_eq!(vault.mail_password("a").unwrap(), Some(secret));
+    assert_eq!(vault.mail_password("b").unwrap(), None);
+    vault.keep_mail_password("a", None).unwrap();
+    assert_eq!(vault.mail_password("a").unwrap(), None);
+}
+
 #[cfg(target_os = "linux")]
 mod mock;
 
@@ -222,6 +234,25 @@ mod secret_service {
         assert_eq!(keychain.get(key), Err(SecretError::Locked));
         state.lock().unwrap().dismiss = false;
         assert_eq!(keychain.get(key).unwrap(), Some(Password::new("x")));
+    }
+
+    #[test]
+    fn nobody_is_asked_when_nobody_is_there() {
+        let Some(bus) = bus() else { return };
+        let (_running, state) = serve(&bus);
+        let keychain = SecretService::on_bus(&bus.address);
+        let key = SecretKey {
+            connection: Uuid::nil(),
+            kind: SecretKind::Password,
+        };
+        keychain.set(key, "a", &Password::new("x")).unwrap();
+        // Would be unlocked at once if anybody asked.
+        state.lock().unwrap().locked = true;
+        let alone = SecretService::on_bus(&bus.address).unattended();
+        assert_eq!(alone.get(key), Err(SecretError::Locked));
+        assert!(state.lock().unwrap().locked);
+        state.lock().unwrap().locked = false;
+        assert_eq!(alone.get(key).unwrap(), Some(Password::new("x")));
     }
 
     #[test]

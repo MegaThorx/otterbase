@@ -242,6 +242,7 @@ impl Export {
             control.wait(session.fetch(&begin))??;
         }
         let mut files = Files::new(self, connection.dialect());
+        files.begins_late = !connection.capabilities().transactional_ddl;
         files.definitions = self.definitions(connection, control)?;
         if let Some(folder) = is_folder(self)
             && !folder.exists()
@@ -625,6 +626,8 @@ struct Files<'a> {
     finished: Vec<Finished>,
     names: Vec<String>,
     definitions: Definitions,
+    /// Creating a table ends the transaction, so it can only begin after that.
+    begins_late: bool,
     exported: Exported,
 }
 
@@ -638,6 +641,7 @@ impl<'a> Files<'a> {
             finished: Vec::new(),
             names: Vec::new(),
             definitions: Definitions::default(),
+            begins_late: false,
             exported: Exported::default(),
         }
     }
@@ -702,11 +706,15 @@ impl<'a> Files<'a> {
         let mut writer = TextWriter::new(format, &columns, &reading.target, self.dialect);
         let mut out = String::with_capacity(FLUSH_AT * 2);
         let in_transaction = matches!(format, ExportFormat::Sql(options) if options.transaction);
-        if in_transaction && is_first {
-            out.push_str("begin;\n");
+        let begin = format!("{};\n", self.dialect.begin(Isolation::Default));
+        if is_first && in_transaction && !self.begins_late {
+            out.push_str(&begin);
         }
         if is_first {
             write_script(&mut out, &self.definitions.before);
+        }
+        if is_first && in_transaction && self.begins_late {
+            out.push_str(&begin);
         }
         writer.start(&mut out);
         let (mut done, mut cells) = (0, Vec::new());

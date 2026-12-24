@@ -9,6 +9,8 @@ pub struct Roles {
     pub is_superuser: bool,
     /// Whether the current one may create others.
     pub can_create: bool,
+    /// Why there are fewer than one would think.
+    pub note: Option<String>,
 }
 
 /// A user, or a group of them.
@@ -16,6 +18,10 @@ pub struct Roles {
 pub struct RoleDetails {
     pub name: String,
     pub can_login: bool,
+    /// It can't be made into one that may log in, nor be renamed.
+    pub is_group: bool,
+    /// We may only change its password, as it is ourselves.
+    pub is_limited: bool,
     pub superuser: bool,
     pub create_databases: bool,
     pub create_roles: bool,
@@ -30,6 +36,8 @@ pub struct RoleDetails {
     /// Comes with the server, so it can't be changed.
     pub is_system: bool,
     pub password: PasswordState,
+    /// Anything else worth knowing about how it logs in.
+    pub notes: Vec<String>,
 }
 
 impl Default for RoleDetails {
@@ -37,6 +45,8 @@ impl Default for RoleDetails {
         Self {
             name: String::new(),
             can_login: true,
+            is_group: false,
+            is_limited: false,
             superuser: false,
             create_databases: false,
             create_roles: false,
@@ -49,6 +59,7 @@ impl Default for RoleDetails {
             member_of: Vec::new(),
             is_system: false,
             password: PasswordState::Unknown,
+            notes: Vec::new(),
         }
     }
 }
@@ -108,13 +119,19 @@ pub struct Tie {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum GrantKind {
+    /// All databases with all that is in them, also future ones.
+    Everywhere,
+    /// Looking after the server.
+    ServerItself,
     Database,
     Schema,
     /// Also views.
     Table,
     Column,
     Sequence,
+    /// Functions, and also procedures where they aren't told apart.
     Routine,
+    Procedure,
     Type,
     Language,
     ForeignWrapper,
@@ -130,27 +147,11 @@ pub enum GrantKind {
 }
 
 impl GrantKind {
-    pub const ALL: [Self; 16] = [
-        Self::Database,
-        Self::Schema,
-        Self::Table,
-        Self::Column,
-        Self::Sequence,
-        Self::Routine,
-        Self::Type,
-        Self::Language,
-        Self::ForeignWrapper,
-        Self::ForeignServer,
-        Self::Tablespace,
-        Self::FutureTables,
-        Self::FutureSequences,
-        Self::FutureRoutines,
-        Self::FutureTypes,
-        Self::FutureSchemas,
-    ];
-
     pub fn name(self) -> &'static str {
         match self {
+            Self::Everywhere => "Everywhere",
+            Self::ServerItself => "Server",
+            Self::Procedure => "Procedure",
             Self::Database => "Database",
             Self::Schema => "Schema",
             Self::Table => "Table or view",
@@ -170,6 +171,11 @@ impl GrantKind {
         }
     }
 
+    /// Whether there is only one such thing, which is always worth a look.
+    pub fn is_whole(self) -> bool {
+        matches!(self, Self::Everywhere | Self::ServerItself)
+    }
+
     /// Whether it is about what will be created later.
     pub fn is_future(self) -> bool {
         self >= Self::FutureTables
@@ -180,7 +186,8 @@ impl GrantKind {
 pub struct GrantObject {
     pub kind: GrantKind,
     pub name: ObjectName,
-    /// The types of a function's arguments, or the name of a column.
+    /// The types of a function's arguments, the name of a column, or what is
+    /// special about a schema.
     pub detail: Option<String>,
 }
 
@@ -194,6 +201,9 @@ impl GrantObject {
                 };
                 format!("created by {}{place}", self.name.name)
             }
+            (GrantKind::Everywhere, _) => "every database".to_owned(),
+            (GrantKind::ServerItself, _) => "the server".to_owned(),
+            (GrantKind::Schema, Some(detail)) => format!("{} ({detail})", self.name),
             (GrantKind::Routine, Some(arguments)) => format!("{}({arguments})", self.name),
             (_, Some(detail)) => format!("{}.{detail}", self.name),
             (_, None) => self.name.to_string(),
@@ -206,6 +216,10 @@ pub struct Grants {
     pub grants: Vec<Grant>,
     /// There are more than were read.
     pub is_cut: bool,
+    /// Privileges that only the server itself can list.
+    pub offered: Vec<(GrantKind, Vec<String>)>,
+    /// What the grants alone don't tell.
+    pub notes: Vec<String>,
 }
 
 /// What a role may do with one object.

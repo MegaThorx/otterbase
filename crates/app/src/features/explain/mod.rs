@@ -56,7 +56,7 @@ impl Explained {
         let read = async move { admin.read_plan(&text) };
         let plan = cx.background_executor().spawn(read).await?;
         // The plan is worth showing without them.
-        let facts = admin.plan_facts(session, &plan).await;
+        let facts = admin.plan_facts(session, &statement, &plan).await;
         let tips = facts.map_or_else(|_| Vec::new(), |facts| admin.plan_tips(&plan, &facts));
         let rules = driver.dialect().lex_rules();
         Ok(Self {
@@ -104,9 +104,15 @@ pub fn open(explained: Explained, window: &mut Window, cx: &mut App) {
     shell::open::<PlanView>(explained.save(), window, cx);
 }
 
-/// Explains a statement that has `$1` in place of its values, without running
-/// it.
-pub fn open_generic(connection: Uuid, sql: String, window: &mut Window, cx: &mut App) {
+/// Explains a statement from the statistics, which can have `$1` in place of
+/// its values, without running it.
+pub fn open_generic(
+    connection: Uuid,
+    database: String,
+    sql: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let connections = State::global(cx).connections.clone();
     let opened = connections.update(cx, |connections, cx| connections.open(connection, cx));
     let window = window.window_handle();
@@ -120,11 +126,19 @@ pub fn open_generic(connection: Uuid, sql: String, window: &mut Window, cx: &mut
             let Some(admin) = session.driver().administration() else {
                 return Err(QueryError::new("This kind of database has no plans."));
             };
+            let enter = admin.enter_database(&database);
+            if let Some(enter) = enter.filter(|_| !database.is_empty()) {
+                session.fetch(&enter).await?;
+            }
             let options = ExplainOptions {
                 analyze: false,
-                generic: sql.contains('$'),
+                generic: sql.contains('$') && admin.terms(session.server()).explains_without_values,
             };
             let explain = admin.explain(session.server(), &sql, options)?;
+            // This session isn't used for anything else.
+            if let Some([before, _]) = admin.explain_settings(session.server(), &explain) {
+                session.fetch(before).await?;
+            }
             let rows = session.fetch(&explain).await?;
             let lines: Vec<_> = rows.iter().map(|row| row.text(0).to_owned()).collect();
             Explained::read(connection, &session, sql, lines.join("\n"), cx).await

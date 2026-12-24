@@ -139,13 +139,15 @@ pub fn show(connection: Uuid, subject: Subject, window: &mut Window, cx: &mut Ap
     let form = cx.new(|cx| ExportForm::new(connection, subject, window, cx));
     let start = form.read(cx).path.clone();
     window.open_dialog(cx, move |dialog, _, _| {
-        let submitted = form.clone();
+        let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title("Export")
             .w(px(980.))
             .overlay_closable(false)
             .child(form.clone())
-            .footer(ui::dialog_footer("Export"))
+            .footer(run::footer("Export", move |cx| {
+                scheduled.update(cx, ExportForm::submit)
+            }))
             .on_ok(move |_, _, cx| submitted.update(cx, ExportForm::submit))
     });
     start.update(cx, |path, cx| {
@@ -506,7 +508,9 @@ impl ExportForm {
             _ => format!("Export {}", self.title),
         };
         let connection = self.connection;
-        match (self.use_loaded, &self.loaded, ui::dialect(connection, cx)) {
+        // Later, the rows that are loaded now are old.
+        let use_loaded = self.use_loaded && !run::is_scheduled(cx);
+        match (use_loaded, &self.loaded, ui::dialect(connection, cx)) {
             (true, Some(rows), Some(dialect)) => {
                 let rows = self.written(rows, &job.format);
                 let name = self.title.to_string();

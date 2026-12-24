@@ -67,6 +67,21 @@ pub fn open<T: Document>(saved: Saved, window: &mut Window, cx: &mut App) -> Ent
     document
 }
 
+/// Opens a new tab to the right of the one the user works in, so that both can
+/// be seen.
+pub fn open_beside<T: Document>(saved: Saved, window: &mut Window, cx: &mut App) -> Entity<T> {
+    let document = cx.new(|cx| T::open(saved, window, cx));
+    let content = Content::new(document.clone());
+    let tab = cx.new(|cx| DocumentTab::new(content, window, cx));
+    window.defer(cx, move |window, cx| {
+        add_and_show(tab.clone(), window, cx);
+        window.defer(cx, move |window, cx| {
+            groups::split(&tab, gpui_kit::component::Placement::Right, window, cx);
+        });
+    });
+    document
+}
+
 fn add_and_show(tab: Entity<DocumentTab>, window: &mut Window, cx: &mut App) {
     let waits = super::documents(cx).update(cx, |documents, _| match &mut documents.early {
         Some(early) => {

@@ -6,7 +6,10 @@ mod restart;
 mod server;
 mod shell;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
     component::Root,
@@ -120,10 +123,11 @@ impl TestApp {
         self.cx.executor().advance_clock(time);
     }
 
-    /// Waits for work on other threads.
+    /// Waits for work on other threads. That long only on a very busy computer.
     #[track_caller]
     pub fn wait(&mut self, mut done: impl FnMut(&mut Window, &mut App) -> bool) {
-        for _ in 0..1000 {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(20) {
             if self.update(&mut done) {
                 return;
             }

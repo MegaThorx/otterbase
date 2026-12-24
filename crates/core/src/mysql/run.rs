@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     Dialect as _, DriverConnection, Notice, Outcome, QueryError, ServerInfo, TransactionState,
-    session::{Output, Status, Step},
+    session::{CopyError, CopySource, CopyStep, Output, Status, Step},
 };
 
 pub(super) struct MySqlConnection {
@@ -134,8 +134,8 @@ impl MySqlConnection {
                 }
                 Some(0xff) => return Err(packets::error(&packet)),
                 Some(0xfb) => {
-                    // The server wants a file from this computer, which we never
-                    // offered. An empty one gets us on.
+                    // The server wants a file from this computer. It only gets
+                    // rows of ours, see `copy_in`. An empty one gets us on.
                     let sequence = self.packets.sequence();
                     self.writer
                         .reply(sequence, &[])
@@ -374,7 +374,121 @@ impl DriverConnection for MySqlConnection {
             result => result,
         }
     }
+
+    /// `LOAD DATA LOCAL`, whose file is what `rows` hands over: the server
+    /// never gets to choose one of this computer. It takes values that don't
+    /// fit as well as it can and only warns, so any warning takes back all.
+    async fn copy_in(
+        &mut self,
+        statement: &str,
+        rows: &mut CopySource,
+    ) -> Result<Outcome, CopyError> {
+        if self.status.is_closed() {
+            return Err(self
+                .gone(QueryError::new("The connection was closed."))
+                .into());
+        }
+        let is_inside = self.status.transaction() != TransactionState::None;
+        if self.read_only && !is_inside {
+            self.ask(READ_ONLY).await?;
+        }
+        let (begin, undo, keep) = match is_inside {
+            true => (
+                "savepoint otterbase_load",
+                "rollback to savepoint otterbase_load",
+                "release savepoint otterbase_load",
+            ),
+            false => ("start transaction", "rollback", "commit"),
+        };
+        self.ask(begin).await?;
+        let loaded = self.load(statement, rows).await;
+        if self.status.is_closed() {
+            return loaded;
+        }
+        match loaded {
+            Ok(outcome) => {
+                self.ask(keep).await?;
+                self.refresh_transaction().await?;
+                Ok(outcome)
+            }
+            Err(error) => {
+                // A deadlock has taken back everything already.
+                let _ = self.ask(undo).await;
+                self.refresh_transaction().await?;
+                Err(error)
+            }
+        }
+    }
 }
+
+impl MySqlConnection {
+    async fn load(&mut self, statement: &str, rows: &mut CopySource) -> Result<Outcome, CopyError> {
+        self.send(QUERY, statement).await?;
+        let packet = self.receive().await?;
+        match packet.first() {
+            Some(0xfb) => {}
+            Some(0xff) => return Err(packets::error(&packet).into()),
+            _ => return Err(self.confused().into()),
+        }
+        let mut sequence = self.packets.sequence();
+        loop {
+            match rows.next().await {
+                CopyStep::Data(data) => {
+                    // An empty packet would be the end.
+                    for part in data.chunks(FILE_PART) {
+                        let sent = self.writer.reply(sequence, part).await;
+                        sent.map_err(|error| self.gone(lost(error)))?;
+                        sequence = sequence.wrapping_add(1);
+                    }
+                }
+                CopyStep::End => break,
+                // There is no way to say that these rows are unwanted.
+                CopyStep::Abort => {
+                    return Err(self.gone(QueryError::new("Cancelled.")).into());
+                }
+            }
+        }
+        let sent = self.writer.reply(sequence, &[]).await;
+        sent.map_err(|error| self.gone(lost(error)))?;
+        let packet = tokio::select! {
+            biased;
+            packet = self.packets.next() => packet,
+            () = rows.aborted() => {
+                return Err(self.gone(QueryError::new("Cancelled.")).into());
+            }
+        };
+        let Some(packet) = packet else {
+            return Err(self
+                .gone(QueryError::new("The connection was closed."))
+                .into());
+        };
+        if packets::is_error(&packet) {
+            return Err(packets::error(&packet).into());
+        }
+        let done = Done::parse(&packet).ok_or_else(|| self.confused())?;
+        self.note_transaction(&done);
+        if done.warnings > 0 {
+            for row in self.ask("show warnings").await? {
+                let mut cells = row.into_iter().map(Option::unwrap_or_default);
+                let mut next = || cells.next().unwrap_or_default();
+                let (level, code, message) = (next(), next(), next());
+                // Such as spaces at the end that don't fit, which nobody misses.
+                if level != "Note" {
+                    let mut error = QueryError::new(message);
+                    error.code = Some(code);
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(Outcome {
+            rows: done.affected,
+            ..Outcome::default()
+        })
+    }
+}
+
+/// What goes into one packet of a file.
+const FILE_PART: usize = 1 << 20;
 
 /// Whether nothing the statement reads can write. Its own text was checked
 /// before, but it can read views, and these can call functions.

@@ -25,9 +25,12 @@ crates/core/src
   ddl/         DDL written from the catalog, comparing catalogs, and running the changes
   admin/       sessions, metrics, plans, roles, maintenance, value search: the trait and its model
   transfer/    export, import, backup, and test data, as jobs that are plain data
+  schedule/    when a job runs, what it does, and which of its files may go
+  mail.rs      mail over SMTP
   chart/       charts from rows: reading, grouping, axes, shapes, and SVG
   diagram/     tables and relations as boxes and lines: layout, routing, SVG, and PNG
   model/       tables planned in a file, and how they differ from a database
+  geo/         shapes on a map: reading, places, drawing, borders, and tiles
   sql/         understanding SQL without a server: analysis, checks, names, completion, format
   rename.rs    which functions and scripts name an object, and their text with another name
   client.rs    the database's own command line program, ready to start
@@ -46,6 +49,7 @@ crates/app/src
   ui/          views and helpers that several features use
   guard.rs     asks before SQL changes production
   cli/         the command line mode, which opens no window
+  schedule/    runs scheduled jobs without a window, and tells the system about them
 ```
 
 ## How a statement runs
@@ -265,6 +269,25 @@ text, `suggest` picks columns, `prepare` groups, adds up, or samples them into a
 `Plot::svg` is the export. `Chart` carries the notes that say what was left out or summed up.
 `ui::ChartView` draws one. The dashboard uses the same parts as charts from results.
 
+### Maps
+
+`otterbase_core::geo` works without an interface, too. `Geometry::read` takes the text of a value:
+the hex of PostGIS, or what MySQL sends. Everything is then kept in meters of the web's map
+(`Place`), or as it is if nobody knows where that would be. SRID 4326 and 3857 are computed here,
+`to_degrees` asks PostGIS for all others. `sketch` leaves out what is too small to see at a scale,
+which keeps thousands of shapes quick, and `Sketch::at` finds the one under the pointer.
+
+`features/map` draws them. It never does more than draw and look up on the interface thread:
+reading, coloring, and sketching happen in the background. A map follows a grid by its `RowId`s,
+so it stays right when rows are sorted, filtered, or changed, and moves on to the next result of
+the same editor. Tables show long values cut off, so it reads those shapes again as a whole.
+
+The outline of the world, `geo/world.bin`, comes from Natural Earth and is made by
+`scripts/world-outline`. `geo::tiles` fetches pictures of maps, but only if the user turned that
+on. It keeps to the rules of OpenStreetMap: its own name in the requests, a cache that respects
+what the server says, few connections at once, and nothing in advance. Never fetch from a real
+tile server in tests.
+
 ### Lists that aren't results
 
 `ui::record_table` and `ui::record_view` show a sortable list of structs that is read again
@@ -327,6 +350,10 @@ let report = running.result().await?;
 - Rows go in with `Session::copy_in`, which goes through the same gate as every statement, so
   read-only connections hold. `COPY` can't skip or update rows, so for that they go to a
   temporary table first. A driver without `COPY` leaves `copy_in` and `copy_out` alone.
+- MySQL and MariaDB load with `LOAD DATA LOCAL`. Its warnings become errors, as the server would
+  otherwise change values until they fit. `Dialect::refuses_bulk` notices that the server doesn't
+  allow it, and inserts of many rows take over. `Dialect::bulk_takes` keeps out types that it
+  would change. Making a table commits there, so the transaction of an import starts after it.
 
 ### Backups
 
@@ -335,6 +362,15 @@ picks the oldest installed `pg_dump` or `pg_restore` that fits the server. The p
 see how to reach it: `Door` in the same file opens a socket in a private folder (`postgres/proxy.rs`)
 whose other side goes through the connection's SSH tunnel and TLS. It also holds the environment
 for them and a password file that only the user can read. Never put a password into arguments.
+
+For MySQL and MariaDB it is `mysql/tools.rs`, with the programs of the same family as the server
+if they are installed. `mysql/door.rs` goes further than its relative: Otterbase plays the server
+until the program is in, without a password, and logs in on the real one itself. `--binary-mode`
+keeps a script from using commands of the client, such as `system`. What `mariadb-dump` writes
+about generated columns can't be restored into MySQL, so such a backup is refused.
+
+`BackupTerms` has the words and the abilities of a database's programs, for the dialogs and the
+command line.
 
 ### Command line
 
@@ -345,6 +381,31 @@ codes are part of the interface: scripts rely on them, so never change one. They
 
 In the app, `features/transfer/run.rs` runs any `Job` with the guard, progress, and a notice, and
 keeps what became of it for the panel “Transfers”.
+
+### Scheduled jobs
+
+A `Schedule` in the store holds a `Plan`: when it runs (`When`), its steps, and who gets a mail.
+Each `Step` is a `Job` with a connection. `otterbase schedule run ID` does the work, for “Run now”
+as well as for the system, so both do the same. All that the system knows is the number of the job.
+
+- `schedule/system` makes the system start jobs. `System` is the trait for it, `systemd.rs` writes
+  user timers. For launchd or the Task Scheduler, implement it next to that and return it from
+  `native()`. Tests and the hidden display use a fake, `scripts/test-systemd` a real systemd in a
+  container. Never try it on the user's own.
+- Nobody can answer a question while a job runs. So `unattended_keychain()` fails at once if the
+  keychain is locked, and nothing else may ask either.
+- What needs a question in the window needs an agreement here. `Work::read` finds out what a step
+  is about to do, and `fingerprint` stands for the job, the server, and the SQL. The editor asks
+  and keeps that. If it isn't the same any more when the job runs, the step is refused.
+- A lock on a file keeps a job from running twice. It goes away with the process.
+- `keep` deletes old files, but only those that this very step wrote and nobody changed since:
+  the store has their checksums.
+- A job has to work again and again. `features/schedule::add` lets an import create its table only
+  if it is missing, and change the rows it knows if the new table has a key. `Step::job_at` and
+  `Generate::go_on` give each run of test data other rows, with numbers that count on.
+
+`mail::send` is the only thing that sends mail. It runs only for a job whose plan says so, or for
+the button in the settings.
 
 ## App-wide state
 
@@ -488,8 +549,7 @@ work differently from Postgres:
   a table without the indexes its columns speak of is done again (`mysql/introspect`).
 - A function and a procedure can have the same name and arguments, so `Schema::routine` wants
   the kind.
-- There is no `Administration` yet. The capabilities that it would serve are off, even though
-  the servers could do it, so that the interface doesn't offer them.
+- `Driver::default_schema` is the database of the connection, where Postgres means `public`.
 
 ### Catalog
 
@@ -593,6 +653,22 @@ method has a default that says the database can't do it, so a driver can start w
   judges it with the `PlanFacts` about its tables. The rules are in `postgres/admin/tips.rs`,
   with tests for when they speak and when they stay silent.
 
+`Terms` says what a server calls things and which numbers it has: the charts of the dashboard, the
+columns of lists, and what can be granted. Add to it rather than asking which database it is.
+
+`mysql/admin` serves MySQL and MariaDB. They differ more than their names suggest:
+
+- MySQL gives a plan as a tree, in text or JSON depending on its version, and `explain analyze`
+  never changes rows. MariaDB has JSON of its own, and `analyze` runs the statement, so one that
+  writes is rolled back afterwards, and refused for tables such as those of MyISAM, which can't
+  take anything back. `plan_tree.rs` and `plan_blocks.rs` read the answers.
+- Locks come from `performance_schema` on MySQL and from `information_schema` on MariaDB. What a
+  user may not see is said in `hidden`, together with the grant that is missing.
+- The statistics of statements need the performance schema, which MariaDB has off by default.
+  `Statements::Off` carries the steps to turn it on.
+- Accounts are `user@host`, and roles are accounts on MySQL but not on MariaDB. Only `show grants`
+  tells all privileges, so `roles.rs` reads its text.
+
 In the app, `features/admin` polls through `poll.rs`, which stops while its tab isn't visible.
 `admin::open` opens a section, `explain::open` a plan, and `value_search::open` the search.
 
@@ -640,11 +716,13 @@ and `Dialect::rename` writes the statement. `features/rename.rs` shows all of it
 - Against a server: `crates/core/tests`, with the helpers in `common`. They are skipped
   without `OTTERBASE_TEST_URL`. Create objects in a schema of the test's own.
 - Administration: `crates/core/tests/admin.rs` and `features/admin/tests.rs`, against the servers
-  from `scripts/test-admin`. They are skipped without `OTTERBASE_TEST_ADMIN`.
+  from `scripts/test-admin`. They are skipped without `OTTERBASE_TEST_ADMIN`. For MySQL and
+  MariaDB it is `crates/core/tests/mysql_admin` and `OTTERBASE_TEST_ADMIN_MYSQL`.
 - Encryption and SSH: `crates/core/tests/tls.rs` and `ssh.rs`, against the servers from
   `scripts/test-conn`. They are skipped, and say so, without `OTTERBASE_TEST_CONN`.
 - MySQL and MariaDB: `crates/core/tests/mysql`, where each test runs on both, and
-  `mysql_tests.rs` next to the features of the app.
+  `mysql_tests.rs` next to the features of the app. Backups need the programs of both in
+  `OTTERBASE_TEST_MYSQL_TOOLS`.
 - A million rows: `crates/core/tests/million.rs` also checks the memory of its process. It takes
   about a minute in a debug build.
 - Store: `crates/store/tests`, on a temporary folder or `Store::in_memory()`.

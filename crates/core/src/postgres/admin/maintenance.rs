@@ -97,6 +97,7 @@ pub async fn tables(session: &Session) -> Result<Vec<TableHealth>, QueryError> {
         clustered_on: row.string(11),
         has_unique_index: row.bool(12),
         can_maintain: row.bool(13),
+        ..TableHealth::default()
     });
     Ok(tables.collect())
 }
@@ -164,7 +165,7 @@ pub async fn indexes(session: &Session) -> Result<IndexReport, QueryError> {
         table: row.text(2).to_owned(),
         definition: row.text(3).to_owned(),
         bytes: row.parse(4),
-        scans: row.parse(5).unwrap_or_default(),
+        scans: Some(row.parse(5).unwrap_or_default()),
         used: row.parse(6),
         is_needed: row.bool(7),
         is_invalid: row.bool(8),
@@ -182,7 +183,11 @@ pub async fn indexes(session: &Session) -> Result<IndexReport, QueryError> {
 }
 
 pub fn statement(task: &MaintenanceTask, target: Option<&MaintenanceTarget>) -> Option<String> {
-    let name = target.map(|target| qualified(&target.name().schema, &target.name().name));
+    if matches!(target, Some(MaintenanceTarget::Tables(_))) {
+        return None;
+    }
+    let name = target.and_then(MaintenanceTarget::name);
+    let name = name.map(|name| qualified(&name.schema, &name.name));
     let is_index = matches!(target, Some(MaintenanceTarget::Index(_)));
     let on = |name: &Option<String>| match name {
         Some(name) => format!(" {name}"),
@@ -223,6 +228,9 @@ pub fn statement(task: &MaintenanceTask, target: Option<&MaintenanceTarget>) -> 
         MaintenanceTask::Refresh { concurrently } => {
             let concurrently = if *concurrently { "concurrently " } else { "" };
             format!("refresh materialized view {concurrently}{}", name?)
+        }
+        MaintenanceTask::Optimize | MaintenanceTask::Check { .. } | MaintenanceTask::Repair => {
+            return None;
         }
     })
 }
@@ -310,6 +318,7 @@ left join pg_namespace pn on pn.oid = p.relnamespace"
     let rows = session.fetch(&sql).await?;
     let tables = rows.iter().map(|row| TableFacts {
         name: ObjectName::new(row.text(0), row.text(1)),
+        alias: String::new(),
         rows: row.parse(2),
         columns: json_list(row.get(3)),
         indexes: row

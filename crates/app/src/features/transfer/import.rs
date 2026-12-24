@@ -148,13 +148,15 @@ pub fn show(
     let form = cx.new(|cx| ImportForm::new(connection, &schema, table, window, cx));
     let start = form.read(cx).file.clone();
     window.open_dialog(cx, move |dialog, _, _| {
-        let submitted = form.clone();
+        let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title("Import")
             .w(px(1080.))
             .overlay_closable(false)
             .child(form.clone())
-            .footer(ui::dialog_footer("Import"))
+            .footer(run::footer("Import", move |cx| {
+                scheduled.update(cx, ImportForm::submit)
+            }))
             .on_ok(move |_, _, cx| submitted.update(cx, ImportForm::submit))
     });
     start.update(cx, |path, cx| {
@@ -263,7 +265,10 @@ impl ImportForm {
         };
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(format!("{schema}.new_table"))
+                .placeholder(match schema {
+                    "" => "database.new_table".to_owned(),
+                    schema => format!("{schema}.new_table"),
+                })
                 .default_value(start)
         });
         let names = tables
@@ -330,7 +335,8 @@ impl ImportForm {
         known.cloned().or_else(|| {
             Some(match text.split_once('.') {
                 Some((schema, name)) => ObjectName::new(schema, name),
-                None => ObjectName::new("public", &text),
+                None if self.schema.is_empty() => return None,
+                None => ObjectName::new(&self.schema, &text),
             })
         })
     }
@@ -436,7 +442,10 @@ impl ImportForm {
             {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let name = tidy_name(name.split('.').next().unwrap_or_default());
-                let name = format!("{}.{name}", self.schema);
+                let name = match self.schema.is_empty() {
+                    true => name,
+                    false => format!("{}.{name}", self.schema),
+                };
                 parts::set(&self.table, name.clone(), window, cx);
                 self.proposed = Some(name);
             }
@@ -737,6 +746,26 @@ impl ImportForm {
         self.show_rows(cx);
     }
 
+    fn set_key(&mut self, ix: usize, is: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let dialect = ui::dialect(self.connection, cx);
+        let line = &mut self.lines[ix];
+        if let Goes::New {
+            is_key, type_name, ..
+        } = &mut line.goes
+        {
+            *is_key = is;
+            // Not every type can be in a key. What the user wrote stays.
+            if let Some(dialect) = dialect {
+                let (usual, key) = (dialect.type_for(line.kind), dialect.key_type_for(line.kind));
+                let (before, after) = if is { (usual, key) } else { (key, usual) };
+                if before != after && parts::text(type_name, cx).as_deref() == Some(before) {
+                    parts::set(&type_name.clone(), after, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// Where a column goes, with its type. `None` if it is left out.
     fn target(&self, line: &Line, cx: &App) -> Option<(String, Wanted)> {
         let from_json = self
@@ -763,7 +792,9 @@ impl ImportForm {
                 let written = parts::text(type_name, cx).unwrap_or_default();
                 // The server knows best what another type takes.
                 let dialect = ui::dialect(self.connection, cx);
-                let is_guess = dialect.is_some_and(|d| d.type_for(line.kind) == written);
+                let is_guess = dialect.is_some_and(|d| {
+                    [d.type_for(line.kind), d.key_type_for(line.kind)].contains(&&*written)
+                });
                 let kind = if is_guess { line.kind } else { ValueKind::Text };
                 let type_name = Wanted {
                     type_name: written,
@@ -812,7 +843,12 @@ impl ImportForm {
         let Some(format) = self.format(cx) else {
             return Err("Choose a file that can be read.".into());
         };
-        let table = self.table_name(cx).ok_or("Enter the name of a table.")?;
+        let table = self.table_name(cx).ok_or_else(|| {
+            match self.schema.is_empty() && parts::text(&self.table, cx).is_some() {
+                true => "Write the table as database.table.",
+                false => "Enter the name of a table.",
+            }
+        })?;
         let mut columns = Vec::new();
         let mut new = NewTable::default();
         for line in &self.lines {
@@ -1104,11 +1140,8 @@ impl ImportForm {
                         .label("Key")
                         .checked(*is_key)
                         .disabled(!wanted)
-                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            if let Goes::New { is_key, .. } = &mut this.lines[ix].goes {
-                                *is_key = *checked;
-                            }
-                            cx.notify();
+                        .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                            this.set_key(ix, *checked, window, cx);
                         })),
                 ),
         };
@@ -1229,7 +1262,7 @@ mod tests {
     use crate::{
         features::transfer::run::{
             EntryState,
-            testing::{finish, outcome, start},
+            testing::{finish, outcome, start, start_on},
         },
         tests::TestApp,
     };
@@ -1297,6 +1330,62 @@ mod tests {
         });
         let done = outcome(&mut app);
         assert!(matches!(done, EntryState::Partial(_)), "{done:?}");
+        finish(&mut app, id, &schema);
+    }
+
+    #[gpui_kit::test]
+    fn files_go_into_mysql(cx: &mut TestAppContext) {
+        files_go_into("OTTERBASE_TEST_MYSQL_URL", cx);
+    }
+
+    #[gpui_kit::test]
+    fn files_go_into_mariadb(cx: &mut TestAppContext) {
+        files_go_into("OTTERBASE_TEST_MARIADB_URL", cx);
+    }
+
+    fn files_go_into(server: &str, cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let Some((id, schema)) = start_on(server, &mut app, "") else {
+            return;
+        };
+        let path = folder.path().join("stock.csv");
+        std::fs::write(
+            &path,
+            "Sku;Since;Active;Price\na;24.12.2025;yes;1,5\nb;;no;2\n",
+        )
+        .unwrap();
+        let form = open(&mut app, id, &schema, None);
+        choose(&mut app, &form, &path);
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.set_key(0, true, window, cx);
+                let new = form.job(cx).unwrap().create.unwrap();
+                let types: Vec<_> = new.columns.iter().map(|c| c.type_name.as_str()).collect();
+                let wanted = ["varchar(255)", "date", "boolean", "decimal(38, 10)"];
+                assert_eq!(types, wanted);
+                assert!(form.submit(cx));
+            });
+        });
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Done(_)), "{done:?}");
+
+        std::fs::write(&path, "Sku;Price\na;9\nc;x\nd;4\n").unwrap();
+        let form = open(&mut app, id, &schema, Some("stock"));
+        app.wait(|_, cx| form.read(cx).details.is_some());
+        choose(&mut app, &form, &path);
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.mode.select(Mode::Update, window, cx);
+                form.skip_errors = true;
+                assert!(form.submit(cx));
+            });
+        });
+        let done = outcome(&mut app);
+        assert!(
+            matches!(&done, EntryState::Partial(text) if text.contains("2 rows")),
+            "{done:?}"
+        );
         finish(&mut app, id, &schema);
     }
 

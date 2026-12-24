@@ -5,6 +5,10 @@ use crate::catalog::ObjectName;
 pub struct TableHealth {
     pub name: ObjectName,
     pub is_materialized_view: bool,
+    /// What keeps its rows, such as `InnoDB`, if a server has several.
+    pub engine: String,
+    /// The engine can put a damaged table back together.
+    pub can_repair: bool,
     /// With large values and without indexes. `None` while it is locked.
     pub bytes: Option<f64>,
     pub index_bytes: Option<f64>,
@@ -18,6 +22,8 @@ pub struct TableHealth {
     /// Seconds ago, by hand or automatically.
     pub vacuumed: Option<f64>,
     pub analyzed: Option<f64>,
+    /// The server doesn't tell when, so no time doesn't mean never.
+    pub hides_analyze: bool,
     /// The index that its rows were last ordered by.
     pub clustered_on: Option<String>,
     /// It has an index that allows refreshing without blocking readers.
@@ -52,7 +58,8 @@ impl TableHealth {
     /// Whether the planner works with old or no statistics.
     pub fn needs_analyze(&self) -> bool {
         self.live_rows >= 1_000.
-            && (self.analyzed.is_none() || self.changed_rows >= self.live_rows * 0.2)
+            && ((self.analyzed.is_none() && !self.hides_analyze)
+                || self.changed_rows >= self.live_rows * 0.2)
     }
 }
 
@@ -72,7 +79,8 @@ pub struct IndexHealth {
     /// Such as `btree (a, b)`.
     pub definition: String,
     pub bytes: Option<f64>,
-    pub scans: f64,
+    /// `None` if the server doesn't count.
+    pub scans: Option<f64>,
     /// Seconds ago, if the server remembers.
     pub used: Option<f64>,
     /// Keeps rows apart, or a constraint relies on it, so it has a purpose
@@ -87,7 +95,7 @@ pub struct IndexHealth {
 
 impl IndexHealth {
     pub fn is_unused(&self) -> bool {
-        self.scans == 0. && !self.is_needed && !self.is_invalid
+        self.scans == Some(0.) && !self.is_needed && !self.is_invalid
     }
 }
 
@@ -108,20 +116,37 @@ pub enum MaintenanceTask {
     Cluster { index: Option<String> },
     /// Runs the query of a materialized view again.
     Refresh { concurrently: bool },
+    /// Writes a table and its indexes anew, without the space nobody uses.
+    Optimize,
+    /// Looks for damage.
+    Check { extended: bool },
+    /// Puts a damaged table back together.
+    Repair,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MaintenanceTarget {
     Table(ObjectName),
+    /// Every table there is, for servers that want them by name.
+    Tables(Vec<ObjectName>),
     Index(ObjectName),
 }
 
 impl MaintenanceTarget {
-    pub fn name(&self) -> &ObjectName {
+    /// `None` if it is more than one.
+    pub fn name(&self) -> Option<&ObjectName> {
         match self {
-            Self::Table(name) | Self::Index(name) => name,
+            Self::Table(name) | Self::Index(name) => Some(name),
+            Self::Tables(_) => None,
         }
     }
+}
+
+/// What a server lists after a maintenance statement.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MaintenanceReport {
+    pub problems: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 impl MaintenanceTask {
@@ -134,6 +159,9 @@ impl MaintenanceTask {
             Self::Reindex { .. } => "Reindex",
             Self::Cluster { .. } => "Cluster",
             Self::Refresh { .. } => "Refresh",
+            Self::Optimize => "Optimize",
+            Self::Check { .. } => "Check",
+            Self::Repair => "Repair",
         }
     }
 
@@ -153,6 +181,16 @@ impl MaintenanceTask {
             Self::Refresh {
                 concurrently: false,
             } => Some("Nobody can read the view until this is done."),
+            Self::Optimize => Some(
+                "The table is written anew, which needs free disk space for a copy. Others can \
+                 go on with InnoDB tables, except for a moment at the start and the end. Other \
+                 engines lock the table until this is done.",
+            ),
+            Self::Check { .. } => Some("Nobody can write to the table until this is done."),
+            Self::Repair => Some(
+                "Nobody can read or write the table until this is done, and rows that are \
+                 damaged can get lost. Make a backup first.",
+            ),
             _ => None,
         }
     }
@@ -188,6 +226,11 @@ mod tests {
             ..table(1e6, 0.)
         };
         assert!(never.needs_analyze());
+        let unknown = TableHealth {
+            hides_analyze: true,
+            ..never
+        };
+        assert!(!unknown.needs_analyze());
         assert_eq!(table(0., 0.).dead_share(), 0.);
         let bloated = TableHealth {
             bytes: Some(40e6),
@@ -199,7 +242,10 @@ mod tests {
 
     #[test]
     fn unique_and_broken_indexes_are_not_unused() {
-        let index = IndexHealth::default();
+        let index = IndexHealth {
+            scans: Some(0.),
+            ..IndexHealth::default()
+        };
         assert!(index.is_unused());
         let needed = IndexHealth {
             is_needed: true,

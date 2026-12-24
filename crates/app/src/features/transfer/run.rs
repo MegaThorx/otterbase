@@ -2,7 +2,11 @@
 
 use std::time::{Instant, SystemTime};
 
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{
+    component::{WindowExt as _, button::Button},
+    prelude::*,
+    *,
+};
 use otterbase_core::{
     Connection,
     catalog::{Introspect, Schemas},
@@ -11,6 +15,7 @@ use otterbase_core::{
 use uuid::Uuid;
 
 use crate::{
+    features::schedule,
     guard, shell,
     state::{State, jobs, jobs::JobHandle, notices},
     ui,
@@ -128,8 +133,42 @@ impl Entry {
     }
 }
 
+/// The next job goes on a schedule instead of running.
+struct Scheduled;
+
+impl Global for Scheduled {}
+
+/// The buttons of a dialog whose `submit` ends in [`run`]. One of them puts
+/// the same job on a schedule.
+pub fn footer(
+    ok: &'static str,
+    submit: impl Fn(&mut App) -> bool + 'static,
+) -> gpui_kit::component::dialog::DialogFooter {
+    let schedule = Button::new("schedule")
+        .label("Schedule…")
+        .tooltip("Do this by itself at certain times")
+        .on_click(move |_, window, cx| {
+            cx.set_global(Scheduled);
+            if submit(cx) {
+                window.close_dialog(cx);
+            } else {
+                cx.remove_global::<Scheduled>();
+            }
+        });
+    ui::dialog_footer_with(schedule, ok)
+}
+
+/// Whether the dialog is asked for a job to put on a schedule.
+pub fn is_scheduled(cx: &App) -> bool {
+    cx.has_global::<Scheduled>()
+}
+
 /// Runs a job once the user agrees, and tells how it went.
 pub fn run(title: impl Into<SharedString>, connection: Uuid, job: Job, cx: &mut App) {
+    if is_scheduled(cx) {
+        cx.remove_global::<Scheduled>();
+        return schedule::add(connection, job, cx);
+    }
     let shows_output = matches!(job, Job::Backup(_) | Job::Restore(_));
     let changes = match &job {
         Job::Import(job) => Some(job.table.schema.clone()),
@@ -328,26 +367,45 @@ fn finish(id: u64, title: &SharedString, result: Result<Report, JobError>, cx: &
 /// For the tests of the dialogs.
 #[cfg(test)]
 pub mod testing {
-    use otterbase_core::Connection;
+    use otterbase_core::{Connection, ConnectionProfile, parse_url};
     use uuid::Uuid;
 
     use super::{EntryState, log};
     use crate::{
         state::State,
-        tests::{TestApp, connect},
+        tests::{TestApp, connect, connect_to},
     };
 
     /// A schema of its own, removed at the end of [`finish`].
     pub fn start(app: &mut TestApp, sql: &str) -> Option<(Uuid, String)> {
         let id = connect(app)?;
+        Some(start_in(id, app, sql))
+    }
+
+    /// On the server that a variable names.
+    pub fn start_on(server: &str, app: &mut TestApp, sql: &str) -> Option<(Uuid, String)> {
+        let Ok(url) = std::env::var(server) else {
+            eprintln!("skipped: {server} is not set");
+            return None;
+        };
+        let params = parse_url(&url).unwrap().0;
+        let id = connect_to(app, ConnectionProfile::new(params));
+        Some(start_in(id, app, sql))
+    }
+
+    fn start_in(id: Uuid, app: &mut TestApp, sql: &str) -> (Uuid, String) {
         let schema = format!("transfer_{}", Uuid::new_v4().simple());
         let sql = sql.replace("$schema", &schema);
         execute(app, id, &format!("create schema {schema}; {sql}"));
-        Some((id, schema))
+        (id, schema)
     }
 
     pub fn finish(app: &mut TestApp, id: Uuid, schema: &str) {
-        execute(app, id, &format!("drop schema {schema} cascade"));
+        let cascade = match connection(app, id).capabilities().transactional_ddl {
+            true => " cascade",
+            false => "",
+        };
+        execute(app, id, &format!("drop schema {schema}{cascade}"));
     }
 
     fn connection(app: &mut TestApp, id: Uuid) -> Connection {

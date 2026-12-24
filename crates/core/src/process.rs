@@ -82,18 +82,32 @@ pub enum Said {
 /// Runs a program to its end, or until `stop` turns true or closes. Returns
 /// only when it is gone.
 pub async fn run(
+    command: Command,
+    said: Sender<Said>,
+    stop: watch::Receiver<bool>,
+) -> io::Result<ExitStatus> {
+    run_between(command, Stdio::null(), Stdio::piped(), said, stop).await
+}
+
+/// The same with something to read, and somewhere else to write to. Its errors
+/// still go to `said`.
+pub async fn run_between(
     mut command: Command,
+    input: Stdio,
+    output: Stdio,
     said: Sender<Said>,
     mut stop: watch::Receiver<bool>,
 ) -> io::Result<ExitStatus> {
     command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdin(input)
+        .stdout(output)
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
     die_with_us(&mut command);
     let mut child = Group(command.spawn()?);
+    // With our ends of its pipes, or nobody would see that they are closed.
+    drop(command);
     let out = child.0.stdout.take();
     let error = child.0.stderr.take();
     let work = async {

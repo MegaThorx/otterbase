@@ -27,11 +27,17 @@ pub const ROW_HEIGHT: Pixels = px(26.);
 /// How long to wait for the next key before looking at what was typed.
 pub const PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 
-pub fn row(label: &'static str, field: impl IntoElement) -> Div {
+pub fn row(label: impl Into<SharedString>, field: impl IntoElement) -> Div {
     h_flex()
         .gap_3()
         .items_center()
-        .child(div().w(LABEL_WIDTH).flex_shrink_0().text_sm().child(label))
+        .child(
+            div()
+                .w(LABEL_WIDTH)
+                .flex_shrink_0()
+                .text_sm()
+                .child(label.into()),
+        )
         .child(div().flex_1().min_w_0().child(field))
 }
 
@@ -69,7 +75,7 @@ pub fn content_height(window: &Window) -> Pixels {
 }
 
 /// Stands where something appears later.
-pub fn empty(text: &'static str, is_busy: bool, cx: &App) -> Div {
+pub fn empty(text: impl Into<SharedString>, is_busy: bool, cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
         .size_full()
@@ -96,6 +102,8 @@ pub fn problem(text: Option<SharedString>, cx: &App) -> Div {
         .text_sm()
         .children(text.map(|text| {
             h_flex()
+                .flex_1()
+                .min_w_0()
                 .gap_2()
                 .items_start()
                 .child(
@@ -597,7 +605,7 @@ impl ListDelegate for Names {
 
 /// Many things with a box to tick for each.
 pub struct PickList<T> {
-    label: &'static str,
+    label: SharedString,
     items: Vec<PickItem<T>>,
     /// Those that contain what the user looks for.
     shown: Vec<usize>,
@@ -618,7 +626,12 @@ pub struct Picked;
 impl<T: 'static> EventEmitter<Picked> for PickList<T> {}
 
 impl<T: 'static> PickList<T> {
-    pub fn new(label: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        label: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let label = label.into();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -744,7 +757,7 @@ impl<T: 'static> Render for PickList<T> {
         .track_scroll(&self.scroll)
         .size_full();
         v_flex()
-            .id(self.label)
+            .id(self.label.clone())
             .size_full()
             .gap_1p5()
             .child(header)

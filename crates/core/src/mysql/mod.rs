@@ -5,10 +5,13 @@
 //! result to its end when it is dropped. `mysql_common` provides the parts
 //! that are easy to get wrong: the handshake and the login methods.
 
+mod admin;
 mod columns;
 mod connect;
 mod ddl;
 mod dialect;
+#[cfg(unix)]
+mod door;
 mod introspect;
 mod keywords;
 mod packets;
@@ -17,6 +20,8 @@ mod run;
 mod sizes;
 mod split;
 mod stream;
+#[cfg(unix)]
+mod tools;
 mod url;
 mod usages;
 mod vocabulary;
@@ -28,6 +33,7 @@ use async_trait::async_trait;
 use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, Dialect, Driver,
     DriverConnection, QueryError, Session,
+    admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     data::TableDetails,
     transport::{Target, Transport},
@@ -61,6 +67,14 @@ impl Driver for MySql {
 
     fn dialect(&self) -> &'static dyn Dialect {
         &MySqlDialect
+    }
+
+    fn default_schema(&self, params: &ConnectionParams) -> Option<String> {
+        (!params.database.is_empty()).then(|| params.database.clone())
+    }
+
+    fn administration(&self) -> Option<&'static dyn Administration> {
+        Some(&admin::MySqlAdministration)
     }
 
     fn recognizes(&self, url: &str) -> bool {
@@ -133,5 +147,10 @@ impl Driver for MySql {
         columns: &mut [ColumnInfo],
     ) -> Result<(), QueryError> {
         columns::resolve(session, columns).await
+    }
+
+    #[cfg(unix)]
+    fn backup_tools(&self) -> Option<&'static dyn crate::transfer::BackupTools> {
+        Some(&tools::MySqlTools)
     }
 }

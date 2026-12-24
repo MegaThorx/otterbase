@@ -1,5 +1,8 @@
 use gpui_kit::{prelude::*, *};
-use otterbase_core::{Connection, Session, admin::Administration};
+use otterbase_core::{
+    Connection, Session,
+    admin::{Administration, Terms},
+};
 use uuid::Uuid;
 
 use crate::state::{State, connections::ConnectionsEvent};
@@ -27,6 +30,12 @@ pub struct Link {
     pub connection: Connection,
     pub session: Session,
     pub admin: &'static dyn Administration,
+}
+
+impl Link {
+    pub fn terms(&self) -> Terms {
+        self.admin.terms(self.connection.server())
+    }
 }
 
 impl Server {
@@ -66,6 +75,12 @@ impl Server {
             LinkState::Ready(link) => Some(link),
             _ => None,
         }
+    }
+
+    /// How to speak about it, once it is known.
+    pub fn terms(&self) -> Terms {
+        let link = self.link();
+        link.map_or_else(Terms::default, |link| link.terms())
     }
 
     pub fn is_opening(&self) -> bool {

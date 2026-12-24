@@ -272,7 +272,7 @@ impl GridView {
         cells
     }
 
-    pub(super) fn selected_rows(&self, cx: &App) -> Vec<RowId> {
+    pub fn selected_rows(&self, cx: &App) -> Vec<RowId> {
         let grid = self.grid(cx);
         let rows = grid.selection.rows(grid.model.rows());
         rows.into_iter()

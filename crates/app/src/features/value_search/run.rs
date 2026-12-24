@@ -64,7 +64,7 @@ async fn work(
         return Ok(());
     };
     let session = session(&connection).await?;
-    for setting in admin.search_settings(&search) {
+    for setting in admin.search_settings(connection.server(), &search) {
         session.fetch(&setting).await?;
     }
     let count = tables.len();

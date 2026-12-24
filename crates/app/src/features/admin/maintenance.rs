@@ -14,7 +14,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    Origin, QueryError, QueryEvent, Request,
+    Origin, QueryError, QueryEvent, Request, Rows,
     admin::{IndexHealth, IndexReport, MaintenanceTarget, MaintenanceTask, TableHealth},
     catalog::ObjectName,
     chart::Unit,
@@ -38,6 +38,8 @@ pub struct Maintenance {
     has_hidden: bool,
     since: Option<String>,
     is_standby: bool,
+    /// Every table that this user may look after.
+    all: Rc<Vec<ObjectName>>,
     tables: RecordTable<TableHealth>,
     indexes: RecordTable<IndexHealth>,
     pub(super) search: Entity<InputState>,
@@ -59,7 +61,8 @@ fn rows(number: f64) -> String {
 fn table_advice(table: &TableHealth) -> Vec<&'static str> {
     let advice = [
         (table.needs_vacuum(), "vacuum"),
-        (table.is_bloated(), "full vacuum"),
+        (table.is_bloated() && table.engine.is_empty(), "full vacuum"),
+        (table.is_bloated() && !table.engine.is_empty(), "optimize"),
         (table.needs_analyze(), "analyze"),
     ];
     let wanted = advice.into_iter().filter(|(is_wanted, _)| *is_wanted);
@@ -87,6 +90,7 @@ impl Record for TableHealth {
                 table_advice(table).join(", ")
             })
             .color(|_, cx| Some(cx.theme().warning)),
+            RecordColumn::new("Engine", 90., |table: &Self| table.engine.clone()),
             RecordColumn::new("Size", 90., |table: &Self| size(table.bytes))
                 .number(|table| table.bytes),
             RecordColumn::new("Indexes", 90., |table: &Self| size(table.index_bytes))
@@ -115,8 +119,13 @@ impl Record for TableHealth {
             .number(|table| Some(table.changed_rows)),
             RecordColumn::new("Last vacuum", 130., |table: &Self| ago(table.vacuumed))
                 .number(|table| Some(table.vacuumed.unwrap_or(f64::MAX))),
-            RecordColumn::new("Last analyze", 130., |table: &Self| ago(table.analyzed))
-                .number(|table| Some(table.analyzed.unwrap_or(f64::MAX))),
+            RecordColumn::new("Last analyze", 130., |table: &Self| {
+                match table.hides_analyze {
+                    true => "unknown".into(),
+                    false => ago(table.analyzed),
+                }
+            })
+            .number(|table| Some(table.analyzed.unwrap_or(f64::MAX))),
         ]
     }
 }
@@ -131,10 +140,16 @@ impl Record for IndexHealth {
             RecordColumn::new("Index", 280., |index: &Self| index.name.to_string()),
             RecordColumn::new("Table", 180., |index: &Self| index.table.clone()),
             RecordColumn::new("Advice", 240., index_advice).color(|_, cx| Some(cx.theme().warning)),
-            RecordColumn::new("Size", 90., |index: &Self| size(index.bytes))
-                .number(|index| index.bytes),
-            RecordColumn::new("Uses", 100., |index: &Self| rows(index.scans))
-                .number(|index| Some(index.scans)),
+            RecordColumn::new("Size", 90., |index: &Self| {
+                index
+                    .bytes
+                    .map_or_else(|| "unknown".into(), |bytes| Unit::Bytes.exact(bytes))
+            })
+            .number(|index| index.bytes),
+            RecordColumn::new("Uses", 100., |index: &Self| {
+                index.scans.map_or_else(|| "unknown".into(), rows)
+            })
+            .number(|index| index.scans),
             RecordColumn::new("Last use", 130., |index: &Self| {
                 index.used.map_or_else(String::new, |used| ago(Some(used)))
             })
@@ -158,18 +173,18 @@ impl Maintenance {
         .detach();
         let id = server.read(cx).id;
         let tables = record_table(
-            move |table: &TableHealth, menu, _, _| table_menu(id, table, menu),
+            move |table: &TableHealth, menu, _, cx| table_menu(id, table, menu, cx),
             window,
             cx,
         );
         let indexes = record_table(
-            move |index: &IndexHealth, menu, _, _| index_menu(id, index, menu),
+            move |index: &IndexHealth, menu, _, cx| index_menu(id, index, menu, cx),
             window,
             cx,
         );
-        tables.sort_by(2, cx);
+        tables.sort_by("Size", cx);
         tables.set_message("This database has no tables.", cx);
-        indexes.sort_by(3, cx);
+        indexes.sort_by("Size", cx);
         indexes.set_message("This database has no indexes.", cx);
         cx.subscribe(&tables, |_, _, _: &TableEvent, cx| cx.notify())
             .detach();
@@ -183,6 +198,7 @@ impl Maintenance {
             has_hidden: false,
             since: None,
             is_standby: false,
+            all: Rc::default(),
             tables,
             indexes,
             search,
@@ -198,7 +214,20 @@ impl Maintenance {
         self.has_hidden = tables.iter().any(|table| !table.can_maintain);
         self.since = report.since;
         self.is_standby = report.is_standby;
+        let all = tables.iter().filter(|table| table.can_maintain);
+        self.all = Rc::new(all.map(|table| table.name.clone()).collect());
+        let mut hidden = Vec::new();
+        if !self.server.read(cx).terms().has_dead_rows {
+            hidden.extend(["Dead rows", "Dead", "Changed since analyze", "Last vacuum"]);
+        }
+        if tables.iter().all(|table| table.engine.is_empty()) {
+            hidden.push("Engine");
+        }
+        self.tables.hide(&hidden, cx);
         self.tables.set_rows(tables, cx);
+        let has_uses = report.indexes.iter().any(|index| index.used.is_some());
+        let hidden: &[_] = if has_uses { &[] } else { &["Last use"] };
+        self.indexes.hide(hidden, cx);
         self.indexes.set_rows(report.indexes, cx);
     }
 
@@ -218,14 +247,16 @@ impl Maintenance {
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = self.server.read(cx).id;
         let kinds = [("tables", "Tables", false), ("indexes", "Indexes", true)];
-        let menu: Option<Rc<dyn Fn(PopupMenu) -> PopupMenu>> = match self.shows_indexes {
+        type Fill = Rc<dyn Fn(PopupMenu, &App) -> PopupMenu>;
+        let menu: Option<Fill> = match self.shows_indexes {
             true => self.indexes.selected(cx).cloned().map(|index| {
-                Rc::new(move |menu| index_menu(id, &index, menu)) as Rc<dyn Fn(PopupMenu) -> _>
+                Rc::new(move |menu, cx: &App| index_menu(id, &index, menu, cx)) as Fill
             }),
             false => self.tables.selected(cx).cloned().map(|table| {
-                Rc::new(move |menu| table_menu(id, &table, menu)) as Rc<dyn Fn(PopupMenu) -> _>
+                Rc::new(move |menu, cx: &App| table_menu(id, &table, menu, cx)) as Fill
             }),
         };
+        let all = self.all.clone();
         let count = match self.shows_indexes {
             true => ui::count(self.indexes.count(cx), "index", "indexes"),
             false => ui::count(self.tables.count(cx), "table", "tables"),
@@ -275,8 +306,8 @@ impl Maintenance {
                     .outline()
                     .dropdown_caret(true)
                     .disabled(menu.is_none())
-                    .dropdown_menu(move |popup, _, _| match &menu {
-                        Some(menu) => menu(popup),
+                    .dropdown_menu(move |popup, _, cx| match &menu {
+                        Some(menu) => menu(popup, cx),
                         None => popup,
                     }),
             )
@@ -286,13 +317,18 @@ impl Maintenance {
                     .small()
                     .outline()
                     .dropdown_caret(true)
-                    .dropdown_menu(move |menu, _, _| {
-                        menu.item(action(id, "Vacuum…", VACUUM, None)).item(action(
-                            id,
-                            "Analyze…",
-                            MaintenanceTask::Analyze,
-                            None,
-                        ))
+                    .dropdown_menu(move |mut menu, _, cx| {
+                        let by_name = MaintenanceTarget::Tables(all.to_vec());
+                        for (label, task) in EVERYTHING {
+                            // Some servers want to hear the name of each table.
+                            for target in [None, Some(by_name.clone())] {
+                                if statement(id, &task, target.as_ref(), cx).is_some() {
+                                    menu = menu.item(action(id, label, task, target));
+                                    break;
+                                }
+                            }
+                        }
+                        menu
                     }),
             )
     }
@@ -303,6 +339,16 @@ pub const VACUUM: MaintenanceTask = MaintenanceTask::Vacuum {
     analyze: true,
     freeze: false,
 };
+
+/// What can be done with all tables at once.
+const EVERYTHING: [(&str, MaintenanceTask); 4] = [
+    ("Vacuum…", VACUUM),
+    ("Analyze…", MaintenanceTask::Analyze),
+    ("Optimize…", MaintenanceTask::Optimize),
+    ("Check…", CHECK),
+];
+
+pub const CHECK: MaintenanceTask = MaintenanceTask::Check { extended: false };
 
 fn action(
     connection: Uuid,
@@ -315,63 +361,66 @@ fn action(
     })
 }
 
-fn table_menu(id: Uuid, table: &TableHealth, menu: PopupMenu) -> PopupMenu {
+fn table_menu(id: Uuid, table: &TableHealth, mut menu: PopupMenu, cx: &App) -> PopupMenu {
     let target = Some(MaintenanceTarget::Table(table.name.clone()));
-    let item = |label, task| action(id, label, task, target.clone()).disabled(!table.can_maintain);
-    let menu = match table.is_materialized_view {
-        true => menu.item(item(
-            "Refresh…",
-            MaintenanceTask::Refresh {
-                concurrently: table.has_unique_index,
-            },
-        )),
-        false => menu,
+    let refresh = MaintenanceTask::Refresh {
+        concurrently: table.has_unique_index,
     };
-    menu.item(item("Vacuum…", VACUUM))
-        .item(item("Analyze…", MaintenanceTask::Analyze))
-        .item(item(
-            "Rebuild indexes…",
-            MaintenanceTask::Reindex { concurrently: true },
-        ))
-        .item(item(
-            "Cluster…",
-            MaintenanceTask::Cluster {
-                index: table.clustered_on.clone(),
-            },
-        ))
+    let reindex = MaintenanceTask::Reindex { concurrently: true };
+    let cluster = MaintenanceTask::Cluster {
+        index: table.clustered_on.clone(),
+    };
+    let tasks = [
+        ("Refresh…", refresh, table.is_materialized_view),
+        ("Vacuum…", VACUUM, true),
+        ("Analyze…", MaintenanceTask::Analyze, true),
+        ("Rebuild indexes…", reindex, true),
+        ("Cluster…", cluster, true),
+        ("Optimize…", MaintenanceTask::Optimize, true),
+        ("Check…", CHECK, true),
+        ("Repair…", MaintenanceTask::Repair, table.can_repair),
+    ];
+    for (label, task, fits) in tasks {
+        if fits && statement(id, &task, target.as_ref(), cx).is_some() {
+            let item = action(id, label, task, target.clone());
+            menu = menu.item(item.disabled(!table.can_maintain));
+        }
+    }
+    menu
 }
 
-fn index_menu(id: Uuid, index: &IndexHealth, menu: PopupMenu) -> PopupMenu {
-    let target = Some(MaintenanceTarget::Index(index.name.clone()));
-    let name = index.name.clone();
+fn index_menu(id: Uuid, index: &IndexHealth, mut menu: PopupMenu, cx: &App) -> PopupMenu {
+    let target = MaintenanceTarget::Index(index.name.clone());
     let table = ObjectName::new(index.name.schema.clone(), index.table.clone());
     let cluster = MaintenanceTask::Cluster {
         index: Some(index.name.name.clone()),
     };
-    let task = MaintenanceTask::Reindex { concurrently: true };
-    menu.item(action(id, "Rebuild…", task, target).disabled(!index.can_maintain))
-        .item(
-            action(
-                id,
-                "Order the table by it…",
-                cluster,
-                Some(MaintenanceTarget::Table(table)),
-            )
-            .disabled(!index.can_maintain || index.is_invalid),
-        )
-        .separator()
-        .item(
-            PopupMenuItem::new("Write DROP INDEX in editor").on_click(move |_, window, cx| {
-                let connections = State::global(cx).connections.read(cx);
-                if let Some(connection) = connections.connection(id) {
-                    let name = connection
-                        .dialect()
-                        .qualified_name(&name.schema, &name.name);
-                    let sql = format!("drop index concurrently {name};");
-                    query::open(&sql, Some(id), window, cx);
-                }
+    let rebuild = MaintenanceTask::Reindex { concurrently: true };
+    let table = MaintenanceTarget::Table(table);
+    if statement(id, &rebuild, Some(&target), cx).is_some() {
+        let item = action(id, "Rebuild…", rebuild, Some(target));
+        menu = menu.item(item.disabled(!index.can_maintain));
+    }
+    if statement(id, &cluster, Some(&table), cx).is_some() {
+        let item = action(id, "Order the table by it…", cluster, Some(table));
+        menu = menu
+            .item(item.disabled(!index.can_maintain || index.is_invalid))
+            .separator();
+    }
+    let connections = State::global(cx).connections.read(cx);
+    let admin = connections
+        .connection(id)
+        .and_then(|connection| connection.driver().administration());
+    let sql = admin.and_then(|admin| admin.drop_index(index));
+    let can_drop = sql.is_some();
+    let sql = sql.map_or_else(String::new, |sql| format!("{sql};"));
+    menu.item(
+        PopupMenuItem::new("Write DROP INDEX in editor")
+            .disabled(!can_drop)
+            .on_click(move |_, window, cx| {
+                query::open(&sql, Some(id), window, cx);
             }),
-        )
+    )
 }
 
 /// Lets the user pick the options, shows the statement, and starts it.
@@ -390,8 +439,10 @@ pub fn ask(
     window.open_dialog(cx, move |dialog, _, cx| {
         let options = form.read(cx);
         let title = match &options.target {
-            Some(target) => format!("{} {}", options.task.title(), target.name()),
-            None => format!("{} the whole database", options.task.title()),
+            Some(target) if let Some(name) = target.name() => {
+                format!("{} {name}", options.task.title())
+            }
+            _ => format!("{} the whole database", options.task.title()),
         };
         let started = form.clone();
         dialog
@@ -415,7 +466,7 @@ struct Options {
     target: Option<MaintenanceTarget>,
 }
 
-fn statement(
+pub fn statement(
     connection: Uuid,
     task: &MaintenanceTask,
     target: Option<&MaintenanceTarget>,
@@ -480,7 +531,20 @@ impl Render for Options {
                     }
                 },
             )],
-            MaintenanceTask::Analyze | MaintenanceTask::Cluster { .. } => Vec::new(),
+            MaintenanceTask::Check { extended } => vec![(
+                "extended",
+                "Also compare every row with every index, which takes much longer",
+                *extended,
+                |task, on| {
+                    if let MaintenanceTask::Check { extended } = task {
+                        *extended = on;
+                    }
+                },
+            )],
+            MaintenanceTask::Analyze
+            | MaintenanceTask::Cluster { .. }
+            | MaintenanceTask::Optimize
+            | MaintenanceTask::Repair => Vec::new(),
         };
         let theme = cx.theme();
         let sql = statement(self.connection, &self.task, self.target.as_ref(), cx);
@@ -515,7 +579,8 @@ fn start(id: Uuid, task: MaintenanceTask, target: Option<MaintenanceTarget>, cx:
     let (Some(connection), Some(sql)) = (connection, sql) else {
         return notices::error(task.title(), "The connection was closed.", cx);
     };
-    let name = target.as_ref().map(|target| target.name().to_string());
+    let name = target.as_ref().and_then(MaintenanceTarget::name);
+    let name = name.map(ToString::to_string);
     let title = match &name {
         Some(name) => format!("{} {name}", task.title()),
         None => format!("{} {}", task.title(), connection.profile().name),
@@ -566,10 +631,14 @@ fn start(id: Uuid, task: MaintenanceTask, target: Option<MaintenanceTarget>, cx:
                 let events = query.events();
                 let mut problem = None;
                 let mut warnings = Vec::new();
+                let mut answer = Rows::default();
                 while let Ok(event) = events.recv().await {
                     match event {
                         QueryEvent::Failed(error) => problem = Some(error),
                         QueryEvent::Notice(notice) => warnings.push(notice.message),
+                        QueryEvent::Columns(columns) => answer = Rows::new(columns),
+                        QueryEvent::Rows(batch) => answer.push(batch),
+                        QueryEvent::Paused => query.fetch_more(),
                         _ => {}
                     }
                 }
@@ -578,6 +647,11 @@ fn start(id: Uuid, task: MaintenanceTask, target: Option<MaintenanceTarget>, cx:
                 if let Some(error) = problem {
                     return Err(error);
                 }
+                let report = admin.maintenance_report(&answer);
+                if !report.problems.is_empty() {
+                    return Err(QueryError::new(report.problems.join("\n")));
+                }
+                warnings.extend(report.notes);
                 cx.update(|cx| {
                     // Such as tables that were skipped.
                     notices::info(format!("{done} is done"), warnings.join("\n"), cx);
@@ -604,6 +678,7 @@ impl Render for Maintenance {
             Self::got,
             cx,
         );
+        let terms = self.server.read(cx).terms();
         let standby = "This is a standby, which counts its own uses of an index only. It may be \
                        in use on the other servers.";
         let since = self.since.as_ref().map_or_else(
@@ -612,11 +687,11 @@ impl Render for Maintenance {
         );
         let note = match self.shows_indexes {
             true => {
-                since + "Before dropping an unused one, think of monthly reports and of replicas."
+                since
+                    + terms.indexes_note
+                    + "Before dropping an unused one, think of monthly reports and of replicas."
             }
-            false => "Wasted space is an estimate from statistics, without large values that \
-                      are kept apart."
-                .to_owned(),
+            false => terms.tables_note.to_owned(),
         };
         let has_read = self.poll.has_read();
         v_flex()
@@ -631,11 +706,7 @@ impl Render for Maintenance {
                 this.child(ui::banner(standby, false, cx))
             })
             .when(self.has_hidden, |this| {
-                this.child(ui::banner(
-                    "Some tables belong to others. Only their owner can do something about them.",
-                    false,
-                    cx,
-                ))
+                this.child(ui::banner(terms.not_maintainable, false, cx))
             })
             .child(self.toolbar(cx))
             .child(

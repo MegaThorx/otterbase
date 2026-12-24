@@ -48,7 +48,10 @@ fn finds_usages_and_sizes() {
         let mut object = ObjectRef::new(kind, ObjectName::new("usages", name));
         object.detail = detail.map(str::to_owned);
         let usages = connection.usages(&object).recv_blocking().unwrap();
-        let usages = usages.unwrap().into_iter().map(|usage| {
+        // Functions of others who use this server can name the same things.
+        let ours = usages.unwrap().into_iter();
+        let ours = ours.filter(|usage| usage.object.name.schema == "usages");
+        let usages = ours.map(|usage| {
             let object = usage.object;
             let name = format!("{} {}", object.kind.label(), object.name.name);
             let detail = object.detail.filter(|_| object.kind.is_part());

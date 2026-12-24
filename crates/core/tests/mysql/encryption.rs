@@ -272,3 +272,38 @@ fn tunnels_carry_everything() {
         }
     }
 }
+
+/// The programs take the same way as we do, and never see the password.
+#[test]
+#[cfg(unix)]
+fn backups_go_the_same_way() {
+    let Some(servers) = servers() else { return };
+    let programs = crate::backup::programs();
+    let grant = "create database if not exists otter_way; \
+                 create table if not exists otter_way.t (a int); \
+                 replace into otter_way.t values (1); \
+                 grant all on otter_way.* to encrypted_only, password_user";
+    for (port, login) in [
+        (MYSQL, "encrypted_only:otter"),
+        (MARIADB, "encrypted_only:otter"),
+        (SSH, "password_user:otter"),
+    ] {
+        let direct = if port == SSH { MYSQL } else { port };
+        let root = servers.open("root", &format!("localhost:{direct}"), "");
+        let root = root.unwrap();
+        fetch(root.metadata(), grant).unwrap();
+        fetch(root.metadata(), "flush privileges").unwrap();
+        for programs in &programs {
+            let connection = match port {
+                SSH => servers.tunnel("localhost", login).unwrap(),
+                _ => {
+                    let host = format!("localhost:{port}");
+                    servers.open(login, &host, "ssl-mode=required").unwrap()
+                }
+            };
+            let folder = tempfile::tempdir().unwrap();
+            crate::backup::there_and_back(&connection, "otter_way", folder.path(), programs);
+        }
+        fetch(root.metadata(), "drop database otter_way").unwrap();
+    }
+}

@@ -63,12 +63,13 @@ pub async fn read(session: &Session, query: &StatementsQuery) -> Result<Statemen
             mean_time: number(6),
             min_time: number(7),
             max_time: number(8),
-            deviation: number(9),
+            deviation: row.parse(9),
             rows: number(10),
             blocks_hit: number(11),
             blocks_read: number(12),
             temp_blocks: number(13),
             io_time: number(14),
+            ..StatementStats::default()
         }
     });
     let statements = statements.collect();
@@ -104,6 +105,10 @@ fn queries(schema: &str, columns: &[String], query: &StatementsQuery) -> (String
         StatementOrder::Rows => "s.rows",
         StatementOrder::BlocksRead => "s.shared_blks_read",
         StatementOrder::TempBlocks => "s.temp_blks_written",
+        // It doesn't count these.
+        StatementOrder::RowsRead | StatementOrder::WithoutIndex | StatementOrder::DiskTables => {
+            "s.total_exec_time"
+        }
     };
     let schema_name = identifier(schema);
     let only = match query.this_database {

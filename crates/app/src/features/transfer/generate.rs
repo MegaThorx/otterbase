@@ -296,13 +296,15 @@ pub fn show(connection: Uuid, table: ObjectName, window: &mut Window, cx: &mut A
     let form = cx.new(|cx| GenerateForm::new(connection, table, window, cx));
     let start = form.read(cx).rows.clone();
     window.open_dialog(cx, move |dialog, _, _| {
-        let submitted = form.clone();
+        let (submitted, scheduled) = (form.clone(), form.clone());
         dialog
             .title(title.clone())
             .w(px(1080.))
             .overlay_closable(false)
             .child(form.clone())
-            .footer(ui::dialog_footer("Add rows"))
+            .footer(run::footer("Add rows", move |cx| {
+                scheduled.update(cx, GenerateForm::submit)
+            }))
             .on_ok(move |_, _, cx| submitted.update(cx, GenerateForm::submit))
     });
     start.update(cx, |rows, cx| {
@@ -727,7 +729,7 @@ mod tests {
     use crate::{
         features::transfer::run::{
             EntryState,
-            testing::{finish, outcome, start},
+            testing::{finish, outcome, start, start_on},
         },
         tests::TestApp,
     };
@@ -763,6 +765,39 @@ mod tests {
             matches!(&done, EntryState::Done(text) if text.contains("1000 rows")),
             "{done:?}"
         );
+        finish(&mut app, id, &schema);
+    }
+
+    #[gpui_kit::test]
+    fn a_table_of_mysql_is_filled(cx: &mut TestAppContext) {
+        a_table_is_filled_on("OTTERBASE_TEST_MYSQL_URL", cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_table_of_mariadb_is_filled(cx: &mut TestAppContext) {
+        a_table_is_filled_on("OTTERBASE_TEST_MARIADB_URL", cx);
+    }
+
+    fn a_table_is_filled_on(server: &str, cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let sql = "create table $schema.people (id int auto_increment primary key, \
+                   email varchar(60) not null unique, active boolean, tags set('a','b'))";
+        let Some((id, schema)) = start_on(server, &mut app, sql) else {
+            return;
+        };
+        let table = ObjectName::new(&schema, "people");
+        let form = app.update(|window, cx| cx.new(|cx| GenerateForm::new(id, table, window, cx)));
+        app.wait(|_, cx| !form.read(cx).preview.is_empty());
+        app.update(|_, cx| {
+            let kinds: Vec<_> = form.read(cx).lines.iter().map(|l| l.current).collect();
+            assert_eq!(
+                kinds,
+                [Kind::Default, Kind::Email, Kind::Boolean, Kind::OneOf]
+            );
+            assert!(form.update(cx, GenerateForm::submit));
+        });
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Done(_)), "{done:?}");
         finish(&mut app, id, &schema);
     }
 

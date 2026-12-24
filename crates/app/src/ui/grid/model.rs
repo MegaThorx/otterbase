@@ -137,6 +137,23 @@ impl Model {
         }
     }
 
+    /// Whether both have the same rows with the same values. Says no if that
+    /// would take long to find out.
+    pub fn is_same(&self, other: &Self) -> bool {
+        fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+        }
+        Arc::ptr_eq(&self.columns, &other.columns)
+            && self.data.rows == other.data.rows
+            && Arc::ptr_eq(&self.replaced, &other.replaced)
+            && same(&self.all, &other.all)
+            && same(&self.order, &other.order)
+            && Arc::ptr_eq(&self.edits, &other.edits)
+    }
+
     pub fn push(&mut self, batch: RowBatch) {
         let first = self.data.rows as u32;
         for rows in [&mut self.all, &mut self.order].into_iter().flatten() {

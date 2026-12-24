@@ -7,11 +7,12 @@ use super::{
     vocabulary::VOCABULARY,
 };
 use crate::{
-    TypeCategory,
+    QueryError, TypeCategory,
+    data::split_offset,
     ddl::DdlWriter,
     dialect::{
-        Destruction, Dialect, Isolation, Keyword, LexRules, Risk, Shortened, Statement,
-        StatementClass, Token, TokenKind, Vocabulary, tokens,
+        Destruction, Dialect, Isolation, Keyword, LexRules, OnConflict, Risk, Shortened, Statement,
+        StatementClass, Token, TokenKind, ValueKind, Vocabulary, tokens,
     },
 };
 
@@ -150,6 +151,14 @@ impl Dialect for MySqlDialect {
             "float" if text.parse().is_ok_and(f64::is_finite) => {
                 format!("cast({} as float)", self.quote_literal(text))
             }
+            // Not every server reads the offset.
+            "timestamp" => match split_offset(text) {
+                Some((local, offset)) => format!(
+                    "convert_tz({}, '{offset}', @@session.time_zone)",
+                    self.quote_literal(local)
+                ),
+                None => self.quote_literal(text),
+            },
             base if is_bytes(base) => match text.strip_prefix("0x") {
                 // The server refuses an odd number of digits.
                 Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => format!("x'{hex}'"),
@@ -398,6 +407,153 @@ impl Dialect for MySqlDialect {
         Some("select database() from dual where database() is not null")
     }
 
+    /// What doesn't fit are only warnings then, which
+    /// [`copy_in`](crate::DriverConnection::copy_in) makes errors of.
+    fn bulk_load(&self, table: &str, columns: &[String]) -> Option<String> {
+        Some(format!(
+            "load data local infile 'rows' into table {table} character set utf8mb4 \
+             fields terminated by '\\t' escaped by '\\\\' lines terminated by '\\n' ({})",
+            columns.join(", ")
+        ))
+    }
+
+    fn bulk_takes(&self, type_name: &str) -> bool {
+        const PLAIN: [&str; 25] = [
+            "tinyint",
+            "smallint",
+            "mediumint",
+            "int",
+            "integer",
+            "bigint",
+            "decimal",
+            "numeric",
+            "float",
+            "double",
+            "year",
+            "date",
+            "datetime",
+            "time",
+            "char",
+            "varchar",
+            "tinytext",
+            "text",
+            "mediumtext",
+            "longtext",
+            "enum",
+            "set",
+            "json",
+            "bool",
+            "boolean",
+        ];
+        PLAIN.contains(&base_type(type_name).0.as_str())
+    }
+
+    fn refuses_bulk(&self, error: &QueryError) -> bool {
+        // Either side can switch it off, and the servers have different numbers.
+        matches!(
+            error.code.as_deref(),
+            Some("1148" | "2068" | "3948" | "3950" | "4166")
+        )
+    }
+
+    fn bulk_row(&self, row: &[Option<&str>], out: &mut Vec<u8>) {
+        for (ix, value) in row.iter().enumerate() {
+            if ix > 0 {
+                out.push(b'\t');
+            }
+            let Some(value) = value else {
+                out.extend_from_slice(b"\\N");
+                continue;
+            };
+            for byte in value.bytes() {
+                match byte {
+                    b'\\' => out.extend_from_slice(b"\\\\"),
+                    b'\t' => out.extend_from_slice(b"\\t"),
+                    b'\n' => out.extend_from_slice(b"\\n"),
+                    0 => out.extend_from_slice(b"\\0"),
+                    byte => out.push(byte),
+                }
+            }
+        }
+        out.push(b'\n');
+    }
+
+    fn insert_ending(&self, on_conflict: &OnConflict, columns: &[String]) -> Option<String> {
+        let key = match on_conflict {
+            OnConflict::Fail => return Some(String::new()),
+            // `INSERT IGNORE` would also take values that don't fit.
+            OnConflict::Skip => columns,
+            OnConflict::Update(key) => key,
+        };
+        let changed = columns.iter().filter(|name| !key.contains(name));
+        let mut set: Vec<_> = changed
+            .map(|name| format!("{name} = values({name})"))
+            .collect();
+        if set.is_empty() {
+            let first = columns.first()?;
+            set.push(format!("{first} = {first}"));
+        }
+        Some(format!(" on duplicate key update {}", set.join(", ")))
+    }
+
+    fn prepare_loading(&self) -> Option<&'static str> {
+        Some(
+            "set session sql_mode = \
+             concat(@@session.sql_mode, ',STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO')",
+        )
+    }
+
+    /// `TRUNCATE` would commit.
+    fn clear_table(&self, table: &str) -> String {
+        format!("delete from {table}")
+    }
+
+    fn row_of(&self, error: &QueryError) -> Option<(u64, String)> {
+        let (message, row) = error.message.rsplit_once(" at row ")?;
+        Some((row.parse().ok()?, message.to_owned()))
+    }
+
+    fn is_row_error(&self, error: &QueryError) -> bool {
+        let code = error.code.as_deref().and_then(|code| code.parse().ok());
+        matches!(
+            code,
+            Some(
+                // Missing, too large, or of another type.
+                1048 | 1261 | 1262 | 1263 | 1264 | 1265 | 1292 | 1364 | 1365 | 1366 | 1367 | 1406 | 1411 | 1416
+                    | 1441 | 1525 | 1690 | 3140 | 3141 | 3156 | 3157 | 3854
+                    // There already, or without what it refers to.
+                    | 1062 | 1169 | 1216 | 1217 | 1451 | 1452 | 1557 | 1586 | 1761 | 1762
+                    // Refused by a check, a view, a trigger, or the partitions.
+                    | 1369 | 1526 | 1644 | 1748 | 3819 | 4025
+            )
+        )
+    }
+
+    fn key_type_for(&self, kind: ValueKind) -> &'static str {
+        match kind {
+            // Longer ones can't be in a key.
+            ValueKind::Text => "varchar(255)",
+            kind => self.type_for(kind),
+        }
+    }
+
+    fn type_for(&self, kind: ValueKind) -> &'static str {
+        match kind {
+            ValueKind::Boolean => "boolean",
+            ValueKind::Integer => "int",
+            ValueKind::BigInteger => "bigint",
+            ValueKind::Decimal => "decimal(38, 10)",
+            ValueKind::Float => "double",
+            ValueKind::Date => "date",
+            ValueKind::Time => "time(6)",
+            // A `timestamp` ends in 2038.
+            ValueKind::DateTime | ValueKind::DateTimeZone => "datetime(6)",
+            ValueKind::Uuid => "char(36)",
+            ValueKind::Json => "json",
+            ValueKind::Text => "text",
+        }
+    }
+
     fn begin(&self, isolation: Isolation) -> String {
         match isolation {
             Isolation::Default => "start transaction".to_owned(),
@@ -631,7 +787,7 @@ pub(super) fn names(statement: &str) -> BTreeSet<String> {
 }
 
 /// The name behind backticks.
-fn unquoted(text: &str) -> String {
+pub(super) fn unquoted(text: &str) -> String {
     let inner = text.strip_prefix('`').unwrap_or(text);
     let inner = inner.strip_suffix('`').unwrap_or(inner);
     inner.replace("``", "`")

@@ -22,8 +22,8 @@ mod text;
 mod xlsx;
 
 pub use backup::{
-    Archive, ArchiveItem, Backup, BackupFormat, BackupTools, Content, Program, Restore,
-    RestoreErrors, is_archive,
+    Archive, ArchiveItem, Backup, BackupFormat, BackupTerms, BackupTools, Content, Program,
+    Restore, RestoreErrors, is_archive,
 };
 pub use control::{Control, Progress, Running, stop_all};
 pub use error::{ErrorKind, JobError};

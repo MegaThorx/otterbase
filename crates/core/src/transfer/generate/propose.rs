@@ -62,7 +62,10 @@ fn first_choice(details: &TableDetails, column: &Column, today: Date) -> Generat
         return Generator::OneOf(labels.clone());
     }
     let default = column.default.as_deref().unwrap_or_default();
-    if default.starts_with("nextval(") || default.contains("gen_random_uuid") {
+    if default.starts_with("nextval(")
+        || default.contains("gen_random_uuid")
+        || default.contains("uuid()")
+    {
         return Generator::Default;
     }
     let (base, sizes) = split_type(&column.type_name);
@@ -71,11 +74,35 @@ fn first_choice(details: &TableDetails, column: &Column, today: Date) -> Generat
         .is_some_and(|key| key.columns == [column.name.clone()]);
     let name = super::super::tidy_name(&column.name);
     let words: Vec<&str> = name.split('_').collect();
+    let first = sizes.first().copied();
     match column.category {
-        TypeCategory::Number => number(&words, base, &sizes, is_key),
+        // MySQL's booleans.
+        TypeCategory::Number if base == "tinyint" && first == Some(1) => Generator::Boolean {
+            yes: if words.contains(&"deleted") { 5 } else { 60 },
+        },
+        TypeCategory::Number => match number(&words, base, &sizes, is_key) {
+            Generator::Number {
+                min,
+                max,
+                decimals,
+                spread,
+            } if column.type_name.contains("unsigned") => Generator::Number {
+                min: min.max(0.0),
+                max,
+                decimals,
+                spread,
+            },
+            generator => generator,
+        },
         TypeCategory::Boolean => Generator::Boolean {
             yes: if words.contains(&"deleted") { 5 } else { 60 },
         },
+        TypeCategory::Text if base == "set" => {
+            let labels = column.type_name.trim_start_matches("set(");
+            let labels = labels.trim_end_matches(')').split("','");
+            let labels = labels.map(|label| label.trim_matches('\'').replace("''", "'"));
+            Generator::OneOf(labels.collect())
+        }
         TypeCategory::Text => {
             let max = sizes.first().and_then(|size| u16::try_from(*size).ok());
             text(&words, relation.name.as_str(), max)
@@ -86,6 +113,13 @@ fn first_choice(details: &TableDetails, column: &Column, today: Date) -> Generat
         TypeCategory::Network => Generator::IpAddress,
         TypeCategory::Interval => one_of(&["15 minutes", "1 hour", "8 hours", "1 day", "7 days"]),
         TypeCategory::Array => one_of(&["{}"]),
+        TypeCategory::Binary if base == "bit" => {
+            Generator::Pattern(format!("[01]{{{}}}", first.unwrap_or(1)))
+        }
+        TypeCategory::Binary if base != "bytea" => Generator::Pattern(format!(
+            "0x([0-9a-f]{{2}}){{{}}}",
+            first.unwrap_or(8).min(8)
+        )),
         TypeCategory::Binary => Generator::Pattern(r"\\x([0-9a-f]{2}){8}".into()),
         TypeCategory::Xml => one_of(&["<a/>", "<a>1</a>"]),
         _ if column.nullable => Generator::Null,
@@ -99,6 +133,8 @@ fn one_of(items: &[&str]) -> Generator {
 
 /// `numeric(10,2)` is `numeric` with 10 and 2.
 fn split_type(name: &str) -> (&str, Vec<u32>) {
+    let name = name.trim_end_matches(" zerofill");
+    let name = name.trim_end_matches(" unsigned");
     let Some((base, rest)) = name.split_once('(') else {
         return (name, Vec::new());
     };
@@ -114,7 +150,10 @@ fn number(words: &[&str], base: &str, sizes: &[u32], is_key: bool) -> Generator 
         return Generator::Sequence { start: 1, step: 1 };
     }
     let has = |any: &[&str]| words.iter().any(|word| any.contains(word));
-    let is_whole = matches!(base, "smallint" | "integer" | "bigint");
+    let is_whole = matches!(
+        base,
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "year"
+    );
     let (min, max, spread): (f64, f64, Spread) = if has(&[
         "price", "amount", "total", "cost", "fee", "salary", "balance",
     ]) {
@@ -132,7 +171,7 @@ fn number(words: &[&str], base: &str, sizes: &[u32], is_key: bool) -> Generator 
         (1.0, 5.0, Spread::Middle)
     } else if has(&["percent", "percentage", "progress"]) {
         (0.0, 100.0, Spread::Even)
-    } else if has(&["year"]) {
+    } else if has(&["year"]) || base == "year" {
         (1990.0, 2025.0, Spread::Even)
     } else if has(&["latitude", "lat"]) {
         (-60.0, 70.0, Spread::Even)
@@ -157,6 +196,11 @@ fn number(words: &[&str], base: &str, sizes: &[u32], is_key: bool) -> Generator 
             10_f64.powi(whole.min(18) as i32) - 1.0
         }
         [] => f64::MAX,
+    };
+    let room = if base == "tinyint" {
+        room.min(127.0)
+    } else {
+        room
     };
     Generator::Number {
         min: min.max(-room),
@@ -297,7 +341,9 @@ fn time(words: &[&str], base: &str, today: Date) -> Generator {
     };
     match base {
         "date" => Generator::Date { from, to },
-        base if base.starts_with("timestamp") => Generator::DateTime { from, to },
+        base if base.starts_with("timestamp") || base == "datetime" => {
+            Generator::DateTime { from, to }
+        }
         _ => Generator::Time,
     }
 }
