@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use tokio::{runtime::Handle, sync::watch};
 
@@ -6,6 +6,7 @@ use crate::{
     Access, Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionProfile,
     Credentials, Dialect, Driver, QueryError, ServerInfo, Session, StatementLog,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
+    client::{Client, ClientError},
     data::TableDetails,
     driver,
     runtime::Pending,
@@ -125,6 +126,12 @@ impl Connection {
         self.inner.metadata.label()
     }
 
+    /// What another program needs to take the same way to the server.
+    pub(crate) fn way(&self) -> (&Arc<Access>, &Arc<dyn Transport>, &Handle) {
+        let way = &self.inner.way;
+        (&way.access, &way.transport, &way.handle)
+    }
+
     pub fn driver(&self) -> &'static dyn Driver {
         self.inner.metadata.driver()
     }
@@ -152,6 +159,17 @@ impl Connection {
         Pending::spawn(&self.inner.way.handle, async move {
             inner.way.open_session().await
         })
+    }
+
+    /// Prepares the database's own command line program, such as `psql`, to
+    /// connect the way this connection does. Only looks into `folder` for it,
+    /// if there is one. `None` if there is no such program.
+    pub fn client(&self, folder: Option<PathBuf>) -> Option<Pending<Result<Client, ClientError>>> {
+        let program = self.driver().client()?;
+        let connection = self.clone();
+        Some(Pending::spawn(&self.inner.way.handle, async move {
+            program.prepare(&connection, folder.as_deref()).await
+        }))
     }
 
     /// Reads parts of the catalog. Dropping the result cancels the queries.

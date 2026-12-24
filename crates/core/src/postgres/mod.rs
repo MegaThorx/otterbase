@@ -5,8 +5,16 @@ mod columns;
 mod connect;
 mod ddl;
 mod dialect;
+#[cfg(unix)]
+mod door;
 mod introspect;
 mod keywords;
+#[cfg(unix)]
+mod programs;
+#[cfg(unix)]
+mod proxy;
+#[cfg(unix)]
+mod psql;
 mod run;
 mod sizes;
 mod tap;
@@ -22,6 +30,7 @@ use crate::{
     DriverConnection, QueryError, Session,
     admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
+    client::ClientProgram,
     data::TableDetails,
     transport::{Target, Transport},
 };
@@ -56,6 +65,11 @@ impl Driver for Postgres {
 
     fn dialect(&self) -> &'static dyn Dialect {
         &PostgresDialect
+    }
+
+    #[cfg(unix)]
+    fn client(&self) -> Option<&'static dyn ClientProgram> {
+        Some(&psql::Psql)
     }
 
     fn administration(&self) -> Option<&'static dyn Administration> {

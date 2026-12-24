@@ -13,6 +13,7 @@ use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, QueryError,
     admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
+    client::ClientProgram,
     data::TableDetails,
     dialect::Dialect,
     postgres::Postgres,
@@ -56,6 +57,11 @@ pub trait Driver: Send + Sync + 'static {
     fn default_port(&self) -> u16;
 
     fn dialect(&self) -> &'static dyn Dialect;
+
+    /// Its own command line program, which runs in the terminal.
+    fn client(&self) -> Option<&'static dyn ClientProgram> {
+        None
+    }
 
     /// What it can do for looking after a server, if anything.
     fn administration(&self) -> Option<&'static dyn Administration> {
