@@ -435,12 +435,12 @@ fn rewrite(name: &str, base: &Structure, table: &Relation) -> String {
     let (columns, constraints) = items.split_at(base.text.columns.len());
     // New lines look like the others.
     let lead = items.iter().map(|item| item.lead.as_str());
-    let lead = lead.filter(|lead| lead.contains('\n')).map(|lead| {
+    let mut lead = lead.filter(|lead| lead.contains('\n')).map(|lead| {
         let last = lead.rfind('\n').unwrap_or(0);
         let line = &lead[last..];
         &line[..line.len() - line.trim_start().len()]
     });
-    let lead = lead.last().unwrap_or(" ");
+    let lead = lead.next_back().unwrap_or(" ");
     let new = |body: String| Item {
         lead: lead.to_owned(),
         body,

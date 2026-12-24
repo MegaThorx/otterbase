@@ -8,7 +8,7 @@ use lsp_types::{CompletionContext, CompletionResponse, CompletionTriggerKind};
 use otterbase_core::catalog::{
     Catalog, Column, ForeignKey, KindFilter, NameQuery, ObjectName, Relation, Schema,
 };
-use otterbase_core::diagram::Contents;
+use otterbase_core::{data::Filter, diagram::Contents};
 use uuid::Uuid;
 
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
         finder::Names,
         object_tree,
         query::{PAGE_ROWS, QueryEditor},
+        table_data,
     },
     registry::Document as _,
     shell,
@@ -30,6 +31,9 @@ const MYSQL: &str = "select i, md5(i), i * 1.5, now(), i % 3 = 0, null, concat('
                      from (select row_number() over () as i from information_schema.collations a, \
                      information_schema.collations b, information_schema.collations c \
                      limit 1000000) t";
+const SQLITE: &str = "with recursive n (i) as (select 1 union all select i + 1 from n where i < 1000000)
+                      select i, hex(i * 7919), i * 1.5, datetime(), i % 3 = 0, null, 'row ' || i, i / 7
+                      from n";
 const FRAMES: usize = 400;
 const TABLES: usize = 10_000;
 const COLUMNS: usize = 10;
@@ -145,9 +149,11 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
     cx.update(|window, cx| {
         PAGE_ROWS.set(u32::MAX, cx);
         view.update(cx, |view, cx| {
-            let sql = match view.dialect(cx).lex_rules().mysql {
-                true => MYSQL,
-                false => SQL,
+            let rules = view.dialect(cx).lex_rules();
+            let sql = match (rules.mysql, rules.sqlite) {
+                (true, _) => MYSQL,
+                (_, true) => SQLITE,
+                _ => SQL,
             };
             view.editor
                 .update(cx, |editor, cx| editor.set_value(sql, window, cx));
@@ -173,6 +179,7 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
 
     let connection = cx.update(|_, cx| view.read(cx).connection())?;
     let connection = connection.ok_or_else(|| anyhow::anyhow!("no connection"))?;
+    big_table(connection, &view, cx).await?;
     designer(connection, cx).await?;
     diagram(connection, cx).await?;
     let (all, filtered) = cx.update(|_, cx| tree(connection, cx))?;
@@ -258,6 +265,69 @@ async fn completion(view: &Entity<QueryEditor>, cx: &mut AsyncWindowContext) -> 
     }
     let slowest = times.into_iter().fold(0., f64::max);
     println!("completion, slowest      {slowest:>8.1} ms");
+    Ok(())
+}
+
+/// A table with millions of rows: `big` in the usual schema, which whoever
+/// measures has made, with a number `id` as its key.
+async fn big_table(
+    connection: Uuid,
+    query: &Entity<QueryEditor>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let table = cx.update(|_, cx| {
+        let catalog = State::global(cx).catalogs.read(cx).catalog(connection)?;
+        let mut schemas = catalog.schemas.iter();
+        let schema = schemas.find(|schema| schema.relation("big").is_some())?;
+        Some(ObjectName::new(schema.name.clone(), "big"))
+    })?;
+    let Some(table) = table else {
+        println!("no table called big");
+        return Ok(());
+    };
+    for (what, page) in [("first page of big", 10_000), ("all of big", u32::MAX)] {
+        let started = Instant::now();
+        let tab = cx.update(|window, cx| {
+            PAGE_ROWS.set(page, cx);
+            table_data::open(connection, table.clone(), Filter::default(), window, cx)
+        })?;
+        if page == u32::MAX {
+            cx.update(|_, cx| tab.update(cx, |tab, cx| tab.load(true, cx)))?;
+        }
+        let grid = cx.update(|_, cx| tab.read(cx).results.read(cx).table.clone())?;
+        wait(cx, |cx| grid.read(cx).delegate().rows() > 0).await?;
+        next_frame(cx).await;
+        println!("{what}, on screen {:>8.1} ms", ms(started.elapsed()));
+        // A result that waits for somebody to scroll down stays busy.
+        wait(cx, |cx| {
+            grid.read(cx).delegate().rows() == page as usize || !tab.read(cx).is_busy(cx)
+        })
+        .await?;
+        let rows = cx.update(|_, cx| grid.read(cx).delegate().rows())?;
+        println!(
+            "{what}, {rows} rows {:>8.1} ms, memory {:.0} MB",
+            ms(started.elapsed()),
+            memory_mb()
+        );
+        frames("jumping around in it", cx, |ix, _, cx| {
+            grid.update(cx, |grid, cx| {
+                grid.scroll_to_row(ix * 7919 * 131 % rows, cx)
+            });
+        })
+        .await?;
+    }
+    let sql = format!("select count(*) from {table} a, {table} b where a.id + b.id < 0");
+    cx.update(|_, cx| query.update(cx, |query, cx| query.run_sql(sql, cx)))?;
+    cx.background_executor()
+        .timer(Duration::from_millis(1500))
+        .await;
+    if !cx.update(|_, cx| query.read(cx).is_running(cx))? {
+        return Err(anyhow::anyhow!("nothing to cancel"));
+    }
+    let started = Instant::now();
+    cx.update(|_, cx| query.update(cx, QueryEditor::cancel))?;
+    wait(cx, |cx| !query.read(cx).is_running(cx)).await?;
+    println!("cancelled after          {:>8.1} ms", ms(started.elapsed()));
     Ok(())
 }
 
@@ -436,7 +506,8 @@ fn tree(connection: Uuid, cx: &mut App) -> (Duration, Duration) {
     };
     let catalog = Catalog {
         schemas: vec![schema.into()],
-        ..Catalog::default()
+        // Reading it would show that there is no such schema.
+        server: Some(Default::default()),
     };
     let catalogs = State::global(cx).catalogs.clone();
     catalogs.update(cx, |catalogs, cx| catalogs.put(connection, catalog, cx));

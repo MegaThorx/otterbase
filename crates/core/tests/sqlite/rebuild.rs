@@ -91,7 +91,7 @@ fn conflict(dice: &mut Dice) -> &'static str {
 }
 
 fn space(dice: &mut Dice) -> &'static str {
-    *dice.pick(&[
+    dice.pick(&[
         " ",
         "\n  ",
         "\n\t",
@@ -242,7 +242,7 @@ fn table(dice: &mut Dice, name: &str, others: &[&str]) -> Made {
     for (ix, item) in items.iter().enumerate() {
         text.push_str(space(dice));
         text.push_str(item);
-        text.push_str(*dice.pick(&["", " /* , */", " "]));
+        text.push_str(dice.pick(&["", " /* , */", " "]));
         text.push_str(if ix + 1 < items.len() { "," } else { "\n" });
     }
     text.push(')');

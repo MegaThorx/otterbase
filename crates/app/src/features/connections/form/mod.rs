@@ -285,7 +285,7 @@ impl ConnectionForm {
         };
         let mut this = Self {
             page: Page::General,
-            name: empty("Same as the server", false),
+            name: empty("Same as the server or file", false),
             file: empty("The whole path", false),
             in_memory: false,
             attached: Vec::new(),

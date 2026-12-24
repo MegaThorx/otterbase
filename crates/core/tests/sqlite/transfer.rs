@@ -1,6 +1,9 @@
 //! Rows in and out of files, and whole databases.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use otterbase_core::{catalog::*, transfer::read::*, transfer::*};
 
@@ -45,7 +48,7 @@ fn export(file: &File, sources: Vec<Source>, format: ExportFormat, name: &str) -
     path
 }
 
-fn restore(file: &File, path: &PathBuf) -> Result<Vec<String>, JobError> {
+fn restore(file: &File, path: &Path) -> Result<Vec<String>, JobError> {
     Restore::new(path.clone())
         .start(file.connection.clone())
         .result_blocking()

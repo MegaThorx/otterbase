@@ -213,7 +213,8 @@ pub(super) async fn introspect(
         });
         Catalog {
             schemas: schemas.map(Into::into).collect(),
-            server: None,
+            // There is none, so nobody has to look for it again.
+            server: what.server_objects.then(Default::default),
         }
     })
     .await
