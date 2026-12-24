@@ -722,7 +722,9 @@ The extension is easy to break, so these rules matter:
   ends and says why.
 - The wait for a target ends in rounds, as the server only notices between statements that the app is
   gone. A round can end right after a target was accepted, whose number is lost then, and which would
-  wait forever. So the statement also takes an advisory lock on the number, which outlives it.
+  wait forever. So the statement also takes an advisory lock on the number, which outlives it. If the
+  round ends in the middle of the first message, which takes far less than a millisecond, the wait
+  starts over, and that one call goes on without a stop.
 - The proxy has to `settle` the target before it goes away. With the wrong `errno` left over, the
   target would read from the closed connection forever, and not even `pg_terminate_backend` ends it.
 - Waiting for a target takes turns with a short time limit. A waiting proxy doesn't notice that the
