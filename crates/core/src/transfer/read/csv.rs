@@ -88,6 +88,8 @@ pub(super) struct Text {
     start: usize,
     end: usize,
     at_end: bool,
+    /// The decoder has given its last text, and must not be asked again.
+    is_done: bool,
     pub malformed: bool,
 }
 
@@ -101,6 +103,7 @@ impl Text {
             start: 0,
             end: 0,
             at_end: false,
+            is_done: false,
             malformed: false,
         }
     }
@@ -112,7 +115,7 @@ impl Text {
     /// Adds more text. `false` at the end.
     pub fn more(&mut self, out: &mut String, path: &Path) -> Result<bool, JobError> {
         let before = out.len();
-        loop {
+        while !self.is_done {
             if self.start == self.end && !self.at_end {
                 let read = self.reader.read(&mut self.bytes);
                 self.end = read.map_err(|error| JobError::file(path, "read", &error))?;
@@ -124,13 +127,12 @@ impl Text {
             let (result, read, malformed) = self.decoder.decode_to_string(bytes, out, self.at_end);
             self.start += read;
             self.malformed |= malformed;
-            if self.at_end && result == CoderResult::InputEmpty {
-                return Ok(out.len() > before);
-            }
+            self.is_done = self.at_end && result == CoderResult::InputEmpty;
             if out.len() > before {
                 return Ok(true);
             }
         }
+        Ok(false)
     }
 }
 
@@ -559,6 +561,13 @@ mod tests {
     fn one_column_can_have_empty_lines() {
         let sample = read_with(b"a\n1\n\n\"\"\n", CsvInput::default());
         assert_eq!(rows(&sample), [[Some("1")], [None], [Some("")]]);
+    }
+
+    #[test]
+    fn a_file_can_end_within_a_character() {
+        let sample = read_with(b"a\n1\n\xc3", CsvInput::default());
+        assert_eq!(rows(&sample), [[Some("1")]]);
+        assert_eq!(sample.bad.len(), 1);
     }
 
     #[test]
