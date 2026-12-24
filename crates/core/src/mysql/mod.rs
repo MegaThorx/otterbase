@@ -7,6 +7,7 @@
 
 mod admin;
 mod columns;
+mod compare;
 mod connect;
 mod ddl;
 mod dialect;

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::{
+    compare::MySqlRows,
     ddl::{MySqlDdl, account},
     keywords::KEYWORDS,
     split,
@@ -8,6 +9,7 @@ use super::{
 };
 use crate::{
     QueryError, TypeCategory,
+    compare::RowDialect,
     data::split_offset,
     ddl::DdlWriter,
     dialect::{
@@ -349,6 +351,10 @@ impl Dialect for MySqlDialect {
              @@session.character_set_connection, @@session.character_set_results, \
              find_in_set('PAD_CHAR_TO_FULL_LENGTH', @@session.sql_mode) > 0",
         )
+    }
+
+    fn rows(&self) -> Option<&'static dyn RowDialect> {
+        Some(&MySqlRows)
     }
 
     fn ddl(&self) -> Option<&'static dyn DdlWriter> {

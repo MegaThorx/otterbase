@@ -86,6 +86,11 @@ fn number(text: &str) -> Option<f64> {
     }
 }
 
+/// The number that puts moments, days, and times of day in order.
+pub(crate) fn instant(text: &str) -> Option<i128> {
+    time(text)
+}
+
 /// Reads `2026-01-31`, `12:30:00.5`, both together, an offset such as `+05:30`,
 /// and ` BC`. Everything else gives `None`.
 fn time(text: &str) -> Option<i128> {

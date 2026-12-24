@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     QueryError, TypeCategory,
     catalog::{ObjectName, ObjectRef},
+    compare::RowDialect,
     ddl::DdlWriter,
 };
 
@@ -199,6 +200,11 @@ pub trait Dialect: Send + Sync + 'static {
 
     /// Writes the statements that create things, if that is supported.
     fn ddl(&self) -> Option<&'static dyn DdlWriter> {
+        None
+    }
+
+    /// Reads and changes rows side by side with those of another database.
+    fn rows(&self) -> Option<&'static dyn RowDialect> {
         None
     }
 

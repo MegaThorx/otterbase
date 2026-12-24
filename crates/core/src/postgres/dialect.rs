@@ -1,4 +1,5 @@
 use super::{
+    compare::PostgresRows,
     ddl::PostgresDdl,
     grammar::GRAMMAR,
     keywords::{KEYWORDS, NOT_FOR_FUNCTIONS},
@@ -7,6 +8,7 @@ use super::{
 use crate::{
     QueryError, TypeCategory,
     catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind, RoutineKind},
+    compare::RowDialect,
     ddl::DdlWriter,
     dialect::{
         Destruction, Dialect, Keyword, LexRules, Merge, MergeSql, OnConflict, Risk, Shortened,
@@ -60,6 +62,10 @@ impl Dialect for PostgresDialect {
     fn needs_quotes(&self, word: &str) -> bool {
         self.keyword(word).is_some_and(|keyword| keyword.reserved)
             || NOT_FOR_FUNCTIONS.binary_search(&word).is_ok()
+    }
+
+    fn rows(&self) -> Option<&'static dyn RowDialect> {
+        Some(&PostgresRows)
     }
 
     fn ddl(&self) -> Option<&'static dyn DdlWriter> {
