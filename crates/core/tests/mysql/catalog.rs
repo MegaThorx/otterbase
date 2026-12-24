@@ -82,6 +82,7 @@ fn reads_every_kind_of_object() {
             Introspect {
                 schemas: Schemas::Named(vec!["otter_catalog".into()]),
                 server_objects: true,
+                dependents: false,
                 definitions: true,
                 only: None,
             },

@@ -5,11 +5,14 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{component::input::Rope, *};
 use lsp_types::{CompletionContext, CompletionResponse, CompletionTriggerKind};
-use otterbase_core::catalog::{Catalog, Column, KindFilter, NameQuery, Relation, Schema};
+use otterbase_core::catalog::{
+    Catalog, Column, KindFilter, NameQuery, ObjectName, Relation, Schema,
+};
 use uuid::Uuid;
 
 use crate::{
     features::{
+        design::table,
         finder::Names,
         object_tree,
         query::{PAGE_ROWS, QueryEditor},
@@ -24,6 +27,7 @@ const SQL: &str = "select i, md5(i::text), i * 1.5, now(), i % 3 = 0, null, 'row
 const FRAMES: usize = 400;
 const TABLES: usize = 10_000;
 const COLUMNS: usize = 10;
+const SCRIPT_LINES: usize = 10_000;
 
 pub fn mark(started: Instant, name: &str) {
     println!("{name:<24} {:>8.1} ms", ms(started.elapsed()));
@@ -159,11 +163,56 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
 
     let connection = cx.update(|_, cx| view.read(cx).connection())?;
     let connection = connection.ok_or_else(|| anyhow::anyhow!("no connection"))?;
+    designer(connection, cx).await?;
     let (all, filtered) = cx.update(|_, cx| tree(connection, cx))?;
     println!("tree of {TABLES} tables     {:>8.1} ms", ms(all));
     println!("the same, filtered       {:>8.1} ms", ms(filtered));
     names(cx).await?;
-    completion(&view, cx).await
+    completion(&view, cx).await?;
+    script(&view, cx).await
+}
+
+/// Typing in a script of 10,000 lines that is checked against a large schema.
+async fn script(view: &Entity<QueryEditor>, cx: &mut AsyncWindowContext) -> Result<()> {
+    let statements = (0..SCRIPT_LINES / 4).map(|ix| {
+        let table = ix * 7 % TABLES;
+        format!(
+            "select t.column_1_of_{table}, count(*)\nfrom bench.table_{table:05} t\n\
+             where t.column_2_of_{table} > {ix}\ngroup by t.column_1_of_{table};\n"
+        )
+    });
+    let mut text: String = statements.collect();
+    let middle = text.len() / 2;
+    let middle = middle + text[middle..].find(";\n").map_or(0, |at| at + 2);
+    text.push_str("delete from bench.table_00001;\n");
+    let editor = cx.update(|_, cx| view.read(cx).editor.clone())?;
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        // Text that nobody typed doesn't count as a change.
+        view.update(cx, |view, cx| view.check_again(cx));
+    })?;
+    let checks = cx.update(|_, cx| view.read(cx).time_checks(cx))?;
+    let (first, again, count) = checks.await;
+    println!(
+        "{SCRIPT_LINES} lines checked in   {:>8.1} ms, {:.1} ms after a change, {count} found",
+        ms(first),
+        ms(again)
+    );
+    // The last statement is the only one with a problem.
+    wait(cx, |cx| view.read(cx).problems().count() > 0).await?;
+    cx.update(|window, cx| view.update(cx, |view, cx| view.go_to(middle, window, cx)))?;
+    frames("typing, long script", cx, |ix, window, cx| {
+        let text = if ix % 40 == 39 { "\n" } else { "x" };
+        editor.update(cx, |editor, cx| editor.insert(text, window, cx));
+    })
+    .await?;
+    // With a rest after every key, so that each one leads to a check.
+    frames("the same, with checks", cx, |ix, window, cx| {
+        if ix % 50 == 0 {
+            editor.update(cx, |editor, cx| editor.insert("x", window, cx));
+        }
+    })
+    .await
 }
 
 /// From pressing the key until the list is there, with a large schema.
@@ -198,6 +247,40 @@ async fn completion(view: &Entity<QueryEditor>, cx: &mut AsyncWindowContext) -> 
     }
     let slowest = times.into_iter().fold(0., f64::max);
     println!("completion, slowest      {slowest:>8.1} ms");
+    Ok(())
+}
+
+/// From the click until the table can be changed, and how long the longest
+/// frame takes meanwhile. The tables come from `examples/alter.rs` of the core.
+async fn designer(connection: Uuid, cx: &mut AsyncWindowContext) -> Result<()> {
+    let is_there = cx.update(|_, cx| {
+        let catalog = State::global(cx).catalogs.read(cx).catalog(connection);
+        catalog.is_some_and(|catalog| catalog.schema("many_links").is_some())
+    })?;
+    if !is_there {
+        println!("no designer: the tables of the example `alter` are missing");
+        return Ok(());
+    }
+    for (name, note) in [("t4999", "alone"), ("t0", "used by 5,000")] {
+        let table = ObjectName::new("many_links", name);
+        let started = Instant::now();
+        let tab = cx.update(|window, cx| table::open(connection, table, window, cx))?;
+        let mut longest = Duration::ZERO;
+        while !cx.update(|_, cx| tab.read(cx).design(cx).is_some())? {
+            let frame = Instant::now();
+            next_frame(cx).await;
+            longest = longest.max(frame.elapsed());
+            if started.elapsed() > Duration::from_secs(30) {
+                return Err(anyhow::anyhow!("the designer never opened"));
+            }
+        }
+        next_frame(cx).await;
+        let took = ms(started.elapsed());
+        println!(
+            "designer, {note:<14} {took:>8.1} ms, longest frame {:.1} ms",
+            ms(longest)
+        );
+    }
     Ok(())
 }
 

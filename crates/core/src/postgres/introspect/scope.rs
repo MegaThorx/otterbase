@@ -41,6 +41,30 @@ impl Scope {
         }
     }
 
+    /// These objects, by the numbers that [`queries::dependents`] has found.
+    ///
+    /// [`queries::dependents`]: super::queries::dependents
+    pub fn found(relations: &[u32], routines: &[u32], types: &[u32], major: u32) -> Self {
+        let among = |column: &str, ids: &[u32]| {
+            let ids: Vec<_> = ids.iter().map(u32::to_string).collect();
+            format!("{column} = any('{{{}}}'::oid[])", ids.join(","))
+        };
+        Self {
+            schemas: "false".to_owned(),
+            relations: among("c.oid", relations),
+            routines: among("p.oid", routines),
+            // A sequence is one itself, or belongs to a table.
+            sequences: format!(
+                "({} or {})",
+                among("c.oid", relations),
+                among("t.oid", relations)
+            ),
+            types: among("t.oid", types),
+            definitions: true,
+            major,
+        }
+    }
+
     /// `None` if nothing inside of schemas is wanted.
     pub fn new(what: &Introspect, major: u32, dialect: &dyn Dialect) -> Option<Self> {
         let schemas = match &what.schemas {

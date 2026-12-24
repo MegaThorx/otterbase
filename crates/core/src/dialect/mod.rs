@@ -11,7 +11,11 @@ mod vocabulary;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{QueryError, TypeCategory, catalog::ObjectName, ddl::DdlWriter};
+use crate::{
+    QueryError, TypeCategory,
+    catalog::{ObjectName, ObjectRef},
+    ddl::DdlWriter,
+};
 
 pub use class::StatementClass;
 pub use lexer::{LexRules, Token, TokenKind, tokens};
@@ -342,6 +346,31 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Asks any session where a new one would look for such names, one per row,
+    /// without changing anything.
+    fn default_search_path_query(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Asks which schemas, tables, and functions with these names there are
+    /// now. Each row has `schema`, `relation`, or `routine`, then the schema,
+    /// the name, and for relations the columns with a comma between them.
+    fn names_query(&self, _names: &[&str]) -> Option<String> {
+        None
+    }
+
+    /// The statement that gives an object another name, which is quoted if
+    /// needed. `None` if there is none for this kind.
+    fn rename(&self, _object: &ObjectRef, _new: &str) -> Option<String> {
+        None
+    }
+
+    /// Prepares a session of its own for [`examine`](crate::Session::examine),
+    /// so that it never waits long. `None` if the database can't do that.
+    fn examining_settings(&self) -> Option<&'static str> {
+        None
+    }
+
     /// `schema.name`, always quoted.
     fn qualified_name(&self, schema: &str, name: &str) -> String {
         let name = self.quote_identifier(name);
@@ -356,6 +385,12 @@ pub trait Dialect: Send + Sync + 'static {
         let keywords = self.keywords();
         let ix = keywords.binary_search_by(|keyword| keyword.word.cmp(&word));
         ix.ok().map(|ix| keywords[ix])
+    }
+
+    /// What [`check`](crate::sql::check::check) has to know. `None` if it can't
+    /// judge the SQL of this database.
+    fn grammar(&self) -> Option<&'static crate::sql::check::Grammar> {
+        None
     }
 
     fn split(&self, sql: &str) -> Vec<Statement> {

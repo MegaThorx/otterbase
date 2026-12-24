@@ -18,7 +18,11 @@ use gpui_kit::{
     *,
 };
 
-use super::{ObjectTree, SYSTEM, drag, rows::Row};
+use super::{
+    ObjectTree, SYSTEM, drag,
+    hint::{Drawn, Hint},
+    rows::Row,
+};
 use crate::{
     registry::{Registry, TreeAction, TreeNode, commands},
     state::State,
@@ -60,6 +64,12 @@ impl ObjectTree {
             Some(true) => self.select(ix + 1, cx),
             None => {}
         }
+    }
+
+    /// Whether the menu of a row is there.
+    pub(super) fn has_open_menu(&self, window: &Window, cx: &App) -> bool {
+        let menu = self.menu.as_ref().and_then(WeakEntity::upgrade);
+        menu.is_some_and(|menu| menu.focus_handle(cx).contains_focused(window, cx))
     }
 
     /// What Enter and a double click do: the first action for such a row, or
@@ -162,6 +172,7 @@ impl ObjectTree {
             }
             None => row.label.clone().into_any_element(),
         };
+        let drawn = Drawn::default();
         let mut detail = div()
             .flex_1()
             .min_w_0()
@@ -180,10 +191,12 @@ impl ObjectTree {
             .children(icon.map(|icon| div().flex_shrink_0().child(icon)))
             .child(
                 div()
+                    .relative()
                     .min_w_0()
                     .truncate()
                     .when(row.muted || is_group, |this| this.text_color(muted))
-                    .child(label),
+                    .child(label)
+                    .child(drawn.watch()),
             )
             .child(detail)
             .children(ui::environment_tag(row.environment))
@@ -220,14 +233,13 @@ impl ObjectTree {
                     this.activate(ix, window, cx);
                 }
             }));
-        let tooltip = tooltip(row);
+        let hint = row.node.is_some();
+        let hint = hint.then(|| Hint::new(row, drawn, cx.weak_entity()));
         let wrapper = div()
             .id(("row", id))
             .child(item)
-            .when_some(tooltip, |this, text| {
-                this.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
-                })
+            .when_some(hint, |this, hint| {
+                this.tooltip(move |window, cx| hint.build(window, cx))
             });
         match dragged(row, cx) {
             Some(dragged) => drag::row(wrapper, row.node.as_ref(), row.label.clone(), cx)
@@ -307,15 +319,6 @@ pub fn activate(node: &TreeNode, window: &mut Window, cx: &mut App) -> bool {
         (action.run)(node, window, cx);
     }
     action.is_some()
-}
-
-/// The whole name and comment, which rarely fit.
-fn tooltip(row: &Row) -> Option<SharedString> {
-    row.node.as_ref()?;
-    match row.detail.is_empty() {
-        true => Some(row.label.clone()),
-        false => Some(format!("{}\n{}", row.label, row.detail).into()),
-    }
 }
 
 fn dragged(row: &Row, cx: &App) -> Option<DraggedObject> {
@@ -410,13 +413,21 @@ impl Render for ObjectTree {
                     .children(nothing)
                     .child(list)
                     .vertical_scrollbar(&self.scroll)
-                    .context_menu(move |menu, _, cx| {
+                    .context_menu(move |menu, window, cx| {
+                        let own = cx.weak_entity();
+                        // Otherwise a long menu hides its end, even with room left.
+                        let menu = menu.max_h(window.viewport_size().height - px(40.));
                         let node = this.update(cx, |this, _| {
+                            this.menu = Some(own);
                             let row = this.context.take().or(this.selected)?;
                             this.rows[this.index_of(row)?].node.clone()
                         });
                         match node.ok().flatten() {
-                            Some(node) => context_menu(&node, menu, cx),
+                            Some(node) => {
+                                let height = window.viewport_size().height - px(40.);
+                                let menu = menu.scrollable(true).max_h(height);
+                                context_menu(&node, menu, cx)
+                            }
                             None => menu,
                         }
                     }),

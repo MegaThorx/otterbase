@@ -1,6 +1,9 @@
 use gpui_kit::{
-    App, SharedString,
-    component::setting::{NumberFieldOptions, SettingField, SettingItem},
+    App, AppContext as _, Focusable as _, SharedString, Styled as _,
+    component::{
+        input::{Input, InputEvent, InputState},
+        setting::{NumberFieldOptions, SettingField, SettingItem},
+    },
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -38,7 +41,7 @@ impl<T: SettingValue> Setting<T> {
 pub struct SettingRow {
     /// `General` comes first, the others follow by name.
     pub page: &'static str,
-    /// Built with [`switch`], [`choice`], or [`number`], or by hand.
+    /// Built with [`switch`], [`choice`], [`number`], or [`text`], or by hand.
     pub item: fn(&App) -> SettingItem,
 }
 
@@ -81,6 +84,35 @@ pub fn choice<T: SettingValue>(
         },
     );
     SettingItem::new(title, field.default_value(label(&setting.default))).description(description)
+}
+
+/// A line of text. The space around it doesn't count.
+pub fn text(
+    setting: &'static Setting<String>,
+    title: &'static str,
+    description: &'static str,
+) -> SettingItem {
+    let field = SettingField::render(move |_, window, cx| {
+        let state = window.use_keyed_state(setting.key, cx, |window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(setting.get(cx)));
+            let changes = cx.subscribe(&input, move |_, input, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().trim().to_owned();
+                    setting.set(text, cx);
+                }
+            });
+            (input, changes)
+        });
+        let input = state.read(cx).0.clone();
+        // What is being typed always counts more than what is saved.
+        let is_typing = input.focus_handle(cx).is_focused(window);
+        let saved = setting.get(cx);
+        if !is_typing && input.read(cx).value().trim() != saved {
+            input.update(cx, |input, cx| input.set_value(saved, window, cx));
+        }
+        Input::new(&input).aria_label(title).w_64()
+    });
+    SettingItem::new(title, field).description(description)
 }
 
 pub fn number(

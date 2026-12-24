@@ -46,6 +46,11 @@ select e.extname, e.extversion, n.nspname, obj_description(e.oid, 'pg_extension'
 from pg_catalog.pg_extension e
 join pg_catalog.pg_namespace n on n.oid = e.extnamespace";
 
+pub(super) const AVAILABLE_EXTENSIONS: &str = "\
+select name, default_version, '', comment
+from pg_catalog.pg_available_extensions
+where installed_version is null";
+
 pub(super) fn roles(major: u32) -> String {
     // Whether a member inherits was a matter of the member alone before 16.
     let details = match major {
@@ -283,6 +288,33 @@ where o.contype in ('p', 'u', 'c', 'x', 'f') and po.conrelid is distinct from o.
 
 pub(super) fn indexes(scope: &Scope) -> String {
     let filter = &scope.relations;
+    let distinct = if scope.major < 15 {
+        "false"
+    } else {
+        "i.indnullsnotdistinct"
+    };
+    // An operator class with parameters is left as it stands.
+    let keys = format!(
+        "array(select pg_get_indexdef(x.oid, k.place::int, false)
+            from unnest(i.indkey::int2[]) with ordinality k (number, place)
+            where k.place <= i.indnkeyatts order by k.place),
+       array(select case when co.oid is null or co.oid = coalesce(ca.attcollation, kt.typcollation)
+                    then '' else {COLLATION} end
+            from unnest(i.indcollation::oid[]) with ordinality o (id, place)
+            join pg_catalog.pg_attribute ka on ka.attrelid = x.oid and ka.attnum = o.place
+            join pg_catalog.pg_type kt on kt.oid = ka.atttypid
+            left join pg_catalog.pg_collation co on co.oid = o.id
+            left join pg_catalog.pg_attribute ca on ca.attrelid = i.indrelid and ca.attnum > 0
+                  and ca.attnum = i.indkey[o.place - 1]
+            order by o.place),
+       array(select case when oc.opcdefault then '' else
+                    case oc.opcnamespace when 'pg_catalog'::regnamespace then ''
+                         else quote_ident(oc.opcnamespace::regnamespace::name) || '.' end
+                    || quote_ident(oc.opcname) end
+            from unnest(i.indclass::oid[]) with ordinality o (id, place)
+            join pg_catalog.pg_opclass oc on oc.oid = o.id order by o.place),
+       i.indoption, pg_get_expr(i.indpred, i.indrelid), {distinct}"
+    );
     // The definition of a partitioned index says ONLY, which would leave out
     // the partitions.
     format!(
@@ -294,7 +326,7 @@ select i.indrelid, x.oid, x.relname, am.amname, i.indisunique, i.indisprimary, i
                  'INDEX ' || quote_ident(x.relname) || ' ON ')
        else pg_get_indexdef(x.oid) end,
        o.oid is not null, x.relispartition, i.indisclustered, x.reloptions, ts.spcname,
-       d.description
+       d.description, {keys}
 from pg_catalog.pg_index i
 join pg_catalog.pg_class x on x.oid = i.indexrelid
 join pg_catalog.pg_am am on am.oid = x.relam
@@ -574,6 +606,103 @@ where {filter}"
 /// What relations, routines, and types need to exist, as far as it isn't part
 /// of the database itself. Sources are `r`, `f`, or `t` and a number, targets
 /// the same with their names.
+/// Everything that depends on the objects within the scope, by class and
+/// number, with the objects themselves and the parents of tables.
+///
+/// What only has a foreign key, a check, or the like that depends on them is a
+/// leaf (`l`): what depends on that in turn isn't affected.
+pub(super) fn dependents(scope: &Scope) -> String {
+    let (relations, routines, types) = (&scope.relations, &scope.routines, &scope.types);
+    let sequences = &scope.sequences;
+    format!(
+        "\
+with recursive seeds (class, id) as (
+  select 'r', c.oid from pg_catalog.pg_class c
+  join pg_catalog.pg_namespace n on n.oid = c.relnamespace where {RELATION_KINDS} and {relations}
+  union all
+  select 'r', c.oid from pg_catalog.pg_class c
+  join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+  left join pg_catalog.pg_class t on false
+  where c.relkind = 'S' and {sequences}
+  union all
+  select 'f', p.oid from pg_catalog.pg_proc p
+  join pg_catalog.pg_namespace n on n.oid = p.pronamespace where {routines}
+  union all
+  select 't', t.oid from pg_catalog.pg_type t
+  join pg_catalog.pg_namespace n on n.oid = t.typnamespace where {types}
+), found (class, id, leaf) as (
+  select class, id, false from seeds
+  union
+  select next.class, next.id, next.leaf
+  from found f cross join lateral (
+    -- Tables get what their parents have.
+    select 'r', i.inhrelid, false
+    from pg_catalog.pg_inherits i join pg_catalog.pg_class k on k.oid = i.inhrelid
+    where f.class = 'r' and i.inhparent = f.id and k.relkind in ('r', 'p', 'f')
+    union all
+    -- A table has a type of the same name, and each type one for arrays. Only
+    -- this way around there is an index.
+    select 't', k.reltype, false from pg_catalog.pg_class k
+    where f.class = 'r' and k.oid = f.id and k.reltype <> 0
+    union all
+    select 't', y.typarray, false from pg_catalog.pg_type y
+    where f.class = 't' and y.oid = f.id and y.typarray <> 0
+    union all
+    select 't', g.rngmultitypid, false from pg_catalog.pg_range g
+    where f.class = 't' and g.rngtypid = f.id
+    union all
+    select x.class, x.id, x.leaf
+    from pg_catalog.pg_depend d
+    cross join lateral (
+      select 'r', w.ev_class, w.rulename <> '_RETURN' from pg_catalog.pg_rewrite w
+      where d.classid = 'pg_catalog.pg_rewrite'::regclass and w.oid = d.objid
+      union all
+      select case c.relkind when 'c' then 't' else 'r' end,
+             case c.relkind when 'c' then c.reltype else c.oid end, false
+      from pg_catalog.pg_class c
+      where d.classid = 'pg_catalog.pg_class'::regclass and c.oid = d.objid
+        and c.relkind in ('r', 'p', 'v', 'm', 'f', 'c')
+      union all
+      select 'r', i.indrelid, true from pg_catalog.pg_index i
+      where d.classid = 'pg_catalog.pg_class'::regclass and i.indexrelid = d.objid
+      union all
+      select 'f', p.oid, false from pg_catalog.pg_proc p
+      where d.classid = 'pg_catalog.pg_proc'::regclass and p.oid = d.objid
+      union all
+      select 't', y.oid, false from pg_catalog.pg_type y
+      where d.classid = 'pg_catalog.pg_type'::regclass and y.oid = d.objid
+      union all
+      select case when o.contypid <> 0 then 't' else 'r' end,
+             case when o.contypid <> 0 then o.contypid else o.conrelid end, true
+      from pg_catalog.pg_constraint o
+      where d.classid = 'pg_catalog.pg_constraint'::regclass and o.oid = d.objid
+      union all
+      select 'r', a.adrelid, false from pg_catalog.pg_attrdef a
+      where d.classid = 'pg_catalog.pg_attrdef'::regclass and a.oid = d.objid
+      union all
+      select 'r', g.tgrelid, true from pg_catalog.pg_trigger g
+      where d.classid = 'pg_catalog.pg_trigger'::regclass and g.oid = d.objid
+      union all
+      select 'r', p.polrelid, true from pg_catalog.pg_policy p
+      where d.classid = 'pg_catalog.pg_policy'::regclass and p.oid = d.objid
+      union all
+      select 'r', e.stxrelid, true from pg_catalog.pg_statistic_ext e
+      where d.classid = 'pg_catalog.pg_statistic_ext'::regclass and e.oid = d.objid
+    ) x (class, id, leaf)
+    where d.refobjid = f.id and d.refclassid = case f.class
+            when 'r' then 'pg_catalog.pg_class'::regclass
+            when 'f' then 'pg_catalog.pg_proc'::regclass
+            else 'pg_catalog.pg_type'::regclass end
+      and d.deptype in ('n', 'a', 'i')
+  ) next (class, id, leaf)
+  where not f.leaf and next.id >= 16384
+)
+select distinct class, id from found
+union
+select 'r', i.inhparent from pg_catalog.pg_inherits i join seeds s on s.id = i.inhrelid"
+    )
+}
+
 pub(super) fn dependencies(scope: &Scope) -> String {
     let multirange = match scope.major {
         ..14 => "",

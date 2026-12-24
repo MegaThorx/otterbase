@@ -4,6 +4,7 @@ use gpui_kit::{
     TestAppContext,
     component::{ActiveTheme as _, Theme, ThemeMode, WindowExt as _},
     px,
+    test::{TestQueryExt as _, TestWindowExt as _},
 };
 use otterbase_core::{ConnectionProfile, parse_url};
 use otterbase_store::Store;
@@ -356,4 +357,51 @@ fn after_closing_the_tab_on_show_is_the_active_one(cx: &mut TestAppContext) {
     app.press("ctrl-w");
     app.input("?");
     assert_eq!(shown(&mut app), "two?");
+}
+
+/// The palette takes a moment to close, and nothing has the focus until then.
+#[gpui_kit::test]
+fn commands_work_while_the_palette_closes(cx: &mut TestAppContext) {
+    let closing = |cx: &mut TestAppContext| {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        app.press("ctrl-shift-p");
+        app.input("New query");
+        app.pass(Duration::from_millis(300));
+        app.press("enter");
+        assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 1);
+        app
+    };
+    for wait in [0, 100, 1000] {
+        for with_mouse in [true, false] {
+            let mut app = closing(cx);
+            app.pass(Duration::from_millis(wait));
+            app.update(|window, cx| {
+                let mut bar = window.within("app-menu-bar");
+                bar.within(0_usize).click("menu", cx);
+            });
+            app.update(|window, cx| {
+                if with_mouse {
+                    let entry = window.find_by_label("Settings").path().last().cloned();
+                    window.within("popup-menu").click(entry.unwrap(), cx);
+                } else {
+                    // The fourth from below.
+                    for key in ["up", "up", "up", "up", "enter"] {
+                        window.press(key, cx);
+                    }
+                }
+            });
+            let tabs = app.update(|_, cx| shell::contents(cx).len());
+            assert_eq!(tabs, 2, "after {wait} ms, with the mouse: {with_mouse}");
+        }
+        let mut app = closing(cx);
+        app.pass(Duration::from_millis(wait));
+        app.press("ctrl-t");
+        assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 2);
+    }
+    // But never behind an open dialog.
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.press("ctrl-shift-p");
+    app.press("ctrl-t");
+    app.pass(Duration::from_millis(1000));
+    assert_eq!(app.update(|_, cx| shell::contents(cx).len()), 0);
 }

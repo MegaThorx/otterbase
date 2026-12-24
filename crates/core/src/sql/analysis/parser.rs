@@ -312,7 +312,9 @@ impl Parser<'_> {
         self.is_at(at, "select")
             || (self.is_at(at, "with")
                 && !self.is_at(at + 1, "(")
-                && !(self.mysql && self.is_any_at(at + 1, &["rollup", "query"])))
+                && !(self.mysql && self.is_any_at(at + 1, &["rollup", "query"]))
+                // `timestamp with time zone`, `fetch first row with ties`
+                && !self.is_any_at(at + 1, &["time", "ties", "ordinality"]))
             || (self.is_at(at, "values") && self.is_at(at + 1, "("))
             || (self.is_at(at, "insert") && self.is_at(at + 1, "into"))
             || (self.mysql
@@ -549,6 +551,44 @@ impl Parser<'_> {
         names
     }
 
+    /// `(a, b)`, or `(a integer, b numeric(10, 2))` behind a function.
+    fn column_definitions(&mut self) -> Vec<Name> {
+        let mut names = Vec::new();
+        if self.eat("(") {
+            loop {
+                names.extend(self.name());
+                while !self.done() && !self.is(",") && !self.is(")") {
+                    match self.eat("(") {
+                        true => self.close_parenthesis(),
+                        false => self.at += 1,
+                    }
+                }
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.eat(")");
+        }
+        names
+    }
+
+    /// `for no key update of t nowait`
+    fn locking(&mut self, id: ScopeId) {
+        self.at += 1;
+        while self.is_any(&["no", "key", "update", "share"]) {
+            self.at += 1;
+        }
+        if self.eat("of") {
+            loop {
+                let path = self.path();
+                self.refer(ReferenceKind::Table, &path, id);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
+    }
+
     fn insert(&mut self, id: ScopeId) {
         self.clause(id, Clause::Into);
         self.at += 1;
@@ -611,6 +651,10 @@ impl Parser<'_> {
                 self.condition(id, Clause::OrderBy);
             } else if self.is_any(&["limit", "offset", "fetch"]) {
                 self.condition(id, Clause::Limit);
+            } else if self.is("for")
+                && self.is_any_at(self.at + 1, &["update", "share", "no", "key"])
+            {
+                self.locking(id);
             } else if self.is("window") {
                 self.clause(id, Clause::Window);
                 self.at += 1;
@@ -779,7 +823,9 @@ impl Parser<'_> {
                             range,
                         })
                     }
-                    _ => self.name(),
+                    // Not the rest of a type, as in `time '10:00'`.
+                    _ if self.ends_output(self.at + 1) => self.name(),
+                    _ => None,
                 };
                 if end > first {
                     let (name, value) = self.output(first, end, references);
@@ -790,6 +836,32 @@ impl Parser<'_> {
                 break;
             }
         }
+    }
+
+    /// Whether what stands here can follow a column of a select list.
+    fn ends_output(&self, at: usize) -> bool {
+        let words = [
+            "from",
+            "into",
+            "where",
+            "group",
+            "having",
+            "window",
+            "order",
+            "limit",
+            "offset",
+            "fetch",
+            "for",
+            "union",
+            "intersect",
+            "except",
+            "on",
+            "select",
+        ];
+        matches!(self.kind(at), None | Some(TokenKind::Semicolon))
+            || self.is_at(at, ",")
+            || self.is_at(at, ")")
+            || self.is_any_at(at, &words)
     }
 
     fn push_output(&mut self, id: ScopeId, start: usize, name: Option<Name>, value: OutputValue) {
@@ -949,7 +1021,7 @@ impl Parser<'_> {
         };
         let is_insert = self.analysis.scope(id).kind == ScopeKind::Insert;
         let columns = match alias.is_some() && !is_insert {
-            true => self.name_list(),
+            true => self.column_definitions(),
             false => Vec::new(),
         };
         let range = start..self.before();

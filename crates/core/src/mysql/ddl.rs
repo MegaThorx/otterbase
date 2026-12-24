@@ -11,7 +11,7 @@ use crate::{
     Dialect as _,
     catalog::*,
     ddl::{DdlWriter, Options, Script, Step, order},
-    dialect::{TokenKind, tokens},
+    dialect::{Token, TokenKind, tokens},
 };
 
 /// In [`Relation::options`]: old rows are kept.
@@ -100,6 +100,27 @@ impl DdlWriter for MySqlDdl {
 
     fn column(&self, column: &Column) -> String {
         self::column(column, None, true)
+    }
+
+    fn name(&self, name: &ObjectName) -> String {
+        qualified(name)
+    }
+
+    fn read_name(&self, sql: &str) -> Option<ObjectName> {
+        let tokens: Vec<Token> = tokens(sql, &RULES).collect();
+        let name = |token: &Token| {
+            let is_name = matches!(token.kind, TokenKind::Word | TokenKind::QuotedIdentifier);
+            let text = &sql[token.range.clone()];
+            // With ANSI_QUOTES, double quotes hold names too. Without, a string.
+            (is_name && token.finished && !text.starts_with('"')).then(|| bare(text))
+        };
+        match tokens.as_slice() {
+            [own] => Some(ObjectName::new("", name(own)?)),
+            [schema, dot, own] if &sql[dot.range.clone()] == "." => {
+                Some(ObjectName::new(name(schema)?, name(own)?))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -809,6 +830,29 @@ fn without_definer(sql: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_are_written_and_read() {
+        for (schema, name) in [
+            ("s", "t"),
+            ("a.b", "c`d"),
+            ("", "x y"),
+            ("`", "``"),
+            ("ü", "1"),
+        ] {
+            let name = ObjectName::new(schema, name);
+            assert_eq!(MySqlDdl.read_name(&MySqlDdl.name(&name)), Some(name));
+        }
+        assert_eq!(MySqlDdl.name(&ObjectName::new("s", "a`b")), "`s`.`a``b`");
+        let read = |sql: &str| MySqlDdl.read_name(sql);
+        assert_eq!(
+            read("shop . `order`"),
+            Some(ObjectName::new("shop", "order"))
+        );
+        for wrong in ["", "a.", "a.b.c", "a b", "'a'", "`a", "a; drop table b"] {
+            assert_eq!(read(wrong), None, "{wrong}");
+        }
+    }
 
     #[test]
     fn definers_are_split_at_the_last_sign() {

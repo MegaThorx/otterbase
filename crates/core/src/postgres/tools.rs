@@ -4,7 +4,6 @@
 use std::{
     ffi::OsString,
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
 };
 
@@ -13,8 +12,8 @@ use tempfile::TempDir;
 use tokio::{process::Command, sync::watch};
 
 use super::{
-    proxy::{PORT, Proxy},
-    url::{APPLICATION_NAME, OPTIONS},
+    door::{Door, DoorError, foreign_variables, write_private},
+    programs::{installed, major},
 };
 use crate::{
     Connection, Pending,
@@ -68,8 +67,8 @@ impl BackupTools for PgTools {
     ) -> Result<u64, JobError> {
         let program = self.find(connection.server().major, job.programs.as_deref())?;
         let place = Place::new(job)?;
-        let door = Door::open(connection, control)?;
-        let mut command = door.command(&program.path);
+        let door = open_door(connection, control)?;
+        let mut command = command(&door, &program.path);
         command.args(dump_arguments(job, &program));
         command.arg(option("--file", place.path().as_os_str()));
         control.line(format!("{DUMP} {}", program.version));
@@ -112,8 +111,8 @@ impl BackupTools for PgTools {
             let what = format!("This backup and its server need version {wanted}");
             missing(RESTORE, &what, &found, wanted, folder)
         })?;
-        let door = Door::open(connection, control)?;
-        let mut command = door.command(&program.path);
+        let door = open_door(connection, control)?;
+        let mut command = command(&door, &program.path);
         command.args(restore_arguments(job));
         let database = &connection.profile().params;
         let database = match database.database.is_empty() {
@@ -125,13 +124,13 @@ impl BackupTools for PgTools {
         let database = database.replace('\\', "\\\\").replace('\'', "\\'");
         command.arg(format!("--dbname=dbname='{database}'"));
         if job.items.is_some() {
-            let list = door.folder.path().join("list");
+            let list = door.folder().join("list");
             let mut lines = String::new();
             for item in archive.items.iter().filter(|item| job.wants(item)) {
                 // It only looks at the number.
                 lines.push_str(&format!("{}; 0 0 -\n", item.id));
             }
-            write_private(&list, lines.as_bytes())?;
+            write_private(&list, lines.as_bytes()).map_err(DoorError::File)?;
             command.arg(option("--use-list", list.as_os_str()));
         }
         command.arg("--").arg(absolute(&job.file)?);
@@ -150,76 +149,6 @@ impl BackupTools for PgTools {
             false => Err(failure(RESTORE, &ended.errors)),
         }
     }
-}
-
-/// Every version of a program that is installed.
-fn installed(name: &str, folder: Option<&Path>) -> Vec<Program> {
-    let folders = match folder {
-        Some(folder) => vec![folder.to_owned()],
-        None => usual_folders(),
-    };
-    let mut found: Vec<Program> = Vec::new();
-    for folder in folders {
-        let path = folder.join(name);
-        if !path.is_file() || found.iter().any(|known| same(&known.path, &path)) {
-            continue;
-        }
-        // Answers at once, without looking for a server.
-        let output = std::process::Command::new(&path).arg("--version").output();
-        let Some(output) = output.ok().filter(|output| output.status.success()) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&output.stdout);
-        // `pg_dump (PostgreSQL) 18.1 (Debian 18.1-1)`
-        let version = text.split(") ").nth(1).unwrap_or_default();
-        let version = version.split_whitespace().next().unwrap_or_default();
-        if major(version) > 0 {
-            found.push(Program {
-                path,
-                version: version.to_owned(),
-                major: major(version),
-            });
-        }
-    }
-    found
-}
-
-fn same(one: &Path, other: &Path) -> bool {
-    matches!((fs::canonicalize(one), fs::canonicalize(other)), (Ok(a), Ok(b)) if a == b)
-}
-
-fn usual_folders() -> Vec<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut folders: Vec<_> = std::env::split_paths(&path).collect();
-    // Where versions are kept side by side.
-    for (parent, start, inner) in [
-        ("/usr/lib/postgresql", "", "bin"),
-        ("/usr", "pgsql-", "bin"),
-        ("/opt", "postgresql", "bin"),
-        ("/opt/homebrew/opt", "postgresql@", "bin"),
-        ("/opt/homebrew/opt", "libpq", "bin"),
-        ("/usr/local/opt", "postgresql@", "bin"),
-        ("/usr/local/opt", "libpq", "bin"),
-        ("/usr/local", "pgsql", "bin"),
-        ("/Applications/Postgres.app/Contents/Versions", "", "bin"),
-        ("/Library/PostgreSQL", "", "bin"),
-    ] {
-        let entries = fs::read_dir(parent).into_iter().flatten().flatten();
-        let mut fitting: Vec<_> = entries
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(start))
-            .map(|entry| entry.path().join(inner))
-            .filter(|folder| folder.is_dir())
-            .collect();
-        fitting.sort();
-        folders.extend(fitting);
-    }
-    folders.extend(["/usr/bin", "/usr/local/bin"].map(PathBuf::from));
-    folders
-}
-
-fn major(version: &str) -> u32 {
-    let digits = version.split(|c: char| !c.is_ascii_digit()).next();
-    digits.and_then(|digits| digits.parse().ok()).unwrap_or(0)
 }
 
 /// The oldest that isn't older than what it works with.
@@ -260,104 +189,44 @@ fn missing(
     )
 }
 
-/// The private way to the server, and what a program needs to take it.
-struct Door {
-    proxy: Proxy,
-    folder: TempDir,
-    environment: Vec<(&'static str, OsString)>,
+/// Opens the way to the server, unless the job is stopped meanwhile.
+fn open_door(connection: &Connection, control: &Control) -> Result<Door, JobError> {
+    let (_, _, handle) = connection.way();
+    let connection = connection.clone();
+    let door = Pending::spawn(handle, async move { Door::open(&connection).await });
+    let door = control.wait(door.recv())?.map_err(|_| closed())?;
+    Ok(door?)
 }
 
-impl Door {
-    fn open(connection: &Connection, control: &Control) -> Result<Self, JobError> {
-        let (_, _, handle) = connection.way();
-        let proxy = {
-            let connection = connection.clone();
-            Pending::spawn(handle, async move { Proxy::open(&connection).await })
-        };
-        let proxy = control.wait(proxy.recv())?.map_err(|_| closed())??;
-        let folder = process::private_folder().map_err(unusable)?;
-        let params = &connection.profile().params;
-        let mut options = params.options.get(OPTIONS).cloned().unwrap_or_default();
-        if params.read_only {
-            options.push_str(" -c default_transaction_read_only=on");
-        }
-        let name = params.options.get(APPLICATION_NAME).map(String::as_str);
-        let mut environment: Vec<(&str, OsString)> = vec![
-            ("PGHOST", proxy.folder().into()),
-            ("PGPORT", PORT.to_string().into()),
-            ("PGAPPNAME", name.unwrap_or("Otterbase").into()),
-            // All of this is done on the other side of the socket.
-            ("PGSSLMODE", "disable".into()),
-            ("PGGSSENCMODE", "disable".into()),
-            ("PGCHANNELBINDING", "disable".into()),
-            // Its messages are looked at.
-            ("LC_MESSAGES", "C".into()),
-        ];
-        for (name, value) in [
-            ("PGUSER", &params.user),
-            ("PGDATABASE", &params.database),
-            ("PGOPTIONS", &options.trim_start().to_owned()),
-        ] {
-            if !value.is_empty() {
-                environment.push((name, value.into()));
-            }
-        }
-        if let Some(password) = connection.credentials().password {
-            let password = password.reveal();
-            if password.contains(['\n', '\r', '\0']) {
-                return Err(JobError::invalid(
-                    "The PostgreSQL programs can't use a password with a line break.",
-                ));
-            }
-            let password = password.replace('\\', "\\\\").replace(':', "\\:");
-            let file = folder.path().join("pass");
-            write_private(&file, format!("*:*:*:*:{password}\n").as_bytes())?;
-            environment.push(("PGPASSFILE", file.into()));
-        }
-        Ok(Self {
-            proxy,
-            folder,
-            environment,
-        })
-    }
-
-    fn command(&self, program: &Path) -> Command {
-        debug_assert!(self.proxy.folder().exists());
-        let mut command = clean_command(program);
-        command.envs(self.environment.iter().map(|(name, value)| (name, value)));
-        command.args(["--no-password", "--verbose"]);
-        command
-    }
+/// Calls a program with a way to the server. It can't ask for a password.
+fn command(door: &Door, program: &Path) -> Command {
+    let mut command = clean_command(program);
+    command.env("PGAPPNAME", "Otterbase");
+    command.envs(door.environment.iter().map(|(name, value)| (name, value)));
+    command.args(["--no-password", "--verbose"]);
+    command
 }
 
 /// Without settings of the user's that would lead somewhere else.
 fn clean_command(program: &Path) -> Command {
     let mut command = Command::new(program);
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("PG") {
-            command.env_remove(name);
-        }
+    for name in foreign_variables() {
+        command.env_remove(name);
     }
-    // It would win over the language of the messages.
+    // Its messages are looked at. The other one would win.
     command.env_remove("LC_ALL").env("LC_MESSAGES", "C");
     command
 }
 
-fn write_private(path: &Path, content: &[u8]) -> Result<(), JobError> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true).mode(0o600);
-    let written = options
-        .open(path)
-        .and_then(|mut file| file.write_all(content));
-    written.map_err(unusable)
-}
-
-fn unusable(error: std::io::Error) -> JobError {
-    JobError::new(
-        ErrorKind::File,
-        format!("A private file for the PostgreSQL programs can't be made: {error}."),
-    )
+impl From<DoorError> for JobError {
+    fn from(error: DoorError) -> Self {
+        let message = error.to_string();
+        match error {
+            DoorError::Connection(error) => error.into(),
+            DoorError::Password => Self::invalid(message),
+            DoorError::File(_) => Self::new(ErrorKind::File, message),
+        }
+    }
 }
 
 fn closed() -> JobError {

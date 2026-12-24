@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{App, TestAppContext, Window, test::TestWindowExt as _};
 use otterbase_core::{ConnectionProfile, Environment, catalog::*, parse_url};
 use otterbase_store::{Folder, Store};
 use uuid::Uuid;
@@ -442,4 +442,49 @@ fn showing_an_object_does_not_hold_the_active_connection(cx: &mut TestAppContext
     });
     assert_eq!(active, Some(other_id));
     assert_eq!(selected, Some(TreeNode::Connection(other_id)));
+}
+
+/// The whole name is only of use if the tree cuts it off, and it must never
+/// cover the menu.
+#[gpui_kit::test]
+fn only_long_names_have_a_tooltip(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let profile = |name: String| {
+        let mut profile = ConnectionProfile::new(parse_url("postgres://a@localhost/b").unwrap().0);
+        profile.name = name;
+        profile
+    };
+    let (short, long) = (profile("Short".into()), profile("Long ".repeat(40)));
+    // The rows go by their place.
+    let (short_row, long_row) = (0_usize, 1_usize);
+    app.update(|_, cx| {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| {
+            connections.save(short, cx);
+            connections.save(long, cx);
+        });
+    });
+    app.wait(|_, cx| {
+        let tree = shell::tool::<ObjectTree>(cx).unwrap();
+        lines(&tree.read(cx).rows).len() == 2
+    });
+    app.update(|window, _| assert_eq!(window.within("rows").find_all(long_row).len(), 1));
+    let mut is_shown = |act: &dyn Fn(&mut Window, &mut App)| {
+        app.update(act);
+        app.pass(Duration::from_secs(2));
+        app.update(|_, _| {});
+        app.update(|window, _| window.try_find("whole-name").is_some())
+    };
+    assert!(!is_shown(&|window, cx| window
+        .within("rows")
+        .hover(short_row, cx)));
+    assert!(is_shown(&|window, cx| window
+        .within("rows")
+        .hover(long_row, cx)));
+    // Away from the row, and back again right before the menu opens.
+    assert!(!is_shown(&|window, cx| window.hover("tree-menu", cx)));
+    assert!(!is_shown(&|window, cx| {
+        window.within("rows").hover(long_row, cx);
+        window.within("rows").right_click(long_row, cx);
+    }));
 }
