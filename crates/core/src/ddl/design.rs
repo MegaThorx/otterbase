@@ -67,7 +67,8 @@ impl fmt::Display for Problem {
             Self::Part(text) => f.write_str(text),
             Self::InUse { column, by } => {
                 let names: Vec<_> = by.iter().map(|object| object.name.to_string()).collect();
-                write!(f, "{} still uses the column {column}.", names.join(", "))
+                let use_ = if names.len() == 1 { "uses" } else { "use" };
+                write!(f, "{} still {use_} the column {column}.", names.join(", "))
             }
         }
     }

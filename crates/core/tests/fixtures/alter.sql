@@ -673,3 +673,19 @@ create table shop.b (id int, x int, foreign key (id, x) references shop.a (id, x
 create table shop.a (id int primary key);
 create view shop.v as select id from shop.a;
 create table shop.b (id int, x int);
+
+--- the type of a computed column changes in place
+-- both
+create schema shop;
+-- from
+create table shop.a (x numeric(10, 2), vat numeric(10, 2) generated always as (round(x * 0.2, 2)) stored, note text);
+create index i on shop.a (vat);
+create view shop.v as select vat from shop.a;
+insert into shop.a values (7, default, 'a'), (null, default, 'b');
+-- to
+create table shop.a (x numeric(10, 2), vat numeric(12, 3) generated always as (round(x * 0.2, 2)) stored, note text);
+create index i on shop.a (vat);
+create view shop.v as select vat from shop.a;
+-- has ALTER COLUMN vat TYPE numeric(12,3)
+-- lacks DROP COLUMN
+-- check select vat::numeric(10, 2) from shop.a order by note

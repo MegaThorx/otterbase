@@ -112,6 +112,7 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
         let (run, on_ok) = (shown.clone(), shown.clone());
         let button = Button::new("ok")
             .label(this.ask.ok)
+            .w_full()
             .disabled(!ready)
             .map(|button| match this.ask.danger {
                 true => button.danger(),
@@ -126,7 +127,7 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
             .footer(
                 DialogFooter::new()
                     .child(DialogClose::new().trigger(|button| button.label("Cancel")))
-                    .child(button),
+                    .child(div().flex_1().child(button)),
             )
             .on_ok(move |_, _, cx| {
                 on_ok.update(cx, |this, cx| this.run(cx));

@@ -514,6 +514,11 @@ struct Conversion {
     warnings: Vec<Warning>,
 }
 
+/// Whether the server turns one type into the other without being told how.
+pub(super) fn follows(from: &str, to: &str) -> bool {
+    convert("", from, to, to).using.is_none()
+}
+
 /// Turns values of one type into another. Both names are canonical, and
 /// `written` is how the new one was given.
 fn convert(column: &str, from: &str, to: &str, written: &str) -> Conversion {

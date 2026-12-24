@@ -289,7 +289,7 @@ fn choose(connection: Uuid, schema: String, window: &mut Window, cx: &mut App) {
             Button::new(name)
                 .label(name)
                 .outline()
-                .w(px(180.))
+                .flex_1()
                 .on_click(move |_, window, cx| {
                     window.close_dialog(cx);
                     let schema = schema.clone();
@@ -300,6 +300,7 @@ fn choose(connection: Uuid, schema: String, window: &mut Window, cx: &mut App) {
         };
         let lines = NEW.chunks(2).map(|pair| {
             h_flex()
+                .w_full()
                 .gap_2()
                 .children(pair.iter().map(|one| button(*one)))
         });

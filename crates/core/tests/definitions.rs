@@ -614,9 +614,18 @@ fn actions_work() {
             name: renamed,
             comment: "It's",
         });
+        let role = format!("otterbase_design_{}_{}", server.major, std::process::id());
+        run(shop.session(), &format!("create role {role}"));
+        act(Action::OwnDatabase {
+            name: renamed,
+            owner: &role,
+        });
+        let owner = "select datdba::regrole::text from pg_database where datname = ";
+        assert_eq!(shop.value(&format!("{owner}'{renamed}'")), role);
         act(Action::DropDatabase {
             name: renamed,
             force: true,
         });
+        run(shop.session(), &format!("drop role {role}"));
     });
 }

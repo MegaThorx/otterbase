@@ -127,6 +127,7 @@ fn a_new_table_is_made() {
         design.table.constraints.push(Constraint {
             kind: ConstraintKind::PrimaryKey,
             columns: vec![id],
+            validated: true,
             ..Constraint::default()
         });
         design.define_constraint(shop.ddl, 0);
@@ -134,6 +135,7 @@ fn a_new_table_is_made() {
             columns: vec![order],
             references: ObjectName::new("shop", "orders"),
             on_delete: ForeignKeyAction::Cascade,
+            validated: true,
             ..ForeignKey::default()
         });
         design.define_foreign_key(shop.ddl, 0);
@@ -146,6 +148,20 @@ fn a_new_table_is_made() {
             ..Index::default()
         });
         design.define_index(shop.ddl, 0);
+        // Its name is up to the server.
+        let key = design.table.columns[0].name.clone();
+        design.sequences.push((
+            key,
+            Sequence {
+                type_name: "bigint".into(),
+                start: 100,
+                increment: 5,
+                min: 1,
+                max: i64::MAX,
+                cache: 1,
+                ..Sequence::default()
+            },
+        ));
         design.table.comment = Some("What's in it".into());
         let plan = shop.plan(&design);
         let script = plan.to_string();
@@ -155,14 +171,14 @@ fn a_new_table_is_made() {
                 .all(|step| step.warnings.iter().all(|w| !w.is_serious())),
             "{script}"
         );
-        assert!(script.starts_with("CREATE TABLE shop.parts (\n    id bigint GENERATED ALWAYS AS IDENTITY NOT NULL,\n    label text,\n    \"Order\" int,\n    PRIMARY KEY (id)"), "{script}");
+        assert!(script.starts_with("CREATE TABLE shop.parts (\n    id bigint GENERATED ALWAYS AS IDENTITY (INCREMENT BY 5 START WITH 100),\n    label text,\n    \"Order\" int,\n    PRIMARY KEY (id)"), "{script}");
         shop.apply(&design, plan)
             .unwrap_or_else(|e| panic!("{e}\n{script}"));
         run(
             shop.session(),
-            "insert into shop.parts (label, \"Order\") values ('x', 1)",
+            "insert into shop.parts (label, \"Order\") values ('x', 1), ('y', 1)",
         );
-        assert_eq!(shop.value("select * from shop.parts"), "1,x,1");
+        assert_eq!(shop.value("select max(id) from shop.parts"), "105");
         assert!(shop.plan(&shop.open("parts")).is_empty());
     });
 }

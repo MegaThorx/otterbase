@@ -251,6 +251,8 @@ impl Model {
             3 | 4 if table.columns[place].computed.is_none() => {
                 table.columns[place].type_ix = dice.below(TYPES.len());
             }
+            // Between two integer types.
+            3 | 4 => table.columns[place].type_ix ^= 1,
             5 => table.columns[place].not_null ^= true,
             6 if table.columns[place].computed.is_none() => table.columns[place].default ^= true,
             7 => table.key = if table.key.is_some() { None } else { Some(uid) },

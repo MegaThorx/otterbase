@@ -156,16 +156,16 @@ impl Render for Pane {
                 .px_3()
                 .py_2()
                 .text_sm()
-                .text_color(if self.is_problem {
-                    theme.warning
-                } else {
-                    muted
-                })
-                .children(
-                    self.message
-                        .lines()
-                        .map(|line| div().child(line.to_owned())),
-                );
+                .when(!self.is_problem, |body| body.text_color(muted))
+                .children(self.message.lines().map(|line| {
+                    let icon = Icon::new(IconName::TriangleAlert).small();
+                    h_flex()
+                        .gap_2()
+                        .when(self.is_problem, |row| {
+                            row.child(icon.text_color(theme.warning))
+                        })
+                        .child(div().min_w_0().child(line.to_owned()))
+                }));
         }
         let warnings = self.warnings.iter().enumerate().map(|(ix, warning)| {
             let (icon, color) = match warning.level {

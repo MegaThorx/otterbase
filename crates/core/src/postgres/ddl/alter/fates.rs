@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     Key, Node,
-    columns::is_identity,
+    columns::{self, is_identity},
     free_name, key, key_of,
     parts::{Mentions, PartKind, Parts},
     project::{Class, GONE},
@@ -534,7 +534,18 @@ fn column_fate(old: &Column, new: &Column, major: u32) -> Option<ColumnFate> {
         true => Some(ColumnFate::Again),
         false => None,
     };
+    // The server computes the values again if it can convert them by itself.
+    let follows = || {
+        let (from, to) = (
+            canonical_type(&old.type_name),
+            canonical_type(&new.type_name),
+        );
+        from != to && columns::follows(&from, &to)
+    };
     match (&old.generated, &new.generated) {
+        (Generated::Stored(a), Generated::Stored(b)) if a == b && retyped && follows() => {
+            Some(ColumnFate::Retyped)
+        }
         (Generated::Stored(a), Generated::Stored(b))
         | (Generated::Virtual(a), Generated::Virtual(b)) => match a == b && !retyped {
             true => None,
