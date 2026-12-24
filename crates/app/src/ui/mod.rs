@@ -2,6 +2,7 @@
 
 mod chart;
 mod choice;
+pub mod diagram;
 mod dialog;
 mod dragged;
 mod environment;

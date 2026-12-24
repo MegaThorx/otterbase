@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod charts;
 pub mod connections;
 pub mod design;
+pub mod diagram;
 pub mod explain;
 pub mod finder;
 pub mod grid;
@@ -24,6 +25,7 @@ pub mod table_data;
 pub mod transfer;
 pub mod usages;
 pub mod value_search;
+pub mod virtual_keys;
 
 use crate::registry::Registry;
 
@@ -34,6 +36,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     charts::register,
     connections::register,
     design::register,
+    diagram::register,
     explain::register,
     finder::register,
     grid::register,
@@ -51,4 +54,5 @@ pub const ALL: &[fn(&mut Registry)] = &[
     table_data::register,
     usages::register,
     value_search::register,
+    virtual_keys::register,
 ];

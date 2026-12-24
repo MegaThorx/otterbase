@@ -55,6 +55,10 @@ impl Driver for MySql {
         url::PORT
     }
 
+    fn shows_all_databases(&self) -> bool {
+        true
+    }
+
     fn dialect(&self) -> &'static dyn Dialect {
         &MySqlDialect
     }

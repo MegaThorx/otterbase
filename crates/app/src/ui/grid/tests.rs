@@ -972,3 +972,49 @@ fn selected_cells_are_summed_exactly(cx: &mut TestAppContext) {
         "Sum 0.70 · Average 0.175 · Min 0.1 · Max 0.30 · Cells 5 · Distinct 3 · NULL 1 · Rows 5"
     );
 }
+
+/// They lead from row to row as real ones do, as soon as they are added.
+fn virtual_keys_lead_there_and_back(variable: &str, cx: &mut TestAppContext) {
+    let sql = "create table t (id int primary key, owner int);
+        create table people (id int primary key, name varchar(20));
+        insert into people values (1, 'Ann'), (2, 'Bob'); insert into t values (10, 2), (11, 2);";
+    let Some(mut t) = start_on(variable, "grid_virtual_keys", sql, cx) else {
+        return;
+    };
+    t.open_table("t");
+    t.select(0, 1);
+    t.app.press("f4");
+    assert!(t.status().contains("refers to nothing"));
+    let of = |name: &str| ObjectName::new("grid_virtual_keys", name);
+    let key = otterbase_core::catalog::VirtualKey {
+        table: of("t"),
+        columns: vec!["owner".into()],
+        references: of("people"),
+        referenced_columns: vec!["id".into()],
+    };
+    let id = t.connection;
+    t.app
+        .update(|_, cx| crate::features::virtual_keys::add(id, vec![key], cx));
+    t.app.press("f4");
+    t.follow_table();
+    assert_eq!(t.cells(), ["2|Bob"]);
+    t.select(0, 0);
+    t.app.press("f4");
+    t.follow_table();
+    assert_eq!(t.cells(), ["10|2", "11|2"]);
+}
+
+#[gpui_kit::test]
+fn virtual_keys_on_postgres(cx: &mut TestAppContext) {
+    virtual_keys_lead_there_and_back("OTTERBASE_TEST_URL", cx);
+}
+
+#[gpui_kit::test]
+fn virtual_keys_on_mysql(cx: &mut TestAppContext) {
+    virtual_keys_lead_there_and_back("OTTERBASE_TEST_MYSQL_URL", cx);
+}
+
+#[gpui_kit::test]
+fn virtual_keys_on_mariadb(cx: &mut TestAppContext) {
+    virtual_keys_lead_there_and_back("OTTERBASE_TEST_MARIADB_URL", cx);
+}

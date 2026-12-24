@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use super::Point;
+use super::Spots;
 use crate::catalog::{Catalog, ConstraintKind, ObjectName, Relation, RelationKind};
 
 /// Which tables a diagram shows.
@@ -56,6 +56,33 @@ impl Contents {
     pub fn hide(&mut self, table: ObjectName) {
         self.added.remove(&table);
         self.hidden.insert(table);
+    }
+
+    /// Follows tables that were named here and have another name now.
+    pub fn carry_over(&mut self, old: &Graph, now: &Catalog) {
+        let new_name = |name: &ObjectName| {
+            let is_known = now.schema(&name.schema).is_some_and(|schema| schema.loaded);
+            if !is_known || now.relation(name).is_some() {
+                return None;
+            }
+            let id = old.tables[old.place_of(name)?].id;
+            let mut same = all(now).filter(|(_, relation)| id != 0 && relation.id == id);
+            same.next().map(|(name, _)| name)
+        };
+        for names in [&mut self.added, &mut self.hidden] {
+            let renamed = names
+                .iter()
+                .filter_map(|old| Some((old.clone(), new_name(old)?)));
+            for (old, new) in renamed.collect::<Vec<_>>() {
+                names.remove(&old);
+                names.insert(new);
+            }
+        }
+        if let Some((table, _)) = &mut self.around
+            && let Some(new) = new_name(table)
+        {
+            *table = new;
+        }
     }
 }
 
@@ -269,26 +296,18 @@ impl Graph {
         self.tables.binary_search_by(|t| t.name.cmp(name)).ok()
     }
 
-    /// Places of tables that have another name now go on to the new name.
-    pub fn carry_over(&self, now: &Self, spots: &mut BTreeMap<ObjectName, Point>) {
+    /// The tables that have another name now, of those that have a place.
+    pub(super) fn renamed(&self, now: &Self, spots: &Spots) -> Vec<(ObjectName, ObjectName)> {
         let gone = self
             .tables
             .iter()
-            .filter(|t| now.place_of(&t.name).is_none());
-        let gone: Vec<&Table> = gone
-            .filter(|table| spots.contains_key(&table.name))
-            .collect();
-        if gone.is_empty() {
-            return;
-        }
-        let new = now
-            .tables
-            .iter()
-            .filter(|t| self.place_of(&t.name).is_none());
-        let new: Vec<&Table> = new
-            .filter(|table| !spots.contains_key(&table.name))
-            .collect();
+            .filter(|table| now.place_of(&table.name).is_none() && spots.contains_key(&table.name));
+        let new = now.tables.iter().filter(|table| {
+            self.place_of(&table.name).is_none() && !spots.contains_key(&table.name)
+        });
+        let new: Vec<&Table> = new.collect();
         let mut taken = BTreeSet::new();
+        let mut renamed = Vec::new();
         for table in gone {
             let is_same = |other: &&&Table| match table.id {
                 // The database doesn't number its tables.
@@ -296,15 +315,13 @@ impl Graph {
                 id => other.id == id,
             };
             let mut same = new.iter().filter(is_same);
-            let (Some(found), None) = (same.next(), same.next()) else {
-                continue;
-            };
-            if taken.insert(&found.name)
-                && let Some(spot) = spots.remove(&table.name)
+            if let (Some(found), None) = (same.next(), same.next())
+                && taken.insert(&found.name)
             {
-                spots.insert(found.name.clone(), spot);
+                renamed.push((table.name.clone(), found.name.clone()));
             }
         }
+        renamed
     }
 }
 
@@ -428,8 +445,11 @@ pub(super) mod tests {
         schema.relations[0].name = "clients".into();
         catalog.schemas[0] = schema.into();
         let after = Graph::read(&catalog, &Contents::schema("s"));
-        let mut spots = BTreeMap::from([(of("customers"), Point::new(7., 8.))]);
-        before.carry_over(&after, &mut spots);
-        assert_eq!(spots.get(&of("clients")), Some(&Point::new(7., 8.)));
+        let spots = Spots::from([(of("customers"), super::super::Point::new(7., 8.))]);
+        let renamed = (of("customers"), of("clients"));
+        assert_eq!(before.renamed(&after, &spots), [renamed]);
+        let mut contents = Contents::tables([of("customers"), of("orders")]);
+        contents.carry_over(&before, &catalog);
+        assert_eq!(contents, Contents::tables([of("clients"), of("orders")]));
     }
 }

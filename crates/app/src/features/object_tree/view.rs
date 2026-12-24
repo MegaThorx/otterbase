@@ -332,7 +332,8 @@ fn dragged(row: &Row, cx: &App) -> Option<DraggedObject> {
     })
 }
 
-fn context_menu(node: &TreeNode, mut menu: PopupMenu, cx: &App) -> PopupMenu {
+/// What the user can do with an object, wherever it is shown.
+pub fn actions(node: &TreeNode, mut menu: PopupMenu, cx: &App) -> PopupMenu {
     let actions = Registry::global(cx).tree_actions.iter();
     let mut actions: Vec<_> = actions
         .filter(|action| (action.applies)(node, cx))
@@ -424,7 +425,7 @@ impl Render for ObjectTree {
                             Some(node) => {
                                 let height = window.viewport_size().height - px(40.);
                                 let menu = menu.scrollable(true).max_h(height);
-                                context_menu(&node, menu, cx)
+                                actions(&node, menu, cx)
                             }
                             None => menu,
                         }

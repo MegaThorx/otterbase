@@ -9,6 +9,7 @@
 
 mod graph;
 mod layout;
+mod look;
 mod place;
 mod raster;
 mod route;
@@ -19,6 +20,7 @@ use std::{collections::BTreeMap, ops::Range};
 use serde::{Deserialize, Serialize};
 
 pub use graph::{Contents, Graph, Link, Table, TableColumn, short_type};
+pub use look::{COLORS, Look};
 pub use place::{Camera, Point, Rect, Size};
 pub use raster::{Picture, png};
 pub use route::STUB;
