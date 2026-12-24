@@ -219,6 +219,8 @@ mod server {
         // The address says nothing new if it is all there is.
         let host = match host.split_once(" (") {
             Some((name, address)) if address.strip_suffix(')') == Some(name) => name,
+            // Behind a jump host, ssh doesn't know it.
+            Some((name, "<no hostip for proxy command>)")) => name,
             _ => host,
         };
         let line = rest.lines().find(|line| line.contains(" fingerprint is"))?;
@@ -245,6 +247,11 @@ mod server {
                 };
                 assert_eq!(question("", text, false), expected);
             }
+            let jumped = text.replace("([127.0.0.1]:2222)", "(<no hostip for proxy command>)");
+            assert!(matches!(
+                question("", &jumped, false),
+                Question::HostKey { host, .. } if host == "[127.0.0.1]:2222"
+            ));
             assert_eq!(
                 question("", "me@host's password: ", true),
                 Question::Ssh {
