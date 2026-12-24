@@ -36,19 +36,31 @@ pub fn register(registry: &mut Registry) {
     registry.tree_action(TreeAction::new(
         "Vacuum…",
         "5 admin",
-        |node, cx| is_maintained(node, has_rows, cx),
+        |node, cx| fits(node, &maintenance::VACUUM, cx),
         |node, window, cx| maintain(node, maintenance::VACUUM, window, cx),
     ));
     registry.tree_action(TreeAction::new(
         "Analyze…",
         "5 admin",
-        |node, cx| is_maintained(node, has_rows, cx),
+        |node, cx| fits(node, &MaintenanceTask::Analyze, cx),
         |node, window, cx| maintain(node, MaintenanceTask::Analyze, window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Optimize…",
+        "5 admin",
+        |node, cx| fits(node, &MaintenanceTask::Optimize, cx),
+        |node, window, cx| maintain(node, MaintenanceTask::Optimize, window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Check…",
+        "5 admin",
+        |node, cx| fits(node, &maintenance::CHECK, cx),
+        |node, window, cx| maintain(node, maintenance::CHECK, window, cx),
     ));
     registry.tree_action(TreeAction::new(
         "Rebuild indexes…",
         "5 admin",
-        |node, cx| is_maintained(node, has_rows, cx),
+        |node, cx| fits(node, &REINDEX, cx),
         |node, window, cx| maintain(node, REINDEX, window, cx),
     ));
     registry.tree_action(TreeAction::new(
@@ -56,6 +68,7 @@ pub fn register(registry: &mut Registry) {
         "5 admin",
         |node, cx| {
             can(node, |can| can.maintenance, cx).is_some_and(|it| it.kind == ObjectKind::Index)
+                && knows(node, &REINDEX, cx)
         },
         |node, window, cx| maintain(node, REINDEX, window, cx),
     ));
@@ -100,6 +113,27 @@ fn is_maintained(node: &TreeNode, fits: fn(RelationKind) -> bool, cx: &App) -> b
     object.is_some_and(|object| matches!(object.kind, ObjectKind::Relation(kind) if fits(kind)))
 }
 
+/// Whether it is a table that the server can do this with.
+fn fits(node: &TreeNode, task: &MaintenanceTask, cx: &App) -> bool {
+    is_maintained(node, has_rows, cx) && knows(node, task, cx)
+}
+
+fn knows(node: &TreeNode, task: &MaintenanceTask, cx: &App) -> bool {
+    let TreeNode::Object { connection, object } = node else {
+        return false;
+    };
+    maintenance::statement(*connection, task, Some(&target(object)), cx).is_some()
+}
+
+fn target(object: &ObjectRef) -> MaintenanceTarget {
+    match (object.kind, &object.detail) {
+        (ObjectKind::Index, Some(index)) => {
+            MaintenanceTarget::Index(ObjectName::new(&object.name.schema, index))
+        }
+        _ => MaintenanceTarget::Table(object.name.clone()),
+    }
+}
+
 fn has_rows(kind: RelationKind) -> bool {
     matches!(
         kind,
@@ -111,13 +145,7 @@ fn maintain(node: &TreeNode, task: MaintenanceTask, window: &mut Window, cx: &mu
     let TreeNode::Object { connection, object } = node else {
         return;
     };
-    let target = match (object.kind, &object.detail) {
-        (ObjectKind::Index, Some(index)) => {
-            MaintenanceTarget::Index(ObjectName::new(&object.name.schema, index))
-        }
-        _ => MaintenanceTarget::Table(object.name.clone()),
-    };
-    maintenance::ask(*connection, task, Some(target), window, cx);
+    maintenance::ask(*connection, task, Some(target(object)), window, cx);
 }
 
 /// `None` if privileges aren't granted on it by itself.

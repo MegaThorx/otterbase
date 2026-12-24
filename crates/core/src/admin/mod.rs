@@ -14,10 +14,11 @@ mod plan;
 mod roles;
 mod search;
 mod statements;
+mod terms;
 
 use async_trait::async_trait;
 
-use crate::{QueryError, ServerInfo, Session};
+use crate::{QueryError, Rows, ServerInfo, Session};
 
 pub use activity::*;
 pub use maintenance::*;
@@ -26,6 +27,7 @@ pub use plan::*;
 pub use roles::*;
 pub use search::*;
 pub use statements::*;
+pub use terms::*;
 
 fn unsupported<T>() -> Result<T, QueryError> {
     Err(QueryError::new("This server doesn't support that."))
@@ -41,6 +43,11 @@ pub trait Administration: Send + Sync {
         Ok(())
     }
 
+    /// How the interface speaks about this server.
+    fn terms(&self, _server: &ServerInfo) -> Terms {
+        Terms::default()
+    }
+
     // --- Sessions and locks ---
 
     /// Everyone connected, and who waits for whom.
@@ -48,15 +55,21 @@ pub trait Administration: Send + Sync {
         unsupported()
     }
 
-    /// Stops the running statement of a session. The SQL returns one true
-    /// value if that worked, and nothing if the session is gone.
+    /// Stops the running statement of a session. [`Self::signalled`] reads
+    /// what the server says to that.
     fn cancel_statement(&self, _target: &ServerSession) -> Option<String> {
         None
     }
 
-    /// Ends a session. Returns the same as [`Self::cancel_statement`].
+    /// Ends a session. Its answer is read as above.
     fn end_session(&self, _target: &ServerSession) -> Option<String> {
         None
+    }
+
+    /// Whether [`Self::cancel_statement`] or [`Self::end_session`] worked, or
+    /// `None` if the session was gone.
+    fn signalled(&self, answer: Result<Rows, QueryError>) -> Result<Option<bool>, QueryError> {
+        Ok(answer?.iter().next().map(|row| row.bool(0)))
     }
 
     // --- Dashboard ---
@@ -83,6 +96,12 @@ pub trait Administration: Send + Sync {
 
     /// Forgets the statistics about statements.
     fn reset_statements(&self, _schema: &str) -> Option<String> {
+        None
+    }
+
+    /// The statement after which names belong to this database, for servers
+    /// where a session can change that.
+    fn enter_database(&self, _name: &str) -> Option<String> {
         None
     }
 
@@ -130,6 +149,18 @@ pub trait Administration: Send + Sync {
         _target: Option<&MaintenanceTarget>,
     ) -> Option<String> {
         None
+    }
+
+    /// The statement that removes an index, without blocking others if that
+    /// is possible.
+    fn drop_index(&self, _index: &IndexHealth) -> Option<String> {
+        None
+    }
+
+    /// What a maintenance statement returned, for servers that don't fail or
+    /// give notices but list what happened.
+    fn maintenance_report(&self, _rows: &Rows) -> MaintenanceReport {
+        MaintenanceReport::default()
     }
 
     /// The number of this session, by which others find its progress.
@@ -215,7 +246,7 @@ pub trait Administration: Send + Sync {
 
     /// Statements that make a session read-only and limit how long each
     /// search may take.
-    fn search_settings(&self, _search: &ValueSearch) -> Vec<String> {
+    fn search_settings(&self, _server: &ServerInfo, _search: &ValueSearch) -> Vec<String> {
         Vec::new()
     }
 

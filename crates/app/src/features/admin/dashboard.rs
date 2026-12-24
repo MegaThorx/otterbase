@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use jiff::{Timestamp, tz::TimeZone};
 use otterbase_core::{
-    admin::{Overview, Rates, Sample, Scope},
+    admin::{Overview, Panel, PanelValue, Rates, Sample, Scope},
     chart::{Axis, Chart, ChartKind, Look, Series, Unit},
 };
 
@@ -32,128 +32,6 @@ struct Moment {
     rates: Option<Rates>,
 }
 
-type Value = fn(&Moment) -> Option<f64>;
-
-struct Panel {
-    title: &'static str,
-    /// What it means, for those who don't know.
-    hint: &'static str,
-    kind: ChartKind,
-    unit: Unit,
-    range: Option<(f64, f64)>,
-    lines: &'static [(&'static str, Value)],
-    /// Only counted for all databases together.
-    is_global: bool,
-}
-
-const PANELS: [Panel; 9] = [
-    Panel {
-        title: "Connections",
-        hint: "Clients that are connected, by what they do",
-        kind: ChartKind::Area,
-        unit: Unit::Plain,
-        range: None,
-        lines: &[
-            ("active", |m| Some(m.sample.active as f64)),
-            ("idle", |m| Some(m.sample.idle as f64)),
-            ("idle in transaction", |m| {
-                Some(m.sample.idle_in_transaction as f64)
-            }),
-        ],
-        is_global: false,
-    },
-    Panel {
-        title: "Transactions per second",
-        hint: "Transactions that were committed or rolled back",
-        kind: ChartKind::Line,
-        unit: Unit::Plain,
-        range: None,
-        lines: &[
-            ("committed", |m| Some(m.rates.as_ref()?.commits)),
-            ("rolled back", |m| Some(m.rates.as_ref()?.rollbacks)),
-        ],
-        is_global: false,
-    },
-    Panel {
-        title: "Cache hits",
-        hint: "Blocks that PostgreSQL found in its own memory. Others came from the system's \
-               cache or the disk",
-        kind: ChartKind::Line,
-        unit: Unit::Percent,
-        range: Some((0., 100.)),
-        lines: &[("cache hits", |m| m.rates.as_ref()?.cache_hits())],
-        is_global: false,
-    },
-    Panel {
-        title: "Rows read per second",
-        hint: "Rows that scans went through, and rows that were found by an index",
-        kind: ChartKind::Line,
-        unit: Unit::Plain,
-        range: None,
-        lines: &[
-            ("scanned", |m| Some(m.rates.as_ref()?.rows_returned)),
-            ("fetched", |m| Some(m.rates.as_ref()?.rows_fetched)),
-        ],
-        is_global: false,
-    },
-    Panel {
-        title: "Rows changed per second",
-        hint: "Rows that were inserted, updated, or deleted",
-        kind: ChartKind::Line,
-        unit: Unit::Plain,
-        range: None,
-        lines: &[
-            ("inserted", |m| Some(m.rates.as_ref()?.rows_inserted)),
-            ("updated", |m| Some(m.rates.as_ref()?.rows_updated)),
-            ("deleted", |m| Some(m.rates.as_ref()?.rows_deleted)),
-        ],
-        is_global: false,
-    },
-    Panel {
-        title: "Blocks per second",
-        hint: "Blocks of 8 kB that weren't in the cache, and those written back",
-        kind: ChartKind::Line,
-        unit: Unit::Plain,
-        range: None,
-        lines: &[
-            ("read", |m| Some(m.rates.as_ref()?.blocks_read)),
-            ("written", |m| m.rates.as_ref()?.blocks_written),
-        ],
-        is_global: false,
-    },
-    Panel {
-        title: "Locks",
-        hint: "Locks that sessions have, and those they wait for",
-        kind: ChartKind::Line,
-        unit: Unit::Plain,
-        range: None,
-        lines: &[
-            ("held", |m| Some(m.sample.locks_held as f64)),
-            ("waited for", |m| Some(m.sample.locks_waiting as f64)),
-        ],
-        is_global: false,
-    },
-    Panel {
-        title: "Temporary files",
-        hint: "What sorts and hashes wrote to the disk because it didn't fit into work_mem. \
-               Counted when a statement ends",
-        kind: ChartKind::Line,
-        unit: Unit::BytesPerSecond,
-        range: None,
-        lines: &[("written", |m| Some(m.rates.as_ref()?.temp_bytes))],
-        is_global: false,
-    },
-    Panel {
-        title: "Write-ahead log",
-        hint: "The log of all changes, which replicas and backups read",
-        kind: ChartKind::Line,
-        unit: Unit::BytesPerSecond,
-        range: None,
-        lines: &[("written", |m| m.rates.as_ref()?.wal_bytes)],
-        is_global: true,
-    },
-];
-
 pub struct Dashboard {
     server: Entity<Server>,
     scope: Scope,
@@ -161,16 +39,12 @@ pub struct Dashboard {
     slow: Poll,
     moments: VecDeque<Moment>,
     overview: Option<Overview>,
+    /// One for each panel, once we know which ones the server has.
     charts: Vec<Entity<ChartView>>,
 }
 
 impl Dashboard {
-    pub fn new(server: Entity<Server>, cx: &mut Context<Self>) -> Self {
-        let look = Look {
-            legend: true,
-            names: false,
-            is_small: true,
-        };
+    pub fn new(server: Entity<Server>) -> Self {
         Self {
             server,
             scope: Scope::Server,
@@ -178,10 +52,7 @@ impl Dashboard {
             slow: Poll::default(),
             moments: VecDeque::new(),
             overview: None,
-            charts: PANELS
-                .iter()
-                .map(|_| cx.new(|_| ChartView::new(look)))
-                .collect(),
+            charts: Vec::new(),
         }
     }
 
@@ -223,7 +94,17 @@ impl Dashboard {
         if self.moments.len() > KEPT {
             self.moments.pop_front();
         }
-        for (panel, view) in PANELS.iter().zip(&self.charts) {
+        let panels = self.server.read(cx).terms().panels;
+        if self.charts.len() != panels.len() {
+            let look = Look {
+                legend: true,
+                names: false,
+                is_small: true,
+            };
+            let charts = panels.iter().map(|_| cx.new(|_| ChartView::new(look)));
+            self.charts = charts.collect();
+        }
+        for (panel, view) in panels.iter().zip(&self.charts) {
             let chart = chart(panel, &self.moments);
             view.update(cx, |view, cx| view.set(chart, cx));
         }
@@ -245,6 +126,7 @@ impl Dashboard {
                 .filter_map(|database| database.bytes);
             known.sum::<f64>()
         });
+        let (throughput, per_second) = self.server.read(cx).terms().throughput;
         let unknown = || "–".to_owned();
         let tiles = [
             (
@@ -254,9 +136,9 @@ impl Dashboard {
                 used.is_some_and(|(used, most)| used as f64 >= most as f64 * 0.8),
             ),
             (
-                "Transactions",
+                throughput,
                 rates.map_or_else(unknown, |rates| {
-                    Unit::Plain.exact((rates.commits + rates.rollbacks).round())
+                    Unit::Plain.exact(per_second(rates).round())
                 }),
                 "per second".to_owned(),
                 false,
@@ -292,6 +174,7 @@ impl Dashboard {
                     words.take(1).collect()
                 }),
                 match overview {
+                    Some(overview) if !overview.sources.is_empty() => "replica".into(),
                     Some(overview) if overview.is_standby => "standby".into(),
                     _ => String::new(),
                 },
@@ -359,7 +242,8 @@ impl Dashboard {
     }
 
     fn panels(&self, columns: usize, cx: &App) -> Vec<AnyElement> {
-        let shown: Vec<_> = PANELS
+        let panels = self.server.read(cx).terms().panels;
+        let shown: Vec<_> = panels
             .iter()
             .zip(&self.charts)
             .enumerate()
@@ -507,19 +391,36 @@ impl Dashboard {
             };
             line(slot.name.clone(), about.into(), kept, !slot.active)
         });
+        let sources = overview.sources.iter().map(|source| {
+            let behind = match source.behind_seconds {
+                Some(seconds) if seconds < 1. => "up to date".to_owned(),
+                Some(seconds) => format!("{} behind", age(seconds)),
+                None => String::new(),
+            };
+            let is_bad = source.state != "running";
+            let about = match source.sync.as_str() {
+                "" => format!("this server follows it · {}", source.state),
+                problem => format!("{} · {problem}", source.state),
+            };
+            line(source.name.clone(), about, behind, is_bad)
+        });
         let is_alone = overview.replicas.is_empty() && overview.slots.is_empty();
+        let none = self.server.read(cx).terms().no_replicas;
         Self::card("Replication", cx)
-            .children(overview.is_standby.then(|| {
-                let state = delay.map_or("up to date".into(), |delay| {
-                    format!("last change {} ago", age(delay))
-                });
-                line(
-                    "This server".into(),
-                    "follows another one".into(),
-                    state,
-                    false,
-                )
-            }))
+            .children(sources)
+            .children(
+                (overview.is_standby && overview.sources.is_empty()).then(|| {
+                    let state = delay.map_or("up to date".into(), |delay| {
+                        format!("last change {} ago", age(delay))
+                    });
+                    line(
+                        "This server".into(),
+                        "follows another one".into(),
+                        state,
+                        false,
+                    )
+                }),
+            )
             .children(replicas)
             .children(slots)
             .when(is_alone && !overview.is_standby, |this| {
@@ -527,15 +428,18 @@ impl Dashboard {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("No replicas and no replication slots."),
+                        .child(none),
                 )
             })
     }
 }
 
 fn chart(panel: &Panel, moments: &VecDeque<Moment>) -> Chart {
-    let line = |(ix, (name, value)): (usize, &(&'static str, Value))| {
-        let points: Vec<_> = moments.iter().map(|m| (m.at, value(m))).collect();
+    let line = |(ix, (name, value)): (usize, &(&'static str, PanelValue))| {
+        let points: Vec<_> = moments
+            .iter()
+            .map(|m| (m.at, value(&m.sample, m.rates.as_ref())))
+            .collect();
         // Not counted by this server, or for one database alone.
         let is_known = points.iter().any(|(_, value)| value.is_some());
         is_known.then(|| Series {
@@ -588,6 +492,7 @@ impl Render for Dashboard {
             width if width < px(1000.) => 2,
             _ => 3,
         };
+        let has_scopes = self.server.read(cx).terms().has_database_scope;
         let scopes = [
             ("server", "All databases", Scope::Server),
             ("database", "This database", Scope::Database),
@@ -604,18 +509,20 @@ impl Render for Dashboard {
                     .overflow_y_scroll()
                     .p_3()
                     .gap_3()
-                    .child(h_flex().flex_shrink_0().gap_1().children(scopes.map(
-                        |(id, label, scope)| {
-                            Button::new(id)
-                                .label(label)
-                                .small()
-                                .ghost()
-                                .selected(self.scope == scope)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_scope(scope, cx);
-                                }))
-                        },
-                    )))
+                    .when(has_scopes, |this| {
+                        this.child(h_flex().flex_shrink_0().gap_1().children(scopes.map(
+                            |(id, label, scope)| {
+                                Button::new(id)
+                                    .label(label)
+                                    .small()
+                                    .ghost()
+                                    .selected(self.scope == scope)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_scope(scope, cx);
+                                    }))
+                            },
+                        )))
+                    })
                     .child(self.tiles(cx))
                     .children(self.panels(columns, cx))
                     .children(self.overview.as_ref().map(|overview| {

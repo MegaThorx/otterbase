@@ -118,7 +118,13 @@ pub fn query(search: &ValueSearch, table: &SearchTable) -> Option<TableSearch> {
         conditions.join("\n    or "),
         search.rows_per_table
     );
-    Some(TableSearch { sql, key, columns })
+    Some(TableSearch {
+        sql,
+        key,
+        key_types: Vec::new(),
+        columns,
+        any: None,
+    })
 }
 
 /// `None` if the column can't hold the value, so there is no need to look.

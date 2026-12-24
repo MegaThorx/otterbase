@@ -22,6 +22,7 @@ pub async fn sample(session: &Session, scope: Scope) -> Result<Sample, QueryErro
         locks_held: whole(6),
         locks_waiting: whole(7),
         counters: Counters {
+            statements: None,
             commits: counter(8),
             rollbacks: counter(9),
             blocks_hit: counter(10),

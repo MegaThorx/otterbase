@@ -282,7 +282,7 @@ fn statement_statistics() {
         for number in 0..3 {
             run(&plain, &format!("select {number} as something_to_find"));
         }
-        for order in StatementOrder::ALL {
+        for &order in admin.terms(plain.server()).statement_orders {
             let ready = block_on(admin.statements(&plain, &query(order))).unwrap();
             let Statements::Ready {
                 statements,
@@ -801,7 +801,7 @@ fn finds_a_value_in_all_tables() {
             time_per_table: Duration::from_secs(5),
         };
         let seeker = server.session_as("seeker");
-        for sql in admin.search_settings(&search("otter", MatchKind::Contains)) {
+        for sql in admin.search_settings(session.server(), &search("otter", MatchKind::Contains)) {
             run(&seeker, &sql);
         }
         assert!(fetch(&seeker, "create table \"Seek\".x ()").is_err());

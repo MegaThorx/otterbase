@@ -375,14 +375,12 @@ fn server_info(version: &str) -> ServerInfo {
             extensions: false,
             row_policies: false,
             copy: false,
-            // The server could do these, but there is no `Administration` for
-            // it yet, which is what the interface offers them for.
             roles: false,
-            sessions: false,
-            monitoring: false,
-            statement_statistics: false,
-            maintenance: false,
-            value_search: false,
+            sessions: true,
+            monitoring: true,
+            statement_statistics: true,
+            maintenance: true,
+            value_search: true,
         },
         encryption: None,
     }

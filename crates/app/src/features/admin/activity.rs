@@ -17,7 +17,7 @@ use gpui_kit::{
 use otterbase_core::admin::{Activity, LockRow, ServerSession, SessionState, lock_tree};
 
 use super::{
-    actions::{Question, age, run},
+    actions::{Question, age, change},
     poll::Poll,
     server::{Link, Server},
     view::interval,
@@ -258,7 +258,7 @@ impl ActivityView {
             format!("{} on {} {waiting}", wanted.mode, wanted.object)
         });
         let facts = [
-            fact("connected", age(session.age)),
+            fact("connected", session.age.map(age).unwrap_or_default()),
             fact(
                 "in transaction",
                 session.transaction_age.map(age).unwrap_or_default(),
@@ -605,24 +605,24 @@ fn signal(
     };
     let id = session.id;
     let ask = move |_: &mut Window, cx: &mut App| {
-        run(
-            "The server refused",
-            link.connection.clone(),
-            vec![sql.clone()],
-            cx,
-            move |rows, cx| {
-                // No row: it ended by itself in the meantime.
-                let answer = rows.iter().next().map(|row| row.bool(0));
-                match answer {
-                    None => notices::info(format!("Session {id} is already gone"), "", cx),
-                    Some(false) => {
-                        let text = "The server didn't accept it.";
-                        notices::error(format!("Session {id}"), text, cx);
-                    }
-                    Some(true) => {}
+        let (link, sql) = (link.clone(), sql.clone());
+        cx.spawn(async move |cx| {
+            let answer = match change(&link.connection, &[sql], cx).await {
+                Ok(None) => return,
+                Ok(Some(rows)) => link.admin.signalled(Ok(rows)),
+                Err(error) => link.admin.signalled(Err(error)),
+            };
+            cx.update(|cx| match answer {
+                Ok(Some(true)) => {}
+                Ok(None) => notices::info(format!("Session {id} is already gone"), "", cx),
+                Ok(Some(false)) => {
+                    let text = "The server didn't accept it.";
+                    notices::error(format!("Session {id}"), text, cx);
                 }
-            },
-        );
+                Err(error) => notices::error("The server refused", error.to_string(), cx),
+            });
+        })
+        .detach();
     };
     let connection = server.read(cx).id;
     question.ask(connection, ask, window, cx);

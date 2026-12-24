@@ -64,7 +64,7 @@ impl Document for Administration {
         Self {
             connection: saved.connection,
             section,
-            dashboard: cx.new(|cx| Dashboard::new(server.clone(), cx)),
+            dashboard: cx.new(|_| Dashboard::new(server.clone())),
             activity: cx.new(|cx| ActivityView::new(server.clone(), window, cx)),
             statements: cx.new(|cx| StatementsView::new(server.clone(), window, cx)),
             maintenance: cx.new(|cx| Maintenance::new(server.clone(), window, cx)),
