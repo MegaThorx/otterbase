@@ -429,6 +429,10 @@ fn shows_where_it_failed(cx: &mut TestAppContext) {
         (tab.marked().error, tab.error.clone().unwrap().0)
     });
     assert_eq!(line, Some(4));
+    let shows_rows = setup
+        .app
+        .update(|_, cx| tab.read(cx).output.read(cx).shows_rows());
+    assert!(!shows_rows, "an empty result covers the messages");
     assert!(text.contains("line 4 of otter_dbg_fails.fails"), "{text}");
     setup.assert_clean(1);
 }
@@ -562,4 +566,12 @@ fn creates_the_extension(cx: &mut TestAppContext) {
     setup.app.wait(|_, cx| guard::is_asking(cx));
     let count = "select count(*) from pg_extension where extname = 'pldbgapi'";
     assert_eq!(setup.sql(count), "0");
+    setup.app.wait(|window, cx| window.has_active_dialog(cx));
+    setup
+        .app
+        .update(|window, cx| window.click("run-anyway", cx));
+    setup
+        .app
+        .wait(|window, _| window.try_find_by_label("Create extension").is_none());
+    assert_eq!(setup.sql(count), "1");
 }

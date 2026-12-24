@@ -35,6 +35,8 @@ struct Message {
 pub struct Output {
     messages: Vec<Message>,
     results: Option<Entity<Results>>,
+    /// Whether the result has something to show.
+    has_rows: bool,
     shows_rows: bool,
     list: ListState,
 }
@@ -44,6 +46,7 @@ impl Output {
         Self {
             messages: Vec::new(),
             results: None,
+            has_rows: false,
             shows_rows: false,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
         }
@@ -77,6 +80,11 @@ impl Output {
     }
 
     #[cfg(test)]
+    pub fn shows_rows(&self) -> bool {
+        self.shows_rows
+    }
+
+    #[cfg(test)]
     pub fn rows(&self, cx: &App) -> usize {
         let results = self.results.as_ref();
         results.map_or(0, |results| {
@@ -94,7 +102,7 @@ impl Output {
                 self.say(kind, format!("{}: {}", notice.severity, notice.message), cx);
             }
             // Said with the place where it happened when the call is over.
-            QueryEvent::Failed(_) => {}
+            QueryEvent::Failed(_) => self.shows_rows = false,
             QueryEvent::Columns(_) => {
                 let results = cx.new(|cx| Results::new("", window, cx));
                 results.update(cx, |results, cx| {
@@ -105,10 +113,16 @@ impl Output {
                         .update(cx, |grid, cx| grid.set_source(Err(why), None, cx));
                 });
                 self.results = Some(results);
-                self.shows_rows = true;
-                cx.notify();
             }
             event => {
+                // The columns are known long before a row is, and until then
+                // the messages matter more.
+                let has_come = matches!(event, QueryEvent::Rows(_) | QueryEvent::Finished { .. });
+                if has_come && self.results.is_some() && !self.has_rows {
+                    self.has_rows = true;
+                    self.shows_rows = true;
+                    cx.notify();
+                }
                 if let Some(results) = &self.results {
                     results.update(cx, |results, cx| results.apply(event, cx));
                 }
@@ -175,7 +189,7 @@ impl Render for Output {
                 .into_any_element()
             }
         };
-        let has_rows = self.results.is_some();
+        let has_rows = self.has_rows;
         v_flex()
             .size_full()
             .child(

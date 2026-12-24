@@ -13,7 +13,7 @@ use gpui_kit::{
 use otterbase_core::debug::Readiness;
 
 use super::DebuggerTab;
-use crate::{guard, state::notices, ui};
+use crate::{features::admin::actions::change, state::notices, ui};
 
 struct Step {
     is_done: bool,
@@ -196,15 +196,13 @@ impl DebuggerTab {
         let Some(connection) = self.open_connection(cx) else {
             return;
         };
-        let id = connection.profile().id;
-        let allowed = guard::allows(id, &sql, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if !allowed.await {
-                return;
-            }
-            let result = connection.metadata().fetch(&sql).await;
+            // On a session of its own: the one that reads the catalog has no
+            // search path, and so no schema for the extension.
+            let result = change(&connection, &[sql], cx).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(_) => this.load(false, window, cx),
+                Ok(Some(_)) => this.load(false, window, cx),
+                Ok(None) => {}
                 Err(error) => {
                     notices::error("The extension wasn't created", error.message, cx);
                 }
