@@ -96,6 +96,25 @@ impl Setup {
             .update(|_, cx| State::global(cx).core.log().recent())
     }
 
+    /// How often the list of tables was read.
+    fn reads(&mut self) -> usize {
+        let log = self.log();
+        let is_read = |entry: &&Arc<LogEntry>| entry.sql.contains("n_dead_tup");
+        log.iter().filter(is_read).count()
+    }
+
+    #[track_caller]
+    fn wait_for_more_reads(&mut self, than: usize) {
+        for _ in 0..200 {
+            if self.reads() > than {
+                return;
+            }
+            self.app.pass(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the tables were not read again");
+    }
+
     fn click(&mut self, id: &'static str) {
         self.app.update(|window, cx| window.click(id, cx));
     }
@@ -169,33 +188,18 @@ fn f5_reads_what_is_in_front(cx: &mut TestAppContext) {
         return;
     };
     let tab = setup.open(Section::Maintenance);
-    let reads = |setup: &mut Setup| {
-        let log = setup.log();
-        let is_read = |entry: &&Arc<LogEntry>| entry.sql.contains("n_dead_tup");
-        log.iter().filter(is_read).count()
-    };
-    let wait_for_more = |setup: &mut Setup, than: usize| {
-        for _ in 0..200 {
-            if reads(setup) > than {
-                return;
-            }
-            setup.app.pass(Duration::from_millis(50));
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("the tables were not read again");
-    };
-    wait_for_more(&mut setup, 0);
-    let before = reads(&mut setup);
+    setup.wait_for_more_reads(0);
+    let before = setup.reads();
     setup.app.press("f5");
-    wait_for_more(&mut setup, before);
+    setup.wait_for_more_reads(before);
     // Also while typing in a field, which has a context of its own.
     setup.app.update(|window, cx| {
         let search = tab.read(cx).maintenance.read(cx).search.clone();
         search.update(cx, |search, cx| search.focus(window, cx));
     });
-    let before = reads(&mut setup);
+    let before = setup.reads();
     setup.app.press("f5");
-    wait_for_more(&mut setup, before);
+    setup.wait_for_more_reads(before);
 }
 
 #[gpui_kit::test]
@@ -365,6 +369,9 @@ fn maintenance_runs_as_a_job(cx: &mut TestAppContext) {
         "drop table if exists app_dusty; create table app_dusty as select generate_series(1, 9) n",
     );
     let id = setup.id;
+    setup.open(Section::Maintenance);
+    setup.wait_for_more_reads(0);
+    let before = setup.reads();
     setup.app.update(|window, cx| {
         let target = MaintenanceTarget::Table(ObjectName::new("public", "app_dusty"));
         let task = MaintenanceTask::Analyze;
@@ -380,6 +387,7 @@ fn maintenance_runs_as_a_job(cx: &mut TestAppContext) {
     let log = setup.log();
     let analyzed = log.iter().find(|entry| entry.sql.starts_with("analyze"));
     assert_eq!(analyzed.unwrap().origin, Origin::User);
+    setup.wait_for_more_reads(before);
     setup.sql("drop table app_dusty");
 }
 

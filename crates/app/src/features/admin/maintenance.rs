@@ -21,10 +21,10 @@ use otterbase_core::{
 };
 use uuid::Uuid;
 
-use super::{actions::age, poll::Poll, server::Server};
+use super::{Administration, actions::age, poll::Poll, server::Server};
 use crate::{
     features::query,
-    guard,
+    guard, shell,
     state::{State, jobs, notices},
     ui::{self, Record, RecordColumn, RecordTable, RecordTableExt as _, record_table, record_view},
 };
@@ -571,6 +571,16 @@ impl Render for Options {
     }
 }
 
+/// What a task has changed shows up in the lists.
+fn read_again(id: Uuid, cx: &mut App) {
+    for tab in shell::all::<Administration>(cx) {
+        if tab.read(cx).connection_id(cx) == id {
+            let list = tab.read(cx).maintenance.clone();
+            list.update(cx, Maintenance::refresh);
+        }
+    }
+}
+
 /// Runs it as a job, on a session of its own.
 fn start(id: Uuid, task: MaintenanceTask, target: Option<MaintenanceTarget>, cx: &mut App) {
     let connections = State::global(cx).connections.read(cx);
@@ -655,6 +665,7 @@ fn start(id: Uuid, task: MaintenanceTask, target: Option<MaintenanceTarget>, cx:
                 cx.update(|cx| {
                     // Such as tables that were skipped.
                     notices::info(format!("{done} is done"), warnings.join("\n"), cx);
+                    read_again(id, cx);
                 });
                 Ok::<_, QueryError>(())
             });
