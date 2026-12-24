@@ -32,6 +32,9 @@ struct Known {
 struct Reading {
     id: u64,
     what: Introspect,
+    /// Somebody asked for the same after this had started, so it may have
+    /// looked too early.
+    once_more: bool,
     _work: Task<()>,
 }
 
@@ -145,13 +148,15 @@ impl Catalogs {
         }
     }
 
-    /// Reads parts of a catalog again.
+    /// Reads parts of a catalog again. What is there afterwards was read after
+    /// this call.
     pub fn read(&mut self, connection: Uuid, what: Introspect, cx: &mut Context<Self>) {
         let open = self.connections.read(cx).connection(connection);
         let (Some(open), Some(known)) = (open, self.known.get_mut(&connection)) else {
             return;
         };
-        if known.reading.iter().any(|reading| reading.what == what) {
+        if let Some(same) = known.reading.iter_mut().find(|one| one.what == what) {
+            same.once_more = true;
             return;
         }
         known.started += 1;
@@ -160,9 +165,10 @@ impl Catalogs {
         let work = cx.spawn(async move |this, cx| {
             let result = pending.recv().await;
             let _ = this.update(cx, |this, cx| {
-                let mut is_overtaken = false;
+                let (mut is_overtaken, mut once_more) = (false, false);
                 if let Some(known) = this.known.get_mut(&connection) {
-                    known.reading.retain(|reading| reading.id != id);
+                    let own = known.reading.iter().position(|one| one.id == id);
+                    once_more = own.is_some_and(|ix| known.reading.remove(ix).once_more);
                     if matches!(result, Ok(Ok(_))) {
                         is_overtaken = id < known.arrived;
                         known.arrived = known.arrived.max(id);
@@ -173,6 +179,7 @@ impl Catalogs {
                     // take away what it has found.
                     return this.read(connection, again, cx);
                 }
+                let is_open = result.is_ok();
                 match result {
                     Ok(Ok(catalog)) => this.put(connection, catalog, cx),
                     Ok(Err(error)) => {
@@ -181,12 +188,16 @@ impl Catalogs {
                     // Its connection was closed.
                     Err(_) => {}
                 }
+                if once_more && is_open {
+                    this.read(connection, again, cx);
+                }
                 cx.emit(CatalogEvent::Changed(connection));
             });
         });
         known.reading.push(Reading {
             id,
             what,
+            once_more: false,
             _work: work,
         });
         cx.emit(CatalogEvent::Changed(connection));
@@ -202,5 +213,37 @@ impl Catalogs {
         // Freeing thousands of tables takes a moment.
         cx.background_spawn(async move { drop(old) }).detach();
         cx.emit(CatalogEvent::Changed(connection));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use otterbase_core::catalog::Introspect;
+    use otterbase_store::Store;
+
+    use crate::{
+        state::State,
+        tests::{TestApp, connect},
+    };
+
+    #[gpui_kit::test]
+    fn reads_again_if_asked_while_reading(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let Some(id) = connect(&mut app) else { return };
+        let catalogs = app.update(|_, cx| State::global(cx).catalogs.clone());
+        app.wait(|_, cx| !catalogs.read(cx).is_reading(id));
+        let before = app.update(|_, cx| {
+            catalogs.update(cx, |all, cx| {
+                let before = all.known[&id].started;
+                for _ in 0..3 {
+                    all.read(id, Introspect::schema("public"), cx);
+                }
+                before
+            })
+        });
+        app.wait(|_, cx| !catalogs.read(cx).is_reading(id));
+        // Once more is enough for all who asked meanwhile.
+        app.update(|_, cx| assert_eq!(catalogs.read(cx).known[&id].started, before + 2));
     }
 }
