@@ -72,6 +72,27 @@ pub fn register(registry: &mut Registry) {
         },
     ));
     registry.command(
+        Command::new("transfer.export", "Export…", export_current)
+            .menu(Menu::Data, "1 transfer")
+            .shortcut("secondary-alt-x")
+            .enabled(|cx| {
+                has_rows(cx) || object::any_current(cx).is_some_and(|node| can_export(&node, cx))
+            }),
+    );
+    registry.command(
+        Command::new("transfer.import", "Import…", |window, cx| {
+            let node = object::any_current(cx);
+            let target = node.as_ref().and_then(import_target);
+            let front = || Some((front_connection(cx)?, "public".to_owned(), None));
+            if let Some((connection, schema, table)) = target.or_else(front) {
+                import::show(connection, schema, table, window, cx);
+            }
+        })
+        .menu(Menu::Data, "1 transfer")
+        .shortcut("secondary-alt-i")
+        .enabled(|cx| front_connection(cx).is_some()),
+    );
+    registry.command(
         Command::new(
             "transfer.generate",
             "Fill the table with test data…",
@@ -83,7 +104,7 @@ pub fn register(registry: &mut Registry) {
                 }
             },
         )
-        .menu(Menu::Data, "8 transfer")
+        .menu(Menu::Data, "1 transfer")
         .enabled(|cx| {
             let node = object::any_current(cx);
             open_table(cx).is_some() || node.as_ref().and_then(table_to_fill).is_some()
@@ -110,27 +131,6 @@ pub fn register(registry: &mut Registry) {
         })
         .menu(Menu::Connection, "8 backup")
         .enabled(|cx| front_connection(cx).is_some_and(|id| has_tools(id, cx))),
-    );
-    registry.command(
-        Command::new("transfer.import", "Import…", |window, cx| {
-            let node = object::any_current(cx);
-            let target = node.as_ref().and_then(import_target);
-            let front = || Some((front_connection(cx)?, "public".to_owned(), None));
-            if let Some((connection, schema, table)) = target.or_else(front) {
-                import::show(connection, schema, table, window, cx);
-            }
-        })
-        .menu(Menu::Data, "8 transfer")
-        .shortcut("secondary-alt-i")
-        .enabled(|cx| front_connection(cx).is_some()),
-    );
-    registry.command(
-        Command::new("transfer.export", "Export…", export_current)
-            .menu(Menu::Data, "8 transfer")
-            .shortcut("secondary-alt-x")
-            .enabled(|cx| {
-                has_rows(cx) || object::any_current(cx).is_some_and(|node| can_export(&node, cx))
-            }),
     );
 }
 
