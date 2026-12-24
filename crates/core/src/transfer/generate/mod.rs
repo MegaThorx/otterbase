@@ -74,31 +74,37 @@ impl Generate {
         let session = connection.metadata();
         let details = describe(connection, session, table, control)?;
         let today = jiff::ZonedDateTime::now().date();
-        let mut columns = propose::propose(&details, today);
-        let dialect = connection.dialect();
-        for plan in &mut columns {
-            // Goes on after the rows that are there.
-            if let Generator::Sequence { start, .. } = &mut plan.generator {
-                let sql = format!(
-                    "select max({}) from {}",
-                    dialect.quote_identifier(&plan.column),
-                    dialect.qualified_name(&table.schema, &table.name)
-                );
-                let found = control.wait(session.fetch(&sql))??;
-                let last = found.iter().next().and_then(|row| row.string(0));
-                let last = last.and_then(|last| last.parse::<i64>().ok());
-                *start = (*start).max(last.unwrap_or(0).saturating_add(1));
-            }
-        }
-        let job = Self {
+        let mut job = Self {
             table: table.clone(),
             rows,
             seed: 1,
-            columns,
+            columns: propose::propose(&details, today),
             truncate: false,
             commit: Commit::AtEnd,
         };
+        job.go_on(connection, control)?;
         Ok((job, details))
+    }
+
+    /// Lets numbers that count up go on after the rows that are there.
+    pub fn go_on(&mut self, connection: &Connection, control: &Control) -> Result<(), JobError> {
+        let session = connection.metadata();
+        let dialect = connection.dialect();
+        for plan in &mut self.columns {
+            let Generator::Sequence { start, step: 1.. } = &mut plan.generator else {
+                continue;
+            };
+            let sql = format!(
+                "select max({}) from {}",
+                dialect.quote_identifier(&plan.column),
+                dialect.qualified_name(&self.table.schema, &self.table.name)
+            );
+            let found = control.wait(session.fetch(&sql))??;
+            let last = found.iter().next().and_then(|row| row.string(0));
+            let last = last.and_then(|last| last.parse::<i64>().ok());
+            *start = (*start).max(last.unwrap_or(0).saturating_add(1));
+        }
+        Ok(())
     }
 
     pub fn problem(&self) -> Option<String> {

@@ -58,6 +58,9 @@ pub struct NewTable {
     pub columns: Vec<NewColumn>,
     #[serde(default)]
     pub primary_key: Vec<String>,
+    /// Takes a table with this name as it is, for imports that run again.
+    #[serde(default)]
+    pub if_missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,7 +143,15 @@ impl NewTable {
             parts.push(format!("primary key ({})", key.join(", ")));
         }
         let name = dialect.qualified_name(&table.schema, &table.name);
-        format!("create table {name} (\n    {}\n)", parts.join(",\n    "))
+        let condition = if self.if_missing {
+            "if not exists "
+        } else {
+            ""
+        };
+        format!(
+            "create table {condition}{name} (\n    {}\n)",
+            parts.join(",\n    ")
+        )
     }
 }
 

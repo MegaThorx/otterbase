@@ -12,7 +12,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex,
-        input::{Input, InputState},
+        input::{Editor, EditorState, Input, InputState},
         v_flex,
     },
     prelude::*,
@@ -55,6 +55,38 @@ pub fn allows_seen(connection: Uuid, sql: &str, cx: &mut App) -> Task<bool> {
         Verdict::Fine => Task::ready(true),
         Verdict::Ask(answer) => answer,
     }
+}
+
+/// Asks whether something may run by itself from now on. The user sees all of
+/// `shown`, and `when` says when it runs. `sql` is what counts for the risk.
+pub fn allows_always(
+    connection: Uuid,
+    sql: &str,
+    shown: String,
+    when: SharedString,
+    cx: &mut App,
+) -> Task<bool> {
+    let profile = State::global(cx).connections.read(cx).profile(connection);
+    let Some((profile, dialect)) = profile.and_then(|profile| {
+        let driver = driver::by_id(&profile.params.driver)?;
+        Some((profile, driver.dialect()))
+    }) else {
+        return Task::ready(false);
+    };
+    let name = SharedString::from(profile.name.clone());
+    let environment = profile.environment;
+    let sql = sql.to_owned();
+    let read = cx.background_spawn(async move {
+        let mut request = Request::new(environment, name, &sql, dialect)?;
+        request.title = "Let this run by itself?".into();
+        let shown = redact(&shown, dialect.lex_rules()).to_string();
+        request.always = Some((when, shown));
+        Some(request)
+    });
+    cx.spawn(async move |cx| match read.await {
+        None => true,
+        Some(request) => cx.update(|cx| request.show(cx)).await,
+    })
 }
 
 /// Like [`allows`], for code that isn't async: calls `run` right away if there
@@ -120,6 +152,20 @@ fn check(connection: Uuid, sql: &str, seen: bool, cx: &mut App) -> Verdict {
     }))
 }
 
+/// How many questions are open.
+#[cfg(test)]
+#[derive(Default)]
+struct Asking(usize);
+
+#[cfg(test)]
+impl Global for Asking {}
+
+/// For tests, which wait for the question before they answer it.
+#[cfg(test)]
+pub fn is_asking(cx: &App) -> bool {
+    cx.try_global::<Asking>().is_some_and(|asking| asking.0 > 0)
+}
+
 /// What the dialog says.
 struct Request {
     environment: Environment,
@@ -130,6 +176,8 @@ struct Request {
     statements: Vec<SharedString>,
     /// How many more there are.
     more: usize,
+    /// For something that runs again and again: when, and all of its SQL.
+    always: Option<(SharedString, String)>,
 }
 
 impl Request {
@@ -179,6 +227,7 @@ impl Request {
             warnings,
             statements: found.iter().take(SHOWN).map(quote).collect(),
             more: found.len().saturating_sub(SHOWN),
+            always: None,
         })
     }
 
@@ -207,7 +256,18 @@ impl Request {
 
     fn open(self, yes: Sender<()>, over: Receiver<()>, window: &mut Window, cx: &mut App) {
         let wants_name = self.wants_name();
+        let label = match self.always {
+            Some(_) => "Let it run",
+            None => "Run anyway",
+        };
         let form = cx.new(|cx| Confirmation {
+            all: self.always.as_ref().map(|(_, sql)| {
+                cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .language("sql")
+                        .default_value(sql.clone())
+                })
+            }),
             name: cx.new(|cx| InputState::new(window, cx).placeholder(self.name.clone())),
             request: self,
             wrong: false,
@@ -225,7 +285,7 @@ impl Request {
                         .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                         .child(
                             DialogAction::new()
-                                .child(Button::new("run-anyway").label("Run anyway").danger()),
+                                .child(Button::new("run-anyway").label(label).danger()),
                         ),
                 )
                 .on_ok(move |_, _, cx| {
@@ -241,11 +301,21 @@ impl Request {
             name.update(cx, |name, cx| name.focus(window, cx));
         }
         ui::hold_focus(window, cx);
+        #[cfg(test)]
+        {
+            cx.default_global::<Asking>().0 += 1;
+        }
         // It goes away if whoever asked gave up, such as a tab that closed.
         window
             .spawn(cx, async move |cx| {
                 let _ = over.recv().await;
-                let _ = cx.update(|window, cx| window.close_dialog_by_id(dialog, cx));
+                let _ = cx.update(|window, cx| {
+                    #[cfg(test)]
+                    {
+                        cx.global_mut::<Asking>().0 -= 1;
+                    }
+                    window.close_dialog_by_id(dialog, cx);
+                });
             })
             .detach();
     }
@@ -262,6 +332,8 @@ fn shorten(sql: &str) -> String {
 struct Confirmation {
     request: Request,
     name: Entity<InputState>,
+    /// All of the SQL, if the user has to see all of it.
+    all: Option<Entity<EditorState>>,
     wrong: bool,
 }
 
@@ -305,8 +377,17 @@ impl Render for Confirmation {
                     .iter()
                     .map(|warning| div().text_color(danger).child(warning.clone())),
             )
-            .children(quoted)
-            .when(request.more > 0, |this| {
+            .children(request.always.as_ref().map(|(when, _)| {
+                format!("This will run again and again, without asking you: {when}.")
+            }))
+            .children(self.all.as_ref().map(|sql| {
+                Editor::new(sql)
+                    .readonly(true)
+                    .h(px(240.))
+                    .aria_label("Everything that will run")
+            }))
+            .when(self.all.is_none(), |this| this.children(quoted))
+            .when(self.all.is_none() && request.more > 0, |this| {
                 let more = ui::count(request.more, "more change", "more changes");
                 this.child(div().text_color(muted).child(format!("and {more}")))
             })

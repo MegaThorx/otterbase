@@ -1,0 +1,22 @@
+#!/bin/sh
+# scripts/test-postgis up|down: a throwaway Postgres with PostGIS, limited to CPU
+# cores 0-3. `up` prints its URL, which tests expect in OTTERBASE_TEST_POSTGIS.
+set -eu
+name=otterbase-jobs-postgis
+case "${1:-}" in
+up)
+    docker container inspect $name >/dev/null 2>&1 ||
+        docker run -d --rm --name $name --cpuset-cpus 0-3 --tmpfs /var/lib/postgresql/data \
+            -p 127.0.0.1:55447:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgis/postgis:17-3.5 >/dev/null
+    tries=0
+    # Over TCP, as the image first starts a server for itself on a socket.
+    until docker exec $name psql -h 127.0.0.1 -U postgres -qAtc 'select postgis_version()' >/dev/null 2>&1; do
+        tries=$((tries + 1))
+        [ $tries -lt 200 ] || { docker logs $name >&2; exit 1; }
+        sleep 0.3
+    done
+    echo postgres://postgres@127.0.0.1:55447/postgres
+    ;;
+down) docker stop $name >/dev/null 2>&1 || true ;;
+*) echo "usage: scripts/test-postgis up|down" >&2; exit 2 ;;
+esac

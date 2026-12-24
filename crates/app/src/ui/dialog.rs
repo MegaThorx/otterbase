@@ -20,6 +20,14 @@ pub fn dialog_footer(ok: &'static str) -> DialogFooter {
         .child(DialogAction::new().child(Button::new("ok").label(ok).primary()))
 }
 
+/// The same with one more button, which does something else with the form.
+pub fn dialog_footer_with(other: Button, ok: &'static str) -> DialogFooter {
+    DialogFooter::new()
+        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+        .child(other)
+        .child(DialogAction::new().child(Button::new("ok").label(ok).primary()))
+}
+
 /// A checkbox whose text isn't cut at the bottom, as that of the toolkit is.
 pub fn checkbox(id: &'static str, label: &'static str) -> Checkbox {
     Checkbox::new(id)
