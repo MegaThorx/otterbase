@@ -358,6 +358,12 @@ pub trait Dialect: Send + Sync + 'static {
         None
     }
 
+    /// Makes a session look for names in these schemas. `None` if that takes
+    /// more than a statement.
+    fn look_in(&self, _path: &[String]) -> Option<String> {
+        None
+    }
+
     /// Asks which schemas, tables, and functions with these names there are
     /// now. Each row has `schema`, `relation`, or `routine`, then the schema,
     /// the name, and for relations the columns with a comma between them.
@@ -374,6 +380,12 @@ pub trait Dialect: Send + Sync + 'static {
     /// Prepares a session of its own for [`examine`](crate::Session::examine),
     /// so that it never waits long. `None` if the database can't do that.
     fn examining_settings(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// What to say about an error from examining a statement, if it is right in
+    /// any session. Others depend on tables that only one of them knows.
+    fn certain_mistake(&self, _error: &QueryError) -> Option<String> {
         None
     }
 

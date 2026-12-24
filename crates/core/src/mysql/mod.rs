@@ -14,6 +14,8 @@ mod ddl;
 mod dialect;
 #[cfg(unix)]
 mod door;
+mod examine;
+mod functions;
 mod introspect;
 mod keywords;
 mod packets;

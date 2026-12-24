@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -7,13 +7,14 @@ use futures_util::StreamExt as _;
 use super::{
     columns::{self, Reader},
     connect::{Agreed, Greeting, IDENTITY, READ_ONLY, Route, STOP_TIMEOUT},
-    dialect::{MySqlDialect, names},
+    dialect::MySqlDialect,
+    examine::{Asks as _, OfChannel, views_only_read},
     packets::{self, Done, Fields, RawColumn},
     place,
     stream::{self, Answer, PING, Packets, QUERY, Writer, garbled, lost},
 };
 use crate::{
-    Dialect as _, DriverConnection, Notice, Outcome, QueryError, ServerInfo, TransactionState,
+    DriverConnection, Notice, Outcome, QueryError, ServerInfo, TransactionState,
     session::{CopyError, CopySource, CopyStep, Output, Status, Step},
 };
 
@@ -253,7 +254,7 @@ impl MySqlConnection {
     }
 
     /// Runs a small statement of our own, unseen by the user.
-    async fn ask(&mut self, sql: &str) -> Result<Vec<Vec<Option<String>>>, QueryError> {
+    pub(super) async fn ask(&mut self, sql: &str) -> Result<Vec<Vec<Option<String>>>, QueryError> {
         self.send(QUERY, sql).await?;
         let mut answer = Answer::new(self.agreed.old_ends);
         loop {
@@ -264,12 +265,25 @@ impl MySqlConnection {
         }
     }
 
-    async fn send(&mut self, command: u8, text: &str) -> Result<(), QueryError> {
+    pub(super) async fn send(&mut self, command: u8, text: &str) -> Result<(), QueryError> {
         let sent = self.writer.command(command, text).await;
         sent.map_err(|error| self.gone(lost(error)))
     }
 
-    async fn receive(&mut self) -> Result<Bytes, QueryError> {
+    pub(super) async fn send_bytes(&mut self, command: u8, body: &[u8]) -> Result<(), QueryError> {
+        let sent = self.writer.command_bytes(command, body).await;
+        sent.map_err(|error| self.gone(lost(error)))
+    }
+
+    pub(super) fn has_old_ends(&self) -> bool {
+        self.agreed.old_ends
+    }
+
+    pub(super) fn is_maria(&self) -> bool {
+        self.server.version.contains("MariaDB")
+    }
+
+    pub(super) async fn receive(&mut self) -> Result<Bytes, QueryError> {
         let packet = self.packets.next().await;
         packet.ok_or_else(|| self.gone(QueryError::new("The connection was closed.")))
     }
@@ -316,7 +330,7 @@ impl MySqlConnection {
         error
     }
 
-    fn confused(&mut self) -> QueryError {
+    pub(super) fn confused(&mut self) -> QueryError {
         self.gone(garbled())
     }
 }
@@ -373,6 +387,10 @@ impl DriverConnection for MySqlConnection {
             }
             result => result,
         }
+    }
+
+    async fn examine(&mut self, statement: &str) -> Option<Result<(), QueryError>> {
+        self.read_only_statement(statement).await
     }
 
     /// `LOAD DATA LOCAL`, whose file is what `rows` hands over: the server
@@ -490,45 +508,16 @@ impl MySqlConnection {
 /// What goes into one packet of a file.
 const FILE_PART: usize = 1 << 20;
 
-/// Whether nothing the statement reads can write. Its own text was checked
-/// before, but it can read views, and these can call functions.
+/// Whether what a session runs can't write, after its own text was checked.
 async fn only_reads(
     channel: &mut stream::Channel,
     statement: &str,
     session: u64,
     old_ends: bool,
 ) -> Option<bool> {
+    let mut server = OfChannel { channel, old_ends };
     let sql = format!("select db from information_schema.processlist where id = {session}");
-    let rows = stream::query(channel, &sql, old_ends).await.ok()?;
-    let mut schemas: BTreeSet<String> = rows.into_iter().flatten().flatten().collect();
-    let mut seen = BTreeSet::new();
-    let mut to_check = names(statement);
-    while !to_check.is_empty() {
-        schemas.extend(to_check.iter().cloned());
-        let list = |names: &BTreeSet<String>| {
-            let quoted: Vec<_> = names
-                .iter()
-                .map(|name| MySqlDialect.quote_literal(name))
-                .collect();
-            quoted.join(",")
-        };
-        let sql = format!(
-            "select view_definition from information_schema.views \
-             where table_schema in ({}) and table_name in ({})",
-            list(&schemas),
-            list(&to_check),
-        );
-        let rows = stream::query(channel, &sql, old_ends).await.ok()?;
-        seen.append(&mut to_check);
-        for definition in rows.into_iter().flatten() {
-            // Without the right to see it, it is empty.
-            let definition = definition.filter(|definition| !definition.is_empty())?;
-            if !MySqlDialect.only_reads(&definition) {
-                return Some(false);
-            }
-            to_check.extend(names(&definition));
-        }
-        to_check.retain(|name| !seen.contains(name));
-    }
-    Some(true)
+    let schema = server.rows(&sql).await?;
+    let schema = schema.into_iter().flatten().flatten().next();
+    views_only_read(&mut server, statement, schema).await
 }

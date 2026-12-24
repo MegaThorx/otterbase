@@ -12,6 +12,7 @@ mod client;
 mod data;
 mod ddl;
 mod encryption;
+mod examining;
 mod random;
 mod read_only;
 mod runs;

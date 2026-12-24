@@ -26,6 +26,9 @@ use crate::{QueryError, session::Status, transport::BoxIo};
 
 pub(super) const QUERY: u8 = 0x03;
 pub(super) const PING: u8 = 0x0e;
+pub(super) const PREPARE: u8 = 0x16;
+/// Forgets a prepared statement.
+pub(super) const CLOSE: u8 = 0x19;
 const QUIT: u8 = 0x01;
 /// Chooses the database.
 pub(super) const INIT_DB: u8 = 0x02;
@@ -181,7 +184,11 @@ pub(super) struct Writer {
 
 impl Writer {
     pub async fn command(&mut self, command: u8, text: &str) -> io::Result<()> {
-        self.write(&frame(0, &[&[command], text.as_bytes()])).await
+        self.command_bytes(command, text.as_bytes()).await
+    }
+
+    pub async fn command_bytes(&mut self, command: u8, body: &[u8]) -> io::Result<()> {
+        self.write(&frame(0, &[&[command], body])).await
     }
 
     pub async fn reply(&mut self, sequence: u8, body: &[u8]) -> io::Result<()> {
