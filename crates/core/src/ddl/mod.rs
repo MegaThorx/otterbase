@@ -155,6 +155,19 @@ pub trait DdlWriter: Send + Sync + 'static {
     /// it isn't a name.
     fn read_name(&self, sql: &str) -> Option<ObjectName>;
 
+    /// Where the code of a routine, trigger, or event stands in its
+    /// definition. `None` if the server keeps names in there and in views up
+    /// to date, or if a plan isn't what changes them.
+    fn code(&self, _definition: &str) -> Option<Code> {
+        None
+    }
+
+    /// Lists the schemas and names of views and routines whose text this user
+    /// can't read, for servers with [`code`](Self::code).
+    fn unread_code(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The name that an expression consists of, if it is nothing else.
     fn plain_name(&self, _expression: &str) -> Option<String> {
         None
@@ -200,6 +213,18 @@ pub struct RoutineHeader {
     pub is_procedure: bool,
     pub or_replace: bool,
     pub arguments: Vec<Argument>,
+}
+
+/// See [`DdlWriter::code`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Code {
+    /// It starts early enough for all names of other objects.
+    pub body: std::ops::Range<usize>,
+    /// Arguments and variables, in lower case.
+    pub variables: Vec<String>,
+    /// Names that mean one of those, or a column of a trigger's own row, which
+    /// goes along with the table.
+    pub own: Vec<std::ops::Range<usize>>,
 }
 
 /// An argument of a routine.

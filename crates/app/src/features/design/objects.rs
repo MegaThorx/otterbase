@@ -319,6 +319,9 @@ fn describe_plan(from: &Catalog, about: &About) -> Result<Plan, String> {
         false => object.name == name,
     };
     if !is_same {
+        if Changed::is_taken(from, object, &name) {
+            return Err(format!("“{name}” is there already."));
+        }
         let named = Changed::rename(about.place.ddl, &changed.to, object, &name);
         let named = named.ok_or_else(gone)?;
         (changed.to, changed.renames) = (named.to, named.renames);

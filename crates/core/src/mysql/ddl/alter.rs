@@ -20,11 +20,16 @@ use crate::{
     ddl::{Change, Plan, PlanStep, Renames, Warning, order},
 };
 
+/// What isn't looked after when a table or view is renamed.
+pub const RENAMED: &str = "Routines and events that name it keep the old name.";
+
 /// When a step runs. Within a stage, steps stay in the order in which they
 /// were made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Stage {
     Schemas,
+    /// Whether the server takes new definitions, before anything is different.
+    Trials,
     /// Triggers that go, before the columns they name.
     Triggers,
     Keys,
@@ -441,6 +446,12 @@ impl Alter<'_> {
         }
 
         self.rename(&raws, from, &news, &mut changes);
+        let kept: Vec<_> = raws
+            .iter()
+            .filter(|(name, _)| news.contains_key(&self.names.relation(name)))
+            .cloned()
+            .collect();
+        self.rights(&kept);
         for (name, changes) in changes {
             self.table(&name, changes, &olds, &news);
         }
@@ -539,9 +550,37 @@ impl Alter<'_> {
         }
         let sql = format!("RENAME TABLE {}", parts.join(",\n  "));
         let step = self.push(Stage::Renames, object, sql);
-        step.warnings.push(Warning::Note(
-            "Routines, events, and rights that name it keep the old name.".into(),
-        ));
+        step.warnings.push(Warning::Note(RENAMED.into()));
+    }
+
+    /// Rights on a table, view, or column stay with the old name.
+    fn rights(&mut self, raws: &[(ObjectName, &Relation)]) {
+        for (was, relation) in raws {
+            let name = self.names.relation(was);
+            // One that moves is made anew, with its rights.
+            if is_view(relation) && name.schema != was.schema {
+                continue;
+            }
+            let mut own = Relation {
+                name: name.name.clone(),
+                kind: relation.kind,
+                ..Relation::default()
+            };
+            if name != *was {
+                own.privileges.clone_from(&relation.privileges);
+            }
+            for column in &relation.columns {
+                let new = self.names.column(was, &column.name);
+                if name != *was || new != column.name {
+                    own.columns.push(Column {
+                        name: new,
+                        privileges: column.privileges.clone(),
+                        ..Column::default()
+                    });
+                }
+            }
+            self.write(Stage::Privileges, |writer| writer.reactions(&name, &own));
+        }
     }
 
     fn table(
@@ -622,9 +661,7 @@ impl Alter<'_> {
                     step.warnings.push(Warning::BlocksWrites);
                 }
                 if stage == Stage::Alter && renamed_from.is_some() {
-                    step.warnings.push(Warning::Note(
-                        "Routines, events, and rights that name it keep the old name.".into(),
-                    ));
+                    step.warnings.push(Warning::Note(RENAMED.into()));
                 }
                 self.steps.push((stage, step, settings.clone()));
             };
@@ -924,7 +961,10 @@ impl Alter<'_> {
                         })
                     },
                 });
-                for (step, settings) in steps {
+                for (step, settings) in steps.trial {
+                    self.steps.push((Stage::Trials, step, settings));
+                }
+                for (step, settings) in steps.steps {
                     self.steps.push((Stage::Routines, step, settings));
                 }
             }

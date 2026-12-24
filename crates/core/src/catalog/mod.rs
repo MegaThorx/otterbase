@@ -37,6 +37,9 @@ pub struct Introspect {
     /// directly or through others, so that a [`Change`](crate::ddl::Change)
     /// can deal with it.
     pub dependents: bool,
+    /// Together with `dependents`: also routines, triggers, and events whose
+    /// text names the object, for servers that don't look into those.
+    pub mentions: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -69,6 +72,7 @@ impl Introspect {
             definitions: true,
             only: in_schema.then(|| object.clone()),
             dependents: false,
+            mentions: false,
         }
     }
 

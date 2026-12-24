@@ -781,8 +781,13 @@ impl Parser<'_> {
                 self.target_columns(id);
             } else {
                 let path = self.path();
+                // Elsewhere, what stands behind a column is a part of it.
+                let kind = match self.mysql && path.len() > 1 {
+                    true => ReferenceKind::Column,
+                    false => ReferenceKind::TargetColumn,
+                };
                 if !path.is_empty() {
-                    self.refer(ReferenceKind::TargetColumn, &path, id);
+                    self.refer(kind, &path, id);
                 }
             }
             self.expression(id);

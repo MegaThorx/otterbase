@@ -18,8 +18,8 @@ use crate::{
     Dialect as _,
     catalog::*,
     ddl::{
-        Action, Change, DdlWriter, Features, Options, Part, Plan, PlanStep, Renames, RoutineHeader,
-        Script, Step, TextChange, TextHeader, order,
+        Action, Change, Code, DdlWriter, Features, Options, Part, Plan, PlanStep, Renames,
+        RoutineHeader, Script, Step, TextChange, TextHeader, order,
     },
     dialect::{Token, TokenKind, tokens},
 };
@@ -305,6 +305,14 @@ impl DdlWriter for MySqlDdl {
         parts::routine_header(sql)
     }
 
+    fn code(&self, definition: &str) -> Option<Code> {
+        objects::code(definition)
+    }
+
+    fn unread_code(&self) -> Option<&'static str> {
+        Some(UNREAD_CODE)
+    }
+
     fn for_session(&self) -> Option<&'static str> {
         Some(FOR_SESSION)
     }
@@ -332,6 +340,16 @@ impl DdlWriter for MySqlDdl {
         }
     }
 }
+
+const UNREAD_CODE: &str = "\
+select routine_schema, routine_name from information_schema.routines
+where routine_definition is null and routine_type in ('FUNCTION', 'PROCEDURE')
+    and routine_schema not in ('information_schema', 'mysql', 'performance_schema', 'sys')
+union all
+select table_schema, table_name from information_schema.views
+where view_definition = ''
+    and table_schema not in ('information_schema', 'mysql', 'performance_schema', 'sys')
+order by 1, 2";
 
 fn drop(object: &ObjectRef) -> String {
     let name = qualified(&object.name);

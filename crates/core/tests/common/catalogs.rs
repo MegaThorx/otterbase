@@ -19,6 +19,7 @@ pub fn everything(connection: &Connection) -> Catalog {
             definitions: true,
             only: None,
             dependents: false,
+            mentions: false,
         },
     )
 }

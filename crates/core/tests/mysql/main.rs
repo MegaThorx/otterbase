@@ -16,6 +16,7 @@ mod encryption;
 mod examining;
 mod random;
 mod read_only;
+mod renaming;
 mod runs;
 mod saving;
 mod server;

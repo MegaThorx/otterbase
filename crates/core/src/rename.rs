@@ -1,14 +1,20 @@
 //! Finds what has to change along with the name of an object: the text of
 //! functions, which the database doesn't look into, and that of open scripts.
 //!
-//! Views, keys, and the like follow by themselves. What builds SQL while it
-//! runs, or lives outside of the database, can't be seen from here.
+//! On PostgreSQL, views, keys, and the like follow by themselves. On MySQL and
+//! MariaDB, only keys do, and nothing can be taken back, so a [`Plan`] changes
+//! views, routines, triggers, and events one after another. What builds SQL
+//! while it runs, or lives outside of the database, can't be seen from here.
 
-use std::{collections::HashSet, ops::Range};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use crate::{
     Connection, QueryError,
-    catalog::{Catalog, Evidence, Introspect, ObjectKind, ObjectRef, Schemas},
+    catalog::{
+        Catalog, Evidence, Introspect, ObjectKind, ObjectName, ObjectRef, RoutineKind, Schema,
+        Schemas,
+    },
+    ddl::{Baseline, ChangeOptions, Changed, Code, DdlWriter, Plan},
     dialect::{Dialect, Statement, TokenKind, mentions, tokens},
     runtime::Pending,
     sql::navigate::{Script, Symbol, apply},
@@ -29,10 +35,10 @@ pub struct Place {
     pub is_certain: bool,
 }
 
-/// A function whose text has the name.
+/// A routine, trigger, or event whose text has the name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoutineText {
-    pub routine: ObjectRef,
+pub struct CodeText {
+    pub object: ObjectRef,
     /// The statement that creates it again.
     pub definition: String,
     /// In the body.
@@ -41,7 +47,7 @@ pub struct RoutineText {
     header: Vec<Range<usize>>,
 }
 
-impl RoutineText {
+impl CodeText {
     /// The statement with the new name at the chosen places. `None` if there
     /// are none.
     pub fn changed(&self, chosen: &[bool], new: &str) -> Option<String> {
@@ -60,6 +66,110 @@ impl RoutineText {
     }
 }
 
+/// All that names an object in the database.
+#[derive(Debug, Clone, Default)]
+pub struct Naming {
+    pub texts: Vec<CodeText>,
+    /// Views and routines whose text this user can't read.
+    pub unread: Vec<ObjectName>,
+    /// Set if a plan has to change them. It is what the plan is made for.
+    pub baseline: Option<Baseline>,
+    /// What else the server has around it.
+    around: Arc<Catalog>,
+}
+
+impl Naming {
+    /// Everything that gives the object its new name, with the chosen places
+    /// of each text, or why that can't be.
+    pub fn plan(
+        &self,
+        dialect: &dyn Dialect,
+        ddl: &dyn DdlWriter,
+        object: &ObjectRef,
+        new: &str,
+        chosen: &[Vec<bool>],
+        options: &ChangeOptions,
+    ) -> Result<Plan, String> {
+        let gone = || "It isn't there any longer.".to_owned();
+        let from = &self.baseline.as_ref().ok_or_else(gone)?.catalog;
+        let name = ObjectName::new(object.name.schema.clone(), new);
+        // The plan would take the other one away.
+        let mut known = [from, &self.around].into_iter();
+        if known.any(|known| Changed::is_taken(known, object, &name)) {
+            return Err(format!("“{name}” is there already."));
+        }
+        let mut to = (**from).clone();
+        let quoted = dialect.identifier(new);
+        for (text, chosen) in self.texts.iter().zip(chosen) {
+            if let Some(sql) = text.changed(chosen, &quoted) {
+                put(&mut to, &text.object, sql);
+            }
+        }
+        // This also changes the views, and what is about the object itself.
+        let named = Changed::rename(ddl, &to, object, &name).ok_or_else(gone)?;
+        let changed = Changed {
+            from: (**from).clone(),
+            ..named
+        };
+        changed.plan(ddl, options).ok_or_else(gone)
+    }
+}
+
+/// Gives a routine, trigger, or event another definition.
+fn put(catalog: &mut Catalog, object: &ObjectRef, sql: String) {
+    let mut schemas = catalog.schemas.iter_mut();
+    let Some(schema) = schemas.find(|schema| schema.name == object.name.schema) else {
+        return;
+    };
+    let schema = Arc::make_mut(schema);
+    let (name, detail) = (&object.name.name, object.detail.as_deref());
+    match object.kind {
+        ObjectKind::Routine(kind) => {
+            let mut all = schema.routines.iter_mut();
+            if let Some(found) = all.find(|one| one.kind == kind && one.name == *name) {
+                found.definition = Some(sql);
+            }
+        }
+        ObjectKind::Trigger => {
+            let mut all = schema.relations.iter_mut();
+            let table = all.find(|one| one.name == *name);
+            let mut triggers = table.into_iter().flat_map(|table| &mut table.triggers);
+            if let Some(found) = triggers.find(|one| Some(&*one.name) == detail) {
+                found.definition = sql;
+            }
+        }
+        ObjectKind::Event => {
+            let mut all = schema.events.iter_mut();
+            if let Some(found) = all.find(|one| one.name == *name) {
+                found.definition = sql;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Every routine, trigger, and event of a schema, with its definition.
+fn code_of(schema: &Schema) -> Vec<(ObjectRef, &str)> {
+    let named = |name: &str| ObjectName::new(schema.name.clone(), name);
+    let mut all = Vec::new();
+    for routine in &schema.routines {
+        let object = ObjectRef::new(ObjectKind::Routine(routine.kind), named(&routine.name));
+        let object = object.with_detail(&routine.signature);
+        all.extend(routine.definition.as_deref().map(|sql| (object, sql)));
+    }
+    for table in &schema.relations {
+        for trigger in &table.triggers {
+            let object = ObjectRef::new(ObjectKind::Trigger, named(&table.name));
+            all.push((object.with_detail(&trigger.name), &trigger.definition));
+        }
+    }
+    for event in &schema.events {
+        let object = ObjectRef::new(ObjectKind::Event, named(&event.name));
+        all.push((object, &event.definition));
+    }
+    all
+}
+
 /// The line around a place, without the space around it, and the place in it.
 fn line_of(text: &str, range: &Range<usize>) -> (String, Range<usize>) {
     let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
@@ -73,11 +183,17 @@ fn line_of(text: &str, range: &Range<usize>) -> (String, Range<usize>) {
     )
 }
 
-/// Where an open script names the object.
-pub fn places(script: &Script, object: &ObjectRef) -> Vec<Place> {
+/// Where an open script names the object. `exact` says whether tables with
+/// another case are others, for databases that leave this to the server.
+pub fn places(script: &Script, object: &ObjectRef, exact: bool) -> Vec<Place> {
     let schema = schema_of(object);
     let name = object.short_name();
-    let found = mentions(script.sql, script.dialect.lex_rules(), name, schema);
+    let mut found = mentions(script.sql, script.dialect.lex_rules(), name, schema);
+    let is_mysql = script.dialect.lex_rules().mysql;
+    let is_table = matches!(object.kind, ObjectKind::Relation(_) | ObjectKind::Sequence);
+    if is_mysql && exact && is_table {
+        found.retain(|one| script.sql[one.range.clone()].trim_matches(['`', '"']) == name);
+    }
     if found.is_empty() {
         return Vec::new();
     }
@@ -93,7 +209,15 @@ pub fn places(script: &Script, object: &ObjectRef) -> Vec<Place> {
         .filter(|token| token.kind != TokenKind::Comment)
         .map(|token| token.range)
         .collect();
+    // Names without a schema only have one place there.
+    let is_elsewhere = is_mysql
+        && !object.kind.is_part()
+        && !script.search_path.is_empty()
+        && !script.search_path.contains(&object.name.schema);
     let found = found.into_iter().filter_map(|mention| {
+        if is_mysql && is_other_kind(script.sql, object, &alone, &mention.range) {
+            return None;
+        }
         let meaning = names.iter().find(|one| one.range == mention.range);
         let is_known = meaning.is_some_and(|one| is_it(&one.symbol, object));
         let is_certain = match meaning.map(|one| &one.symbol) {
@@ -104,6 +228,12 @@ pub fn places(script: &Script, object: &ObjectRef) -> Vec<Place> {
         };
         let has_schema =
             !object.kind.is_part() && script.sql[..mention.range.start].trim_end().ends_with('.');
+        let is_owner = script.sql[mention.range.end..]
+            .trim_start()
+            .starts_with('.');
+        if is_elsewhere && !has_schema && !is_known && !is_owner {
+            return None;
+        }
         let (text, mark) = line_of(script.sql, &mention.range);
         let place = Place {
             range: mention.range,
@@ -138,6 +268,35 @@ pub fn places(script: &Script, object: &ObjectRef) -> Vec<Place> {
     found.into_iter().map(|(place, ..)| place).collect()
 }
 
+/// MySQL has functions and procedures of the same name, and only `call` runs a
+/// procedure.
+fn is_other_kind(
+    sql: &str,
+    object: &ObjectRef,
+    alone: &[Range<usize>],
+    range: &Range<usize>,
+) -> bool {
+    let ObjectKind::Routine(kind) = object.kind else {
+        return false;
+    };
+    let Ok(at) = alone.binary_search_by_key(&range.start, |one| one.start) else {
+        return false;
+    };
+    let text = |at: usize| alone.get(at).map(|range| &sql[range.clone()]);
+    let first = match at >= 2 && text(at - 1) == Some(".") {
+        true => at - 2,
+        false => at,
+    };
+    let word = first.checked_sub(1).and_then(text).unwrap_or_default();
+    let word = word.to_ascii_lowercase();
+    let is_procedure = kind == RoutineKind::Procedure;
+    match word.as_str() {
+        "call" | "procedure" => !is_procedure,
+        "function" => is_procedure,
+        _ => is_procedure && text(at + 1) == Some("("),
+    }
+}
+
 /// Whether a name outside of a query, as in `return shop.f(1)`, can only be
 /// the object: a function that is called, or anything with its schema.
 fn is_plain(
@@ -155,6 +314,20 @@ fn is_plain(
     }
     let text = |at: usize| alone.get(at).map(|range| &script.sql[range.clone()]);
     let has_schema = at >= 2 && text(at - 1) == Some(".");
+    if script.dialect.lex_rules().mysql {
+        let first = if has_schema { at - 2 } else { at };
+        let word = first.checked_sub(1).and_then(text).unwrap_or_default();
+        let word = word.to_ascii_lowercase();
+        let is_first = script.search_path.first() == Some(&object.name.schema);
+        // `call p`, and statements that aren't queries, such as `truncate t`
+        let is_named = match object.kind {
+            ObjectKind::Routine(_) => ["call", "procedure", "function"].contains(&&*word),
+            _ => ["table", "truncate"].contains(&&*word),
+        };
+        if is_named && (has_schema || is_first) {
+            return true;
+        }
+    }
     let is_member = at >= 1 && text(at - 1) == Some(".");
     let is_call = text(at + 1) == Some("(");
     let is_routine = matches!(object.kind, ObjectKind::Routine(_));
@@ -182,6 +355,48 @@ fn is_it(symbol: &Symbol, object: &ObjectRef) -> bool {
     same_kind && same_part && found.name == object.name
 }
 
+/// The same for a server that keeps the text of all code as it was written.
+/// `path` is the schema that its names are in.
+fn code_text(
+    owner: ObjectRef,
+    definition: &str,
+    code: &Code,
+    object: &ObjectRef,
+    dialect: &dyn Dialect,
+    catalog: &Catalog,
+    exact: bool,
+) -> Option<CodeText> {
+    let at = code.body.start;
+    let sql = &definition[code.body.clone()];
+    let path = [owner.name.schema.clone()];
+    let script = Script {
+        sql,
+        statements: &statements(sql, dialect),
+        dialect,
+        catalog,
+        search_path: &path,
+    };
+    let mut places = places(&script, object, exact);
+    let name = object.short_name().to_lowercase();
+    let is_variable = object.kind.is_part() && code.variables.contains(&name);
+    let lines_before = definition[..at].matches('\n').count();
+    for place in &mut places {
+        // A variable comes before a column.
+        let has_owner = sql[..place.range.start].trim_end().ends_with('.');
+        place.is_certain &= !is_variable || has_owner;
+        place.range = place.range.start + at..place.range.end + at;
+        place.line += lines_before;
+        (place.text, place.mark) = line_of(definition, &place.range);
+    }
+    places.retain(|place| !code.own.contains(&place.range));
+    (!places.is_empty()).then(|| CodeText {
+        object: owner,
+        definition: definition.to_owned(),
+        places,
+        header: Vec::new(),
+    })
+}
+
 /// Reads the definition of a function: where its body is, and which places
 /// have the name.
 fn routine_text(
@@ -191,7 +406,7 @@ fn routine_text(
     dialect: &dyn Dialect,
     catalog: &Catalog,
     path: &[String],
-) -> Option<RoutineText> {
+) -> Option<CodeText> {
     let rules = dialect.lex_rules();
     // The body is the last string that is quoted with dollars.
     let body = tokens(&definition, rules)
@@ -215,7 +430,7 @@ fn routine_text(
         catalog,
         search_path: path,
     };
-    let mut places = places(&script, object);
+    let mut places = places(&script, object, true);
     let several = matches!(object.kind, ObjectKind::Routine(_)) && {
         let schema = catalog.schema(&object.name.schema);
         let routines = schema.iter().flat_map(|schema| &schema.routines);
@@ -231,10 +446,10 @@ fn routine_text(
     if places.is_empty() {
         return None;
     }
-    Some(RoutineText {
+    Some(CodeText {
         header: header(&definition[..body.start], &routine, object, dialect),
         places,
-        routine,
+        object: routine,
         definition,
     })
 }
@@ -298,8 +513,13 @@ fn readable(body: &str, dialect: &dyn Dialect) -> String {
 /// The queries in the body of a function, without the words of the procedural
 /// language around them.
 fn statements(body: &str, dialect: &dyn Dialect) -> Vec<Statement> {
-    let first: HashSet<&str> = ["select", "insert", "update", "delete", "merge", "with"].into();
-    let ends: HashSet<&str> = ["then", "loop"].into();
+    let mut first: HashSet<&str> = ["select", "insert", "update", "delete", "merge", "with"].into();
+    let mut ends: HashSet<&str> = ["then", "loop"].into();
+    let is_mysql = dialect.lex_rules().mysql;
+    if is_mysql {
+        first.insert("replace");
+        ends.insert("do");
+    }
     let mut found = Vec::new();
     let mut start: Option<usize> = None;
     let mut depth = 0usize;
@@ -317,6 +537,10 @@ fn statements(body: &str, dialect: &dyn Dialect) -> Vec<Statement> {
     };
     for token in tokens(body, dialect.lex_rules()) {
         let text = body[token.range.clone()].to_ascii_lowercase();
+        // `insert(…)` and `replace(…)` are functions there.
+        let is_call = is_mysql
+            && ["insert", "replace"].contains(&&*text)
+            && body[token.range.end..].trim_start().starts_with('(');
         match (token.kind, text.as_str()) {
             (TokenKind::Semicolon, _) => {
                 add(&mut start, last);
@@ -331,7 +555,7 @@ fn statements(body: &str, dialect: &dyn Dialect) -> Vec<Statement> {
             (TokenKind::Word, word) if ends.contains(word) && depth == 0 && cases == 0 => {
                 add(&mut start, last);
             }
-            (TokenKind::Word, word) if first.contains(word) && start.is_none() => {
+            (TokenKind::Word, word) if first.contains(word) && start.is_none() && !is_call => {
                 start = Some(token.range.start);
                 (depth, cases) = (0, 0);
             }
@@ -344,15 +568,19 @@ fn statements(body: &str, dialect: &dyn Dialect) -> Vec<Statement> {
 }
 
 impl Connection {
-    /// The functions whose text has to change with the name of an object.
-    /// `path` is where names without a schema are looked for.
-    pub fn routines_naming(
+    /// Whatever has to change with the name of an object. `path` is where
+    /// names without a schema are looked for.
+    pub fn naming(
         &self,
         object: &ObjectRef,
         path: Vec<String>,
-    ) -> Pending<Result<Vec<RoutineText>, QueryError>> {
+    ) -> Pending<Result<Naming, QueryError>> {
         let (this, object) = (self.clone(), object.clone());
         self.spawn(async move {
+            let ddl = this.dialect().ddl_for(this.server());
+            if let Some((ddl, unread)) = ddl.and_then(|ddl| Some((ddl, ddl.unread_code()?))) {
+                return this.naming_by_plan(ddl, unread, &object).await;
+            }
             let usages = this.usages(&object).recv().await;
             let gone = || QueryError::new("The connection was closed.");
             let usages = usages.map_err(|_| gone())??;
@@ -394,7 +622,63 @@ impl Connection {
                     routine, definition, &object, dialect, &catalog, &path,
                 ));
             }
-            Ok(found)
+            Ok(Naming {
+                texts: found,
+                ..Naming::default()
+            })
+        })
+    }
+
+    async fn naming_by_plan(
+        &self,
+        ddl: &'static dyn DdlWriter,
+        unread: &str,
+        object: &ObjectRef,
+    ) -> Result<Naming, QueryError> {
+        let gone = || QueryError::new("The connection was closed.");
+        let what = Introspect {
+            mentions: true,
+            ..Introspect::with_dependents(object)
+        };
+        let read = self.introspect(what.clone()).recv().await;
+        let read = read.map_err(|_| gone())??;
+        // What the other names in these texts mean.
+        let used = read.schemas.iter();
+        let used = used.filter(|schema| !code_of(schema).is_empty());
+        let mut schemas: Vec<_> = used.map(|schema| schema.name.clone()).collect();
+        if !schemas.contains(&object.name.schema) {
+            schemas.push(object.name.schema.clone());
+        }
+        let around = Introspect {
+            schemas: Schemas::Named(schemas),
+            ..Introspect::default()
+        };
+        let catalog = self.introspect(around).recv().await;
+        let catalog = catalog.map_err(|_| gone())??;
+        let exact = self.server().exact_table_names;
+        let mut texts = Vec::new();
+        for schema in &read.schemas {
+            for (owner, definition) in code_of(schema) {
+                if let Some(code) = ddl.code(definition) {
+                    let dialect = self.dialect();
+                    texts.extend(code_text(
+                        owner, definition, &code, object, dialect, &catalog, exact,
+                    ));
+                }
+            }
+        }
+        let unread = self.metadata().fetch(unread).await?;
+        let unread = unread
+            .iter()
+            .map(|row| ObjectName::new(row.text(0), row.text(1)));
+        Ok(Naming {
+            texts,
+            unread: unread.collect(),
+            baseline: Some(Baseline {
+                what,
+                catalog: Arc::new(read),
+            }),
+            around: Arc::new(catalog),
         })
     }
 }
@@ -453,7 +737,7 @@ mod tests {
             };
             let kind = ObjectKind::Relation(Default::default());
             let object = ObjectRef::new(kind, ObjectName::new("shop", "orders"));
-            let found = places(&script, &object);
+            let found = places(&script, &object, true);
             found.iter().map(|one| one.is_certain).collect()
         };
         assert_eq!(certain("select orders.id from shop.orders"), [true, true]);
@@ -494,7 +778,7 @@ mod tests {
             search_path: &["public".into()],
         };
         let object = ObjectRef::new(ObjectKind::Column, ObjectName::new("public", "orders"));
-        let found = places(&script, &object.with_detail("total"));
+        let found = places(&script, &object.with_detail("total"), true);
         let certain: Vec<_> = found
             .iter()
             .map(|one| (one.range.start, one.is_certain))

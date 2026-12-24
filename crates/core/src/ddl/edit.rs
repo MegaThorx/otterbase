@@ -102,6 +102,32 @@ impl Changed {
         })
     }
 
+    /// Whether something else has the name that an object is to get, as far as
+    /// the catalog knows. It would have to go otherwise.
+    pub fn is_taken(from: &Catalog, object: &ObjectRef, name: &ObjectName) -> bool {
+        if object.kind.is_part() || object.name == *name {
+            return false;
+        }
+        let Some(schema) = from.schema(&name.schema) else {
+            return false;
+        };
+        let name = &name.name;
+        match object.kind {
+            ObjectKind::Relation(_) | ObjectKind::Sequence => {
+                schema.relation(name).is_some() || schema.sequence(name).is_some()
+            }
+            ObjectKind::Routine(kind) => {
+                let signature = object.detail.as_deref().unwrap_or_default();
+                let mut routines = schema.routines.iter();
+                routines.any(|other| {
+                    other.name == *name && other.kind == kind && other.signature == signature
+                })
+            }
+            ObjectKind::Event => schema.event(name).is_some(),
+            _ => false,
+        }
+    }
+
     /// Changes the owner, the comment, or both. `None` stands for what stays.
     pub fn describe(
         from: &Catalog,
