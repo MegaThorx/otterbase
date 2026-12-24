@@ -15,7 +15,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use crate::{
     catalog::*,
-    ddl::{DdlWriter, Options, Problem, Renames, Script, TableDesign},
+    ddl::{Change, ChangeOptions, DdlWriter, Options, Problem, Renames, Script, TableDesign},
     diagram::Look,
     dialect::Dialect,
     driver,
@@ -428,12 +428,26 @@ impl Model {
 
     /// Everything that a new database needs to have these tables.
     pub fn script(&self) -> Option<Script> {
-        let options = Options {
-            owners: false,
-            privileges: false,
-            comments: true,
+        let options = ChangeOptions {
+            include: Options {
+                owners: false,
+                privileges: false,
+                comments: true,
+            },
+            ..ChangeOptions::default()
         };
-        Some(self.ddl()?.create_all(&self.catalog, options))
+        // As a change of an empty one, since that works out what a table lacks
+        // that was planned here.
+        let plan = self.ddl()?.alter(Change {
+            from: &Catalog::default(),
+            to: &self.catalog,
+            renames: &Renames::default(),
+            options: &options,
+        })?;
+        Some(Script {
+            steps: plan.steps.into_iter().map(|step| step.step).collect(),
+            delimiter: None,
+        })
     }
 }
 

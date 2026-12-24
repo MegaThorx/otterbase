@@ -256,3 +256,103 @@ fn what_somebody_types_is_known_again() {
         assert_eq!(table.columns.len(), 5);
     });
 }
+
+/// On servers where a schema is a database, next to others.
+fn a_model_moves_to_another_schema(variable: &str) {
+    let Ok(url) = std::env::var(variable) else {
+        eprintln!("SKIPPED: {variable} is not set");
+        return;
+    };
+    let (_core, connection) = common::open_url(&url, |_| {});
+    let ddl = writer(&connection);
+    if !ddl.can_alter() {
+        return;
+    }
+    let session = connection.open_session().recv_blocking();
+    let session = session.unwrap().unwrap();
+    let run_id = std::process::id();
+    let (a, b) = (format!("model_{run_id}_a"), format!("model_{run_id}_b"));
+    for sql in [
+        format!("create database {a}"),
+        format!("create database {b}"),
+        format!(
+            "create table {a}.customers (
+                id int unsigned not null auto_increment primary key,
+                email varchar(80) character set ascii not null default 'none',
+                mood enum('sad', 'it''s ok') default 'sad' comment 'How ''they'' are',
+                made timestamp not null default current_timestamp on update current_timestamp,
+                twice int generated always as (id * 2) virtual,
+                unique by_email (email), key by_mood (mood, made desc),
+                constraint has_at check (email like '%@%')
+            ) comment = 'People'"
+        ),
+        format!(
+            "create table {a}.orders (
+                id int unsigned not null, line int not null, customer int unsigned,
+                primary key (id, line),
+                constraint of_customer foreign key (customer) references {a}.customers (id)
+                    on delete set null
+            )"
+        ),
+        format!(
+            "create view {a}.moods as select mood, count(*) as n from {a}.customers group by 1"
+        ),
+    ] {
+        common::run(&session, &sql);
+    }
+    let read = || {
+        let what = Introspect {
+            schemas: Schemas::Named(vec![a.clone(), b.clone()]),
+            definitions: true,
+            ..Introspect::default()
+        };
+        common::catalogs::read(&connection, what)
+    };
+    let of = |table: &str| ObjectName::new(a.clone(), table);
+    let tables = [of("customers"), of("orders")].into();
+    let id = &connection.profile().params.driver;
+    let model = Model::of(id, &read(), &tables);
+    let text = model.to_text();
+    let model = Model::from_text(&text).unwrap();
+    let major = connection.server().major;
+    let compare =
+        |schema: &str| Comparison::new(ddl, major, &model, &read(), Some((&a, schema))).unwrap();
+    assert_eq!(compare(&a).differences, [], "{text}");
+
+    let comparison = compare(&b);
+    assert_eq!(comparison.differences.len(), 2);
+    let plan = comparison.plan(&all(&comparison));
+    for step in &plan.steps {
+        common::run(&session, &step.step.sql);
+    }
+    assert_eq!(compare(&b).differences, [], "{plan}");
+
+    // Changes find their way, too.
+    let mut design = model.design(&of("customers")).unwrap();
+    design.names[1] = "mail".into();
+    let changed = model.changed(Some(&of("customers")), &design).unwrap();
+    let comparison = Comparison::new(ddl, major, &changed, &read(), Some((&a, &b))).unwrap();
+    let plan = comparison.plan(&all(&comparison));
+    assert!(!plan.to_string().contains("DROP COLUMN"), "{plan}");
+    for step in &plan.steps {
+        common::run(&session, &step.step.sql);
+    }
+    let comparison = Comparison::new(ddl, major, &changed, &read(), Some((&a, &b))).unwrap();
+    let settled = comparison.settle(&changed, &[ObjectName::new(b.clone(), "customers")].into());
+    let comparison = Comparison::new(ddl, major, &settled, &read(), Some((&a, &b))).unwrap();
+    assert_eq!(comparison.differences, []);
+
+    for name in [&a, &b] {
+        common::run(&session, &format!("drop database {name}"));
+    }
+}
+
+#[test]
+fn moves_on_mysql() {
+    a_model_moves_to_another_schema("OTTERBASE_TEST_MYSQL_URL");
+}
+
+#[test]
+fn moves_on_mariadb() {
+    a_model_moves_to_another_schema("OTTERBASE_TEST_MARIADB_URL");
+}
