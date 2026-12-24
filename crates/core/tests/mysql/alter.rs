@@ -178,12 +178,15 @@ impl<'a> Bench<'a> {
         run(
             self.session,
             &format!(
-                "drop database if exists {schema}; create database {schema} \
+                "set @bench_mode = @@session.sql_mode; \
+                 drop database if exists {schema}; create database {schema} \
                  collate utf8mb4_general_ci; use {schema}"
             ),
         );
-        let result = fetch(self.session, sql).map(|_| ());
-        run(self.session, "set sql_mode = default");
+        // The default is the server's, which another test changes for a moment.
+        let (default, own) = ("set sql_mode = default", "set sql_mode = @bench_mode");
+        let result = fetch(self.session, &sql.replace(default, own)).map(|_| ());
+        run(self.session, own);
         result.map_err(|error| format!("{error}\n{sql}"))
     }
 

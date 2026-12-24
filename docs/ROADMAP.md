@@ -70,8 +70,8 @@ In a schema with 5,000 tables, the table designer opens in 50 ms, or in 550 ms f
 others refer to (2026-12-24). Comparing two such schemas takes 0.2 to 0.6 s on another thread; the
 example `alter` of the core measures it.
 
-For tables of 1 million rows (2026-12-24, servers in containers): comparing takes 2 to 3 s, changing
-300,000 rows 5 to 10 s, and copying with a second comparison at the end 7 to 20 s. All of it stays
+For tables of 1 million rows (2026-12-24, servers in containers): comparing takes 2 to 4 s, changing
+300,000 rows 5 to 10 s, and copying with a second comparison at the end 7 to 29 s. All of it stays
 below 130 MB of memory. `compare_million.rs` in the tests of the core measures it.
 
 Loading 1 million rows of 8 columns takes about 0.8 s and brings memory to about 260 MB.
