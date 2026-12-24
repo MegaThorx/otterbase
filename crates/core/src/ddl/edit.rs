@@ -20,12 +20,16 @@ pub struct Changed {
 
 impl Changed {
     pub fn plan(&self, ddl: &dyn DdlWriter, options: &ChangeOptions) -> Option<Plan> {
-        ddl.alter(Change {
+        ddl.alter(self.change(options))
+    }
+
+    pub fn change<'a>(&'a self, options: &'a ChangeOptions) -> Change<'a> {
+        Change {
             from: &self.from,
             to: &self.to,
             renames: &self.renames,
             options,
-        })
+        }
     }
 
     /// Gives an object another name or schema. A part of a table takes only
@@ -49,8 +53,9 @@ impl Changed {
                 let new = name.name.clone();
                 edit_table(&mut to, &object.name, |table| match kind {
                     ObjectKind::Constraint => {
+                        // Its index has the same name.
                         for index in &mut table.indexes {
-                            if index.constraint && index.name == part {
+                            if index.name == part {
                                 index.name.clone_from(&new);
                             }
                         }
@@ -176,6 +181,11 @@ impl Changed {
                     let mut all = schema.types.iter_mut();
                     let found = all.find(|other| other.name == *name)?;
                     set(Some(&mut found.owner), &mut found.comment);
+                }
+                ObjectKind::Event => {
+                    let mut all = schema.events.iter_mut();
+                    let found = all.find(|other| other.name == *name)?;
+                    set(None, &mut found.comment);
                 }
                 _ => return None,
             }

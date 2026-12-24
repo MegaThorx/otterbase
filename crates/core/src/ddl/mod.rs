@@ -26,8 +26,8 @@ pub use action::{Action, Bound};
 pub use apply::{Applied, Apply, ApplyError, ApplyEvent, Baseline, apply};
 pub use design::{DesignColumn, Problem, TableDesign, same_objects};
 pub use edit::{Changed, TypeDesign, TypePart};
-pub use plan::{Change, ChangeOptions, Plan, PlanStep, Renames, Warning};
-pub use text::{TextHeader, TextPlan, definition, has_text, place_in_text, save_text};
+pub use plan::{Change, ChangeOptions, Plan, PlanStep, Renames, Rescue, Warning};
+pub use text::{TextChange, TextHeader, TextPlan, definition, has_text, place_in_text, save_text};
 
 /// Writes DDL for one kind of database. Get it from
 /// [`Dialect::ddl`](crate::Dialect::ddl).
@@ -82,6 +82,13 @@ pub trait DdlWriter: Send + Sync + 'static {
         None
     }
 
+    /// How to save a definition that somebody has written. The error is ready to
+    /// show. `None` if the database can replace definitions, or drop and create
+    /// them in one transaction, so that nothing special is needed.
+    fn save_text(&self, _change: &TextChange<'_>) -> Option<Result<Plan, String>> {
+        None
+    }
+
     /// The catalog as it is once these have their new names, also inside of
     /// definitions.
     fn rename(&self, catalog: &Catalog, _renames: &Renames) -> Catalog {
@@ -97,6 +104,18 @@ pub trait DdlWriter: Send + Sync + 'static {
     /// The statement that lets a transaction see names the way a new session
     /// does, after the catalog was read on it.
     fn usual_names(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The statement that sets a session up to run a plan whose steps are each
+    /// final, where there is no transaction to do that for.
+    fn for_session(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// What has to run right before and after a step, so that it doesn't change
+    /// more than it says.
+    fn around(&self, _step: &Step) -> Option<(&'static str, &'static str)> {
         None
     }
 

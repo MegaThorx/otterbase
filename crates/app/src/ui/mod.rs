@@ -22,7 +22,7 @@ pub use dialog::{ask_text, checkbox, dialog_footer, hold_focus};
 pub use dragged::{DragPreview, DraggedObject};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
 pub use grid::ResultGrid;
-pub use names::{dialect, sql_name};
+pub use names::{ddl, dialect, sql_name};
 pub use note::{banner, code_block, copy_button};
 pub use records::{
     Record, RecordColumn, RecordTable, RecordTableExt, record_key, record_table, record_view,

@@ -156,6 +156,22 @@ pub(super) fn parameters(filter: &str) -> String {
     )
 }
 
+/// Who may run or change which routine.
+pub(super) fn routine_privileges(filter: &str) -> String {
+    format!(
+        "select db, routine_name, routine_type, user, host, proc_priv from mysql.procs_priv \
+         where db {filter} order by user, host"
+    )
+}
+
+/// All views with this in their query.
+pub(super) fn views_with(condition: &str) -> String {
+    format!(
+        "select table_schema, table_name, view_definition from information_schema.views \
+         where table_schema not in ({SYSTEM}) and ({condition}) order by 1, 2"
+    )
+}
+
 pub(super) fn events(filter: &str) -> String {
     format!(
         "select event_schema, event_name, definer, event_type, execute_at, interval_value, \

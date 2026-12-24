@@ -34,7 +34,7 @@ pub(super) fn catalog(answers: &Answers, wanted: &Schemas) -> Catalog {
     });
     let mut schemas: Vec<_> = schemas.collect();
     schemas.sort_by(|a, b| a.name.cmp(&b.name));
-    if let Some(contents) = &answers.contents {
+    for contents in &answers.contents {
         fill(&mut schemas, contents, answers.is_maria);
     }
     Catalog {
@@ -143,11 +143,24 @@ fn fill(schemas: &mut [Schema], contents: &Contents, is_maria: bool) {
         let routine = (row.text(0), row.text(1), row.text(2));
         parameters.entry(routine).or_default().push(row);
     }
+    let mut granted: HashMap<_, Vec<Grant>> = HashMap::new();
+    for row in contents.routine_privileges.iter().flat_map(Rows::iter) {
+        // These don't keep the case of the name.
+        let routine = (row.text(0), row.text(1).to_lowercase(), row.text(2));
+        granted.entry(routine).or_default().extend(rights(row));
+    }
     for row in contents.routines.iter() {
         if let Some(schema) = find(schemas, row.text(0)) {
             let key = (row.text(0), row.text(1), row.text(2));
             let parameters = parameters.get(&key).map_or(&[][..], Vec::as_slice);
-            schema.routines.push(routine(row, parameters));
+            let mut routine = routine(row, parameters);
+            let key = (row.text(0), row.text(1).to_lowercase(), row.text(2));
+            routine.privileges = Privileges {
+                granted: granted.remove(&key).unwrap_or_default(),
+                unread: contents.routine_privileges.is_none(),
+                ..Privileges::default()
+            };
+            schema.routines.push(routine);
         }
     }
     for row in contents.events.iter() {
@@ -510,6 +523,21 @@ fn index(rows: &[Row<'_>], is_maria: bool) -> Index {
         valid: used,
         comment,
         columns: rows.iter().map(|row| row.string(4)).collect(),
+        keys: rows
+            .iter()
+            .map(|row| {
+                let part = index_part(*row, is_maria);
+                let descending = row.text(6) == "D";
+                IndexKey {
+                    expression: match descending {
+                        true => part.trim_end_matches(" DESC").to_owned(),
+                        false => part,
+                    },
+                    descending,
+                    ..IndexKey::default()
+                }
+            })
+            .collect(),
         definition,
         ..Index::default()
     }
@@ -860,6 +888,26 @@ fn grant(row: Row<'_>) -> Grant {
     }
 }
 
+/// Those of a routine come as one list, such as `Execute,Grant`.
+fn rights(row: Row<'_>) -> Vec<Grant> {
+    let list: Vec<_> = row.text(5).split(',').collect();
+    let role = match row.text(4).is_empty() {
+        true => row.text(3).to_owned(),
+        false => format!("{}@{}", row.text(3), row.text(4)),
+    };
+    let grantable = list.contains(&"Grant");
+    let rights = list.iter().filter(|right| !matches!(**right, "Grant" | ""));
+    let mut rights: Vec<_> = rights
+        .map(|right| Grant {
+            role: Some(role.clone()),
+            privilege: right.to_uppercase(),
+            grantable,
+        })
+        .collect();
+    rights.sort();
+    rights
+}
+
 /// `'root'@'%'` as it is in the list of roles.
 fn grantee(quoted: &str) -> String {
     let bare = quoted.strip_prefix('\'').and_then(|q| q.strip_suffix('\''));
@@ -911,7 +959,7 @@ fn roles(rows: &Roles) -> Vec<Role> {
                 memberships: memberships.collect(),
                 privileges: Privileges {
                     granted: granted.remove(&name).unwrap_or_default(),
-                    revoked: Vec::new(),
+                    ..Privileges::default()
                 },
                 can_login: row.bool(2),
                 superuser: row.bool(3),

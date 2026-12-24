@@ -72,7 +72,7 @@ mod tests {
         ] {
             let table = ObjectName::new("My shop", "orders");
             let text = template.text(ddl, "My shop", Some(&table));
-            let saved = save_text(dialect, None, &text, &Default::default()).unwrap();
+            let saved = save_text(dialect, ddl, None, &text, &Default::default()).unwrap();
             assert_eq!(saved.object.name.schema, "My shop", "{text}");
         }
     }

@@ -32,9 +32,7 @@ use crate::{
 /// Writes the SQL for changes. `None` for databases whose objects can't be
 /// changed here yet: nothing of this is offered for them.
 fn writer(connection: Uuid, cx: &App) -> Option<&'static dyn DdlWriter> {
-    ui::dialect(connection, cx)?
-        .ddl()
-        .filter(|ddl| ddl.can_alter())
+    ui::ddl(connection, cx).filter(|ddl| ddl.can_alter())
 }
 
 /// Says it for tabs that were opened all the same.

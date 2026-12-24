@@ -60,7 +60,10 @@ impl Place {
         let steps: Step = self.ddl.act(action);
         match steps.is_empty() {
             true => Err("This database can't do that.".into()),
-            false => Ok(Plan { steps }),
+            false => Ok(Plan {
+                steps,
+                delimiter: None,
+            }),
         }
     }
 
@@ -364,7 +367,10 @@ fn describe_database(
                     to: &about.name,
                 }));
             }
-            Ok(Plan { steps })
+            Ok(Plan {
+                steps,
+                delimiter: None,
+            })
         });
     ask(
         Ask {

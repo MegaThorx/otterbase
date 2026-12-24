@@ -21,7 +21,8 @@ use otterbase_core::{
     Dialect,
     catalog::{Catalog, Introspect, ObjectKind, ObjectRef},
     ddl::{
-        Baseline, ChangeOptions, Plan, TextPlan, definition, place_in_text, same_objects, save_text,
+        Baseline, ChangeOptions, DdlWriter, Plan, TextPlan, definition, place_in_text,
+        same_objects, save_text,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -264,6 +265,10 @@ impl DefinitionEditor {
         ui::dialect(self.connection?, cx)
     }
 
+    fn ddl(&self, cx: &App) -> Option<&'static dyn DdlWriter> {
+        super::writer(self.connection?, cx)
+    }
+
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.is_changed = self.editor.read(cx).value() != self.opened;
         self.mark(None, cx);
@@ -298,7 +303,7 @@ impl DefinitionEditor {
             return cx.notify();
         };
         let pending = open.introspect(Introspect::with_dependents(&object));
-        let dialect = open.dialect();
+        let ddl = open.ddl();
         let baseline = self.baseline.clone();
         let work = cx.spawn_in(window, async move |this, cx| {
             let result = pending.recv().await;
@@ -306,7 +311,7 @@ impl DefinitionEditor {
                 .background_spawn(async move {
                     match result {
                         Ok(Ok(catalog)) => {
-                            let text = definition(dialect, &catalog, &object);
+                            let text = ddl.and_then(|ddl| definition(ddl, &catalog, &object));
                             let is_same = baseline.is_some_and(|old| same_objects(&old, &catalog));
                             Ok((Arc::new(catalog), text, is_same))
                         }
@@ -368,7 +373,7 @@ impl DefinitionEditor {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, TextPlan, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(dialect) = self.dialect(cx) else {
+        let (Some(dialect), Some(ddl)) = (self.dialect(cx), self.ddl(cx)) else {
             return;
         };
         let connections = State::global(cx).connections.read(cx);
@@ -381,7 +386,7 @@ impl DefinitionEditor {
         let old = self.baseline.clone().zip(self.object.clone());
         let plan = cx.background_spawn(async move {
             let old = old.as_ref().map(|(catalog, object)| (&**catalog, object));
-            save_text(dialect, old, &text, &options)
+            save_text(dialect, ddl, old, &text, &options)
         });
         self.planning = Some(cx.spawn_in(window, async move |this, cx| {
             let plan = plan.await;
@@ -555,10 +560,8 @@ impl DefinitionEditor {
     pub(super) fn keep_mine(&mut self, cx: &mut Context<Self>) {
         if let Some(now) = self.theirs.take() {
             let object = self.object.clone();
-            let dialect = self.dialect(cx);
-            let there = object
-                .zip(dialect)
-                .and_then(|(o, d)| definition(d, &now, &o));
+            let ddl = self.ddl(cx);
+            let there = object.zip(ddl).and_then(|(o, d)| definition(d, &now, &o));
             match there {
                 Some(text) => {
                     self.opened = text.into();
@@ -580,12 +583,11 @@ impl DefinitionEditor {
     }
 
     fn show_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(now), Some(object), Some(dialect)) =
-            (&self.theirs, &self.object, self.dialect(cx))
+        let (Some(now), Some(object), Some(ddl)) = (&self.theirs, &self.object, self.ddl(cx))
         else {
             return;
         };
-        let text = definition(dialect, now, object);
+        let text = definition(ddl, now, object);
         let text = text.unwrap_or_else(|| "-- It doesn't exist any longer.".into());
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)

@@ -335,6 +335,7 @@ impl<'a> Writer<'a> {
         self.steps.sort_by_key(|(stage, _)| *stage);
         Plan {
             steps: self.steps.into_iter().map(|(_, step)| step).collect(),
+            delimiter: None,
         }
     }
 
@@ -350,7 +351,7 @@ impl<'a> Writer<'a> {
         let step = PlanStep {
             step,
             warnings,
-            alone: false,
+            ..PlanStep::new(ObjectRef::schema(""), "")
         };
         self.steps.push((stage, step));
     }
@@ -685,6 +686,7 @@ mod tests {
                 grant(Some("Ann"), "UPDATE", false),
             ],
             revoked: vec![grant(None, "EXECUTE", false)],
+            unread: false,
         };
         writer.privileges(Stage::Create, "x", &privileges);
         let sql: Vec<_> = writer

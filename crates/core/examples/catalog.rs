@@ -63,7 +63,7 @@ fn main() {
         println!("{tables} relations{with} in {elapsed:.0?}, of which queries {on_server:.0?}");
         if definitions {
             let started = Instant::now();
-            let ddl = connection.dialect().ddl().unwrap();
+            let ddl = connection.ddl().unwrap();
             let script = ddl.create_all(&catalog, Options::default()).to_string();
             println!(
                 "{} KB of DDL in {:.0?}",

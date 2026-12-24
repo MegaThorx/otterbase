@@ -338,7 +338,7 @@ impl ObjectTab {
         else {
             return;
         };
-        let Some(writer) = ui::dialect(connection, cx).and_then(|dialect| dialect.ddl()) else {
+        let Some(writer) = ui::ddl(connection, cx) else {
             return;
         };
         let (catalog, options) = (catalog.clone(), self.options);

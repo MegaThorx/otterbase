@@ -54,9 +54,10 @@ fn shown(plan: &Plan) -> Vec<Shown> {
         for warning in &step.warnings {
             let level = match warning {
                 Warning::LosesData(_) => Level::Danger,
-                Warning::MayFail(_) | Warning::Rewrites | Warning::OutsideTransaction => {
-                    Level::Warning
-                }
+                Warning::MayFail(_)
+                | Warning::Rewrites
+                | Warning::Copies { .. }
+                | Warning::OutsideTransaction => Level::Warning,
                 Warning::Scans | Warning::BlocksWrites | Warning::Note(_) => Level::Note,
             };
             all.push(Shown {

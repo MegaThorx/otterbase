@@ -11,7 +11,7 @@ mod vocabulary;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{QueryError, TypeCategory, catalog::ObjectName, ddl::DdlWriter};
+use crate::{QueryError, ServerInfo, TypeCategory, catalog::ObjectName, ddl::DdlWriter};
 
 pub use class::StatementClass;
 pub use lexer::{LexRules, Token, TokenKind, tokens};
@@ -196,6 +196,12 @@ pub trait Dialect: Send + Sync + 'static {
     /// Writes the statements that create things, if that is supported.
     fn ddl(&self) -> Option<&'static dyn DdlWriter> {
         None
+    }
+
+    /// The same for a server that is known. Some speak the same language but
+    /// differ in what they can change, and how.
+    fn ddl_for(&self, _server: &ServerInfo) -> Option<&'static dyn DdlWriter> {
+        self.ddl()
     }
 
     /// The name as it is if that is unambiguous, quoted otherwise.

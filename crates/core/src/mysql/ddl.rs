@@ -4,22 +4,100 @@
 //! Running a script on a server without these databases gives the same catalog
 //! again; `tests/mysql/ddl.rs` checks that.
 
+mod action;
+mod alter;
+mod objects;
+mod parts;
+mod project;
+mod table;
+
 use std::collections::{HashMap, HashSet};
 
 use super::dialect::{MySqlDialect, RULES};
 use crate::{
     Dialect as _,
     catalog::*,
-    ddl::{DdlWriter, Options, Script, Step, order},
+    ddl::{
+        Action, Change, DdlWriter, Options, Part, Plan, PlanStep, Renames, RoutineHeader, Script,
+        Step, TextChange, TextHeader, order,
+    },
     dialect::{Token, TokenKind, tokens},
 };
+use project::{Names, Reach};
 
 /// In [`Relation::options`]: old rows are kept.
 pub(super) const VERSIONED: &str = "WITH SYSTEM VERSIONING";
 /// In [`Column::options`]: but not because of this column.
 pub(super) const NOT_VERSIONED: &str = "WITHOUT SYSTEM VERSIONING";
 
-pub struct MySqlDdl;
+/// The usual ones first, and what only MariaDB has last.
+const TYPES: [&str; 41] = [
+    "int",
+    "bigint",
+    "varchar(255)",
+    "text",
+    "tinyint(1)",
+    "decimal(10,2)",
+    "datetime",
+    "timestamp",
+    "date",
+    "json",
+    "int unsigned",
+    "bigint unsigned",
+    "tinyint",
+    "smallint",
+    "mediumint",
+    "double",
+    "float",
+    "char(1)",
+    "tinytext",
+    "mediumtext",
+    "longtext",
+    "enum('a','b')",
+    "set('a','b')",
+    "time",
+    "year",
+    "binary(16)",
+    "varbinary(255)",
+    "blob",
+    "tinyblob",
+    "mediumblob",
+    "longblob",
+    "bit(1)",
+    "geometry",
+    "point",
+    "linestring",
+    "polygon",
+    "geometrycollection",
+    "uuid",
+    "inet4",
+    "inet6",
+    "vector(4)",
+];
+const ONLY_MARIADB: usize = 4;
+
+/// Otherwise a change waits for a year while somebody reads the table, and
+/// everybody else waits behind it.
+const FOR_SESSION: &str = "set session lock_wait_timeout = \
+     cast(least(@@session.lock_wait_timeout, 10) as signed), \
+     session innodb_lock_wait_timeout = \
+     cast(least(@@session.innodb_lock_wait_timeout, 10) as signed)";
+
+/// Without strict mode, a value that doesn't fit is changed until it does.
+/// Only for tables, as routines and the like keep the mode they are made in.
+const STRICTLY: (&str, &str) = (
+    "set @otterbase_sql_mode = @@session.sql_mode, \
+     session sql_mode = concat(@@session.sql_mode, ',STRICT_ALL_TABLES')",
+    "set session sql_mode = @otterbase_sql_mode",
+);
+
+/// For one of the two servers.
+pub struct MySqlDdl {
+    is_maria: bool,
+}
+
+pub(super) static MYSQL: MySqlDdl = MySqlDdl { is_maria: false };
+pub(super) static MARIADB: MySqlDdl = MySqlDdl { is_maria: true };
 
 impl DdlWriter for MySqlDdl {
     fn create(&self, catalog: &Catalog, object: &ObjectRef, options: Options) -> Option<Script> {
@@ -62,40 +140,7 @@ impl DdlWriter for MySqlDdl {
     }
 
     fn drop(&self, object: &ObjectRef) -> String {
-        let name = qualified(&object.name);
-        let detail = object.detail.as_deref().unwrap_or_default();
-        let part = quoted(detail);
-        match object.kind {
-            ObjectKind::Schema | ObjectKind::Database => {
-                format!("DROP DATABASE {}", quoted(object.short_name()))
-            }
-            ObjectKind::Relation(RelationKind::View) => format!("DROP VIEW {name}"),
-            ObjectKind::Relation(_) => format!("DROP TABLE {name}"),
-            ObjectKind::Column => format!("ALTER TABLE {name} DROP COLUMN {part}"),
-            ObjectKind::Constraint | ObjectKind::Index if detail == "PRIMARY" => {
-                format!("ALTER TABLE {name} DROP PRIMARY KEY")
-            }
-            ObjectKind::Constraint => format!("ALTER TABLE {name} DROP CONSTRAINT {part}"),
-            ObjectKind::ForeignKey => format!("ALTER TABLE {name} DROP FOREIGN KEY {part}"),
-            ObjectKind::Index => format!("DROP INDEX {part} ON {name}"),
-            ObjectKind::Trigger => {
-                let trigger = ObjectName::new(object.name.schema.clone(), detail);
-                format!("DROP TRIGGER {}", qualified(&trigger))
-            }
-            ObjectKind::Routine(RoutineKind::Procedure) => format!("DROP PROCEDURE {name}"),
-            ObjectKind::Routine(_) => format!("DROP FUNCTION {name}"),
-            ObjectKind::Event => format!("DROP EVENT {name}"),
-            ObjectKind::Role => {
-                let word = if is_user(&object.name.name) {
-                    "USER"
-                } else {
-                    "ROLE"
-                };
-                format!("DROP {word} {}", account(&object.name.name))
-            }
-            // The rest is something that neither server has.
-            kind => format!("DROP {} {name}", kind.label().to_uppercase()),
-        }
+        drop(object)
     }
 
     fn column(&self, column: &Column) -> String {
@@ -104,6 +149,84 @@ impl DdlWriter for MySqlDdl {
 
     fn name(&self, name: &ObjectName) -> String {
         qualified(name)
+    }
+
+    fn can_alter(&self) -> bool {
+        true
+    }
+
+    fn alter(&self, change: Change<'_>) -> Option<Plan> {
+        Some(alter::alter(change, self.is_maria))
+    }
+
+    fn act(&self, action: &Action<'_>) -> Vec<PlanStep> {
+        action::act(action)
+    }
+
+    fn rename(&self, catalog: &Catalog, renames: &Renames) -> Catalog {
+        Names::new(renames, self.is_maria).project(catalog, Reach::All)
+    }
+
+    fn text_header(&self, sql: &str) -> Option<TextHeader> {
+        objects::text_header(sql)
+    }
+
+    fn save_text(&self, change: &TextChange<'_>) -> Option<Result<Plan, String>> {
+        Some(objects::save_text(change, self.is_maria))
+    }
+
+    fn type_names(&self) -> &'static [&'static str] {
+        match self.is_maria {
+            true => &TYPES[..],
+            false => &TYPES[..TYPES.len() - ONLY_MARIADB],
+        }
+    }
+
+    fn index_methods(&self) -> &'static [&'static str] {
+        match self.is_maria {
+            true => &["btree", "hash", "fulltext", "spatial", "vector"],
+            false => &["btree", "hash", "fulltext", "spatial"],
+        }
+    }
+
+    fn define(&self, part: Part<'_>) -> String {
+        match part {
+            Part::ForeignKey(key) => parts::foreign_key(key),
+            Part::Constraint(constraint) => parts::constraint(constraint),
+            Part::Index(table, index) => parts::index(table, index, self.is_maria),
+            // Neither server has them.
+            Part::Policy(..) => String::new(),
+        }
+    }
+
+    fn canonical_type(&self, name: &str) -> String {
+        parts::canonical_type(name, self.is_maria)
+    }
+
+    fn plain_name(&self, expression: &str) -> Option<String> {
+        parts::plain_name(expression)
+    }
+
+    fn index_keys(&self, sql: &str) -> Vec<IndexKey> {
+        parts::index_keys(sql)
+    }
+
+    fn index_key(&self, key: &IndexKey) -> String {
+        parts::index_key(key)
+    }
+
+    fn routine_header(&self, sql: &str) -> Option<RoutineHeader> {
+        parts::routine_header(sql)
+    }
+
+    fn for_session(&self) -> Option<&'static str> {
+        Some(FOR_SESSION)
+    }
+
+    fn around(&self, step: &Step) -> Option<(&'static str, &'static str)> {
+        let word = step.sql.split(' ').take(2).collect::<Vec<_>>().join(" ");
+        let is_table = matches!(word.as_str(), "ALTER TABLE" | "CREATE TABLE");
+        is_table.then_some(STRICTLY)
     }
 
     fn read_name(&self, sql: &str) -> Option<ObjectName> {
@@ -121,6 +244,43 @@ impl DdlWriter for MySqlDdl {
             }
             _ => None,
         }
+    }
+}
+
+fn drop(object: &ObjectRef) -> String {
+    let name = qualified(&object.name);
+    let detail = object.detail.as_deref().unwrap_or_default();
+    let part = quoted(detail);
+    match object.kind {
+        ObjectKind::Schema | ObjectKind::Database => {
+            format!("DROP DATABASE {}", quoted(object.short_name()))
+        }
+        ObjectKind::Relation(RelationKind::View) => format!("DROP VIEW {name}"),
+        ObjectKind::Relation(_) => format!("DROP TABLE {name}"),
+        ObjectKind::Column => format!("ALTER TABLE {name} DROP COLUMN {part}"),
+        ObjectKind::Constraint | ObjectKind::Index if detail == "PRIMARY" => {
+            format!("ALTER TABLE {name} DROP PRIMARY KEY")
+        }
+        ObjectKind::Constraint => format!("ALTER TABLE {name} DROP CONSTRAINT {part}"),
+        ObjectKind::ForeignKey => format!("ALTER TABLE {name} DROP FOREIGN KEY {part}"),
+        ObjectKind::Index => format!("DROP INDEX {part} ON {name}"),
+        ObjectKind::Trigger => {
+            let trigger = ObjectName::new(object.name.schema.clone(), detail);
+            format!("DROP TRIGGER {}", qualified(&trigger))
+        }
+        ObjectKind::Routine(RoutineKind::Procedure) => format!("DROP PROCEDURE {name}"),
+        ObjectKind::Routine(_) => format!("DROP FUNCTION {name}"),
+        ObjectKind::Event => format!("DROP EVENT {name}"),
+        ObjectKind::Role => {
+            let word = if is_user(&object.name.name) {
+                "USER"
+            } else {
+                "ROLE"
+            };
+            format!("DROP {word} {}", account(&object.name.name))
+        }
+        // The rest is something that neither server has.
+        kind => format!("DROP {} {name}", kind.label().to_uppercase()),
     }
 }
 
@@ -151,6 +311,57 @@ struct Writer {
     object: ObjectRef,
 }
 
+/// Puts statements between the steps that set the session to what each of them
+/// needs, and back at the end.
+fn with_settings<T>(
+    all: Vec<(T, Settings)>,
+    object: impl Fn(&T) -> &ObjectRef,
+    make: impl Fn(ObjectRef, String) -> T,
+) -> Vec<T> {
+    let mut used: Vec<String> = Vec::new();
+    for (name, _) in all.iter().flat_map(|(_, settings)| settings) {
+        if !used.contains(name) {
+            used.push(name.clone());
+        }
+    }
+    let list = |write: &dyn Fn(&String) -> String| {
+        let parts: Vec<_> = used.iter().map(write).collect();
+        format!("SET {}", parts.join(", "))
+    };
+    let restore = list(&|name| format!("{name} = @old_{name}"));
+    let mut keep = Some(list(&|name| format!("@old_{name} = @@{name}")));
+
+    let mut steps: Vec<T> = Vec::with_capacity(all.len());
+    let mut current: HashMap<String, String> = HashMap::new();
+    for (step, settings) in all {
+        let mut changes = Vec::new();
+        for (name, value) in settings {
+            if current.get(&name) != Some(&value) {
+                changes.push(format!("{name} = {}", literal(&value)));
+                current.insert(name, value);
+            }
+        }
+        if !changes.is_empty() {
+            let object = object(&step).clone();
+            steps.extend(keep.take().map(|sql| make(object.clone(), sql)));
+            steps.push(make(object, format!("SET {}", changes.join(", "))));
+        }
+        steps.push(step);
+    }
+    if let (false, Some(last)) = (used.is_empty(), steps.last()) {
+        let object = object(last).clone();
+        steps.push(make(object, restore));
+    }
+    steps
+}
+
+/// Something that none of the statements has in it.
+fn free_delimiter<'a>(statements: impl Iterator<Item = &'a str> + Clone) -> Option<&'static str> {
+    let ends = ["//", "$$", ";;", "//$$//", "$$//$$"];
+    let is_free = |end: &&str| !statements.clone().any(|sql| sql.contains(*end));
+    ends.into_iter().find(is_free)
+}
+
 impl Writer {
     fn new(options: Options) -> Self {
         Self {
@@ -179,51 +390,14 @@ impl Writer {
     fn finish(mut self) -> Script {
         // The sort keeps the order within a stage.
         self.steps.sort_by_key(|(stage, ..)| *stage);
-        let mut used: Vec<&str> = Vec::new();
-        for (name, _) in self.steps.iter().flat_map(|(_, _, settings)| settings) {
-            if !used.contains(&name.as_str()) {
-                used.push(name);
-            }
-        }
-        let list = |write: &dyn Fn(&&str) -> String| {
-            let parts: Vec<_> = used.iter().map(write).collect();
-            format!("SET {}", parts.join(", "))
-        };
-        let keep = list(&|name| format!("@old_{name} = @@{name}"));
-        let restore = list(&|name| format!("{name} = @old_{name}"));
-        let mut restore = (!used.is_empty()).then_some(restore);
-        let mut keep = restore.is_some().then_some(keep);
-
-        let mut steps: Vec<Step> = Vec::with_capacity(self.steps.len());
-        let mut current: HashMap<String, String> = HashMap::new();
-        for (_, step, settings) in self.steps {
-            let mut changes = Vec::new();
-            for (name, value) in settings {
-                if current.get(&name) != Some(&value) {
-                    changes.push(format!("{name} = {}", MySqlDialect.quote_literal(&value)));
-                    current.insert(name, value);
-                }
-            }
-            if !changes.is_empty() {
-                let object = step.object.clone();
-                steps.extend(keep.take().map(|sql| Step {
-                    object: object.clone(),
-                    sql,
-                }));
-                let sql = format!("SET {}", changes.join(", "));
-                steps.push(Step { object, sql });
-            }
-            steps.push(step);
-        }
-        if let (Some(sql), Some(last)) = (restore.take(), steps.last()) {
-            let object = last.object.clone();
-            steps.push(Step { object, sql });
-        }
-        // Something that none of the statements has in it.
-        let ends = ["//", "$$", ";;", "//$$//", "$$//$$"];
-        let is_free = |end: &&str| !steps.iter().any(|step| step.sql.contains(*end));
+        let steps = self.steps.into_iter();
+        let steps = with_settings(
+            steps.map(|(_, step, settings)| (step, settings)).collect(),
+            |step| &step.object,
+            |object, sql| Step { object, sql },
+        );
         Script {
-            delimiter: ends.into_iter().find(is_free),
+            delimiter: free_delimiter(steps.iter().map(|step| step.sql.as_str())),
             steps,
         }
     }
@@ -310,10 +484,10 @@ impl Writer {
         let checks = table.constraints.iter();
         let checks = checks.filter(|c| c.kind == ConstraintKind::Check && !is_inline(c));
         let checks = checks.map(|check| (&check.name, &check.definition));
-        lines.extend(checks.map(|(name, sql)| format!("CONSTRAINT {} {sql}", quoted(name))));
+        lines.extend(checks.map(|(name, sql)| format!("{}{sql}", constraint_name(name))));
         let foreign = table.foreign_keys.iter();
         let foreign: Vec<_> = foreign
-            .map(|key| format!("CONSTRAINT {} {}", quoted(&key.name), key.definition))
+            .map(|key| format!("{}{}", constraint_name(&key.name), key.definition))
             .collect();
         if single {
             lines.extend(foreign.iter().cloned());
@@ -557,6 +731,14 @@ impl Writer {
     }
 }
 
+/// `` CONSTRAINT `name` `` with a space behind it, or nothing.
+fn constraint_name(name: &str) -> String {
+    match name.is_empty() {
+        true => String::new(),
+        false => format!("CONSTRAINT {} ", quoted(name)),
+    }
+}
+
 /// Whether a check was written along with a column of the same name.
 fn is_inline(check: &Constraint) -> bool {
     check.kind == ConstraintKind::Check && check.columns == [check.name.as_str()]
@@ -622,7 +804,11 @@ fn column(column: &Column, check: Option<&Constraint>, comments: bool) -> String
 
 /// An index as it stands in `CREATE TABLE`.
 fn key(table: &Relation, index: &Index, comments: bool) -> String {
-    let name = quoted(&index.name);
+    // Without one, the server thinks of something.
+    let name = match index.name.is_empty() {
+        true => String::new(),
+        false => format!("{} ", quoted(&index.name)),
+    };
     // Behind the name of the table, in whatever form.
     let start = tokens(&index.definition, &RULES)
         .map(|token| token.range)
@@ -643,11 +829,11 @@ fn key(table: &Relation, index: &Index, comments: bool) -> String {
     let rest = rest.replacen(usual, "", 1);
     match (index.primary, index.unique, index.method.as_str()) {
         (true, ..) => format!("PRIMARY KEY {rest}"),
-        (_, true, _) => format!("UNIQUE KEY {name} {rest}"),
+        (_, true, _) => format!("UNIQUE KEY {name}{rest}"),
         (_, _, method @ ("fulltext" | "spatial" | "vector")) => {
-            format!("{} KEY {name} {rest}", method.to_uppercase())
+            format!("{} KEY {name}{rest}", method.to_uppercase())
         }
-        _ => format!("KEY {name} {rest}"),
+        _ => format!("KEY {name}{rest}"),
     }
 }
 
@@ -841,10 +1027,10 @@ mod tests {
             ("ü", "1"),
         ] {
             let name = ObjectName::new(schema, name);
-            assert_eq!(MySqlDdl.read_name(&MySqlDdl.name(&name)), Some(name));
+            assert_eq!(MYSQL.read_name(&MYSQL.name(&name)), Some(name));
         }
-        assert_eq!(MySqlDdl.name(&ObjectName::new("s", "a`b")), "`s`.`a``b`");
-        let read = |sql: &str| MySqlDdl.read_name(sql);
+        assert_eq!(MYSQL.name(&ObjectName::new("s", "a`b")), "`s`.`a``b`");
+        let read = |sql: &str| MYSQL.read_name(sql);
         assert_eq!(
             read("shop . `order`"),
             Some(ObjectName::new("shop", "order"))

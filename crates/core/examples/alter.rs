@@ -23,7 +23,7 @@ fn main() {
     let profile = ConnectionProfile::new(params);
     let connection = core.open(&profile, credentials).recv_blocking();
     let connection = connection.unwrap().unwrap();
-    let ddl = connection.dialect().ddl().unwrap();
+    let ddl = connection.ddl().unwrap();
     let read = |what: Introspect| {
         let read = connection.introspect(what).recv_blocking();
         read.unwrap().unwrap()

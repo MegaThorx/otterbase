@@ -77,13 +77,20 @@ impl<'a> Opened<'a> {
 
     fn text(&self) -> String {
         let dialect = self.shop.server.admin.dialect();
-        definition(dialect, &self.catalog, &self.object).unwrap()
+        definition(dialect.ddl().unwrap(), &self.catalog, &self.object).unwrap()
     }
 
     fn plan(&self, text: &str) -> TextPlan {
         let options = self.options();
         let dialect = self.shop.server.admin.dialect();
-        save_text(dialect, Some((&self.catalog, &self.object)), text, &options).unwrap()
+        save_text(
+            dialect,
+            dialect.ddl().unwrap(),
+            Some((&self.catalog, &self.object)),
+            text,
+            &options,
+        )
+        .unwrap()
     }
 
     fn options(&self) -> ChangeOptions {
@@ -260,13 +267,21 @@ fn text_that_makes_no_sense_is_refused() {
             "create function shop.a() returns int language sql as 'select 1'",
         ] {
             assert!(
-                save_text(dialect, old, text, &opened.options()).is_err(),
+                save_text(
+                    dialect,
+                    dialect.ddl().unwrap(),
+                    old,
+                    text,
+                    &opened.options()
+                )
+                .is_err(),
                 "{text}"
             );
         }
         assert!(
             save_text(
                 dialect,
+                dialect.ddl().unwrap(),
                 None,
                 "create view a as select 1",
                 &opened.options()
@@ -275,6 +290,7 @@ fn text_that_makes_no_sense_is_refused() {
         );
         let new = save_text(
             dialect,
+            dialect.ddl().unwrap(),
             None,
             "create view shop.a as select 1;",
             &opened.options(),
@@ -284,6 +300,7 @@ fn text_that_makes_no_sense_is_refused() {
         // It is already there, and nothing is replaced without asking.
         let new = save_text(
             dialect,
+            dialect.ddl().unwrap(),
             None,
             "create view shop.a as select 1",
             &opened.options(),
@@ -496,6 +513,7 @@ fn actions_work() {
         let act = |action: Action| {
             let plan = Plan {
                 steps: shop.ddl.act(&action),
+                delimiter: None,
             };
             shop.run(plan.clone(), None)
                 .unwrap_or_else(|e| panic!("{e}\n{plan}"));
@@ -598,6 +616,7 @@ fn actions_work() {
                 object: &doubled,
                 cascade: false,
             }),
+            delimiter: None,
         };
         assert!(shop.run(kept, None).is_err());
         act(Action::Drop {
