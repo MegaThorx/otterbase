@@ -27,6 +27,8 @@ use crate::{QueryError, session::Status, transport::BoxIo};
 pub(super) const QUERY: u8 = 0x03;
 pub(super) const PING: u8 = 0x0e;
 const QUIT: u8 = 0x01;
+/// Chooses the database.
+pub(super) const INIT_DB: u8 = 0x02;
 
 const CHUNK: usize = 64 << 10;
 

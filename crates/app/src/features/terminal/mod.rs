@@ -13,6 +13,7 @@ mod view;
 use std::path::PathBuf;
 
 use gpui_kit::{App, Window};
+use otterbase_core::{client::ClientProgram, driver};
 use uuid::Uuid;
 
 pub use panel::Terminals;
@@ -23,8 +24,10 @@ use crate::{
     state::State,
 };
 
-/// Where `psql` and its kind are looked for. Empty for the usual places.
+/// Where the program of each driver is looked for. Empty for the usual places.
 static PROGRAMS: Setting<String> = Setting::new("terminal.programs", String::new());
+static MYSQL_PROGRAMS: Setting<String> = Setting::new("terminal.programs.mysql", String::new());
+const USUAL: &str = "Where this command line program is. Empty to look in the usual places.";
 
 pub fn register(registry: &mut Registry) {
     registry.tool::<Terminals>();
@@ -68,11 +71,10 @@ pub fn register(registry: &mut Registry) {
         |node, window, cx| open(Some(node.connection()), window, cx),
     ));
     registry.setting(SettingRow::new("Terminal", |_| {
-        text(
-            &PROGRAMS,
-            "Folder of psql",
-            "Where the command line programs of the database are. Empty to look in the usual places.",
-        )
+        text(&PROGRAMS, "Folder of psql", USUAL)
+    }));
+    registry.setting(SettingRow::new("Terminal", |_| {
+        text(&MYSQL_PROGRAMS, "Folder of mysql or mariadb", USUAL)
     }));
 }
 
@@ -80,16 +82,24 @@ fn active(cx: &App) -> Option<Uuid> {
     State::global(cx).connections.read(cx).active()
 }
 
-/// The name of the program that belongs to the database of a connection.
-fn client(connection: Uuid, cx: &App) -> Option<&'static str> {
+/// The program that belongs to the database of a connection, and its name.
+fn client(connection: Uuid, cx: &App) -> Option<(&'static dyn ClientProgram, &'static str)> {
     let connections = State::global(cx).connections.read(cx);
     let driver = &connections.profile(connection)?.params.driver;
-    let driver = otterbase_core::driver::by_id(driver)?;
-    driver.client().map(|client| client.name())
+    let client = driver::by_id(driver)?.client()?;
+    let name = match connections.connection(connection) {
+        Some(open) => client.name_for(open.server()),
+        None => client.name(),
+    };
+    Some((client, name))
 }
 
-fn programs(cx: &App) -> Option<PathBuf> {
-    let folder = PROGRAMS.get(cx);
+fn programs(connection: Uuid, cx: &App) -> Option<PathBuf> {
+    let connections = State::global(cx).connections.read(cx);
+    let folder = match connections.profile(connection)?.params.driver.as_str() {
+        "mysql" => MYSQL_PROGRAMS.get(cx),
+        _ => PROGRAMS.get(cx),
+    };
     (!folder.is_empty()).then(|| folder.into())
 }
 

@@ -82,7 +82,7 @@ impl Terminals {
         let session = match connection {
             Some(id) => {
                 let opened = connections.update(cx, |connections, cx| connections.open(id, cx));
-                let (folder, install) = (programs(cx), install.clone());
+                let (folder, install) = (programs(id, cx), install.clone());
                 let app = cx.to_async();
                 let start = async move {
                     let connection = match opened.recv().await {
@@ -153,10 +153,12 @@ impl Terminals {
             id: next.unwrap_or_default(),
             view: cx.new(|cx| TerminalView::new(session, window, cx)),
             title: match (&profile, connection.and_then(|id| client(id, cx))) {
-                (Some(profile), Some(name)) if !profile.name.is_empty() => {
+                (Some(profile), Some((_, name))) if !profile.name.is_empty() => {
                     format!("{name}: {}", profile.name).into()
                 }
-                (Some(profile), Some(name)) => format!("{name}: {}", profile.params.label()).into(),
+                (Some(profile), Some((_, name))) => {
+                    format!("{name}: {}", profile.params.label()).into()
+                }
                 _ => "Shell".into(),
             },
             environment: profile.as_ref().map(|p| p.environment).unwrap_or_default(),
@@ -202,7 +204,7 @@ impl Terminals {
             let theme = cx.theme();
             let is_shown = ix == self.shown;
             let title = open.view.read(cx).session.read(cx).title.clone();
-            // A shell says where it is. What `psql` runs in is known better.
+            // A shell says where it is. What a program is on is known better.
             let title = title.filter(|_| open.connection.is_none());
             h_flex()
                 .id(("terminal", open.id))
@@ -309,6 +311,8 @@ impl Terminals {
             Run::Failed(error) => error.clone(),
         };
         let install = open.install.read(cx).clone();
+        let origin = open.connection.and_then(|id| client(id, cx));
+        let origin = origin.map_or("the database", |(client, _)| client.comes_with());
         let theme = cx.theme();
         let again = Button::new("again")
             .label("Start again")
@@ -330,10 +334,10 @@ impl Terminals {
             )
             .children(install.map(|install| match install.is_empty() {
                 true => div()
-                    .child(
-                        "It comes with PostgreSQL. If you have it already, choose its folder in \
-                         the settings.",
-                    )
+                    .child(format!(
+                        "It comes with {origin}. If you have it already, choose its folder in the \
+                         settings.",
+                    ))
                     .into_any_element(),
                 false => v_flex()
                     .gap_1()
@@ -358,7 +362,7 @@ impl Terminals {
     }
 
     fn empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let connection = active(cx).and_then(|id| Some((id, client(id, cx)?)));
+        let connection = active(cx).and_then(|id| Some((id, client(id, cx)?.1)));
         let start =
             |id: &'static str, label: SharedString, of: Option<Uuid>, cx: &mut Context<Self>| {
                 Button::new(id)
@@ -394,6 +398,10 @@ fn test_environment() -> HashMap<String, String> {
             ("HISTFILE", "/dev/null"),
             ("PSQL_HISTORY", "/dev/null"),
             ("PSQLRC", "/dev/null"),
+            ("MYSQL_HISTFILE", "/dev/null"),
+            ("MARIADB_HISTFILE", "/dev/null"),
+            // Nothing of the user's is read from there.
+            ("HOME", "/nowhere"),
             ("ENV", "/dev/null"),
             ("PS1", "$ "),
         ],
@@ -408,7 +416,7 @@ fn test_environment() -> HashMap<String, String> {
 /// What can be started now.
 fn choices(menu: PopupMenu, cx: &App) -> PopupMenu {
     let connections = State::global(cx).connections.read(cx);
-    let name = active(cx).and_then(|id| Some((id, client(id, cx)?)));
+    let name = active(cx).and_then(|id| Some((id, client(id, cx)?.1)));
     let menu = match name {
         Some((id, name)) => {
             let profile = connections.profile(id);

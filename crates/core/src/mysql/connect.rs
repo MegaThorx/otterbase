@@ -119,6 +119,37 @@ pub(super) async fn stream(
     Ok(entered.channel.into_inner().0)
 }
 
+/// A stream after the login, for a program that somebody types into.
+pub(super) struct Lent {
+    pub channel: Channel,
+    /// The server's number for the session.
+    pub id: u64,
+}
+
+/// Like [`stream`], but the session reads SQL the way the server is set up,
+/// not the way the editor needs it.
+pub(super) async fn lend(
+    params: &ConnectionParams,
+    access: &Access,
+    transport: &Arc<dyn Transport>,
+    wire: CapabilityFlags,
+) -> Result<Lent, ConnectError> {
+    let Entered {
+        mut channel,
+        greeting,
+        ..
+    } = enter(params, access, transport, Some(wire)).await?;
+    let modes = MySqlDialect.quote_literal(&greeting.modes);
+    let sql = format!("set session sql_mode = {modes}");
+    execute(&mut channel, &sql)
+        .await
+        .map_err(|error| ConnectError::new(ConnectErrorKind::Server, error.message))?;
+    Ok(Lent {
+        channel,
+        id: greeting.id,
+    })
+}
+
 /// Somebody who got in.
 struct Entered {
     channel: Channel,
@@ -313,6 +344,8 @@ pub(super) struct Greeting {
     pub id: u64,
     /// Tells this server from another one behind the same address.
     pub identity: String,
+    /// The `sql_mode` before we changed it.
+    modes: String,
 }
 
 /// Tells one server from another. Both names can be read by everyone.
@@ -341,8 +374,8 @@ async fn set_up(
     let mut next = || cells.next().unwrap_or_default();
     let (version, id, identity, modes, idle) = (next(), next(), next(), next(), next());
 
-    let modes = MySqlDialect.quote_literal(&readable_modes(&modes));
-    execute(channel, &format!("set session sql_mode = {modes}"))
+    let readable = MySqlDialect.quote_literal(&readable_modes(&modes));
+    execute(channel, &format!("set session sql_mode = {readable}"))
         .await
         .map_err(rejected)?;
     // Not every server or proxy lets us, and most results don't need it.
@@ -362,6 +395,7 @@ async fn set_up(
         info: server_info(&version),
         id: id.parse().unwrap_or_default(),
         identity,
+        modes,
     })
 }
 

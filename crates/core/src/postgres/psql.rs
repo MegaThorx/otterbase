@@ -23,6 +23,10 @@ impl ClientProgram for Psql {
         NAME
     }
 
+    fn comes_with(&self) -> &'static str {
+        "PostgreSQL"
+    }
+
     async fn prepare(
         &self,
         connection: &Connection,

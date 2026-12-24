@@ -1,13 +1,14 @@
 use std::time::Duration;
 
 use gpui_kit::{ClipboardItem, Entity, Focusable as _, TestAppContext};
+use otterbase_core::{ConnectionProfile, parse_url};
 use otterbase_store::Store;
 
 use super::{Terminals, open, session::Session, session::State, view::TerminalView};
 use crate::{
     registry::commands,
     shell,
-    tests::{TestApp, connect},
+    tests::{TestApp, connect, connect_to},
 };
 
 fn start_shell(app: &mut TestApp) -> Entity<TerminalView> {
@@ -190,6 +191,30 @@ fn psql_connects_and_a_missing_one_is_explained(cx: &mut TestAppContext) {
     app.input("select 40 + 2 as answer;\r");
     wait_for(&mut app, "42");
     assert!(text(&mut app).contains("answer"));
+}
+
+/// Each server with the program that belongs to it.
+#[gpui_kit::test]
+fn mysql_and_mariadb_connect(cx: &mut TestAppContext) {
+    let Some(folders) = std::env::var_os("OTTERBASE_TEST_MYSQL_TOOLS") else {
+        return eprintln!("SKIPPED: OTTERBASE_TEST_MYSQL_TOOLS is not set");
+    };
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    for (at, name) in ["MYSQL", "MARIADB"].into_iter().enumerate() {
+        let Ok(url) = std::env::var(format!("OTTERBASE_TEST_{name}_URL")) else {
+            eprintln!("SKIPPED: OTTERBASE_TEST_{name}_URL is not set");
+            continue;
+        };
+        let id = connect_to(&mut app, ConnectionProfile::new(parse_url(&url).unwrap().0));
+        let folder = std::env::split_paths(&folders).nth(at).unwrap();
+        let folder = folder.to_str().unwrap().to_owned();
+        app.update(|_, cx| super::MYSQL_PROGRAMS.set(folder, cx));
+        app.update(|window, cx| open(Some(id), window, cx));
+        wait_for(&mut app, "Type 'help;'");
+        assert!(text(&mut app).contains(["mysql>", "MariaDB ["][at]));
+        app.input("select 40 + 2 as answer;\r");
+        wait_for(&mut app, "|     42 |");
+    }
 }
 
 /// Nothing starts by itself when the app comes back.
