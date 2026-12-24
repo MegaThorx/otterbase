@@ -13,7 +13,7 @@
   and started with `--cpuset-cpus 0-3`.
 - Commits are one subject line: no body, no attribution, no tool names.
 - Only dependencies under permissive licenses (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode,
-  MPL-2.0 unmodified). No GPL, no webview.
+  MPL-2.0 unmodified). No GPL, no webview. Fonts may be under the SIL Open Font License.
 - Nothing slow on the interface thread: no network, disk, parsing of large text, or
   waiting on locks held by such work.
 - No password, or URL that contains one, in logs, errors, files, or history.
