@@ -203,6 +203,11 @@ impl GridView {
         self.model(cx).clone()
     }
 
+    /// How many rows were read so far.
+    pub fn loaded(&self, cx: &App) -> usize {
+        self.model(cx).loaded()
+    }
+
     /// Whether the server holds more rows back.
     pub fn has_more(&self, cx: &App) -> bool {
         self.grid(cx).is_waiting_for_more()

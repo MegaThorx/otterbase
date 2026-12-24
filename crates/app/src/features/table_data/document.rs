@@ -481,7 +481,7 @@ impl TableData {
     }
 
     /// How many rows there are, as far as anybody knows.
-    pub fn count_text(&self) -> Option<String> {
+    pub fn count_text(&self, cx: &App) -> Option<String> {
         let is_whole = self.place.filter.is_empty();
         let number = |count: u64| ui::count(count as usize, "row", "rows");
         match &self.count {
@@ -490,6 +490,8 @@ impl TableData {
                 .as_ref()
                 .filter(|_| is_whole)
                 .and_then(|details| details.relation.estimated_rows)
+                // The server's guess can be from before most rows came.
+                .filter(|count| *count >= self.results.read(cx).grid.read(cx).loaded(cx) as u64)
                 .map(|count| format!("About {}", number(count))),
             Count::Running(_) => Some("Counting…".into()),
             Count::Exact(count) if is_whole => Some(number(*count)),
@@ -504,7 +506,7 @@ impl TableData {
     }
 
     fn count_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let text = self.count_text();
+        let text = self.count_text(cx);
         let label = match &self.count {
             Count::Running(_) => "Stop",
             _ => "Count",

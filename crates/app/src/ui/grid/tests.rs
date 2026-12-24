@@ -575,10 +575,10 @@ fn the_server_filters_sorts_and_groups(cx: &mut TestAppContext) {
         t.app.wait(move |_, cx| {
             counted
                 .read(cx)
-                .count_text()
+                .count_text(cx)
                 .is_some_and(|text| !text.starts_with("Counting"))
         });
-        t.app.update(|_, cx| table.read(cx).count_text().unwrap())
+        t.app.update(|_, cx| table.read(cx).count_text(cx).unwrap())
     };
     assert_eq!(count(&mut t), "2 rows meet the filter");
 
