@@ -81,6 +81,7 @@ mod tests {
             message: format!("ERROR {code} (42000): {message}"),
             code: Some(code.to_owned()),
             offset: None,
+            ..QueryError::default()
         };
         let found = find(&error, statement).map(|offset| &statement[offset..]);
         assert_eq!(found, expected);

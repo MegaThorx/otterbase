@@ -218,7 +218,7 @@ impl Output {
         let _ = self.tx.send(event).await;
     }
 
-    pub(super) async fn flush(&mut self) {
+    pub async fn flush(&mut self) {
         if self.batch.rows() > 0 {
             let empty = RowBatch::new(self.batch.columns());
             let batch = std::mem::replace(&mut self.batch, empty).finish();

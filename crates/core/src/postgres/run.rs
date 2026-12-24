@@ -1,8 +1,8 @@
-use std::sync::Arc;
+use std::{sync::Arc, task::Poll, time::Duration};
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use futures_util::{SinkExt, StreamExt, TryStreamExt};
+use futures_util::{SinkExt, Stream as _, StreamExt, TryStreamExt};
 use tokio_postgres::{
     Client, SimpleQueryMessage,
     error::{DbError, ErrorPosition},
@@ -60,6 +60,15 @@ impl PgConnection {
     }
 }
 
+/// How long to wait for a cancelled statement to end before asking again.
+const CANCEL_AGAIN: Duration = Duration::from_secs(1);
+
+/// What comes from the server while a statement runs.
+enum Said {
+    Message(Result<SimpleQueryMessage, tokio_postgres::Error>),
+    Notice(Notice),
+}
+
 #[async_trait]
 impl DriverConnection for PgConnection {
     fn server(&self) -> &ServerInfo {
@@ -81,13 +90,48 @@ impl DriverConnection for PgConnection {
         let messages = messages.map_err(|error| in_statement(describe(&error), statement))?;
         self.queries += 1;
         let mut messages = std::pin::pin!(messages);
+        let mut notices = std::pin::pin!(self.notices.clone());
+        // What the server says along the way is passed on at once, not only
+        // when a long statement ends.
+        let mut said = futures_util::stream::poll_fn(|cx| {
+            if let Poll::Ready(message) = messages.as_mut().poll_next(cx) {
+                return Poll::Ready(message.map(Said::Message));
+            }
+            match notices.as_mut().poll_next(cx) {
+                Poll::Ready(Some(notice)) => Poll::Ready(Some(Said::Notice(notice))),
+                _ => Poll::Pending,
+            }
+        });
         let mut outcome = Outcome::default();
         let mut failed = None;
+        let mut again: Option<tokio::time::Interval> = None;
         loop {
-            let message = match output.next(&mut messages).await {
-                Step::Message(message) => message,
+            let step = match &mut again {
+                None => output.next(&mut said).await,
+                Some(again) => tokio::select! {
+                    biased;
+                    step = output.next(&mut said) => step,
+                    _ = again.tick() => {
+                        cancel(&self.client, &self.route).await;
+                        continue;
+                    }
+                },
+            };
+            let message = match step {
+                Step::Message(Some(Said::Notice(notice))) => {
+                    output.notice(notice).await;
+                    continue;
+                }
+                Step::Message(Some(Said::Message(message))) => Some(message),
+                Step::Message(None) => None,
                 Step::Cancel => {
+                    // No rows come after this, so nothing gets lost when the
+                    // wait for the next message is given up.
+                    output.flush().await;
                     cancel(&self.client, &self.route).await;
+                    // It may have been faster than the statement.
+                    let first = tokio::time::Instant::now() + CANCEL_AGAIN;
+                    again = Some(tokio::time::interval_at(first, CANCEL_AGAIN));
                     continue;
                 }
             };
@@ -394,6 +438,7 @@ pub(super) fn describe(error: &tokio_postgres::Error) -> QueryError {
                 Some(ErrorPosition::Original(position)) => Some(*position as usize),
                 _ => None,
             },
+            context: db.where_().map(Into::into),
         };
     }
     let mut message = error.to_string();

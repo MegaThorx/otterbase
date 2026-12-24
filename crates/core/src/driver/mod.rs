@@ -15,6 +15,7 @@ use crate::{
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     client::ClientProgram,
     data::TableDetails,
+    debug::Debugger,
     dialect::Dialect,
     mysql::MySql,
     postgres::Postgres,
@@ -74,6 +75,11 @@ pub trait Driver: Send + Sync + 'static {
 
     /// What it can do for looking after a server, if anything.
     fn administration(&self) -> Option<&'static dyn Administration> {
+        None
+    }
+
+    /// Goes through its routines step by step, if anything can.
+    fn debugger(&self) -> Option<&'static dyn Debugger> {
         None
     }
 
