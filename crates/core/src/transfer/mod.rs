@@ -39,6 +39,7 @@ pub use import::{
     BadRow, Commit, DateOrder, FileColumn, Guess, Import, ImportMode, Imported, Mapping, NewColumn,
     NewTable, OnError, ValueOptions, Wanted, convert, guess, keep_json, match_columns, tidy_name,
 };
+pub(crate) use job::count;
 pub use job::{Job, Report};
 pub use script::{Ran, RunSql, Sql};
 

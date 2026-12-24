@@ -190,7 +190,7 @@ impl From<Exported> for Report {
 }
 
 /// `1 row`, `12,000 rows`.
-fn count(number: u64, what: &str) -> String {
+pub(crate) fn count(number: u64, what: &str) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (ix, digit) in digits.chars().enumerate() {

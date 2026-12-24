@@ -22,7 +22,8 @@ use crate::{
     catalog::{Catalog, ObjectKind, ObjectRef, Schemas},
     ddl::{ApplyError, ApplyEvent, Baseline, ChangeOptions, Options, Renames, Warning, apply},
     transfer::{
-        Compression, Control, ErrorKind, IfExists, JobError, Output, Report, Target, open_input,
+        Compression, Control, ErrorKind, IfExists, JobError, Output, Report, Target, count,
+        open_input,
     },
 };
 
@@ -657,7 +658,7 @@ impl SyncRows {
         report.summary = match different {
             0 => "No differences".into(),
             1 => "1 row differs".into(),
-            count => format!("{count} rows differ"),
+            many => format!("{} differ", count(many, "row")),
         };
         let sync = Sync {
             tables,
@@ -733,8 +734,7 @@ impl Copied {
         }
         notes.extend(self.notes);
         notes.extend(self.examples);
-        let end = if self.rows == 1 { "" } else { "s" };
-        let mut summary = format!("{} row{end} copied", self.rows);
+        let mut summary = format!("{} copied", count(self.rows, "row"));
         if self.bad > 0 {
             summary += &format!(", {} left out", self.bad);
         }
