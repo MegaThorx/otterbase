@@ -100,10 +100,29 @@ fn in_string(
         let end = start + part.len();
         let before = text[..start].chars().next_back();
         let after = text[end..].chars().next();
-        if !before.is_some_and(is_part) && !after.is_some_and(is_part) {
+        let elsewhere = schema.is_some_and(|schema| {
+            qualifier(&text[..start]).is_some_and(|other| !other.eq_ignore_ascii_case(schema))
+        });
+        if !before.is_some_and(is_part) && !after.is_some_and(is_part) && !elsewhere {
             found.push(offset + start..offset + end);
         }
     }
+}
+
+/// The schema that a string names right before an object: `shop` for
+/// `from "shop"."`. `None` if there is none, or if it is only filled in later,
+/// as in `%I.`.
+fn qualifier(before: &str) -> Option<&str> {
+    let quotes = ['"', '`'];
+    let before = before.strip_suffix(quotes).unwrap_or(before).trim_end();
+    let before = before.strip_suffix('.')?.trim_end();
+    if let Some(inner) = before.strip_suffix(quotes) {
+        return Some(&inner[inner.rfind(quotes)? + 1..]);
+    }
+    let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let name = &before[before.trim_end_matches(is_part).len()..];
+    let is_placeholder = before[..before.len() - name.len()].ends_with('%');
+    (!name.is_empty() && !is_placeholder).then_some(name)
 }
 
 #[cfg(test)]
@@ -136,6 +155,16 @@ mod tests {
         let sql = "shop.orders\nother.orders\norders\n\"shop\" . orders\norders.id";
         assert_eq!(lines(sql, "orders", Some("shop")), [1, 3, 4, 5]);
         assert_eq!(lines(sql, "orders", None), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn another_schema_is_another_object_in_strings_too() {
+        let sql = "'analyze other.orders'\n'analyze shop.orders'\n'orders'\n\
+                   'from \"other\".\"orders\"'\n'from \"shop\" . \"orders\"'\n\
+                   format('from %I.orders', x)\nformat('from %1$I.orders', x)\n\
+                   'the end. orders'\n'from db.SHOP.orders o, other.orders'";
+        assert_eq!(lines(sql, "orders", Some("shop")), [2, 3, 5, 6, 7, 9]);
+        assert_eq!(lines(sql, "orders", None), [1, 2, 3, 4, 5, 6, 7, 8, 9, 9]);
     }
 
     #[test]

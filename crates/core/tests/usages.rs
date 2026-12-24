@@ -7,6 +7,7 @@ use otterbase_core::catalog::*;
 
 const FIXTURE: &str = "
 drop schema if exists usages cascade;
+drop schema if exists usages_other cascade;
 create schema usages;
 create type usages.mood as enum ('good');
 create domain usages.word as text;
@@ -26,6 +27,13 @@ begin
   -- customers
   execute 'select from customers';
   return (select count(name) from usages.customers) + (select 1 from other.customers);
+end $$;
+create schema usages_other;
+create table usages_other.orders (id int);
+create function usages_other.refresh() returns void language plpgsql as $$
+begin
+  execute 'analyze usages_other.orders';
+  perform 1 from usages_other.orders;
 end $$;
 create function usages.greet(usages.customers) returns usages.word language sql as 'select ''hi''';
 create table usages.parts (day date, note text) partition by range (day);
@@ -144,5 +152,8 @@ fn finds_usages_and_sizes() {
     assert_eq!(sizes[4].index_sizes[0].bytes, sizes[4].indexes);
     let one = connection.sizes("usages", Some("parts"));
     assert_eq!(one.recv_blocking().unwrap().unwrap(), sizes[4..]);
-    run(connection.metadata(), "drop schema usages cascade");
+    run(
+        connection.metadata(),
+        "drop schema usages, usages_other cascade",
+    );
 }
