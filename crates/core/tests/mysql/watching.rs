@@ -4,7 +4,7 @@
 use otterbase_core::admin::{Scope, StatementOrder, Statements, StatementsQuery};
 
 use crate::common::block_on;
-use crate::server::each;
+use crate::server::{cell, each};
 
 #[test]
 fn without_the_performance_schema() {
@@ -28,10 +28,11 @@ fn without_the_performance_schema() {
         let second = block_on(admin.sample(session, Scope::Server)).unwrap();
         assert!(second.counters.statements.unwrap() > first.counters.statements.unwrap());
         block_on(admin.overview(session)).unwrap();
-        // All tables are in one file here, so what is free in it isn't theirs.
+        // If all tables are in one file, what is free in it isn't theirs.
+        let own_files = cell(session, "select @@global.innodb_file_per_table") == "1";
         let tables = block_on(admin.table_health(session)).unwrap();
         let mut inno = tables.iter().filter(|table| table.engine == "InnoDB");
-        assert!(inno.all(|table| table.bloat_bytes.is_none()));
+        assert!(inno.all(|table| own_files || table.bloat_bytes.is_none()));
         let indexes = block_on(admin.index_health(session)).unwrap();
         assert_eq!(indexes.since, None);
         // Nothing counts how often they are used.
