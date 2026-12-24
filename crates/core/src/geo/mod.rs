@@ -1,13 +1,18 @@
 //! Shapes on a map: reading them, where they are, and what is under the mouse.
 //! Drawing them is the business of the interface.
 
+mod color;
 mod place;
 mod sketch;
+pub mod tiles;
+mod transform;
 mod wkb;
 mod world;
 
+pub use color::{Colors, MAX_STEPS, MAX_VALUES, colors};
 pub use place::{Bounds, Camera, Place};
 pub use sketch::{Drawing, Sketch, sketch};
+pub use transform::to_degrees;
 pub use world::{BORDERS_SOURCE, borders};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

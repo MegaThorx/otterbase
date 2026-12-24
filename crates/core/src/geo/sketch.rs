@@ -17,6 +17,36 @@ pub struct Drawing {
     pub shape: Geometry,
 }
 
+impl Sketch {
+    /// The shape at a point, or not farther away than `reach`. Where several
+    /// are, points win over lines and small shapes over large ones, as they
+    /// couldn't be reached otherwise.
+    pub fn at(&self, point: Point, reach: f64) -> Option<usize> {
+        let drawings = self.drawings.iter().enumerate();
+        let hit = drawings.filter_map(|(ix, drawing)| {
+            let drawing = drawing.as_ref()?;
+            let is_near = drawing.bounds.grown(reach).has(point);
+            (is_near && drawing.shape.is_hit(point, reach)).then_some((ix, drawing))
+        });
+        let rank = |(ix, drawing): &(usize, &Drawing)| {
+            let bounds = drawing.bounds;
+            let area = (bounds.max.x - bounds.min.x) * (bounds.max.y - bounds.min.y);
+            let kind = match (&drawing.shape.points[..], &drawing.shape.polygons[..]) {
+                ([_, ..], []) => 0,
+                (_, []) => 1,
+                _ => 2,
+            };
+            // Those drawn later are on top.
+            (kind, area, std::cmp::Reverse(*ix))
+        };
+        hit.min_by(|a, b| {
+            let (a, b) = (rank(a), rank(b));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))
+        })
+        .map(|(ix, _)| ix)
+    }
+}
+
 /// Leaves out what is less than half a pixel. `shapes` are at their places on
 /// the map already. Gives up once `is_stopped` says so.
 pub fn sketch(
@@ -124,6 +154,26 @@ mod tests {
             .map(|ix| Point::new(f64::from(ix), f64::from(ix % 2)))
             .collect();
         assert!(!simplify(&zigzag, 10.).is_empty());
+    }
+
+    #[test]
+    fn small_ones_can_be_reached() {
+        let square = |to: f64| {
+            let mut shape = Geometry::default();
+            let ring = [(0., 0.), (to, 0.), (to, to), (0., to), (0., 0.)];
+            shape.add_polygon(vec![ring.map(|(x, y)| Point::new(x, y)).to_vec()]);
+            Some(shape)
+        };
+        let point = Geometry {
+            points: vec![Point::new(1., 1.)],
+            ..Geometry::default()
+        };
+        let shapes = [square(4.), None, Some(point), square(10.)];
+        let sketch = sketch(&shapes, 100., || false).unwrap();
+        assert_eq!(sketch.at(Point::new(1.05, 1.), 0.1), Some(2));
+        assert_eq!(sketch.at(Point::new(2., 2.), 0.1), Some(0));
+        assert_eq!(sketch.at(Point::new(8., 8.), 0.1), Some(3));
+        assert_eq!(sketch.at(Point::new(11., 8.), 0.1), None);
     }
 
     #[test]
