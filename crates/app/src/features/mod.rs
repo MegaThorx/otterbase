@@ -16,6 +16,7 @@ pub mod map;
 pub mod object;
 pub mod object_tree;
 pub mod query;
+pub mod rename;
 pub mod schedule;
 pub mod settings;
 pub mod shortcuts;
@@ -23,6 +24,7 @@ pub mod sizes;
 pub mod snippets;
 pub mod statement_log;
 pub mod table_data;
+pub mod terminal;
 pub mod transfer;
 pub mod usages;
 pub mod value_search;
@@ -46,6 +48,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     object_tree::register,
     query::register,
     schedule::register,
+    rename::register,
     settings::register,
     shortcuts::register,
     sizes::register,
@@ -53,6 +56,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     statement_log::register,
     transfer::register,
     table_data::register,
+    terminal::register,
     usages::register,
     value_search::register,
 ];

@@ -29,6 +29,7 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Compressed files | flate2, zstd | MIT or Apache-2.0, BSD-3-Clause | zstd is the reference library in C |
 | Test data from patterns | regex-syntax | MIT or Apache-2.0 | Understands regular expressions, so text can be made from them |
 | Backups | The system's pg_dump and pg_restore | not shipped | Only they know every version of the server |
+| Terminal | alacritty_terminal | Apache-2.0 | The emulator of Alacritty and Zed; we only draw it |
 | Command line | clap, rpassword | MIT or Apache-2.0, Apache-2.0 | Help with examples; asks for passwords without showing them |
 | Mail | lettre | MIT | SMTP with rustls, so no second TLS |
 | Map tiles | ureq | MIT or Apache-2.0 | Small, uses our rustls; only runs if tiles are turned on |
@@ -56,6 +57,7 @@ display on the development machine, 2026-12-23:
 | --- | --- | --- |
 | Start to usable window | under 300 ms | about 110 ms; 497 ms on the very first launch |
 | Drawing a frame while typing | under 16 ms | 1.0 ms busy on average, no dropped frames |
+| The same in a script of 10,000 lines, checked against 10,000 tables | under 16 ms | 2.1 to 3.0 ms busy on average, with other builds running; the check takes 10 to 25 ms on another thread, 1 to 3 ms after a change |
 | Drawing a frame while scrolling 1 million rows | under 16 ms | 1.6 to 2.1 ms busy on average, no dropped frames |
 | Memory when idle with one connection | under 150 MB | about 127 MB |
 | First rows on screen after the server sends them | under 50 ms | not measured on its own yet |
@@ -131,9 +133,9 @@ Each phase ends with something usable.
 ### Phase 3: design schemas and smarter editing
 
 - [x] 2.4 Find where an object is used
-- [ ] 3.9 Live error checks and quick fixes
-- [ ] 3.10 Go to definition and rename refactoring
-- [ ] 3.14 Built-in psql terminal
+- [x] 3.9 Live error checks and quick fixes
+- [x] 3.10 Go to definition and rename refactoring
+- [x] 3.14 Built-in psql terminal
 - [ ] 4.12 Virtual foreign keys for databases without them
 - [x] 5.1 Visual table designer: columns, keys, indexes, checks
 - [x] 5.2 Editors for views, functions, triggers, and sequences
