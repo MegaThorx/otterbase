@@ -266,6 +266,8 @@ These work differently:
   it off. Otherwise the page of the locks says so. The slowest queries need it on both.
 - The terminal uses the option files of the user, but not for where to connect. Only `dns-srv-name`
   in one of them gets in the way of `mysql`, which then says so and ends.
+- A backup keeps six digits of a `float`, as `mysqldump` and `mariadb-dump` write no more. Other
+  numbers are exact.
 - Functions that were loaded from a library are in no catalog. So a function without a match is
   only marked if its name is close to a known one, or if the server is asked, too.
 - Text in version comments, such as `/*!80000 … */`, isn't checked while typing.
