@@ -87,6 +87,25 @@ fn holds_the_server_back_until_more_rows_are_wanted() {
 }
 
 #[test]
+fn quitting_stops_what_still_runs() {
+    let Some((core, session)) = connect() else {
+        return;
+    };
+    let (_other, watcher) = connect().unwrap();
+    let running = || {
+        let sql = "select 1 from pg_stat_activity where state = 'active' \
+                   and query = 'select pg_sleep(61)'";
+        common::fetch(&watcher, sql).unwrap().len() == 1
+    };
+    let _query = session.execute("select pg_sleep(61)", 100);
+    while !running() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    core.shut_down();
+    assert!(!running());
+}
+
+#[test]
 fn a_result_of_exactly_one_page_finishes_without_a_pause() {
     let Some((_core, session)) = connect() else {
         return;

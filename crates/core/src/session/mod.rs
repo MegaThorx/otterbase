@@ -49,8 +49,8 @@ pub(crate) struct Context {
     pub read_only: bool,
     pub log: StatementLog,
     pub handle: Handle,
-    /// Listened to for as long as something runs. See [`crate::Core::shut_down`].
-    pub busy: watch::Sender<()>,
+    /// Turns true when the app quits, which waits for those that listen.
+    pub give_up: watch::Sender<bool>,
     /// Leads to a session that can look something up in the catalog while this
     /// one is busy. `None` for that session itself.
     pub way: Option<Arc<Way>>,
@@ -163,14 +163,21 @@ impl Session {
     pub fn run(&self, request: Request) -> Query {
         let (query, output) = query::channel(request.page);
         let inner = self.inner.clone();
-        let busy = self.inner.context.busy.subscribe();
+        let mut give_up = self.inner.context.give_up.subscribe();
+        let cancel = query.canceller();
         self.inner.context.handle.spawn(async move {
-            let _busy = busy;
-            // Held until the server is done with this query, including any
-            // cancel request, so a late cancel can never hit the next query.
-            let connection = inner.connection.clone();
-            let mut connection = connection.lock().await;
-            inner.run(&mut **connection, request, output).await;
+            let mut run = std::pin::pin!(async {
+                // Held until the server is done with this query, including any
+                // cancel request, so a late cancel can never hit the next query.
+                let connection = inner.connection.clone();
+                let mut connection = connection.lock().await;
+                inner.run(&mut **connection, request, output).await;
+            });
+            tokio::select! {
+                () = &mut run => return,
+                _ = give_up.wait_for(|give_up| *give_up) => cancel(),
+            }
+            run.await;
         });
         query
     }

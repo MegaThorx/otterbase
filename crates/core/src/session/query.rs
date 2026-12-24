@@ -55,6 +55,14 @@ impl Query {
         self.wish.send_replace(Wish::Cancel);
     }
 
+    /// Does the same as [`Query::cancel`] for somebody without the query.
+    pub(super) fn canceller(&self) -> impl Fn() + Send + 'static {
+        let wish = self.wish.clone();
+        move || {
+            wish.send_replace(Wish::Cancel);
+        }
+    }
+
     /// Gives up on rows that haven't arrived, so that a paused query doesn't
     /// block the session any longer. Unlike with [`Query::cancel`], every
     /// statement still takes effect and an open transaction stays usable. The
