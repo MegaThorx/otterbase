@@ -112,6 +112,22 @@ fn cancels_quickly() {
 }
 
 #[test]
+fn a_cancel_before_the_server_has_begun_still_counts() {
+    let Some((_core, session)) = connect() else {
+        return;
+    };
+    for round in 0..400 {
+        let query = session.execute("select pg_sleep(20)", 10);
+        std::thread::sleep(Duration::from_micros(round % 100 * 5));
+        let started = Instant::now();
+        query.cancel();
+        let events = events(&query);
+        assert!(started.elapsed() < Duration::from_secs(10), "round {round}");
+        assert!(matches!(events.last(), Some(QueryEvent::Failed(_))));
+    }
+}
+
+#[test]
 fn a_late_cancel_never_hits_the_next_query() {
     let Some((_core, session)) = connect() else {
         return;
