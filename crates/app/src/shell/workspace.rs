@@ -98,6 +98,21 @@ impl Workspace {
             .detach();
         })
         .detach();
+        // While a dialog closes, nothing has the focus, and a menu that was
+        // opened in that moment has nowhere to send its command to: neither
+        // reaches the handler inside this view. What nobody took ends up here.
+        let handle = window.window_handle();
+        App::on_action(cx, move |action: &RunCommand, cx| {
+            let id = action.id;
+            // The window is busy with handing out the action.
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    if !window.has_active_dialog(cx) {
+                        commands::run(id, window, cx);
+                    }
+                });
+            });
+        });
         // Closing the window drops this view before the app quits.
         App::on_app_quit(cx, |cx| {
             save_everything(cx);

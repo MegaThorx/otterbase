@@ -34,6 +34,7 @@ use std::ops::Range;
 
 pub use parser::analyze;
 pub(super) use parser::unquote;
+pub(super) use resolve::matches_path;
 pub use resolve::{Origin, ResolvedColumn, Resolver, Table};
 
 /// The parts of one statement. Ranges are in bytes of the whole text.

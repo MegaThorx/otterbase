@@ -29,6 +29,7 @@ const SQL: &str = "select i, md5(i::text), i * 1.5, now(), i % 3 = 0, null, 'row
 const FRAMES: usize = 400;
 const TABLES: usize = 10_000;
 const COLUMNS: usize = 10;
+const SCRIPT_LINES: usize = 10_000;
 
 pub fn mark(started: Instant, name: &str) {
     println!("{name:<24} {:>8.1} ms", ms(started.elapsed()));
@@ -170,7 +171,51 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
     println!("tree of {TABLES} tables     {:>8.1} ms", ms(all));
     println!("the same, filtered       {:>8.1} ms", ms(filtered));
     names(cx).await?;
-    completion(&view, cx).await
+    completion(&view, cx).await?;
+    script(&view, cx).await
+}
+
+/// Typing in a script of 10,000 lines that is checked against a large schema.
+async fn script(view: &Entity<QueryEditor>, cx: &mut AsyncWindowContext) -> Result<()> {
+    let statements = (0..SCRIPT_LINES / 4).map(|ix| {
+        let table = ix * 7 % TABLES;
+        format!(
+            "select t.column_1_of_{table}, count(*)\nfrom bench.table_{table:05} t\n\
+             where t.column_2_of_{table} > {ix}\ngroup by t.column_1_of_{table};\n"
+        )
+    });
+    let mut text: String = statements.collect();
+    let middle = text.len() / 2;
+    let middle = middle + text[middle..].find(";\n").map_or(0, |at| at + 2);
+    text.push_str("delete from bench.table_00001;\n");
+    let editor = cx.update(|_, cx| view.read(cx).editor.clone())?;
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        // Text that nobody typed doesn't count as a change.
+        view.update(cx, |view, cx| view.check_again(cx));
+    })?;
+    let checks = cx.update(|_, cx| view.read(cx).time_checks(cx))?;
+    let (first, again, count) = checks.await;
+    println!(
+        "{SCRIPT_LINES} lines checked in   {:>8.1} ms, {:.1} ms after a change, {count} found",
+        ms(first),
+        ms(again)
+    );
+    // The last statement is the only one with a problem.
+    wait(cx, |cx| view.read(cx).problems().count() > 0).await?;
+    cx.update(|window, cx| view.update(cx, |view, cx| view.go_to(middle, window, cx)))?;
+    frames("typing, long script", cx, |ix, window, cx| {
+        let text = if ix % 40 == 39 { "\n" } else { "x" };
+        editor.update(cx, |editor, cx| editor.insert(text, window, cx));
+    })
+    .await?;
+    // With a rest after every key, so that each one leads to a check.
+    frames("the same, with checks", cx, |ix, window, cx| {
+        if ix % 50 == 0 {
+            editor.update(cx, |editor, cx| editor.insert("x", window, cx));
+        }
+    })
+    .await
 }
 
 /// From pressing the key until the list is there, with a large schema.

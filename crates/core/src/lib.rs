@@ -10,6 +10,7 @@ pub mod admin;
 mod batch;
 pub mod catalog;
 pub mod chart;
+pub mod client;
 mod connection;
 pub mod data;
 pub mod ddl;
@@ -22,6 +23,7 @@ mod params;
 mod postgres;
 #[cfg(unix)]
 mod process;
+pub mod rename;
 mod result;
 mod runtime;
 mod session;

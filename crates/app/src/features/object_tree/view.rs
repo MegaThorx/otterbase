@@ -416,6 +416,8 @@ impl Render for ObjectTree {
                     .vertical_scrollbar(&self.scroll)
                     .context_menu(move |menu, window, cx| {
                         let own = cx.weak_entity();
+                        // Otherwise a long menu hides its end, even with room left.
+                        let menu = menu.max_h(window.viewport_size().height - px(40.));
                         let node = this.update(cx, |this, _| {
                             this.menu = Some(own);
                             let row = this.context.take().or(this.selected)?;

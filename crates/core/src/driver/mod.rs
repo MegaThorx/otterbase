@@ -13,6 +13,7 @@ use crate::{
     Access, ColumnInfo, ConnectError, ConnectionParams, Credentials, QueryError,
     admin::Administration,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
+    client::ClientProgram,
     data::TableDetails,
     dialect::Dialect,
     mysql::MySql,
@@ -68,6 +69,11 @@ pub trait Driver: Send + Sync + 'static {
     /// lets a password go to a server that can't prove who it is without
     /// encryption. `None` if a login never needs that.
     fn trust_option(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Its own command line program, which runs in the terminal.
+    fn client(&self) -> Option<&'static dyn ClientProgram> {
         None
     }
 
@@ -151,6 +157,13 @@ pub trait DriverConnection: Send {
     /// is entirely done with it, including a cancel request, so that nothing
     /// can leak into the next statement.
     async fn run(&mut self, statement: &str, output: &mut Output) -> Result<Outcome, QueryError>;
+
+    /// Lets the server read a statement without running it. `None` if there is
+    /// no way to do that without any effect. An error counts its offset within
+    /// the statement.
+    async fn examine(&mut self, _statement: &str) -> Option<Result<(), QueryError>> {
+        None
+    }
 
     /// Runs one statement that reads rows from the client, and returns once
     /// the server is done, like [`run`](DriverConnection::run). Rows of a
