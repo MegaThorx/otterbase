@@ -88,7 +88,8 @@ mysql_up() {
             sleep 0.3
         done
     done
-    cd "$dir" && pwd
+    docker inspect otterbase-mysql-tls \
+        --format '{{range .Mounts}}{{if eq .Destination "/conn"}}{{.Source}}{{end}}{{end}}'
 }
 
 mysql_down() {
