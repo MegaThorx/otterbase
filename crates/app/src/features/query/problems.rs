@@ -395,8 +395,13 @@ impl QueryEditor {
     pub(super) fn text_moved(&mut self, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
         let (text, cursor) = (editor.text().clone(), editor.cursor());
+        let had_any = !self.problems.shown.is_empty();
         self.problems.follow(&text, cursor);
         self.draw_problems(cx);
+        if had_any {
+            // For the list of problems.
+            cx.notify();
+        }
         self.check_after(AFTER_TYPING, true, cx);
     }
 

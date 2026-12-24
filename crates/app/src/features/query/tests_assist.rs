@@ -128,6 +128,10 @@ fn marks_mistakes_without_a_connection(cx: &mut TestAppContext) {
     settle(&mut app);
     assert!(text(&mut app, &editor).contains("b is null"));
     assert_eq!(wait_for_marks(&mut app, &editor, 1).len(), 1);
+    app.update(|_, cx| {
+        let list = shell::tool::<ProblemList>(cx).unwrap();
+        assert_eq!(list.read(cx).messages().len(), 1, "the list follows");
+    });
     app.press("ctrl-z");
     assert_eq!(text(&mut app, &editor), before);
     wait_for_marks(&mut app, &editor, 2);
