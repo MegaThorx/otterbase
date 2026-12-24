@@ -2,6 +2,7 @@
 //! changes lead to.
 
 mod fields;
+mod sheet;
 mod view;
 
 use std::{rc::Rc, sync::Arc, time::Duration};
@@ -23,9 +24,12 @@ use crate::{
     registry::{Document, DocumentEvent, Saved},
     shell,
     state::{State, catalogs::CatalogEvent, connections::ConnectionsEvent},
+    ui,
 };
-use fields::{Model, fields};
-pub use fields::{Page, condition};
+#[cfg(test)]
+pub use fields::Model as TestModel;
+pub use fields::{Model, Page, condition};
+pub use sheet::Sheet;
 
 /// A pause in typing after which the SQL is written again.
 const PAUSE: Duration = Duration::from_millis(80);
@@ -110,6 +114,7 @@ pub struct TableDesigner {
     table: Option<ObjectName>,
     /// Once there is something to design.
     pub(super) form: Option<Entity<Form<Model>>>,
+    sheet: Option<Entity<Sheet>>,
     reading: Reading,
     pub(super) pane: Entity<Pane>,
     pub(super) runner: Entity<Runner>,
@@ -129,7 +134,6 @@ pub struct TableDesigner {
     save_next: bool,
     /// The part to select once the table is there.
     go_to: Option<ObjectRef>,
-    scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
     _events: Vec<Subscription>,
 }
@@ -172,6 +176,7 @@ impl Document for TableDesigner {
             connection: saved.connection,
             table: kept.table,
             form: None,
+            sheet: None,
             reading: Reading::Offline,
             pane: cx.new(|cx| Pane::new(window, cx)),
             runner,
@@ -186,7 +191,6 @@ impl Document for TableDesigner {
             planning: None,
             save_next: false,
             go_to: None,
-            scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             _events: events,
         };
@@ -286,7 +290,8 @@ impl TableDesigner {
             });
         } else {
             let model = Model {
-                connection,
+                connection: Some(connection),
+                dialect: ui::dialect(connection, cx),
                 page: match design.baseline {
                     Some(_) => Page::Columns,
                     // The name comes first.
@@ -299,13 +304,15 @@ impl TableDesigner {
                 major,
                 selected: 0,
             };
-            let form = cx.new(|cx| Form::new(model, fields, window, cx));
+            let sheet = cx.new(|cx| Sheet::new(model, window, cx));
+            let form = sheet.read(cx).form.clone();
             let events = cx.subscribe_in(&form, window, |this, _, event: &FormChanged, _, cx| {
                 this.changed(&event.0, cx);
             });
             self._events.push(events);
             self._events.push(cx.observe(&form, |_, _, cx| cx.notify()));
             self.form = Some(form);
+            self.sheet = Some(sheet);
         }
         self.learn(window, cx);
         self.find_part(window, cx);
@@ -320,13 +327,19 @@ impl TableDesigner {
         let name = part.short_name().to_owned();
         let at = form.update(cx, |form, cx| {
             let table = &form.model.design.table;
+            let is_primary = table.primary_key().is_some_and(|key| key.name == name);
+            let own_keys = form.model.has().unique_constraints;
             let page = match part.kind {
+                ObjectKind::Constraint | ObjectKind::Index if is_primary && !own_keys => {
+                    Page::Columns
+                }
                 ObjectKind::ForeignKey => Page::ForeignKeys,
                 ObjectKind::Index => Page::Indexes,
                 ObjectKind::Policy => Page::Policies,
                 ObjectKind::Constraint => {
                     let mut all = table.constraints.iter();
                     match all.any(|c| c.name == name && fields::is_key(c.kind)) {
+                        true if !own_keys => Page::Indexes,
                         true => Page::Keys,
                         false => Page::Checks,
                     }
@@ -343,7 +356,9 @@ impl TableDesigner {
             form.refresh(window, cx);
             form.model.selected
         });
-        self.scroll.scroll_to_item(at, ScrollStrategy::Center);
+        if let Some(sheet) = &self.sheet {
+            sheet.read(cx).scroll_to(at);
+        }
         cx.notify();
     }
 
@@ -359,7 +374,10 @@ impl TableDesigner {
         let schema = form.read(cx).model.design.name.schema.clone();
         let is_new = !Arc::ptr_eq(&known, &form.read(cx).model.known);
         if is_new {
+            // Only now it is sure which server this is.
+            let ddl = super::writer(connection, cx);
             form.update(cx, |form, cx| {
+                form.model.ddl = ddl.unwrap_or(form.model.ddl);
                 form.model.known = known;
                 form.refresh(window, cx);
             });
@@ -370,7 +388,20 @@ impl TableDesigner {
         });
     }
 
-    /// Reads the table, or looks whether it is still the same.
+    /// What it is busy with, for tests that wait in vain.
+    #[cfg(test)]
+    pub fn doing(&self, cx: &App) -> String {
+        let reading = match &self.reading {
+            Reading::Offline => "offline",
+            Reading::Now(_) => "reading",
+            Reading::Failed(error) => error,
+            Reading::Done => "read",
+        };
+        let (changed, stale) = (self.is_changed, self.is_stale);
+        let running = self.runner.read(cx).is_running();
+        format!("{reading}; changed: {changed}, stale: {stale}, saving: {running}")
+    }
+
     /// Why there is nothing to work with.
     #[cfg(test)]
     pub fn problem(&self) -> Option<SharedString> {
@@ -380,6 +411,7 @@ impl TableDesigner {
         }
     }
 
+    /// Reads the table, or looks whether it is still the same.
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.connection.and_then(|id| super::unavailable(id, cx)) {
             self.reading = Reading::Failed(text);

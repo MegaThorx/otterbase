@@ -187,6 +187,7 @@ where
         let mut change = Privileges {
             granted: without(&new.granted, &old.granted),
             revoked: without(&new.revoked, &old.revoked),
+            unread: false,
         };
         change.revoked.extend(without(&old.granted, &new.granted));
         for grant in &mut change.revoked {

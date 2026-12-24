@@ -67,7 +67,10 @@ fn finds_usages() {
              create function f() returns int reads sql data return (select 1 from customers); \
              create function g() returns int reads sql data \
              return (select 1 from otter_usages.customers); \
-             create view v as select id from otter_usages.customers; use otter_usages";
+             create view v as select id from otter_usages.customers; \
+             create procedure p() select 'analyze table otter_usages_2.customers, customers'; \
+             create procedure q() select 'analyze table `otter_usages`.`customers`'; \
+             use otter_usages";
         run(&server.session, "drop database if exists otter_usages_2");
         run(&server.session, elsewhere);
         let found = find(named(table, "customers"));
@@ -78,7 +81,7 @@ fn finds_usages() {
         let other = other.unwrap();
         run(&server.session, "drop database otter_usages_2");
         let is_other = |usage: &&Usage| usage.object.name.schema == "otter_usages_2";
-        assert_eq!(other.iter().filter(is_other).count(), 2, "{other:?}");
+        assert_eq!(other.iter().filter(is_other).count(), 3, "{other:?}");
         let mut expected = vec![
             "foreign key orders.buyer",
             "view names",
@@ -87,6 +90,7 @@ fn finds_usages() {
             // It could be SQL that is put together, as here it isn't.
             "procedure shout line 1",
             "function g line 1",
+            "procedure q line 1",
         ];
         // Only where names of tables aren't told apart by their case.
         if found.iter().any(|name| name.starts_with("event")) {

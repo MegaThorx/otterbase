@@ -53,6 +53,10 @@ pub struct Call {
     dialect: &'static dyn Dialect,
     name: String,
     is_procedure: bool,
+    /// Values are cast to their type, arguments have names, and functions can
+    /// return tables. Otherwise what a procedure gives back goes into
+    /// variables.
+    is_rich: bool,
     given: Vec<Given>,
 }
 
@@ -62,6 +66,9 @@ impl Call {
     }
 
     pub fn sql(&self) -> String {
+        if !self.is_rich {
+            return self.plain_sql();
+        }
         let mut arguments = Vec::new();
         // After one is left out, the others need their names.
         let mut skipped = false;
@@ -96,10 +103,48 @@ impl Call {
     }
 }
 
+impl Call {
+    fn plain_sql(&self) -> String {
+        let (mut before, mut names, mut arguments) = (String::new(), Vec::new(), Vec::new());
+        for (ix, given) in self.given.iter().enumerate() {
+            let value = match given.how {
+                How::Null | How::Default => "NULL".to_owned(),
+                How::Sql => given.text.trim().to_owned(),
+                How::Value => self.dialect.quote_literal(&given.text),
+            };
+            let mode = given.argument.mode;
+            if !matches!(mode, ArgumentMode::Out | ArgumentMode::InOut) {
+                arguments.push(value);
+                continue;
+            }
+            let name = given.argument.name.clone();
+            let name = name.unwrap_or(format!("argument {}", ix + 1));
+            let name = format!("@{}", self.dialect.quote_identifier(&name));
+            if mode == ArgumentMode::InOut {
+                before += &format!("SET {name} = {value};\n");
+            }
+            arguments.push(name.clone());
+            names.push(name);
+        }
+        let arguments = arguments.join(", ");
+        if !self.is_procedure {
+            return format!("SELECT {}({arguments});", self.name);
+        }
+        let call = format!("{before}CALL {}({arguments});", self.name);
+        match names.is_empty() {
+            true => call,
+            false => format!("{call}\nSELECT {};", names.join(", ")),
+        }
+    }
+}
+
 fn fields(call: &Call) -> Vec<Field<Call>> {
     let mut fields = Vec::new();
     for (ix, given) in call.given.iter().enumerate() {
         let argument = &given.argument;
+        if !call.is_rich && argument.mode == ArgumentMode::Out {
+            continue;
+        }
         let name = argument
             .name
             .clone()
@@ -231,6 +276,7 @@ pub fn load(
                         dialect,
                         name: ddl.name(name),
                         is_procedure,
+                        is_rich: ddl.features().trigger_functions,
                         given: given.collect(),
                     };
                     done(Loaded::Call(call), window, cx);
@@ -344,7 +390,10 @@ fn show(connection: Uuid, call: Call, name: String, window: &mut Window, cx: &mu
 
 #[cfg(test)]
 mod tests {
-    use otterbase_core::{ddl::Argument, driver};
+    use otterbase_core::{
+        ddl::{Argument, ArgumentMode},
+        driver,
+    };
 
     use super::{Call, Given, How};
 
@@ -363,6 +412,7 @@ mod tests {
             dialect: driver::by_id("postgres").unwrap().dialect(),
             name: "shop.f".into(),
             is_procedure: false,
+            is_rich: true,
             given: vec![
                 given("", How::Value, "it's"),
                 given("b", How::Default, ""),
@@ -377,5 +427,21 @@ mod tests {
         call.given.clear();
         call.is_procedure = true;
         assert_eq!(call.sql(), "CALL shop.f();");
+
+        let mut call = Call {
+            dialect: driver::by_id("mysql").unwrap().dialect(),
+            name: "`shop`.`f`".into(),
+            is_procedure: false,
+            is_rich: false,
+            given: vec![given("a", How::Value, "it's"), given("b", How::Null, "")],
+        };
+        assert_eq!(call.sql(), "SELECT `shop`.`f`('it''s', NULL);");
+        call.is_procedure = true;
+        call.given[0].argument.mode = ArgumentMode::InOut;
+        call.given[1].argument.mode = ArgumentMode::Out;
+        assert_eq!(
+            call.sql(),
+            "SET @`a` = 'it''s';\nCALL `shop`.`f`(@`a`, @`b`);\nSELECT @`a`, @`b`;"
+        );
     }
 }

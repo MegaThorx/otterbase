@@ -54,9 +54,10 @@ fn shown(plan: &Plan) -> Vec<Shown> {
         for warning in &step.warnings {
             let level = match warning {
                 Warning::LosesData(_) => Level::Danger,
-                Warning::MayFail(_) | Warning::Rewrites | Warning::OutsideTransaction => {
-                    Level::Warning
-                }
+                Warning::MayFail(_)
+                | Warning::Rewrites
+                | Warning::Copies { .. }
+                | Warning::OutsideTransaction => Level::Warning,
                 Warning::Scans | Warning::BlocksWrites | Warning::Note(_) => Level::Note,
             };
             all.push(Shown {
@@ -66,8 +67,9 @@ fn shown(plan: &Plan) -> Vec<Shown> {
             });
         }
     }
+    let is_final = plan.steps.iter().all(|step| step.alone);
     let recreated = plan.recreated();
-    if !recreated.is_empty() {
+    if !is_final && !recreated.is_empty() {
         let names: Vec<_> = recreated.iter().map(|o| o.name.to_string()).collect();
         all.push(Shown {
             level: Level::Note,
@@ -76,6 +78,15 @@ fn shown(plan: &Plan) -> Vec<Shown> {
         });
     }
     all.sort_by_key(|warning| warning.level);
+    // Goes for everything, and must not end up out of sight.
+    if is_final && plan.can_stop_halfway() {
+        let final_steps = Shown {
+            level: Level::Warning,
+            text: "Each step is final once it has run. If one fails, those before it stay.".into(),
+            about: SharedString::default(),
+        };
+        all.insert(0, final_steps);
+    }
     all
 }
 
@@ -131,6 +142,12 @@ impl Pane {
                 .update(cx, |editor, cx| editor.set_value(sql, window, cx));
         }
         cx.notify();
+    }
+
+    /// What it says besides the SQL.
+    #[cfg(test)]
+    pub fn notices(&self) -> Vec<SharedString> {
+        self.warnings.iter().map(|w| w.text.clone()).collect()
     }
 
     /// Whether to ask once more before it runs.

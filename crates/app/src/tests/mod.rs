@@ -12,7 +12,7 @@ use std::{
 };
 
 use gpui_kit::{
-    component::Root,
+    component::{Root, WindowExt as _},
     test::{TestQueryExt as _, TestWindowExt as _},
     *,
 };
@@ -125,7 +125,17 @@ impl TestApp {
 
     /// Waits for work on other threads. That long only on a very busy computer.
     #[track_caller]
-    pub fn wait(&mut self, mut done: impl FnMut(&mut Window, &mut App) -> bool) {
+    pub fn wait(&mut self, done: impl FnMut(&mut Window, &mut App) -> bool) {
+        self.wait_or(done, |_, _| String::new());
+    }
+
+    /// The same, but says what is there instead if it takes too long.
+    #[track_caller]
+    pub fn wait_or(
+        &mut self,
+        mut done: impl FnMut(&mut Window, &mut App) -> bool,
+        instead: impl FnOnce(&mut Window, &mut App) -> String,
+    ) {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(20) {
             if self.update(&mut done) {
@@ -134,7 +144,9 @@ impl TestApp {
             std::thread::sleep(Duration::from_millis(5));
             self.cx.executor().advance_clock(Duration::from_millis(50));
         }
-        panic!("this took too long");
+        let (instead, notices) =
+            self.update(|window, cx| (instead(window, cx), window.notifications(cx).len()));
+        panic!("this took too long. {instead} ({notices} notices)");
     }
 
     /// Closes the window, which quits the app.

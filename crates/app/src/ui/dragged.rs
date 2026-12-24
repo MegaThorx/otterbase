@@ -5,7 +5,6 @@ use uuid::Uuid;
 /// What is dragged when the user takes an object out of a list. An editor can
 /// take [`text`](Self::text), a diagram the object itself.
 #[derive(Clone, Debug)]
-#[allow(dead_code, reason = "diagrams will take the object, not only its name")]
 pub struct DraggedObject {
     pub connection: Uuid,
     pub object: ObjectRef,

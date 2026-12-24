@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::{App, AsyncApp, Window};
-use otterbase_core::ConnectionProfile;
-use otterbase_store::{Folder, Reply, StoredDocument};
+use otterbase_core::{ConnectionProfile, catalog::VirtualKey};
+use otterbase_store::{Folder, Place, Reply, StoredDocument};
 use serde_json::Value;
 
 use super::layout;
@@ -18,6 +18,7 @@ struct Loaded {
     profiles: Vec<ConnectionProfile>,
     folders: Vec<Folder>,
     documents: Vec<StoredDocument>,
+    virtual_keys: Vec<(Place, Vec<VirtualKey>)>,
     layout: Option<Value>,
     /// What couldn't be read.
     errors: Vec<String>,
@@ -43,6 +44,7 @@ async fn load(opened: Reply<()>, cx: &mut AsyncApp) -> Loaded {
     let settings = store.settings().all();
     let profiles = store.connections().list();
     let folders = store.connections().folders();
+    let virtual_keys = store.diagrams().virtual_keys();
     let documents = store.documents().list();
     let layout = store.layouts().get(layout::NAME);
     async fn read<T: Default>(reply: Reply<T>, errors: &mut Vec<String>) -> T {
@@ -55,6 +57,7 @@ async fn load(opened: Reply<()>, cx: &mut AsyncApp) -> Loaded {
         settings: read(settings, &mut errors).await,
         profiles: read(profiles, &mut errors).await,
         folders: read(folders, &mut errors).await,
+        virtual_keys: read(virtual_keys, &mut errors).await,
         documents: read(documents, &mut errors).await,
         layout: read(layout, &mut errors).await,
         errors,
@@ -67,6 +70,8 @@ fn restore(loaded: Loaded, window: &mut Window, cx: &mut App) {
     connections.update(cx, |connections, cx| {
         connections.load(loaded.profiles, loaded.folders, cx);
     });
+    let links = State::global(cx).links.clone();
+    links.update(cx, |links, _| links.load(loaded.virtual_keys));
     layout::restore(loaded.layout, loaded.documents, window, cx);
     for error in loaded.errors {
         notices::error("The local database has a problem", error, cx);

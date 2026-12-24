@@ -11,6 +11,7 @@ use crate::{
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
     client::{Client, ClientError},
     data::TableDetails,
+    ddl::DdlWriter,
     driver,
     runtime::Pending,
     session::Context,
@@ -181,6 +182,11 @@ impl Connection {
 
     pub fn server(&self) -> &ServerInfo {
         self.inner.metadata.server()
+    }
+
+    /// Writes SQL for exactly this server. See [`Dialect::ddl_for`].
+    pub fn ddl(&self) -> Option<&'static dyn DdlWriter> {
+        self.dialect().ddl_for(self.server())
     }
 
     pub fn capabilities(&self) -> &Capabilities {

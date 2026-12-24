@@ -273,6 +273,11 @@ impl<M: 'static> Form<M> {
         this
     }
 
+    #[cfg(test)]
+    pub fn fields(&self) -> &[Field<M>] {
+        &self.fields
+    }
+
     /// Shows the model as it is now. Call it after changing that by hand.
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fields = (self.fields_of)(&self.model);

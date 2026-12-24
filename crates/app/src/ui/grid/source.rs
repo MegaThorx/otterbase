@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use gpui_kit::SharedString;
+use gpui_kit::{App, SharedString};
 use otterbase_core::{
     ColumnInfo, Connection, ConnectionParams, Dialect, Session, TransactionState,
     catalog::{Column, Generated, ObjectName},
@@ -12,6 +12,7 @@ use otterbase_core::{
 use uuid::Uuid;
 
 use super::delegate::ColumnNote;
+use crate::state::links;
 
 /// The table behind a grid.
 #[derive(Clone)]
@@ -303,6 +304,17 @@ impl Source {
     /// Rows can still be found and read, but not changed.
     pub fn lock(&mut self, why: &'static str) {
         self.target = Err(why.into());
+    }
+
+    /// The table with virtual keys among the real ones, to follow both.
+    pub fn relations(&self, cx: &App) -> Arc<TableDetails> {
+        let keys = links::keys(self.worker.connection(), cx);
+        if keys.is_empty() {
+            return self.details.clone();
+        }
+        let mut details = (*self.details).clone();
+        details.add_virtual_keys(&keys);
+        Arc::new(details)
     }
 
     pub fn table(&self) -> &ObjectName {

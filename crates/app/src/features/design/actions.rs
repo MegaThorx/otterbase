@@ -6,7 +6,10 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use otterbase_core::catalog::{DataTypeKind, ObjectKind, ObjectName, ObjectRef, RelationKind};
+use otterbase_core::{
+    catalog::{DataTypeKind, ObjectKind, ObjectName, ObjectRef, RelationKind},
+    ddl::{DdlWriter, Features},
+};
 use uuid::Uuid;
 
 use super::{execute, objects, table, templates::Template, text};
@@ -89,6 +92,14 @@ pub fn register(registry: &mut Registry) {
         });
     });
     let is_connected = |node: &TreeNode, cx: &App| matches!(node, TreeNode::Connection(id) if objects::is_open(*id, cx));
+    let has_databases = |node: &TreeNode, cx: &App| {
+        matches!(node, TreeNode::Connection(id)
+            if objects::is_open(*id, cx) && super::has(*id, cx, |has| has.databases))
+    };
+    let has_extensions = |node: &TreeNode, cx: &App| {
+        matches!(node, TreeNode::Connection(id)
+            if objects::is_open(*id, cx) && super::has(*id, cx, |has| has.extensions))
+    };
     add(
         "New schema…",
         "4 new",
@@ -100,7 +111,7 @@ pub fn register(registry: &mut Registry) {
     add(
         "New database…",
         "4 new",
-        is_connected,
+        has_databases,
         |node, window, cx| {
             objects::new_database(node.connection(), window, cx);
         },
@@ -108,26 +119,23 @@ pub fn register(registry: &mut Registry) {
     add(
         "Install extension…",
         "4 new",
-        is_connected,
+        has_extensions,
         |node, window, cx| {
             objects::install_extension(node.connection(), window, cx);
         },
     );
-    let has_triggers = |node: &TreeNode, cx: &App| {
-        is(node, cx, |kind| {
-            is_table(kind) || kind == ObjectKind::Relation(RelationKind::View)
-        })
-    };
+    // Views only have triggers where those call a function.
+    let has_triggers = |node: &TreeNode, cx: &App| is(node, cx, is_table) || takes_rules(node, cx);
     add("New trigger", "4 new", has_triggers, |node, window, cx| {
         from_template(node, Template::Trigger, window, cx);
     });
-    add("New rule", "4 new", has_triggers, |node, window, cx| {
+    add("New rule", "4 new", takes_rules, |node, window, cx| {
         from_template(node, Template::Rule, window, cx);
     });
     let is_divided = |node: &TreeNode, cx: &App| {
         is(node, cx, |kind| {
             kind == ObjectKind::Relation(RelationKind::PartitionedTable)
-        })
+        }) && super::has(node.connection(), cx, |has| has.partition_tables)
     };
     add(
         "New partition…",
@@ -151,7 +159,7 @@ pub fn register(registry: &mut Registry) {
     );
 
     let is_left_to_us = |node: &TreeNode, cx: &App| {
-        can_describe(node, cx)
+        can_rename(node, cx)
             && !matches!(node, TreeNode::Object { connection, object }
                 if crate::features::rename::can_rename(*connection, object, cx))
     };
@@ -161,9 +169,19 @@ pub fn register(registry: &mut Registry) {
         });
     });
     add(
+        "Comment…",
+        "8 edit",
+        |node, cx| can_comment(node, cx) && !has_owners(node, cx),
+        |node, window, cx| {
+            with(node, |id, object| {
+                objects::describe(id, object.clone(), "comment", window, cx)
+            });
+        },
+    );
+    add(
         "Comment and owner…",
         "8 edit",
-        can_describe,
+        |node, cx| can_comment(node, cx) && has_owners(node, cx),
         |node, window, cx| {
             with(node, |id, object| {
                 objects::describe(id, object.clone(), "comment", window, cx)
@@ -241,8 +259,29 @@ fn is_table(kind: ObjectKind) -> bool {
     is_own_table(kind) || kind == ObjectKind::Relation(RelationKind::ForeignTable)
 }
 
-fn can_describe(node: &TreeNode, cx: &App) -> bool {
-    is(node, cx, objects::can_describe)
+fn takes_rules(node: &TreeNode, cx: &App) -> bool {
+    is(node, cx, |kind| {
+        is_table(kind) || kind == ObjectKind::Relation(RelationKind::View)
+    }) && super::has(node.connection(), cx, |has| has.rules)
+}
+
+fn can_rename(node: &TreeNode, cx: &App) -> bool {
+    is(node, cx, objects::can_describe) && allows(node, cx, |ddl, kind| ddl.can_rename(kind))
+}
+
+fn can_comment(node: &TreeNode, cx: &App) -> bool {
+    is(node, cx, objects::can_describe) && allows(node, cx, |ddl, kind| ddl.has_comment(kind))
+}
+
+fn has_owners(node: &TreeNode, cx: &App) -> bool {
+    super::has(node.connection(), cx, |has| has.owners)
+}
+
+fn allows(node: &TreeNode, cx: &App, ask: fn(&dyn DdlWriter, ObjectKind) -> bool) -> bool {
+    let TreeNode::Object { connection, object } = node else {
+        return false;
+    };
+    super::writer(*connection, cx).is_some_and(|ddl| ask(ddl, object.kind))
 }
 
 fn is_partition(node: &TreeNode, cx: &App) -> bool {
@@ -276,13 +315,25 @@ enum New {
     Type(DataTypeKind),
 }
 
-const NEW: [(&str, New); 10] = [
+impl New {
+    fn is_there(self, has: &Features) -> bool {
+        match self {
+            Self::Table => true,
+            Self::Text(template) => template.is_there(has),
+            Self::Sequence => !has.sequences.is_empty(),
+            Self::Type(_) => has.types,
+        }
+    }
+}
+
+const NEW: [(&str, New); 11] = [
     ("Table", New::Table),
     ("View", New::Text(Template::View)),
     ("Materialized view", New::Text(Template::MaterializedView)),
     ("Function", New::Text(Template::Function)),
     ("Procedure", New::Text(Template::Procedure)),
     ("Trigger function", New::Text(Template::TriggerFunction)),
+    ("Event", New::Text(Template::Event)),
     ("Sequence", New::Sequence),
     ("Enum", New::Type(DataTypeKind::Enum)),
     ("Domain", New::Type(DataTypeKind::Domain)),
@@ -290,6 +341,12 @@ const NEW: [(&str, New); 10] = [
 ];
 
 fn choose(connection: Uuid, schema: String, window: &mut Window, cx: &mut App) {
+    let Some(ddl) = super::writer(connection, cx) else {
+        return;
+    };
+    let has = ddl.features();
+    let all = NEW.into_iter().filter(|(_, new)| new.is_there(&has));
+    let all: Vec<_> = all.collect();
     let title = SharedString::from(format!("New in {schema}"));
     window.open_dialog(cx, move |dialog, _, _| {
         let button = |(name, new): (&'static str, New)| {
@@ -306,7 +363,7 @@ fn choose(connection: Uuid, schema: String, window: &mut Window, cx: &mut App) {
                     });
                 })
         };
-        let lines = NEW.chunks(2).map(|pair| {
+        let lines = all.chunks(2).map(|pair| {
             h_flex()
                 .w_full()
                 .gap_2()

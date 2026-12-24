@@ -47,7 +47,8 @@ fn both(server: &Server) -> Catalog {
 }
 
 fn writer(session: &Session) -> &'static dyn DdlWriter {
-    session.driver().dialect().ddl().unwrap()
+    let dialect = session.driver().dialect();
+    dialect.ddl_for(session.server()).unwrap()
 }
 
 /// What `show create` says about every object, by object.

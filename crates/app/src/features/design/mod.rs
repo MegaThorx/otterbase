@@ -7,11 +7,11 @@
 mod actions;
 mod dialog;
 pub mod execute;
-mod form;
+pub mod form;
 mod known;
 mod objects;
-mod pane;
-mod runner;
+pub mod pane;
+pub mod runner;
 pub mod table;
 mod templates;
 #[cfg(test)]
@@ -19,7 +19,10 @@ mod tests;
 pub mod text;
 
 use gpui_kit::{App, SharedString};
-use otterbase_core::{ddl::DdlWriter, driver};
+use otterbase_core::{
+    ddl::{DdlWriter, Features},
+    driver,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -32,9 +35,12 @@ use crate::{
 /// Writes the SQL for changes. `None` for databases whose objects can't be
 /// changed here yet: nothing of this is offered for them.
 fn writer(connection: Uuid, cx: &App) -> Option<&'static dyn DdlWriter> {
-    ui::dialect(connection, cx)?
-        .ddl()
-        .filter(|ddl| ddl.can_alter())
+    ui::ddl(connection, cx).filter(|ddl| ddl.can_alter())
+}
+
+/// Asks before something is offered that not every database has.
+fn has(connection: Uuid, cx: &App, what: fn(&Features) -> bool) -> bool {
+    writer(connection, cx).is_some_and(|ddl| what(&ddl.features()))
 }
 
 /// Says it for tabs that were opened all the same.
@@ -43,10 +49,7 @@ fn unavailable(connection: Uuid, cx: &App) -> Option<SharedString> {
         return None;
     }
     let profile = State::global(cx).connections.read(cx).profile(connection)?;
-    let name = match driver::by_id(&profile.params.driver)? {
-        driver if driver.id() == "mysql" => "MySQL and MariaDB",
-        driver => driver.name(),
-    };
+    let name = driver::by_id(&profile.params.driver)?.name();
     Some(format!("Changing objects isn't available for {name} yet.").into())
 }
 

@@ -13,6 +13,12 @@ use crate::{ColumnInfo, Notice, QueryEvent, RowBatch};
 /// How long rows may wait for a batch to fill before they are sent anyway.
 const FLUSH_AFTER: Duration = Duration::from_millis(8);
 
+/// How long a statement may go on after the server was told to stop it, before
+/// it is told again: servers ignore what comes before the statement has begun.
+/// Each time takes twice as long, up to `ASK_LAST`.
+const ASK_AGAIN: Duration = Duration::from_millis(500);
+const ASK_LAST: Duration = Duration::from_secs(8);
+
 /// Where a driver delivers results. It packs rows into batches, makes the
 /// driver wait between pages, and passes on cancelling, so that all databases
 /// behave alike.
@@ -23,6 +29,8 @@ pub struct Output {
     demand: Arc<Semaphore>,
     wish: watch::Receiver<Wish>,
     cancel_reported: bool,
+    /// When to report it again, and how long to wait after that.
+    again: Option<(Instant, Duration)>,
     /// Rows of the current statement are thrown away from now on.
     skipping: bool,
     /// What to do with a statement whose rows aren't needed any more.
@@ -65,6 +73,7 @@ impl Output {
             demand,
             wish,
             cancel_reported: false,
+            again: None,
             skipping: false,
             ending: Ending::default(),
             delivered: 0,
@@ -75,21 +84,25 @@ impl Output {
     }
 
     /// Waits for the next message from the server, or for the user to cancel,
-    /// which is reported once. Rows already received are passed on meanwhile.
+    /// which is reported until the messages end. Rows already received are
+    /// passed on meanwhile.
     pub async fn next<S: Stream + Unpin>(&mut self, messages: &mut S) -> Step<Option<S::Item>> {
         loop {
             if !self.cancel_reported && self.is_cancelled() {
-                self.cancel_reported = true;
-                return Step::Cancel;
+                return self.report_cancel(ASK_AGAIN);
+            }
+            if let Some((at, pause)) = self.again
+                && at <= Instant::now()
+            {
+                return self.report_cancel((pause * 2).min(ASK_LAST));
             }
             let check = self.ending.can_stop.as_mut();
             let mut check = check.filter(|_| self.skipping && !self.cancel_reported);
             // Rows go on being read until there is an answer.
             if let Some(can_stop) = check.as_mut().and_then(|check| check.now_or_never()) {
                 self.ending.can_stop = None;
-                self.cancel_reported = can_stop;
                 match can_stop {
-                    true => return Step::Cancel,
+                    true => return self.report_cancel(ASK_AGAIN),
                     false => continue,
                 }
             }
@@ -98,6 +111,7 @@ impl Output {
                 return Step::Message(message);
             }
             let flush_at = self.batch_started + FLUSH_AFTER;
+            let again = self.again.map(|(at, _)| at);
             let rows_wait = tokio::select! {
                 message = messages.next() => return Step::Message(message),
                 can_stop = async { check.unwrap().await }, if check.is_some() => {
@@ -105,6 +119,7 @@ impl Output {
                     false
                 }
                 _ = self.wish.wait_for(|wish| *wish == Wish::Cancel), if !self.cancel_reported => false,
+                _ = async { tokio::time::sleep_until(again.unwrap().into()).await }, if again.is_some() => false,
                 // While rows are waiting, a slow server must not hold them back.
                 _ = tokio::time::sleep_until(flush_at.into()), if self.batch.rows() > 0 => true,
             };
@@ -112,6 +127,13 @@ impl Output {
                 self.flush().await;
             }
         }
+    }
+
+    /// The pause starts now, though telling the server takes a moment too.
+    fn report_cancel<T>(&mut self, pause: Duration) -> Step<T> {
+        self.cancel_reported = true;
+        self.again = Some((Instant::now() + pause, pause));
+        Step::Cancel
     }
 
     pub async fn start_result(&mut self, columns: Vec<ColumnInfo>) {
@@ -163,6 +185,7 @@ impl Output {
         self.ending = ending;
         self.skipping = false;
         self.cancel_reported = false;
+        self.again = None;
         self.delivered = 0;
         // Every statement can deliver its first page.
         self.page_left = self.page;

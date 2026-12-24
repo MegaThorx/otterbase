@@ -8,12 +8,14 @@ pub mod charts;
 pub mod connections;
 pub mod debugger;
 pub mod design;
+pub mod diagram;
 pub mod explain;
 pub mod finder;
 pub mod grid;
 pub mod history;
 pub mod jobs;
 pub mod map;
+pub mod model;
 pub mod object;
 pub mod object_tree;
 pub mod query;
@@ -29,6 +31,7 @@ pub mod terminal;
 pub mod transfer;
 pub mod usages;
 pub mod value_search;
+pub mod virtual_keys;
 
 use crate::registry::Registry;
 
@@ -40,11 +43,13 @@ pub const ALL: &[fn(&mut Registry)] = &[
     connections::register,
     design::register,
     debugger::register,
+    diagram::register,
     explain::register,
     finder::register,
     grid::register,
     history::register,
     jobs::register,
+    model::register,
     map::register,
     object::register,
     object_tree::register,
@@ -61,4 +66,5 @@ pub const ALL: &[fn(&mut Registry)] = &[
     terminal::register,
     usages::register,
     value_search::register,
+    virtual_keys::register,
 ];

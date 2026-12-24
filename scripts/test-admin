@@ -10,7 +10,7 @@ if [ "${2:-postgres}" = mysql ]; then
     case "${1:-}" in
     up)
         urls=
-        for server in mysql:8.4:55806 mariadb:11:55807; do
+        for server in mysql:8.4:55626 mariadb:11:55627; do
             kind=${server%%:*} port=${server##*:}
             name=otterbase-myadmin-$kind
             # shellcheck disable=SC2086

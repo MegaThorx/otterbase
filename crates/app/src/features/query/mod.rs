@@ -3,7 +3,7 @@
 pub mod completion;
 mod editor;
 mod explain;
-mod files;
+pub mod files;
 #[cfg(test)]
 mod mysql_tests;
 mod names;

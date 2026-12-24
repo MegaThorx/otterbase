@@ -252,6 +252,9 @@ pub struct Privileges {
     pub granted: Vec<Grant>,
     /// What was taken away that is there by default.
     pub revoked: Vec<Grant>,
+    /// The server doesn't let this user see them, so there can be more.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
 }
 
 impl Privileges {

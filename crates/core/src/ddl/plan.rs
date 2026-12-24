@@ -81,6 +81,8 @@ impl Default for ChangeOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     pub steps: Vec<PlanStep>,
+    /// See [`Script::delimiter`].
+    pub delimiter: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +92,21 @@ pub struct PlanStep {
     /// Doesn't work together with the others in one transaction, so what came
     /// before is final by then.
     pub alone: bool,
+    /// Only sets the session up for the others, or keeps others away for a
+    /// moment. Nothing is different after it.
+    pub session: bool,
+    /// What to do if it fails.
+    pub rescue: Option<Rescue>,
+}
+
+/// Puts back what the steps before one have taken away, for databases that
+/// can't do that by themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rescue {
+    /// How many of the steps right before it are undone by this. Those that
+    /// only set up the session don't count.
+    pub steps: usize,
+    pub sql: Vec<String>,
 }
 
 impl PlanStep {
@@ -101,6 +118,8 @@ impl PlanStep {
             },
             warnings: Vec::new(),
             alone: false,
+            session: false,
+            rescue: None,
         }
     }
 
@@ -111,6 +130,12 @@ impl PlanStep {
 
     pub fn alone(mut self) -> Self {
         self.alone = true;
+        self
+    }
+
+    /// See the field of this name.
+    pub fn session(mut self) -> Self {
+        self.session = true;
         self
     }
 }
@@ -126,6 +151,9 @@ pub enum Warning {
     Rewrites,
     /// All rows are read, during which nobody can use the table.
     Scans,
+    /// All rows are written again. If it `blocks`, nobody can change rows
+    /// meanwhile, but reading works.
+    Copies { blocks: bool },
     /// Nobody can change rows while it runs, but reading works.
     BlocksWrites,
     /// It can't be taken back together with the rest.
@@ -147,6 +175,10 @@ impl fmt::Display for Warning {
             Self::LosesData(text) | Self::MayFail(text) | Self::Note(text) => text,
             Self::Rewrites => "Rewrites the whole table. Nobody can use it meanwhile.",
             Self::Scans => "Reads the whole table. Nobody can use it meanwhile.",
+            Self::Copies { blocks: false } => "Copies the whole table, which can take a while.",
+            Self::Copies { blocks: true } => {
+                "Copies the whole table. Nobody can change its rows meanwhile."
+            }
             Self::BlocksWrites => "Nobody can change rows of the table while this runs.",
             Self::OutsideTransaction => {
                 "Runs outside of a transaction, so it can't be undone together with the rest."
@@ -163,9 +195,25 @@ impl Plan {
     /// Without the warnings.
     pub fn script(&self) -> Script {
         Script {
-            delimiter: None,
+            delimiter: self.delimiter,
             steps: self.steps.iter().map(|step| step.step.clone()).collect(),
         }
+    }
+
+    /// Whether it can stop with a part of it done.
+    pub fn can_stop_halfway(&self) -> bool {
+        let groups = self.transactions().into_iter();
+        let changes = |group: &std::ops::Range<usize>| {
+            let mut steps = self.steps[group.clone()].iter();
+            steps.any(|step| !step.session)
+        };
+        groups.filter(changes).count() > 1
+    }
+
+    /// How many of the first steps change something.
+    pub fn count(&self, first: usize) -> usize {
+        let steps = self.steps.iter().take(first);
+        steps.filter(|step| !step.session).count()
     }
 
     /// The steps in groups that each run in one transaction.
@@ -227,12 +275,19 @@ mod tests {
                 step("4"),
                 step("5"),
             ],
+            delimiter: None,
         };
         assert_eq!(plan.transactions(), [0..2, 2..3, 3..5]);
         assert!(Plan::default().transactions().is_empty());
         let twice = Plan {
             steps: vec![step("1").alone(), step("2").alone()],
+            delimiter: None,
         };
         assert_eq!(twice.transactions(), [0..1, 1..2]);
+        assert!(twice.can_stop_halfway());
+        let mut once = twice;
+        once.steps[0].session = true;
+        assert!(!once.can_stop_halfway());
+        assert_eq!((once.count(1), once.count(2)), (0, 1));
     }
 }
