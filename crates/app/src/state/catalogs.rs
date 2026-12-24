@@ -24,6 +24,9 @@ pub struct Catalogs {
 struct Known {
     catalog: Arc<Catalog>,
     reading: Vec<Reading>,
+    /// How many reads have started, and the last of them that has arrived.
+    started: u64,
+    arrived: u64,
 }
 
 struct Reading {
@@ -151,18 +154,24 @@ impl Catalogs {
         if known.reading.iter().any(|reading| reading.what == what) {
             return;
         }
-        let id = known
-            .reading
-            .iter()
-            .map(|other| other.id + 1)
-            .max()
-            .unwrap_or(0);
-        let pending = open.introspect(what.clone());
+        known.started += 1;
+        let id = known.started;
+        let (pending, again) = (open.introspect(what.clone()), what.clone());
         let work = cx.spawn(async move |this, cx| {
             let result = pending.recv().await;
             let _ = this.update(cx, |this, cx| {
+                let mut is_overtaken = false;
                 if let Some(known) = this.known.get_mut(&connection) {
                     known.reading.retain(|reading| reading.id != id);
+                    if matches!(result, Ok(Ok(_))) {
+                        is_overtaken = id < known.arrived;
+                        known.arrived = known.arrived.max(id);
+                    }
+                }
+                if is_overtaken {
+                    // One that started later is already there, and this could
+                    // take away what it has found.
+                    return this.read(connection, again, cx);
                 }
                 match result {
                     Ok(Ok(catalog)) => this.put(connection, catalog, cx),

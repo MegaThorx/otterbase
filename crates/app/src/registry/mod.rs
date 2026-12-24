@@ -12,7 +12,7 @@ use gpui_kit::{App, Global, Window};
 
 pub use commands::{Command, FixedKeys, Menu, RunCommand};
 pub use documents::{Document, DocumentEvent, DocumentType, Saved};
-pub use settings::{Setting, SettingRow, choice, number, switch};
+pub use settings::{Setting, SettingRow, choice, number, switch, text};
 pub use status::{Side, StatusItem};
 pub use tools::{Tool, ToolType};
 pub use tree_actions::{TreeAction, TreeNode};

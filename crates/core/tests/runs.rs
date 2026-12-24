@@ -151,6 +151,38 @@ fn tells_where_names_are_looked_for() {
     let rows = fetch(&session, sql).unwrap();
     let names: Vec<_> = rows.iter().map(|row| row.text(0).to_owned()).collect();
     assert_eq!(names, ["pg_catalog", "information_schema", "public"]);
+
+    // A new session doesn't have this path, and asking doesn't change it.
+    let dialect = session.driver().dialect();
+    let default = dialect.default_search_path_query().unwrap();
+    let rows = fetch(&session, default).unwrap();
+    let names: Vec<_> = rows.iter().map(|row| row.text(0).to_owned()).collect();
+    assert_eq!(names, ["pg_catalog", "public"]);
+    assert_eq!(fetch(&session, sql).unwrap().len(), 3);
+}
+
+#[test]
+fn examining_a_statement_does_not_run_it() {
+    let Some((_core, session)) = connect() else {
+        return;
+    };
+    let examine = |sql: &str| {
+        let answer = session.examine(sql).recv_blocking().unwrap();
+        answer.expect("Postgres can do this")
+    };
+    run(&session, "create temp table t (a int)");
+    assert_eq!(examine("insert into t values (1)"), Ok(()));
+    assert_eq!(examine("select a, $1::int from t"), Ok(()));
+    assert_eq!(count(&session, "t"), "0");
+    let error = examine("select 'é', a frm t").unwrap_err();
+    assert_eq!(error.code.as_deref(), Some("42601"));
+    assert_eq!(error.offset, Some("select 'é', a frm ".len()));
+    // Two at once could get a second one past the checks.
+    assert!(examine("select 1; insert into t values (1)").is_err());
+    // The session still tells results apart.
+    let rows = fetch(&session, "select a as otter from t union select 5").unwrap();
+    assert_eq!(rows.iter().next().unwrap().text(0), "5");
+    assert_eq!(count(&session, "t"), "0");
 }
 
 #[test]

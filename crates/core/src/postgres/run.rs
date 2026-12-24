@@ -132,6 +132,17 @@ impl DriverConnection for PgConnection {
         }
     }
 
+    /// The extended protocol takes a single statement and only plans it once it
+    /// is run, so nothing in it can have an effect.
+    async fn examine(&mut self, statement: &str) -> Option<Result<(), QueryError>> {
+        let result = self.client.prepare_typed(statement, &[]).await;
+        self.catch_up().await;
+        Some(match result {
+            Ok(_) => Ok(()),
+            Err(error) => Err(in_statement(describe(&error), statement)),
+        })
+    }
+
     async fn copy_in(
         &mut self,
         statement: &str,

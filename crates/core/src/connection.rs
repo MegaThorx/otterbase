@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use tokio::{
     runtime::Handle,
@@ -9,6 +9,7 @@ use crate::{
     Access, Capabilities, ColumnInfo, ConnectError, ConnectErrorKind, ConnectionProfile,
     Credentials, Dialect, Driver, QueryError, ServerInfo, Session, StatementLog,
     catalog::{Catalog, Introspect, ObjectName, ObjectRef, RelationSize, Usage},
+    client::{Client, ClientError},
     data::TableDetails,
     driver,
     runtime::Pending,
@@ -187,6 +188,24 @@ impl Connection {
         self.inner.way.open_session().await
     }
 
+    /// Prepares the database's own command line program, such as `psql`, to
+    /// connect the way this connection does. Only looks into `folder` for it,
+    /// if there is one. `None` if there is no such program. With `read_only`,
+    /// its session starts read-only even if this connection isn't.
+    pub fn client(
+        &self,
+        folder: Option<PathBuf>,
+        read_only: bool,
+    ) -> Option<Pending<Result<Client, ClientError>>> {
+        let program = self.driver().client()?;
+        let connection = self.clone();
+        Some(Pending::spawn(&self.inner.way.handle, async move {
+            program
+                .prepare(&connection, folder.as_deref(), read_only)
+                .await
+        }))
+    }
+
     /// Reads parts of the catalog. Dropping the result cancels the queries.
     pub fn introspect(&self, what: Introspect) -> Pending<Result<Catalog, QueryError>> {
         let inner = self.inner.clone();
@@ -222,6 +241,14 @@ impl Connection {
             let session = &inner.metadata;
             session.driver().usages(session, &object).await
         })
+    }
+
+    /// Runs work on the network threads.
+    pub(crate) fn spawn<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Pending<T> {
+        Pending::spawn(&self.inner.way.handle, work)
     }
 
     /// Looks up the names of types, tables, and columns that a result only
