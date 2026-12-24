@@ -321,7 +321,14 @@ impl Runner<'_> {
 
         let work = {
             let (step, connection) = (step.clone(), connection.clone());
-            Running::start(move |control| Work::read(&step, job, &connection, control))
+            Running::start(move |control| {
+                if let Job::Generate(job) = &mut job
+                    && !job.truncate
+                {
+                    job.go_on(&connection, control)?;
+                }
+                Work::read(&step, job, &connection, control)
+            })
         };
         let work = self.wait(&work)?;
         match work.need {

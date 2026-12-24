@@ -2,7 +2,11 @@
 
 use gpui_kit::{Entity, TestAppContext};
 use otterbase_core::{
-    ConnectionProfile, Core, catalog::ObjectName, data::Filter, geo::Place, parse_url,
+    ConnectionProfile, Core,
+    catalog::ObjectName,
+    data::{Condition, Filter, Operator},
+    geo::Place,
+    parse_url,
 };
 use otterbase_store::Store;
 use uuid::Uuid;
@@ -50,6 +54,21 @@ fn run(app: &mut TestApp, id: Uuid, sql: &str) -> Entity<GridView> {
         !editor.is_busy(cx) && grid.snapshot(cx).rows() > 0 && grid.is_resolved()
     });
     app.update(|_, cx| editor.read(cx).results.read(cx).grid.clone())
+}
+
+fn filter(app: &mut TestApp, grid: &Entity<GridView>, id: &str) {
+    let filter = Filter {
+        conditions: vec![Condition {
+            column: "id".into(),
+            operator: Operator::Is,
+            value: id.into(),
+        }],
+        ..Filter::default()
+    };
+    app.update(|window, cx| {
+        let set = grid.update(cx, |grid, cx| grid.apply_filter(filter, window, cx));
+        set.unwrap();
+    });
 }
 
 fn map(app: &mut TestApp) -> Entity<MapDocument> {
@@ -116,6 +135,11 @@ fn shapes_and_rows_are_selected_together(cx: &mut TestAppContext) {
             (&colors.of[..], &colors.labels[..]),
             (&[0, 1, 0, 1][..], &["a".into(), "b".into()][..])
         );
+    });
+    filter(&mut app, &grid, "2");
+    app.wait(|_, cx| {
+        let map = map.read(cx);
+        map.is_ready() && map.shapes().shapes.iter().flatten().count() == 1
     });
 }
 
@@ -189,6 +213,30 @@ fn long_shapes_of_a_table_are_whole(cx: &mut TestAppContext) {
             .iter()
             .map(|shape| shape.as_ref().unwrap().size());
         assert!(sizes.min().unwrap() > 900);
+    });
+    // In another order, a row still belongs to its own shape.
+    let grid = app.update(|_, cx| table.read(cx).results.read(cx).grid.clone());
+    app.update(|window, cx| {
+        grid.update(cx, |grid, cx| {
+            grid.sort_by(0, Some(true), false, window, cx);
+        });
+    });
+    app.wait(|_, cx| {
+        let now = grid.read(cx).snapshot(cx);
+        let map = map.read(cx);
+        let is_sorted = now.rows() == 120
+            && now
+                .row_id(0)
+                .is_some_and(|row| now.cell(row, 0).text() == Some("120"));
+        is_sorted && map.is_ready() && map.shapes().model.is_same(&now)
+    });
+    app.update(|_, cx| grid.update(cx, |grid, cx| grid.select_cell(0, 0, cx)));
+    app.wait(|_, cx| map.read(cx).selected() == [0]);
+    // What the server leaves out is gone from the map, too.
+    filter(&mut app, &grid, "7");
+    app.wait(|_, cx| {
+        let map = map.read(cx);
+        map.is_ready() && map.shapes().shapes.len() == 1
     });
     // Another look at the same rows is no other map.
     let again = app.update(|window, cx| {

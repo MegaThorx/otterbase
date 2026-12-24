@@ -230,7 +230,7 @@ fn steps_run_in_order_until_one_fails() {
 fn imports_and_test_data_can_run_again() {
     let Some(setup) = setup() else { return };
     let prepare = "drop schema if exists jobs_again cascade; create schema jobs_again;
-        create table jobs_again.made (id uuid primary key)";
+        create table jobs_again.made (id uuid primary key, n int not null unique)";
     setup.run(&setup.save(vec![sql(&setup.test, prepare)]), 0);
     fs::write(setup.path("new.csv"), "id,name\n1,a\n2,b\n").unwrap();
     let import = Job::Import(Import {
@@ -263,11 +263,16 @@ fn imports_and_test_data_can_run_again() {
         table: ObjectName::new("jobs_again", "made"),
         rows: 10,
         seed: 1,
-        columns: vec![ColumnPlan {
-            column: "id".into(),
-            generator: Generator::Uuid,
+        columns: [
+            ("id", Generator::Uuid),
+            ("n", Generator::Sequence { start: 1, step: 1 }),
+        ]
+        .map(|(column, generator)| ColumnPlan {
+            column: column.into(),
+            generator,
             nulls: 0,
-        }],
+        })
+        .into(),
         truncate: false,
         commit: Default::default(),
     });
@@ -281,7 +286,7 @@ fn imports_and_test_data_can_run_again() {
     sleep(Duration::from_millis(1100));
     setup.run(&job, 0);
     let count = "select 1 / (count(*) = 4)::int from jobs_again.new;
-        select 1 / (count(*) = 20)::int from jobs_again.made; drop schema jobs_again cascade";
+        select 1 / (count(*) = 20 and max(n) = 20)::int from jobs_again.made; drop schema jobs_again cascade";
     setup.run(&setup.save(vec![sql(&setup.test, count)]), 0);
 }
 
