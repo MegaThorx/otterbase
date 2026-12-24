@@ -366,12 +366,12 @@ fn a_new_table_is_created(cx: &mut TestAppContext) {
     let tab = setup
         .app
         .update(|window, cx| table::create(id, &schema, window, cx));
-    setup.app.wait(|_, cx| tab.read(cx).form.is_some());
+    // One can type the name right away.
+    setup.app.input("My “table\"");
     setup.app.update(|window, cx| {
         let form = tab.read(cx).form.clone().unwrap();
         form.update(cx, |form, cx| {
             form.change("test", window, cx, |model| {
-                model.design.name.name = "My “table\"".into();
                 if model.design.table.columns.is_empty() {
                     model.add(table::Page::Columns);
                 }
@@ -611,7 +611,10 @@ fn partitions_enums_and_policies(cx: &mut TestAppContext) {
         .update(|window, cx| objects::edit(id, mood, window, cx));
     setup.wait_for_dialog(true);
     setup.app.input("feeling");
+    setup.click("add");
+    setup.app.input("great");
     setup.agree();
+    setup.sql("select 'great'::$s.feeling");
     let value = "select mood::$s.feeling::text from $s.book";
     assert_eq!(setup.sql(value).as_deref(), Some("bad"));
 

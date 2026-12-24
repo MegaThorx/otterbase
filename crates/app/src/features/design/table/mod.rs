@@ -73,7 +73,17 @@ pub fn create(
         table: None,
         design: Some(TableDesign::create(schema)),
     };
-    shell::open(kept.saved(Some(connection)), window, cx)
+    let tab: Entity<TableDesigner> = shell::open(kept.saved(Some(connection)), window, cx);
+    // After the menu it came from has given the focus back.
+    let form = tab.read(cx).form.clone();
+    window.defer(cx, move |window, cx| {
+        window.defer(cx, move |window, cx| {
+            if let Some(form) = form {
+                form.update(cx, |form, cx| form.focus_first(window, cx));
+            }
+        });
+    });
+    tab
 }
 
 /// What comes back after a restart.

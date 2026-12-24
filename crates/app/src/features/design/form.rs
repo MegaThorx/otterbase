@@ -501,8 +501,15 @@ impl<M: 'static> Form<M> {
     }
 
     fn act(&mut self, id: SharedString, act: &Act<M>, window: &mut Window, cx: &mut Context<Self>) {
+        let before: Vec<_> = self.controls.keys().cloned().collect();
         let act = act.clone();
         self.change(id, window, cx, |model| act(model));
+        // What one types next belongs into the new field, if there is one.
+        let mut fields = self.fields.iter().map(|field| &field.id);
+        let added = fields.find(|id| self.controls.contains_key(*id) && !before.contains(id));
+        if let Some(added) = added.cloned() {
+            self.focus(&added, window, cx);
+        }
     }
 
     /// One field without its label, to stand anywhere.
