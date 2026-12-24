@@ -177,7 +177,10 @@ fn notification(notice: &Notice) -> Notification {
     Notification::new()
         .with_type(kind)
         .title(notice.title.clone())
-        .message(notice.message.clone())
+        // An empty one would still take up a line.
+        .when(!notice.message.is_empty(), |it| {
+            it.message(notice.message.clone())
+        })
         // An error may take longer to read than the usual few seconds.
         .autohide(notice.level != Level::Error)
 }
