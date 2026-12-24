@@ -117,9 +117,7 @@ async fn read(session: &Session, schema: &str) -> Result<Answers, QueryError> {
     let has_transaction = own.fetch("begin").await.is_ok();
     let mut work = async || {
         let objects = own
-            .fetch(&format!(
-                "select type, name, tbl_name, sql from {name}.sqlite_schema"
-            ))
+            .fetch(&objects_query(schema))
             .await?;
         let columns = match own.fetch(&columns_query(schema)).await {
             Ok(rows) => vec![rows],
@@ -295,6 +293,31 @@ fn narrow(schema: &mut Schema, name: &str, object: &ObjectRef, dependents: bool)
         .retain(|relation| found.contains(&relation.name.to_ascii_lowercase()));
 }
 
+/// The table that lists all others, but not itself.
+fn own_list() -> Relation {
+    let columns = [
+        ("type", "text"),
+        ("name", "text"),
+        ("tbl_name", "text"),
+        ("rootpage", "int"),
+        ("sql", "text"),
+    ];
+    let columns = columns.iter().zip(1..).map(|((name, kind), number)| Column {
+        name: (*name).to_owned(),
+        number,
+        type_name: (*kind).to_owned(),
+        category: SqliteDialect.type_category(kind),
+        nullable: true,
+        ..Column::default()
+    });
+    Relation {
+        name: "sqlite_schema".into(),
+        columns: columns.collect(),
+        extension: Some(OWN.into()),
+        ..Relation::default()
+    }
+}
+
 fn schema(answers: &Answers, definitions: bool) -> Schema {
     let objects = &answers.objects;
     let mut columns: HashMap<&str, Vec<crate::Row<'_>>> = HashMap::new();
@@ -311,7 +334,7 @@ fn schema(answers: &Answers, definitions: bool) -> Schema {
         .iter()
         .filter_map(|row| Some((row.text(0), row.parse(1)?)))
         .collect();
-    let mut relations: Vec<Relation> = Vec::new();
+    let mut relations = vec![own_list()];
     for row in objects.iter() {
         let (kind, name, sql) = (row.text(0), row.text(1), row.get(3));
         let no_columns = Vec::new();
@@ -912,7 +935,11 @@ pub(super) async fn describe_table(
     }
     let answers = read(session, schema).await?;
     let is_protected = session.server().is_protected;
-    let wanted = name.name.clone();
+    // The old name still works.
+    let wanted = match name.name.eq_ignore_ascii_case("sqlite_master") {
+        true => "sqlite_schema".into(),
+        false => name.name.clone(),
+    };
     let details = on_other_thread(move || details(&answers, &wanted, is_protected)).await?;
     let Some(mut details) = details else {
         return Ok(None);

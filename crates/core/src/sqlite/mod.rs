@@ -16,8 +16,10 @@ mod open;
 mod pipe;
 mod place;
 mod run;
+mod sizes;
 mod split;
 mod spool;
+mod usages;
 mod value;
 mod vocabulary;
 mod worker;
@@ -115,19 +117,19 @@ impl Driver for Sqlite {
 
     async fn sizes(
         &self,
-        _session: &Session,
-        _schema: &str,
-        _table: Option<&str>,
+        session: &Session,
+        schema: &str,
+        table: Option<&str>,
     ) -> Result<Vec<RelationSize>, QueryError> {
-        Ok(Vec::new())
+        sizes::sizes(session, schema, table).await
     }
 
     async fn usages(
         &self,
-        _session: &Session,
-        _object: &ObjectRef,
+        session: &Session,
+        object: &ObjectRef,
     ) -> Result<Vec<Usage>, QueryError> {
-        Ok(Vec::new())
+        usages::usages(session, object).await
     }
 
     /// No function changes anything, so the text says it all.
