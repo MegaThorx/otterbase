@@ -13,6 +13,7 @@ pub use pair::{Paired, PairedColumn, TablePair};
 pub(super) use read::Stream;
 use read::{Reader, Side, order};
 pub use spool::{RowDiff, RowState, Spool};
+pub(super) use sync::orphans;
 pub use sync::{RowChoice, Sync, SyncOptions, Synced, TableSync};
 
 use crate::{

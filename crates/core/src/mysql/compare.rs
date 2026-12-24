@@ -145,7 +145,7 @@ impl RowDialect for MySqlRows {
     fn read(&self, column: &str, shape: &Shape) -> String {
         match shape {
             // The server only shows six digits of it.
-            Shape::Float { single: true, .. } => format!("({column} + 0e0)"),
+            Shape::Float { single: true, .. } => format!("({column} * 1e0)"),
             _ => column.to_owned(),
         }
     }
@@ -437,7 +437,9 @@ impl RowDialect for MySqlRows {
     }
 
     fn collations(&self) -> &'static str {
-        "select collation_name from information_schema.collations"
+        "select collation_name from information_schema.collations union \
+         select concat(character_set_name, '_', collation_name) \
+         from information_schema.collation_character_set_applicability"
     }
 
     fn common_collation(&self, name: &str) -> Option<String> {

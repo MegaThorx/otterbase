@@ -8,7 +8,7 @@ use crate::{
     catalog::ObjectName,
     compare::{
         dialect::RowDialect,
-        rows::{Stream, TablePair, compare, open, prepare, rows},
+        rows::{Stream, TablePair, compare, open, orphans, prepare, rows},
         value::fit,
     },
     data::TableDetails,
@@ -49,6 +49,13 @@ type Places = HashMap<ObjectName, ObjectName>;
 impl Work<'_> {
     fn run(&self, sql: &str) -> Result<u64, JobError> {
         Ok(self.control.wait(self.session.fetch(sql))??.affected())
+    }
+
+    fn count(&self, sql: &str) -> Result<u64, JobError> {
+        let rows = self.control.wait(self.session.fetch(sql))??;
+        let count = rows.iter().next().and_then(|row| row.string(0));
+        let count = count.and_then(|count| count.parse().ok());
+        count.ok_or_else(|| JobError::data("The server didn't count the rows."))
     }
 
     fn name(&self, name: &ObjectName) -> String {
@@ -232,6 +239,21 @@ impl Work<'_> {
 
     fn all(&self, places: &Places, done: &mut Copied) -> Result<(), JobError> {
         let mut left_out = HashMap::new();
+        // Rows can refer to others that only come later. Where the server minds,
+        // they are checked afterwards.
+        let pause = self.rows.pause_keys();
+        let kept = self.plan.tables.iter().filter(|table| table.keeps_table);
+        let keys = kept.flat_map(|table| {
+            let keys = table.relation.foreign_keys.iter();
+            keys.map(|key| (&table.to, key))
+        });
+        let mut before = Vec::new();
+        if let Some((stop, _)) = pause {
+            for (table, key) in keys {
+                before.push((table, key, self.count(&orphans(table, key, self.dialect))?));
+            }
+            self.run(stop)?;
+        }
         // Other rows are only in the way of those that refer to them.
         for table in self
             .plan
@@ -254,6 +276,27 @@ impl Work<'_> {
             self.copy(table, place, done)
                 .map_err(|error| error.during(&table.from))?;
             left_out.insert(&table.to, done.bad - before);
+        }
+        if let Some((_, start)) = pause {
+            self.run(start)?;
+        }
+        for (table, key, before) in before {
+            // Those of an emptied table are gone.
+            let was = self.plan.tables.iter().find(|other| other.to == *table);
+            let before = if was.is_some_and(|table| table.empties_table) {
+                0
+            } else {
+                before
+            };
+            let after = self.count(&orphans(table, key, self.dialect))?;
+            if after > before {
+                return Err(JobError::data(format!(
+                    "{} rows of {table} would refer to rows of {} that aren't there, so nothing \
+                     was copied.",
+                    after - before,
+                    key.references
+                )));
+            }
         }
         if done.bad > 0 && self.plan.job.on_misfit == OnMisfit::Fail {
             let rows = if done.bad == 1 {
@@ -415,20 +458,35 @@ impl CopyPlan {
         let (_, after) = self.create(work.dialect);
         let result = self.fill_aside(work, &before, &places, done);
         if let Err(error) = result {
-            // Even if the job was cancelled, so this doesn't ask.
-            let (owned, names) = (to.clone(), places.values().map(|name| work.name(name)));
-            let names = names.collect::<Vec<_>>().join(", ");
-            if !names.is_empty() {
-                let dropped = to.spawn(async move {
-                    let session = owned.new_session().await.ok()?;
-                    session
-                        .fetch(&format!("drop table if exists {names}"))
-                        .await
-                        .ok()
-                });
-                let _ = dropped.recv_blocking();
+            let mut names: Vec<_> = places.values().collect();
+            names.sort();
+            let list: Vec<_> = names.iter().map(|name| work.name(name)).collect();
+            if list.is_empty() {
+                return Err(error);
             }
-            return Err(error);
+            // Also if the job was cancelled, so this doesn't ask. The copy's own
+            // transaction would lock the tables.
+            let (owned, session) = (to.clone(), work.session.clone());
+            let dropped = to.spawn(async move {
+                let session = match session.fetch("rollback").await {
+                    Ok(_) => session,
+                    Err(_) => owned.new_session().await.ok()?,
+                };
+                let sql = format!("drop table if exists {}", list.join(", "));
+                session.fetch(&sql).await.ok()
+            });
+            if let Ok(Some(_)) = dropped.recv_blocking() {
+                return Err(error);
+            }
+            let names: Vec<_> = names.iter().map(ToString::to_string).collect();
+            return Err(JobError::new(
+                error.kind,
+                format!(
+                    "{}\nThese tables couldn't be dropped again: {}",
+                    error.message,
+                    names.join(", ")
+                ),
+            ));
         }
         // From here on, all rows are there.
         let failed = |error: JobError, what: &str| {

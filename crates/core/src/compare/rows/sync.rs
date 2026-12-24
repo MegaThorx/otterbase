@@ -560,24 +560,32 @@ impl Work<'_> {
 
     /// How many rows refer to one that isn't there.
     fn orphans(&self, table: &ObjectName, key: &ForeignKey) -> Result<u64, JobError> {
-        let dialect = self.dialect;
-        let name = |table: &ObjectName| dialect.qualified_name(&table.schema, &table.name);
-        let pairs = key.columns.iter().zip(&key.referenced_columns);
-        let on = pairs
-            .map(|(from, to)| format!("{} = {}", of("c", from, dialect), of("p", to, dialect)));
-        let filled = key
-            .columns
-            .iter()
-            .map(|from| format!("{} is not null", of("c", from, dialect)));
-        self.count(&format!(
-            "select count(*) from {} as c left join {} as p on {} where {} and {} is null",
-            name(table),
-            name(&key.references),
-            on.collect::<Vec<_>>().join(" and "),
-            filled.collect::<Vec<_>>().join(" and "),
-            of("p", &key.referenced_columns[0], dialect)
-        ))
+        self.count(&orphans(table, key, self.dialect))
     }
+}
+
+/// Counts the rows that refer to others which aren't there.
+pub(in crate::compare) fn orphans(
+    table: &ObjectName,
+    key: &ForeignKey,
+    dialect: &dyn Dialect,
+) -> String {
+    let name = |table: &ObjectName| dialect.qualified_name(&table.schema, &table.name);
+    let pairs = key.columns.iter().zip(&key.referenced_columns);
+    let on =
+        pairs.map(|(from, to)| format!("{} = {}", of("c", from, dialect), of("p", to, dialect)));
+    let filled = key
+        .columns
+        .iter()
+        .map(|from| format!("{} is not null", of("c", from, dialect)));
+    format!(
+        "select count(*) from {} as c left join {} as p on {} where {} and {} is null",
+        name(table),
+        name(&key.references),
+        on.collect::<Vec<_>>().join(" and "),
+        filled.collect::<Vec<_>>().join(" and "),
+        of("p", &key.referenced_columns[0], dialect)
+    )
 }
 
 impl Sync {

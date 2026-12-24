@@ -497,6 +497,10 @@ pub fn fit<'a>(text: &'a str, from: &Shape, to: &Shape) -> Result<Cow<'a, str>, 
                 Shape::Float { .. } => !single || f64::from(value as f32) == value,
                 _ => keeps(&number(text), *single),
             };
+            // It counts as 0, but is a value of its own.
+            if value == 0.0 && text.starts_with('-') && matches!(from, Shape::Float { .. }) {
+                return Ok(Cow::Borrowed("-0"));
+            }
             match is_kept {
                 // With all digits, as the shortest text of the largest number is
                 // too large for some servers.
@@ -558,8 +562,12 @@ pub fn fit<'a>(text: &'a str, from: &Shape, to: &Shape) -> Result<Cow<'a, str>, 
             varying,
             number,
         } => {
-            let Shape::Bits { number: was, .. } = from else {
-                return no_such();
+            let was = match from {
+                Shape::Bits { number, .. } => number,
+                Shape::Text { .. } if text.bytes().all(|byte| matches!(byte, b'0' | b'1')) => {
+                    &false
+                }
+                _ => return no_such(),
             };
             let short = match *number || *was {
                 true => text.trim_start_matches('0'),

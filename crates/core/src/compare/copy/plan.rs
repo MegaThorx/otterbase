@@ -212,6 +212,9 @@ impl Planner<'_> {
             }
             IfThere::Append | IfThere::Empty if is_there => {
                 let details = describe(to, &table.to, control)?;
+                if self.job.if_there == IfThere::Empty {
+                    self.check_references(table, &details, "emptied")?;
+                }
                 return Ok((self.existing(table, relation, details)?, Vec::new()));
             }
             _ => {}
@@ -220,19 +223,30 @@ impl Planner<'_> {
         if is_there {
             planned.0.drops_table = true;
             let details = describe(to, &table.to, control)?;
-            let is_copied = |name: &ObjectName| self.job.tables.iter().any(|t| t.to == *name);
-            let mut others = details
-                .referenced_by
-                .iter()
-                .map(|reference| &reference.table);
-            if let Some(other) = others.find(|name| !is_copied(name)) {
-                return Err(JobError::invalid(format!(
-                    "{} can't be replaced, as {other} refers to it.",
-                    table.to
-                )));
-            }
+            self.check_references(table, &details, "replaced")?;
         }
         Ok(planned)
+    }
+
+    /// Rows of other tables could go along.
+    fn check_references(
+        &self,
+        table: &CopyTable,
+        details: &TableDetails,
+        what: &str,
+    ) -> Result<(), JobError> {
+        let is_copied = |name: &ObjectName| self.job.tables.iter().any(|t| t.to == *name);
+        let mut others = details
+            .referenced_by
+            .iter()
+            .map(|reference| &reference.table);
+        match others.find(|name| !is_copied(name)) {
+            Some(other) => Err(JobError::invalid(format!(
+                "{} can't be {what}, as {other} refers to it.",
+                table.to
+            ))),
+            None => Ok(()),
+        }
     }
 
     fn pair(
@@ -845,7 +859,10 @@ impl Planner<'_> {
                 Some(columns) => {
                     let unique = if index.unique { "UNIQUE " } else { "" };
                     let parts = columns.iter().enumerate().map(|(ix, name)| {
-                        let descending = index.keys.get(ix).is_some_and(|key| key.descending);
+                        // Some servers only say it in the definition.
+                        let written = self.from.0.quote_identifier(name) + " DESC";
+                        let descending = index.keys.get(ix).is_some_and(|key| key.descending)
+                            || index.definition.contains(&written);
                         dialect.quote_identifier(name) + if descending { " DESC" } else { "" }
                     });
                     format!(
@@ -1228,8 +1245,8 @@ fn is_narrower(from: &Shape, to: &Shape) -> bool {
         ) => {
             let known = chars.map(|chars| chars * 4).or(*bytes);
             less(&chars.or(*bytes), c)
-                || less(&known, b) && b.is_some_and(|b| b < 1 << 32) && known.is_some()
-                || known.is_none() && b.is_some_and(|b| b < 1 << 32)
+                || less(&known, b) && b.is_some_and(|b| b < u64::from(u32::MAX)) && known.is_some()
+                || known.is_none() && b.is_some_and(|b| b < u64::from(u32::MAX))
                 || *padded && !a
         }
         (Text { .. }, _) => true,

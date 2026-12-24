@@ -347,15 +347,21 @@ impl RowDialect for PostgresRows {
                     }
                 }
                 let cast = rest.get(end + 1..)?;
-                let is_cast = cast.strip_prefix("::").is_some_and(|name| {
-                    let is_plain = |c: char| c.is_alphanumeric() || " _,()\".".contains(c);
-                    name.chars().all(is_plain) && !name.contains("reg")
-                });
+                let is_cast = cast.strip_prefix("::").is_some_and(is_type);
                 (cast.is_empty() || is_cast).then(|| rest[..end].replace("''", "'"))?
             }
             None => {
-                let (bare, _) = default.split_once("::").unwrap_or((default, ""));
-                let bare = bare.trim_start_matches('(').trim_end_matches(')');
+                let bare = match default.split_once("::") {
+                    Some((bare, cast)) if is_type(cast) => bare,
+                    Some(_) => return None,
+                    None => default,
+                };
+                // `(-5)`, but not `(1) + (2)`.
+                let inner = bare
+                    .strip_prefix('(')
+                    .and_then(|rest| rest.strip_suffix(')'));
+                let bare = inner.unwrap_or(bare);
+                let bare = bare.strip_suffix("()").unwrap_or(bare);
                 match bare.to_ascii_lowercase().as_str() {
                     "null" => return Some(KnownDefault::Null),
                     "true" | "false" => bare.to_ascii_lowercase(),
@@ -399,6 +405,16 @@ impl RowDialect for PostgresRows {
     }
 }
 
+/// Whether this is the name of a type and nothing more. The server writes
+/// keywords in capitals, and names with capitals in quotes.
+fn is_type(text: &str) -> bool {
+    let is_plain = |c: char| c.is_alphanumeric() || " _,().".contains(c);
+    let names = text.split('"').step_by(2);
+    let has_capitals = |name: &str| name.chars().any(char::is_uppercase);
+    let is_plain = |name: &str| name.chars().all(is_plain) && !has_capitals(name);
+    text.matches('"').count() % 2 == 0 && names.clone().all(is_plain) && !text.starts_with("reg")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,6 +436,11 @@ mod tests {
             ("nextval('s.a_id_seq'::regclass)", None),
             ("('a'::text || 'b'::text)", None),
             ("'a'::text || 'b'::text", None),
+            ("(5)::numeric / (2)::numeric", None),
+            ("(1) + (2)", None),
+            ("'a'::text IS NULL", None),
+            ("5::numeric", value("5")),
+            ("'good'::s.\"Mood\"", value("good")),
             ("(now() + '1 day'::interval)", None),
         ] {
             assert_eq!(PostgresRows.read_default(text), wanted, "{text}");
