@@ -9,7 +9,7 @@ use std::{
 use otterbase_core::{
     ConnectionProfile, Core, QueryEvent,
     catalog::*,
-    ddl::{Change, ChangeOptions, Plan, Renames, TableDesign},
+    ddl::{Change, ChangeOptions, Plan, Renames, TableDesign, same_objects},
     parse_url,
 };
 
@@ -64,6 +64,13 @@ fn main() {
         let (catalog, took) = time(|| Arc::new(read(what)));
         let relations: usize = catalog.schemas.iter().map(|s| s.relations.len()).sum();
         println!("{name}, {note}: read with {relations} relations in {took:.0?}");
+        let again = read(Introspect::with_dependents(&ObjectRef::new(
+            kind,
+            name.clone(),
+        )));
+        let same = time(|| assert!(same_objects(&catalog, &again))).1;
+        let dropped = time(|| drop(again)).1;
+        println!("  compared with the same in {same:.0?}, dropped in {dropped:.0?}");
         let (mut design, took) = time(|| TableDesign::open(catalog, &name).unwrap());
         println!("  made a design in {took:.0?}");
         let same = time(|| assert!(!design.is_changed())).1;

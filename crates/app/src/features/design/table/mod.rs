@@ -398,12 +398,24 @@ impl TableDesigner {
             return cx.notify();
         };
         let pending = open.introspect(Self::what(&table));
+        let baseline = self.design(cx).and_then(|design| design.baseline.clone());
         let work = cx.spawn_in(window, async move |this, cx| {
             let result = pending.recv().await;
+            // Takes a while if thousands of others use the table.
+            let result = cx
+                .background_spawn(async move {
+                    result.map(|read| {
+                        read.map(|now| {
+                            let is_same = baseline.is_some_and(|old| same_objects(&old, &now));
+                            (Arc::new(now), is_same)
+                        })
+                    })
+                })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reading = Reading::Done;
                 match result {
-                    Ok(Ok(catalog)) => this.arrived(&table, Arc::new(catalog), window, cx),
+                    Ok(Ok((now, is_same))) => this.arrived(&table, now, is_same, window, cx),
                     Ok(Err(error)) => this.reading = Reading::Failed(error.message.into()),
                     Err(_) => this.reading = Reading::Offline,
                 }
@@ -418,13 +430,12 @@ impl TableDesigner {
         &mut self,
         table: &ObjectName,
         now: Arc<Catalog>,
+        is_same: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_changed
-            && let Some(baseline) = self.design(cx).and_then(|design| design.baseline.clone())
-        {
-            if !same_objects(&baseline, &now) {
+        if self.is_changed && self.design(cx).is_some_and(|d| d.baseline.is_some()) {
+            if !is_same {
                 self.theirs = Some(now);
             }
             return self.write(cx);
@@ -695,7 +706,7 @@ impl TableDesigner {
                     match is_new {
                         true => {
                             this.is_changed = false;
-                            this.arrived(&name, now, window, cx);
+                            this.arrived(&name, now, false, window, cx);
                         }
                         false => this.go_on(now, window, cx),
                     }
@@ -741,7 +752,7 @@ impl TableDesigner {
             return;
         };
         self.is_changed = false;
-        self.arrived(&table, now, window, cx);
+        self.arrived(&table, now, false, window, cx);
         cx.emit(DocumentEvent::Changed);
     }
 

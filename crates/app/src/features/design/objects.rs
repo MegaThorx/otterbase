@@ -1432,16 +1432,13 @@ fn domain_fields(model: &TypeForm) -> Vec<Field<TypeForm>> {
                 let checks = of(model).checks;
                 checks
                     .get(ix)
-                    .map(|(_, sql)| table::condition(sql).unwrap_or(sql).to_owned())
+                    .map(|(_, sql)| shown_check(sql).to_owned())
                     .unwrap_or_default()
             },
             move |model, text| {
                 let domain = model.design.data_type.domain.get_or_insert_default();
                 if let Some((_, sql)) = domain.checks.get_mut(ix) {
-                    *sql = match text.trim_start().get(..5) {
-                        Some(word) if word.eq_ignore_ascii_case("check") => text,
-                        _ => format!("CHECK ({text})"),
-                    };
+                    *sql = written_check(text);
                 }
             },
         )
@@ -1577,4 +1574,44 @@ pub fn edit(connection: Uuid, object: ObjectRef, window: &mut Window, cx: &mut A
 pub fn is_open(connection: Uuid, cx: &App) -> bool {
     let connections = State::global(cx).connections.read(cx);
     connections.connection(connection).is_some() && super::writer(connection, cx).is_some()
+}
+
+/// Only the condition of a check. While one is still typing, its parentheses
+/// may not match yet.
+fn shown_check(sql: &str) -> &str {
+    let around = || sql.strip_prefix("CHECK (")?.strip_suffix(')');
+    table::condition(sql).or_else(around).unwrap_or(sql)
+}
+
+/// Some write all of it, although nobody has to.
+fn written_check(text: String) -> String {
+    let word = text.trim_start().get(..5);
+    let is_whole = word.is_some_and(|word| word.eq_ignore_ascii_case("check"))
+        && text.trim_start()[5..].trim_start().starts_with('(');
+    match is_whole {
+        true => text,
+        false => format!("CHECK ({text})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_are_shown_as_they_are_typed() {
+        let sql = "length(VALUE) > 3 AND (VALUE <> ')')";
+        for end in 0..=sql.len() {
+            let typed = &sql[..end];
+            assert_eq!(shown_check(&written_check(typed.into())), typed);
+        }
+        assert_eq!(
+            written_check("checksum(VALUE) > 0".into()),
+            "CHECK (checksum(VALUE) > 0)"
+        );
+        assert_eq!(written_check("check (a > 0)".into()), "check (a > 0)");
+        assert_eq!(shown_check("CHECK ((VALUE > 0))"), "VALUE > 0");
+        let unusual = "CHECK ((VALUE > 0)) NOT VALID";
+        assert_eq!(written_check(shown_check(unusual).into()), unusual);
+    }
 }

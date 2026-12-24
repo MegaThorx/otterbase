@@ -299,6 +299,7 @@ impl DefinitionEditor {
         };
         let pending = open.introspect(Introspect::with_dependents(&object));
         let dialect = open.dialect();
+        let baseline = self.baseline.clone();
         let work = cx.spawn_in(window, async move |this, cx| {
             let result = pending.recv().await;
             let result = cx
@@ -306,7 +307,8 @@ impl DefinitionEditor {
                     match result {
                         Ok(Ok(catalog)) => {
                             let text = definition(dialect, &catalog, &object);
-                            Ok((Arc::new(catalog), text))
+                            let is_same = baseline.is_some_and(|old| same_objects(&old, &catalog));
+                            Ok((Arc::new(catalog), text, is_same))
                         }
                         Ok(Err(error)) => Err(Some(error.message)),
                         Err(_) => Err(None),
@@ -316,7 +318,7 @@ impl DefinitionEditor {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reading = Reading::Done;
                 match result {
-                    Ok((now, text)) => this.arrived(now, text, window, cx),
+                    Ok((now, text, is_same)) => this.arrived(now, text, is_same, window, cx),
                     Err(Some(error)) => this.reading = Reading::Failed(error.into()),
                     Err(None) => this.reading = Reading::Offline,
                 }
@@ -331,13 +333,12 @@ impl DefinitionEditor {
         &mut self,
         now: Arc<Catalog>,
         text: Option<String>,
+        is_same: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_changed
-            && let Some(baseline) = &self.baseline
-        {
-            if !same_objects(baseline, &now) {
+        if self.is_changed && self.baseline.is_some() {
+            if !is_same {
                 self.theirs = Some(now);
             }
             return;

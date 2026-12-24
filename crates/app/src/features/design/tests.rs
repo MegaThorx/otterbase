@@ -864,7 +864,8 @@ fn offers_no_changes(variable: &str, cx: &mut TestAppContext) {
     let new = app.update(|window, cx| table::create(id, "test", window, cx));
     app.update(|window, cx| new.update(cx, |tab, cx| tab.save_changes(window, cx)));
     app.update(|_, cx| {
-        assert!(new.read(cx).problem().is_some());
+        let problem = new.read(cx).problem().unwrap();
+        assert!(problem.contains("isn't available for MySQL"), "{problem}");
         assert!(!new.read(cx).runner.read(cx).is_running());
     });
 }
