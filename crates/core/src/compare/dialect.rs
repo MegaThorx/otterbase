@@ -16,6 +16,10 @@ pub trait RowDialect: Send + Sync {
     /// nothing is changed to make it fit.
     fn strict(&self) -> Option<&'static str>;
 
+    /// What a script with values in it has to start with, so that they are read
+    /// as they are meant.
+    fn script_settings(&self) -> &'static [&'static str];
+
     /// Reads a column with every digit it has.
     fn read(&self, column: &str, shape: &Shape) -> String;
 

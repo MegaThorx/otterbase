@@ -1,6 +1,5 @@
-use super::MySqlDialect;
 use crate::{
-    Dialect as _, TypeCategory,
+    TypeCategory,
     catalog::ObjectName,
     compare::{Meaning, RowDialect, Shape},
 };
@@ -119,7 +118,8 @@ impl RowDialect for MySqlRows {
             format!("set session max_sort_length = {sorted}"),
             // Each key takes up its longest length.
             format!(
-                "set session sort_buffer_size = greatest(@@session.sort_buffer_size, {})",
+                "set session sort_buffer_size = \
+                 cast(greatest(@@session.sort_buffer_size, {}) as signed)",
                 (sorted * 256).max(4 << 20)
             ),
         ]
@@ -131,6 +131,14 @@ impl RowDialect for MySqlRows {
             "set session sql_mode = 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO,ALLOW_INVALID_DATES,\
              NO_ENGINE_SUBSTITUTION'",
         )
+    }
+
+    fn script_settings(&self) -> &'static [&'static str] {
+        &[
+            "SET NAMES utf8mb4",
+            "SET time_zone = '+00:00'",
+            "SET sql_mode = 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO,ALLOW_INVALID_DATES'",
+        ]
     }
 
     fn read(&self, column: &str, shape: &Shape) -> String {
@@ -199,6 +207,7 @@ impl RowDialect for MySqlRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Dialect as _, mysql::MySqlDialect};
 
     #[test]
     fn types_say_what_they_hold() {

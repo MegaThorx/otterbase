@@ -147,6 +147,14 @@ impl RowDialect for PostgresRows {
         None
     }
 
+    fn script_settings(&self) -> &'static [&'static str] {
+        &[
+            "SET datestyle = 'ISO, YMD'",
+            "SET lc_monetary = 'C'",
+            "SET standard_conforming_strings = on",
+        ]
+    }
+
     fn read(&self, column: &str, shape: &Shape) -> String {
         match shape {
             // Money would come with its sign and commas.

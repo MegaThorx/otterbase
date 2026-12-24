@@ -59,7 +59,11 @@ impl Stream {
         Ok(false)
     }
 
+    /// `None` for NULL, and if there is no row.
     pub fn cell(&self, column: usize) -> Option<&str> {
+        if self.row >= self.batch.rows() {
+            return None;
+        }
         self.batch.cell(self.row, column)
     }
 }

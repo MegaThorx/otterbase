@@ -2,13 +2,16 @@
 
 mod pair;
 mod read;
+mod script;
 mod spool;
+mod sync;
 
 use std::{cmp::Ordering, sync::Arc};
 
 pub use pair::{Paired, PairedColumn, TablePair};
 use read::{Reader, Side, order};
 pub use spool::{RowDiff, RowState, Spool};
+pub use sync::{RowChoice, Sync, SyncOptions, Synced, TableSync};
 
 use crate::{
     Connection, Session,

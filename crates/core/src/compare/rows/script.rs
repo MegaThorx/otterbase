@@ -1,0 +1,168 @@
+//! The chosen differences as SQL, for running somewhere else.
+
+use super::{
+    Paired, Sync, TableSync,
+    pair::rows,
+    read::{Side, describe},
+    spool::RowState,
+};
+use crate::{
+    Dialect,
+    compare::{dialect::RowDialect, value::fit},
+    data::TableDetails,
+    dialect::Isolation,
+    transfer::{Control, JobError, Output},
+};
+
+struct Writer<'a> {
+    pair: &'a Paired,
+    table: String,
+    dialect: &'a dyn Dialect,
+    rows: &'a dyn RowDialect,
+}
+
+impl Writer<'_> {
+    fn literal(&self, ix: usize, cell: Option<&str>, is_new: bool) -> Result<String, JobError> {
+        let column = &self.pair.columns[ix];
+        let Some(text) = cell else {
+            return Ok("NULL".into());
+        };
+        let from = if is_new {
+            &column.wanted_shape
+        } else {
+            &column.now_shape
+        };
+        match fit(text, from, &column.now_shape) {
+            Ok(text) => Ok(self.dialect.literal(&column.now_type, &text)),
+            Err(why) => Err(JobError::data(format!("{} {why}", column.now))),
+        }
+    }
+
+    fn find(&self, now: &[Option<String>]) -> Result<String, JobError> {
+        let mut parts = Vec::new();
+        for (ix, column) in self.pair.key().iter().enumerate() {
+            let name = self.dialect.quote_identifier(&column.now);
+            parts.push(match now[ix].as_deref() {
+                None => format!("{name} IS NULL"),
+                text => {
+                    let value = self.literal(ix, text, false)?;
+                    self.rows.same(&name, &value, &column.now_shape, false)
+                }
+            });
+        }
+        Ok(parts.join(" and "))
+    }
+}
+
+impl Sync {
+    /// Writes a script that does the same as [`Sync::run`], but takes the rows
+    /// as they were when they were compared.
+    pub fn write_script(
+        &self,
+        details: &[TableDetails],
+        dialect: &dyn Dialect,
+        output: &mut Output,
+        control: &Control,
+    ) -> Result<(), JobError> {
+        let rows = rows(dialect)?;
+        for setting in rows.script_settings() {
+            output.write(format!("{setting};\n").as_bytes())?;
+        }
+        let begin = dialect.begin(Isolation::Default);
+        output.write(format!("\n{begin};\n").as_bytes())?;
+        let sorted = self.sorted(details);
+        let deletes = sorted
+            .iter()
+            .rev()
+            .map(|(table, _)| (*table, RowState::Extra));
+        let inserts = sorted.iter().map(|(table, _)| (*table, RowState::Missing));
+        let updates = sorted
+            .iter()
+            .map(|(table, _)| (*table, RowState::Different));
+        for (table, state) in deletes.chain(inserts).chain(updates) {
+            self.write_table(table, state, dialect, rows, output, control)
+                .map_err(|error| error.during(&table.diff.pair.now))?;
+        }
+        output.write(b"\ncommit;\n")?;
+        Ok(())
+    }
+
+    fn write_table(
+        &self,
+        table: &TableSync,
+        state: RowState,
+        dialect: &dyn Dialect,
+        rows: &dyn RowDialect,
+        output: &mut Output,
+        control: &Control,
+    ) -> Result<(), JobError> {
+        const ROWS_AT_ONCE: usize = 100;
+        let pair = &table.diff.pair;
+        let writer = Writer {
+            pair,
+            table: dialect.qualified_name(&pair.now.schema, &pair.now.name),
+            dialect,
+            rows,
+        };
+        let names: Vec<_> = pair
+            .columns
+            .iter()
+            .map(|c| dialect.quote_identifier(&c.now))
+            .collect();
+        let has_identity = pair.columns.iter().any(|column| column.is_identity);
+        let insert = format!(
+            "\nINSERT INTO {} ({}){} VALUES\n  ",
+            writer.table,
+            names.join(", "),
+            if has_identity { rows.overriding() } else { "" },
+        );
+        let mut pending: Vec<String> = Vec::new();
+        table.each(state, |row| {
+            control.check()?;
+            let key = if row.now.is_empty() {
+                &row.wanted
+            } else {
+                &row.now
+            };
+            let failed =
+                |error: JobError| error.during(describe(pair, Side::Now, &key[..pair.keys]));
+            let sql = match state {
+                RowState::Missing => {
+                    let values = row.wanted.iter().enumerate();
+                    let values = values.map(|(ix, cell)| writer.literal(ix, cell.as_deref(), true));
+                    let values = values.collect::<Result<Vec<_>, _>>().map_err(failed)?;
+                    pending.push(format!("({})", values.join(", ")));
+                    if pending.len() < ROWS_AT_ONCE {
+                        return Ok(());
+                    }
+                    let values = std::mem::take(&mut pending).join(",\n  ");
+                    format!("{insert}{values};\n")
+                }
+                RowState::Different => {
+                    let mut set = Vec::new();
+                    for ix in pair.keys..pair.columns.len() {
+                        if row.changed[ix] {
+                            let value = writer.literal(ix, row.wanted[ix].as_deref(), true);
+                            set.push(format!("{} = {}", names[ix], value.map_err(failed)?));
+                        }
+                    }
+                    let found = writer.find(&row.now).map_err(failed)?;
+                    format!(
+                        "\nUPDATE {} SET {} WHERE {found};\n",
+                        writer.table,
+                        set.join(", ")
+                    )
+                }
+                RowState::Extra => {
+                    let found = writer.find(&row.now).map_err(failed)?;
+                    format!("\nDELETE FROM {} WHERE {found};\n", writer.table)
+                }
+            };
+            output.write(sql.as_bytes())
+        })?;
+        if !pending.is_empty() {
+            output.write(format!("{insert}{};\n", pending.join(",\n  ")).as_bytes())?;
+        }
+        Ok(())
+    }
+}

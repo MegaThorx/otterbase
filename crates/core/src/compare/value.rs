@@ -498,7 +498,9 @@ pub fn fit<'a>(text: &'a str, from: &Shape, to: &Shape) -> Result<Cow<'a, str>, 
                 _ => keeps(&number(text), *single),
             };
             match is_kept {
-                true if *single => Ok(Cow::Owned((value as f32).to_string())),
+                // With all digits, as the shortest text of the largest number is
+                // too large for some servers.
+                true if *single => Ok(Cow::Owned(f64::from(value as f32).to_string())),
                 true => Ok(Cow::Owned(value.to_string())),
                 false => Err("has more digits than this type keeps".into()),
             }

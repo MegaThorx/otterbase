@@ -34,6 +34,7 @@ pub use export::{
 };
 pub use file::{Compression, Output, open_input};
 pub use generate::{ColumnPlan, Generate, Generator, Spread};
+pub(crate) use import::load;
 pub use import::{
     BadRow, Commit, DateOrder, FileColumn, Guess, Import, ImportMode, Imported, Mapping, NewColumn,
     NewTable, OnError, ValueOptions, Wanted, convert, guess, keep_json, match_columns, tidy_name,
