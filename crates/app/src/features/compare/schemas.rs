@@ -907,29 +907,32 @@ impl SchemasPage {
                                 .label("Schedule…")
                                 .small()
                                 .outline()
-                                .dropdown_menu(move |menu, _, _| {
-                                    let (look, make) = (page.clone(), page.clone());
-                                    let menu = menu.item(
-                                        PopupMenuItem::new("Look for differences").on_click(
-                                            move |_, _, cx| {
-                                                let _ = look.update(cx, |this, cx| {
-                                                    this.schedule(false, cx)
-                                                });
-                                            },
-                                        ),
-                                    );
-                                    match can_migrate {
-                                        true => menu.item(
-                                            PopupMenuItem::new("Add and change what differs")
-                                                .on_click(move |_, _, cx| {
-                                                    let _ = make.update(cx, |this, cx| {
-                                                        this.schedule(true, cx);
+                                .dropdown_menu_with_anchor(
+                                    Anchor::BottomRight,
+                                    move |menu, _, _| {
+                                        let (look, make) = (page.clone(), page.clone());
+                                        let menu = menu.item(
+                                            PopupMenuItem::new("Look for differences").on_click(
+                                                move |_, _, cx| {
+                                                    let _ = look.update(cx, |this, cx| {
+                                                        this.schedule(false, cx)
                                                     });
-                                                }),
-                                        ),
-                                        false => menu,
-                                    }
-                                }),
+                                                },
+                                            ),
+                                        );
+                                        match can_migrate {
+                                            true => menu.item(
+                                                PopupMenuItem::new("Add and change what differs")
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = make.update(cx, |this, cx| {
+                                                            this.schedule(true, cx);
+                                                        });
+                                                    }),
+                                            ),
+                                            false => menu,
+                                        }
+                                    },
+                                ),
                         )
                     })
                     .when(can_migrate, |row| {

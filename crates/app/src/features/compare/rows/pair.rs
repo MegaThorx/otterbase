@@ -218,7 +218,7 @@ impl PairForm {
                     pair.columns.push((line.column.clone(), other));
                 }
                 None if line.is_key => {
-                    let text = format!("{} can't find rows if it isn't compared.", line.column);
+                    let text = format!("{} is part of the key, so it has to be compared.", line.column);
                     self.error = Some(text.into());
                     return None;
                 }
@@ -228,7 +228,7 @@ impl PairForm {
         let key = self.lines.iter().filter(|line| line.is_key);
         pair.key = key.map(|line| line.column.clone()).collect();
         if pair.key.is_empty() {
-            self.error = Some("Tick the columns that find a row.".into());
+            self.error = Some("Tick the columns of the key.".into());
             return None;
         }
         let is_usual = usual.len() == pair.key.len() && usual.iter().all(|c| pair.key.contains(c));
@@ -259,7 +259,7 @@ impl Render for PairForm {
             .text_color(muted)
             .border_b_1()
             .border_color(border)
-            .child(div().w(px(56.)).child("Finds it"))
+            .child(div().w(px(56.)).child("Key"))
             .child(div().flex_1().child("Column"))
             .child(div().w(px(260.)).child("Compared with"));
         let lines = self.lines.iter().enumerate().map(|(ix, line)| {
@@ -271,7 +271,7 @@ impl Render for PairForm {
                 .child(
                     div().w(px(56.)).flex_shrink_0().child(
                         Checkbox::new(("key", ix))
-                            .accessibility_label(format!("{} finds a row", line.column))
+                            .accessibility_label(format!("{} is part of the key", line.column))
                             .checked(line.is_key)
                             .on_click(cx.listener(move |this, on, _, cx| {
                                 this.lines[ix].is_key = *on;
@@ -331,7 +331,7 @@ impl Render for PairForm {
                     ),
             )
             .child(parts::note(
-                "Two rows are the same one if all columns that find it are equal.",
+                "Two rows belong together if they have the same key.",
                 cx,
             ))
             .child(parts::problem(self.error.clone(), cx))

@@ -103,7 +103,10 @@ pub fn add(connection: Uuid, mut job: Job, cx: &mut App) {
         step.set_target(target);
     }
     if let Some(window) = shell::window(cx) {
-        let _ = window.update(cx, |_, window, cx| editor::show_new(Some(step), window, cx));
+        // A click is still using the window.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| editor::show_new(Some(step), window, cx));
+        });
     }
 }
 

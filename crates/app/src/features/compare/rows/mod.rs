@@ -1046,7 +1046,7 @@ impl RowsPage {
             .label("Columns…")
             .small()
             .ghost()
-            .tooltip("Say which columns are compared, and which find a row")
+            .tooltip("Say which columns are the key, and which are compared")
             .on_click(cx.listener(|this, _, window, cx| this.pair(false, window, cx)));
         let diff = match &entry.progress {
             Progress::Done { diff, .. } => diff,
@@ -1219,7 +1219,7 @@ impl RowsPage {
                     .small()
                     .ghost()
                     .dropdown_caret(true)
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                         let (cascade, triggers) = (page.clone(), page.clone());
                         menu.item(
                             PopupMenuItem::new("Rows that refer to deleted ones may go, too")
@@ -1256,7 +1256,7 @@ impl RowsPage {
                             .small()
                             .outline()
                             .disabled(!self.entries.iter().any(|entry| entry.is_on))
-                            .dropdown_menu(move |menu, _, _| {
+                            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
                                 let (look, make) = (scheduled.clone(), scheduled.clone());
                                 menu.item(PopupMenuItem::new("Look for differences").on_click(
                                     move |_, _, cx| {
