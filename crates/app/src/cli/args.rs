@@ -129,6 +129,9 @@ pub enum ScheduleCommand {
         /// The system started it at its time
         #[arg(long, hide = true)]
         by_timer: bool,
+        /// The data folder, for systems that start it without variables
+        #[arg(long, hide = true)]
+        data: Option<PathBuf>,
     },
 }
 

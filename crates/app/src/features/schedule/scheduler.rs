@@ -44,10 +44,8 @@ impl Global for Shared {}
 #[cfg(not(test))]
 fn native() -> (Arc<dyn System>, Option<PathBuf>) {
     let folder = otterbase_store::data_dir();
-    (
-        system::native(),
-        folder.map(|folder| crate::schedule::lock_folder(&folder)),
-    )
+    let locks = folder.as_deref().map(crate::schedule::lock_folder);
+    (system::native(folder), locks)
 }
 
 /// Never the system or the files of whoever runs the tests.
@@ -295,6 +293,15 @@ fn start_program(id: Uuid) -> Result<(), String> {
         .stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    {
+        // Ctrl+C in the console that this was started from isn't for the job.
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+        std::os::windows::process::CommandExt::creation_flags(
+            &mut command,
+            CREATE_NEW_PROCESS_GROUP,
+        );
+    }
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     // Somebody has to wait for it, or it stays in the list of processes. How
     // it went is in the store.

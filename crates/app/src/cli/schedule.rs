@@ -1,6 +1,6 @@
 //! The jobs that run by themselves. The system calls this at their time.
 
-use std::time::SystemTime;
+use std::{path::Path, time::SystemTime};
 
 use otterbase_core::Core;
 use otterbase_store::{RunState, Schedule, ScheduleRun, Store, StoreError, Vault, data_dir};
@@ -8,12 +8,20 @@ use uuid::Uuid;
 
 use super::{Failure, args::ScheduleCommand, print};
 use crate::{
-    schedule::{Runner, code, lock_folder, system},
+    schedule::{
+        Runner, code, lock_folder, next_run,
+        system::{self, System},
+    },
     ui,
 };
 
 pub fn execute(command: &ScheduleCommand, quiet: bool) -> Result<u8, Failure> {
-    let folder = data_dir().ok_or_else(|| Failure::file("There is no home folder."))?;
+    let folder = match command {
+        ScheduleCommand::Run { data, .. } => data.clone(),
+        _ => None,
+    };
+    let folder = folder.or_else(data_dir);
+    let folder = folder.ok_or_else(|| Failure::file("There is no home folder."))?;
     let failed = |error: StoreError| Failure::file(error.to_string());
     let (store, opened) = Store::open(Some(folder.clone()));
     opened.recv_blocking().map_err(failed)?;
@@ -21,11 +29,12 @@ pub fn execute(command: &ScheduleCommand, quiet: bool) -> Result<u8, Failure> {
     match command {
         ScheduleCommand::List { json } => {
             let runs = store.schedules().last_runs().recv_blocking();
-            show(&list, &runs.map_err(failed)?, *json)
+            let system = system::native(Some(folder));
+            show(&list, &runs.map_err(failed)?, &*system, *json)
         }
         ScheduleCommand::Sync => {
             let known = store.schedules().ids().recv_blocking().map_err(failed)?;
-            let system = system::native();
+            let system = system::native(Some(folder));
             if let Some(problem) = system.problem() {
                 return Err(Failure::new(code::PROGRAM, problem));
             }
@@ -38,8 +47,14 @@ pub fn execute(command: &ScheduleCommand, quiet: bool) -> Result<u8, Failure> {
             }
             Ok(0)
         }
-        ScheduleCommand::Run { job, by_timer } => {
+        ScheduleCommand::Run { job, by_timer, .. } => {
             let id = find(&list, job)?;
+            if *by_timer {
+                let runs = store.schedules().last_runs().recv_blocking();
+                if !is_time(&list, &runs.map_err(failed)?, &folder, id) {
+                    return Ok(0);
+                }
+            }
             let core = Core::new().map_err(|error| {
                 Failure::connection(format!("The network can't be used: {error}"))
             })?;
@@ -65,6 +80,18 @@ pub fn execute(command: &ScheduleCommand, quiet: bool) -> Result<u8, Failure> {
             }
         }
     }
+}
+
+/// Some systems also start jobs when it isn't their time.
+fn is_time(list: &[Schedule], runs: &[ScheduleRun], folder: &Path, id: Uuid) -> bool {
+    let job = list.iter().find(|job| job.id == id);
+    let (Some(job), Some(told)) = (job, system::native(Some(folder.into())).told_at(id)) else {
+        return true;
+    };
+    let last = runs.iter().find(|run| run.schedule == id);
+    let last = last.map(|run| run.started);
+    let now = jiff::ZonedDateTime::now();
+    system::is_due(&job.plan.when, job.plan.catch_up, told, last, &now)
 }
 
 fn find(list: &[Schedule], name: &str) -> Result<Uuid, Failure> {
@@ -96,15 +123,29 @@ fn state_name(state: RunState) -> &'static str {
     }
 }
 
-fn show(list: &[Schedule], runs: &[ScheduleRun], json: bool) -> Result<u8, Failure> {
+fn show(
+    list: &[Schedule],
+    runs: &[ScheduleRun],
+    system: &dyn System,
+    json: bool,
+) -> Result<u8, Failure> {
     let last = |job: &Schedule| runs.iter().find(|run| run.schedule == job.id);
     let seconds = |time: SystemTime| {
         let since = time.duration_since(SystemTime::UNIX_EPOCH);
         since.map_or(0, |since| since.as_secs())
     };
-    // Only the system knows whether it will really start them.
-    let starts = system::native().next_runs().unwrap_or_default();
-    let next = |job: &Schedule| starts.get(&job.id).copied().filter(|_| !job.is_paused);
+    // Only the system knows whether it will really start them. Not every one
+    // knows when.
+    let starts = system.next_runs().unwrap_or_default();
+    let installed = system.installed().unwrap_or_default();
+    let next = |job: &Schedule| {
+        let ours = || {
+            let is_told = installed.contains(&job.id) && system.told_at(job.id).is_some();
+            is_told.then(|| next_run(&job.plan)).flatten()
+        };
+        let next = starts.get(&job.id).copied().or_else(ours);
+        next.filter(|_| !job.is_paused)
+    };
     let mut out = String::new();
     if json {
         let list: Vec<_> = list
