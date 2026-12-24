@@ -137,6 +137,10 @@ struct ExportForm {
 
 pub fn show(connection: Uuid, subject: Subject, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| ExportForm::new(connection, subject, window, cx));
+    open(form, window, cx);
+}
+
+fn open(form: Entity<ExportForm>, window: &mut Window, cx: &mut App) {
     let start = form.read(cx).path.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let (submitted, scheduled) = (form.clone(), form.clone());
@@ -508,6 +512,10 @@ impl ExportForm {
             _ => format!("Export {}", self.title),
         };
         let connection = self.connection;
+        let again = run::again(cx, open, |form, problem, _, cx| {
+            form.look(cx);
+            form.error = run::problem(problem);
+        });
         // Later, the rows that are loaded now are old.
         let use_loaded = self.use_loaded && !run::is_scheduled(cx);
         match (use_loaded, &self.loaded, ui::dialect(connection, cx)) {
@@ -526,9 +534,9 @@ impl ExportForm {
                         Ok(done.into())
                     })
                 };
-                cx.defer(move |cx| run::run_local(title, profile.into(), begin, cx));
+                cx.defer(move |cx| run::run_local(title, profile.into(), begin, again, cx));
             }
-            _ => cx.defer(move |cx| run::run(title, connection, Job::Export(job), cx)),
+            _ => cx.defer(move |cx| run::run(title, connection, Job::Export(job), again, cx)),
         }
         true
     }

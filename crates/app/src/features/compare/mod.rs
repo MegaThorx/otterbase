@@ -213,7 +213,7 @@ fn take_snapshot(node: &TreeNode, window: &mut Window, cx: &mut App) {
                 if_exists: saving.if_exists,
                 schemas: schemas.clone(),
             });
-            run::run("Save a snapshot", connection, job, cx);
+            run::run("Save a snapshot", connection, job, None, cx);
         }),
     };
     ask_file(ask, window, cx);

@@ -126,6 +126,7 @@ impl Transfers {
         let current = self.current(cx);
         let running = current.filter(|entry| entry.is_running());
         let job = running.and_then(|entry| entry.job);
+        let again = current.and_then(Entry::again);
         let has_output = current.is_some_and(|entry| !text_of(entry).is_empty());
         let can_clear = self.log.read(cx).entries.iter().any(|e| !e.is_running());
         h_flex()
@@ -148,6 +149,16 @@ impl Transfers {
                         }
                     })),
             )
+            .when_some(again, |bar, again| {
+                bar.child(
+                    Button::new("again")
+                        .icon(IconName::RotateCcw)
+                        .label("Try again…")
+                        .small()
+                        .ghost()
+                        .on_click(move |_, window, cx| again(window, cx)),
+                )
+            })
             .child(div().flex_1())
             .child(
                 Button::new("copy")

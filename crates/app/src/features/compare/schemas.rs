@@ -494,6 +494,7 @@ impl SchemasPage {
                     "Save the script",
                     place.clone(),
                     move || Running::start(move |_| save(&saving, &script, &back, &lost)),
+                    None,
                     cx,
                 );
             }),

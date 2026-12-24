@@ -146,6 +146,10 @@ pub fn show(
     cx: &mut App,
 ) {
     let form = cx.new(|cx| ImportForm::new(connection, &schema, table, window, cx));
+    open(form, window, cx);
+}
+
+fn open(form: Entity<ImportForm>, window: &mut Window, cx: &mut App) {
     let start = form.read(cx).file.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let (submitted, scheduled) = (form.clone(), form.clone());
@@ -419,6 +423,49 @@ impl ImportForm {
                     }
                 }
                 cx.notify();
+            });
+        }));
+    }
+
+    /// The dialog is opened once more. The file and the table can be different
+    /// by now, but unless their columns are, all choices stay.
+    fn look_again(&mut self, problem: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = run::problem(problem);
+        let (Some(path), Some(table)) = (self.file.read(cx).path(cx), self.table_name(cx)) else {
+            return;
+        };
+        let (format, chose_nesting) = (self.format(cx), self.chose_nesting);
+        let connections = State::global(cx).connections.clone();
+        let opened = connections.update(cx, |c, cx| c.open(self.connection, cx));
+        self.reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let looked = async {
+                let closed = || SharedString::from("The connection was closed.");
+                let connection = opened.recv().await.map_err(|_| closed())?;
+                let connection = connection.map_err(|error| error.message)?;
+                let details = connection.describe_table(&table).recv().await;
+                let details = details.map_err(|_| closed())?;
+                let details = details.map_err(|error| error.message)?;
+                let known = details.clone();
+                let found = parts::background(move |control| {
+                    look_into(&path, format, known.as_ref(), chose_nesting, control)
+                });
+                Ok::<_, SharedString>((details, found.await?))
+            }
+            .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.reading = None;
+                cx.notify();
+                let (details, found) = match looked {
+                    Ok(looked) => looked,
+                    Err(error) => return this.error = Some(error),
+                };
+                let before = this.found.as_ref().map(|found| &found.columns);
+                let is_same = this.details == details && before == Some(&found.columns);
+                (this.details, this.found) = (details, Some(found));
+                match is_same {
+                    true => this.show_rows(cx),
+                    false => this.map(window, cx),
+                }
             });
         }));
     }
@@ -923,7 +970,8 @@ impl ImportForm {
             Ok(job) => {
                 let title = format!("Import into {}", job.table.name);
                 let connection = self.connection;
-                cx.defer(move |cx| run::run(title, connection, Job::Import(job), cx));
+                let again = run::again(cx, open, Self::look_again);
+                cx.defer(move |cx| run::run(title, connection, Job::Import(job), again, cx));
                 true
             }
             Err(error) => {
@@ -1256,18 +1304,22 @@ impl Render for ImportForm {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window};
+    use std::time::Duration;
+
+    use gpui_kit::{
+        App, AppContext as _, Entity, TestAppContext, Window, component::WindowExt as _,
+    };
     use otterbase_core::catalog::ObjectName;
     use otterbase_store::Store;
     use uuid::Uuid;
 
-    use super::{ImportForm, Mode, parts};
+    use super::{Goes, ImportForm, Mode, parts, run};
     use crate::{
         features::{
             table_data,
             transfer::run::{
                 EntryState,
-                testing::{finish, outcome, start, start_on},
+                testing::{execute, finish, outcome, start, start_on},
             },
         },
         tests::TestApp,
@@ -1347,6 +1399,67 @@ mod tests {
         assert!(matches!(done, EntryState::Partial(_)), "{done:?}");
         // The open tab shows it.
         app.wait(has(3));
+        finish(&mut app, id, &schema);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_import_can_be_tried_again(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let sql = "create table $schema.t (id int primary key, name text, note text)";
+        let Some((id, schema)) = start(&mut app, sql) else {
+            return;
+        };
+        let path = folder.path().join("t.csv");
+        std::fs::write(&path, "id,name,note\n1,a,x\nzwei,b,y\n").unwrap();
+        let form = open(&mut app, id, &schema, Some("t"));
+        app.wait(|_, cx| form.read(cx).details.is_some());
+        choose(&mut app, &form, &path);
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| {
+                form.mode.select(Mode::Skip, window, cx);
+                let Goes::Known(note) = &form.lines[2].goes else {
+                    panic!("the table is there");
+                };
+                note.select(None, window, cx);
+                assert!(form.submit(cx));
+            });
+        });
+        let failed = outcome(&mut app);
+        assert!(matches!(failed, EntryState::Failed(_)), "{failed:?}");
+
+        // Everything is as it was, and says what went wrong.
+        app.pass(Duration::from_millis(500));
+        app.click_label("Try again…");
+        app.wait(|window, cx| window.has_active_dialog(cx) && form.read(cx).reading.is_none());
+        std::fs::write(&path, "id,name,note\n1,a,x\n2,b,y\n").unwrap();
+        app.update(|_, cx| {
+            form.update(cx, |form, cx| {
+                assert!(form.error.as_ref().unwrap().contains("zwei"));
+                let job = form.job(cx).unwrap();
+                assert_eq!(form.mode.value(cx), Some(Mode::Skip));
+                assert_eq!(job.columns.len(), 2);
+                assert!(form.submit(cx));
+            });
+        });
+        let done = outcome(&mut app);
+        assert!(matches!(done, EntryState::Done(_)), "{done:?}");
+        let log = app.update(|_, cx| run::log(cx));
+        let left = app.update(|_, cx| log.read(cx).entries[1].again().is_some());
+        assert!(!left, "nothing is wrong any more");
+
+        // Another table needs other choices.
+        execute(
+            &mut app,
+            id,
+            &format!("alter table {schema}.t drop column note"),
+        );
+        app.update(|window, cx| {
+            form.update(cx, |form, cx| form.look_again("".into(), window, cx));
+        });
+        app.wait(|_, cx| form.read(cx).reading.is_none());
+        let lines = app.update(|_, cx| form.read(cx).job(cx).unwrap().columns.len());
+        assert_eq!(lines, 2);
         finish(&mut app, id, &schema);
     }
 
