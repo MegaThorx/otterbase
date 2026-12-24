@@ -161,12 +161,16 @@ fn dropping_takes_back_the_rows() {
         assert_as_good_as_new(&session, TransactionState::None).await;
         assert!(started.elapsed() < Duration::from_secs(10));
 
-        // While it waits for the server, not for us.
-        let copy = session.copy_out("copy (select pg_sleep(60)) to stdout");
-        let started = Instant::now();
-        drop(copy);
-        assert_as_good_as_new(&session, TransactionState::None).await;
-        assert!(started.elapsed() < Duration::from_secs(10));
+        // While it waits for the server, not for us. Some are told to stop
+        // before the server has begun.
+        for wait in 0..40 {
+            let copy = session.copy_out("copy (select pg_sleep(60)) to stdout");
+            let started = Instant::now();
+            std::thread::sleep(Duration::from_micros(wait * 25));
+            drop(copy);
+            assert_as_good_as_new(&session, TransactionState::None).await;
+            assert!(started.elapsed() < Duration::from_secs(10));
+        }
     });
 }
 

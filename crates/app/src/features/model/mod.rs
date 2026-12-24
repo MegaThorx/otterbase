@@ -41,9 +41,9 @@ pub fn register(registry: &mut Registry) {
             }
         },
     ));
-    registry.command(Command::new("model.new", "New model", new).menu(Menu::File, "3 model"));
+    registry.command(Command::new("model.new", "New model", new).menu(Menu::File, "2 model"));
     registry.command(
-        Command::new("model.open", "Open a model", files::choose).menu(Menu::File, "3 model"),
+        Command::new("model.open", "Open a model", files::choose).menu(Menu::File, "2 model"),
     );
     let mut add = |id, title, shortcut: &'static str, run: fn(&mut Window, &mut App)| {
         let command =
