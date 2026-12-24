@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     QueryError, Storage, TypeCategory,
+    catalog::{ObjectKind, ObjectRef, RelationKind},
     ddl::DdlWriter,
     dialect::{
         Destruction, Dialect, Isolation, Keyword, LexRules, OnConflict, Risk, Shortened, Statement,
@@ -320,6 +321,24 @@ impl Dialect for SqliteDialect {
     /// It is part of this program.
     fn examines_freely(&self) -> bool {
         true
+    }
+
+    /// Views, triggers, and keys that name it follow by themselves.
+    fn rename(&self, object: &ObjectRef, new: &str) -> Option<String> {
+        let name = self.qualified_name(&object.name.schema, &object.name.name);
+        let new = self.identifier(new);
+        match object.kind {
+            ObjectKind::Relation(RelationKind::Table) => {
+                Some(format!("alter table {name} rename to {new}"))
+            }
+            ObjectKind::Column => {
+                let column = self.quote_identifier(object.detail.as_deref()?);
+                Some(format!(
+                    "alter table {name} rename column {column} to {new}"
+                ))
+            }
+            _ => None,
+        }
     }
 
     fn certain_mistake(&self, error: &QueryError) -> Option<String> {

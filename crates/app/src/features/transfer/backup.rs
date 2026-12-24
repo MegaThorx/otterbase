@@ -1023,7 +1023,8 @@ impl RestoreForm {
         let is_empty = main.is_some_and(|main| main.loaded && main.relations.is_empty());
         let name = name_of(self.connection, cx);
         (!is_empty).then(|| {
-            format!("Everything in {name} will be lost. Press Restore again if you want that.").into()
+            format!("Everything in {name} will be lost. Press Restore again if you want that.")
+                .into()
         })
     }
 
