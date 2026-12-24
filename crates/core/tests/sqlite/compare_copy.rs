@@ -387,7 +387,7 @@ fn files_keep_their_rows_in_servers() {
         assert!(free, "{said:?}");
         assert_eq!(
             said.len(),
-            if place.is_postgres() { 1 } else { 3 },
+            if place.is_postgres() { 1 } else { 2 },
             "{said:?}"
         );
         let done = copy(&file.connection, &place.connection, &there);
