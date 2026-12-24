@@ -76,6 +76,8 @@ pub struct Naming {
     pub baseline: Option<Baseline>,
     /// What else the server has around it.
     around: Arc<Catalog>,
+    /// Whether tables are told apart by upper and lower case.
+    exact_tables: bool,
 }
 
 impl Naming {
@@ -95,8 +97,12 @@ impl Naming {
         let name = ObjectName::new(object.name.schema.clone(), new);
         // The plan would take the other one away.
         let mut known = [from, &self.around].into_iter();
-        if known.any(|known| Changed::is_taken(known, object, &name)) {
-            return Err(format!("“{name}” is there already."));
+        if known.any(|known| Changed::is_taken(ddl, known, object, &name, self.exact_tables)) {
+            let shown = match object.kind.is_part() {
+                true => new.to_owned(),
+                false => name.to_string(),
+            };
+            return Err(format!("“{shown}” is there already."));
         }
         let mut to = (**from).clone();
         let quoted = dialect.identifier(new);
@@ -679,6 +685,7 @@ impl Connection {
                 catalog: Arc::new(read),
             }),
             around: Arc::new(catalog),
+            exact_tables: exact,
         })
     }
 }

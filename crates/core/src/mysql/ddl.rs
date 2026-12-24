@@ -94,6 +94,7 @@ const STRICTLY: (&str, &str) = (
 const FEATURES: Features = Features {
     databases: false,
     owners: false,
+    exact_names: false,
     cascade: false,
     materialized_views: false,
     trigger_functions: false,
@@ -1101,20 +1102,36 @@ pub(super) fn definer(name: &str) -> String {
     }
 }
 
-/// `CREATE FUNCTION …` for `CREATE DEFINER=… FUNCTION …`.
-fn without_definer(sql: &str) -> String {
-    let Some(rest) = sql.strip_prefix("CREATE DEFINER=") else {
-        return sql.to_owned();
-    };
-    // A user, and mostly `@` and a host.
+/// The definer that a `CREATE` or `ALTER` statement names, as it stands there.
+fn definer_in(sql: &str) -> Option<&str> {
+    let (head, rest) = sql.split_once("DEFINER=")?;
+    // Anything else is inside of the definition.
+    let is_head = |c: char| c.is_ascii_alphabetic() || matches!(c, ' ' | '=' | '_');
+    let is_named = ["CREATE ", "ALTER "]
+        .iter()
+        .any(|word| head.starts_with(word));
+    let is_named = is_named && head.chars().all(is_head);
+    let end = is_named.then(|| account_end(rest))?;
+    (end > 0).then(|| &rest[..end])
+}
+
+/// Where a user ends, mostly with `@` and a host.
+fn account_end(rest: &str) -> usize {
     let ends = tokens(rest, &RULES)
         .take_while(|token| {
             let text = &rest[token.range.clone()];
             text == "@" || token.kind == TokenKind::QuotedIdentifier
         })
         .map(|token| token.range.end);
-    let end = ends.last().unwrap_or_default();
-    format!("CREATE {}", rest[end..].trim_start())
+    ends.last().unwrap_or_default()
+}
+
+/// `CREATE FUNCTION …` for `CREATE DEFINER=… FUNCTION …`.
+fn without_definer(sql: &str) -> String {
+    let Some(rest) = sql.strip_prefix("CREATE DEFINER=") else {
+        return sql.to_owned();
+    };
+    format!("CREATE {}", rest[account_end(rest)..].trim_start())
 }
 
 #[cfg(test)]

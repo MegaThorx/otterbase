@@ -350,3 +350,152 @@ fn nothing_happens_if_something_is_in_the_way() {
         works(server, "orders", "total");
     });
 }
+
+/// Neither server has two routines or columns of one name, whatever else is
+/// different about them.
+#[test]
+fn nothing_makes_room_for_a_name() {
+    each("renaming_taken", |server| {
+        let connection = server.open(|_| ());
+        run(&server.session, FIXTURE);
+        let routine = |kind, name, detail: &str| {
+            object(server, ObjectKind::Routine(kind), name).with_detail(detail)
+        };
+        let part = |kind, table, name: &str| object(server, kind, table).with_detail(name);
+        let procedure = routine(
+            RoutineKind::Procedure,
+            "fill",
+            INTS[usize::from(server.is_maria)],
+        );
+        for name in ["total_of", "Total_Of"] {
+            assert!(is_taken(&connection, &procedure, name), "{name}");
+        }
+        // That one is a function.
+        assert!(!is_taken(&connection, &procedure, "deep"));
+        let total = part(ObjectKind::Column, "orders", "total");
+        for name in ["customer", "CUSTOMER"] {
+            assert!(is_taken(&connection, &total, name), "{name}");
+        }
+        assert!(!is_taken(&connection, &total, "Total"));
+        let event = object(server, ObjectKind::Event, "tidy");
+        assert!(!is_taken(&connection, &event, "TIDY"));
+        let exact = connection.server().exact_table_names;
+        assert_eq!(
+            is_taken(&connection, &table(server, "orders"), "ITEMS"),
+            !exact
+        );
+        works(server, "orders", "total");
+    });
+}
+
+const INTS: [&str; 2] = ["int, int", "int(11), int(11)"];
+
+/// Only tables can be told apart by upper and lower case.
+#[test]
+fn letters_of_another_case() {
+    each("renaming_case", |server| {
+        let connection = server.open(|_| ());
+        run(
+            &server.session,
+            "create table orders (id int primary key, total int);
+             create function plus_one(a int) returns int deterministic return a + 1;",
+        );
+        let exact = connection.server().exact_table_names;
+        let other = if exact { "orders" } else { "ORDERS" };
+        run(
+            &server.session,
+            &format!(
+                "insert into orders values (1, 5);
+                 create function sums() returns int reads sql data
+                 return (select PLUS_ONE(sum(o.TOTAL)) from {other} o)"
+            ),
+        );
+        let total = object(server, ObjectKind::Column, "orders").with_detail("total");
+        rename(&connection, &total, "amount").unwrap();
+        let one = object(
+            server,
+            ObjectKind::Routine(RoutineKind::Function),
+            "plus_one",
+        );
+        let detail = if server.is_maria { "int(11)" } else { "int" };
+        rename(&connection, &one.with_detail(detail), "add_one").unwrap();
+        rename(&connection, &table(server, "orders"), "sales").unwrap();
+        assert_eq!(cell(&server.session, "select sums()"), "6");
+        let body = "select routine_definition from information_schema.routines \
+                    where routine_schema = database() and routine_name = 'sums'";
+        let body = cell(&server.session, body);
+        assert!(!body.contains("TOTAL") && !body.contains("PLUS"), "{body}");
+        if exact {
+            // This would be another table.
+            run(
+                &server.session,
+                "create table SALES (id int);
+                 create function rest_of() returns int reads sql data
+                 return (select count(*) from SALES)",
+            );
+            rename(&connection, &table(server, "sales"), "orders").unwrap();
+            assert_eq!(cell(&server.session, "select rest_of()"), "0");
+        }
+    });
+}
+
+/// Without the right to do that for the definer, everything stays as it was.
+#[test]
+fn without_the_right_to_set_a_definer() {
+    each("renaming_user", |server| {
+        let database = cell(&server.session, "select database()");
+        let name = if server.is_maria {
+            "otter_renamer_a"
+        } else {
+            "otter_renamer_b"
+        };
+        let user = format!("'{name}'@'%'");
+        run(
+            &server.session,
+            &format!(
+                "drop user if exists {user}; create user {user};
+                 grant all on {database}.* to {user};
+                 create table a (id int, x int); insert into a values (1, 7);
+                 create view v as select x from a;
+                 create table b (id int); create table log (id int);
+                 create trigger t before insert on b for each row insert into log values (new.id);
+                 create table c (id int);
+                 create event e on schedule every 1 day disable do delete from c;
+                 create table d (id int); create table own (id int)"
+            ),
+        );
+        let connection = server.open(|profile| profile.params.user = name.into());
+        let objects = "select table_name from information_schema.tables \
+                       where table_schema = database() \
+                       union all select routine_name from information_schema.routines \
+                       where routine_schema = database() \
+                       union all select trigger_name from information_schema.triggers \
+                       where trigger_schema = database() order by 1";
+        let list = || {
+            fetch(&server.session, objects)
+                .unwrap()
+                .iter()
+                .map(|row| row.text(0).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let before = list();
+        // A trigger of root names its columns, a view and an event the table.
+        for (object, new) in [
+            (table(server, "a"), "a2"),
+            (table(server, "log"), "log2"),
+            (table(server, "c"), "c2"),
+            (
+                object(server, ObjectKind::Column, "a").with_detail("x"),
+                "y",
+            ),
+        ] {
+            let result = rename(&connection, &object, new);
+            assert!(result.is_err(), "{new}");
+            assert_eq!(list(), before, "{new}");
+        }
+        assert_eq!(cell(&server.session, "select x from v"), "7");
+        run(&server.session, "insert into b values (1)");
+        rename(&connection, &table(server, "own"), "mine").unwrap();
+        run(&server.session, &format!("drop user {user}"));
+    });
+}
