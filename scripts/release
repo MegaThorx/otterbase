@@ -1,0 +1,37 @@
+#!/bin/sh
+# scripts/release: publishes the packages of a run on GitHub as a release. Only
+# .github/workflows/build.yml runs it, for a tag that has passed everywhere.
+#
+# To make one: set the version in Cargo.toml, write docs/releases/TAG.md, and push
+# the tag, such as v0.1.0. Versions below 1.0 are marked as pre-releases.
+set -eu
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+if [ "$TAG" != "v$version" ]; then
+    echo "The tag is $TAG, but Cargo.toml says $version." >&2
+    exit 1
+fi
+notes=docs/releases/$TAG.md
+[ -f "$notes" ] || { echo "$notes is missing." >&2 && exit 1; }
+
+packages=$(mktemp -d)
+gh run download "$GITHUB_RUN_ID" --dir "$packages"
+mkdir "$packages/all"
+find "$packages" -mindepth 2 -type f -exec mv {} "$packages/all/" \;
+cd "$packages/all"
+for kind in AppImage tar.gz dmg zip; do
+    set -- *"-$version-"*."$kind"
+    if [ ! -f "$1" ]; then
+        echo "There is no .$kind." >&2
+        exit 1
+    fi
+done
+sha256sum -- * >../SHA256SUMS
+mv ../SHA256SUMS .
+cat SHA256SUMS
+
+kind=
+case $version in 0.*) kind=--prerelease ;; esac
+# It stays a draft until all files are there.
+gh release create "$TAG" --verify-tag --title "Otterbase $version" $kind \
+    --notes-file "$OLDPWD/$notes" -- *

@@ -1,11 +1,12 @@
-# Builds, tests, and packs Otterbase for every system. It never publishes
-# anything: the packages of the main branch, and of runs that are started by hand,
-# stay next to the run for two weeks.
+# Builds, tests, and packs Otterbase for every system. The packages of the main
+# branch, and of runs that are started by hand, stay next to the run for two weeks.
+# Only a tag such as v0.1.0 publishes them, once everything has passed.
 name: Build
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -171,3 +172,23 @@ jobs:
             target/packages/*.zip
           retention-days: 14
           if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Publish
+        run: scripts/release

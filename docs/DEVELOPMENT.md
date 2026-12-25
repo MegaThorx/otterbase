@@ -142,6 +142,9 @@ These builds are only for tests. `.github/workflows/build.yml` builds, tests, an
 themselves. There, `OTTERBASE_TEST_JOBS` lets tests use the real launchd and Task Scheduler, and
 `OTTERBASE_TEST_KEYCHAIN` the real keychain of macOS. Don't set them on a computer that somebody uses.
 
+For a release, set the version in `Cargo.toml`, write `docs/releases/TAG.md`, and push the tag, such as
+`v0.1.0`. Once everything has passed, the workflow publishes the packages with `scripts/release`.
+
 A feature is ticked in [ROADMAP.md](ROADMAP.md) only when it works in the real app and has tests.
 
 ## A quick test

@@ -24,8 +24,7 @@ Not every database has everything. The [roadmap](docs/ROADMAP.md) lists the deta
 
 ## Install
 
-There is no release yet. Every [build](https://github.com/MegaThorx/otterbase/actions/workflows/build.yml)
-of the main branch keeps its packages for two weeks. Downloading them needs a GitHub account.
+Download it from the [releases](https://github.com/MegaThorx/otterbase/releases).
 
 - **Linux**: the `.AppImage` runs as it is, after `chmod +x`.
 - **Windows and macOS**: these are built and tested automatically, but new. They aren't signed, so the
