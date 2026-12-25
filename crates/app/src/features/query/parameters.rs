@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use async_channel::{Receiver, bounded};
 use gpui_kit::{
     component::{
-        ActiveTheme as _, h_flex,
-        input::{Input, InputState},
+        h_flex,
+        input::InputState,
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
@@ -18,7 +18,7 @@ use otterbase_core::{
     sql::params::{Parameter, Value},
 };
 
-use crate::ui;
+use crate::ui::{self, ActiveLook as _, Letters as _, NoteKind};
 
 /// The last values, by the name of the parameter.
 pub type Values = BTreeMap<String, Value>;
@@ -97,46 +97,38 @@ impl Render for Form {
         let rows = self.rows.iter().enumerate().map(|(ix, row)| {
             let this = cx.weak_entity();
             let kind = row.kind;
+            let choose = ui::select_button(("kind", ix), kind.label(), cx)
+                .w(ui::size(110.))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for other in Kind::ALL {
+                        let this = this.clone();
+                        let item = PopupMenuItem::new(other.label()).checked(other == kind);
+                        menu = menu.item(item.on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.rows[ix].kind = other;
+                                cx.notify();
+                            });
+                        }));
+                    }
+                    menu
+                });
             h_flex()
-                .gap_2()
+                .gap(ui::size(8.))
+                .body()
                 .child(
                     div()
-                        .w(px(120.))
+                        .w(ui::size(96.))
                         .flex_shrink_0()
                         .truncate()
-                        .text_sm()
+                        .text_color(cx.look().quiet)
                         .child(row.parameter.name.clone()),
                 )
-                .child(
-                    div().flex_1().child(
-                        Input::new(&row.input)
-                            .aria_label(row.parameter.name.clone())
-                            .disabled(!kind.has_text()),
-                    ),
-                )
-                .child(
-                    ui::button(("kind", ix))
-                        .label(kind.label())
-                        .outline()
-                        .w(px(110.))
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for other in Kind::ALL {
-                                let this = this.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(other.label())
-                                        .checked(other == kind)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = this.update(cx, |this, cx| {
-                                                this.rows[ix].kind = other;
-                                                cx.notify();
-                                            });
-                                        }),
-                                );
-                            }
-                            menu
-                        }),
-                )
+                .child(choose)
+                // The others are values themselves.
+                .when(kind.has_text(), |this| {
+                    let field = ui::field(&row.input, cx).aria_label(row.parameter.name.clone());
+                    this.child(div().flex_1().min_w_0().child(field))
+                })
         });
         v_flex()
             .id("parameters")
@@ -145,12 +137,12 @@ impl Render for Form {
             // Room for the ring around the focused field.
             .p_1()
             .m(px(-4.))
-            .gap_2()
+            .gap(ui::size(10.))
             .children(rows.collect::<Vec<_>>())
             .children(
                 self.error
                     .clone()
-                    .map(|error| div().text_sm().text_color(cx.theme().danger).child(error)),
+                    .map(|error| ui::note(NoteKind::Danger, error, cx)),
             )
     }
 }
@@ -207,8 +199,8 @@ pub fn ask(
         }
         let (form, tx) = (form.clone(), tx.clone());
         dialog
-            .title("Values for this query")
-            .w(px(560.))
+            .title("Fill in the values")
+            .w(px(460.))
             .child(form.clone())
             .footer(ui::dialog_footer("Run"))
             .on_ok(move |_, _, cx| {
