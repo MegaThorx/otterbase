@@ -3,7 +3,6 @@
 use gpui_kit::{
     assets::IconName,
     component::{
-        WindowExt as _,
         input::{Editor, EditorState, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
@@ -71,8 +70,7 @@ pub fn show(snippet: Snippet, window: &mut Window, cx: &mut App) {
             ui::ghost_button("delete", "Delete…")
                 .icon(IconName::Trash)
                 .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    panel::confirm_delete(&known, window, cx);
+                    panel::confirm_delete(&known, true, window, cx);
                 })
         });
     }
@@ -244,6 +242,16 @@ mod tests {
         app.update(|window, cx| show(saved, window, cx));
         app.click_label("Delete…");
         app.update(|_, cx| assert_eq!(snippets::all(cx).len(), 1));
+        // Whoever thinks better of it keeps what they wrote.
+        app.press("escape");
+        // Until it has faded away.
+        app.pass(std::time::Duration::from_secs(1));
+        app.update(|_, _| {});
+        app.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            assert_eq!(snippets::all(cx).len(), 1);
+        });
+        app.click_label("Delete…");
         app.click_label("Delete");
         app.wait(|_, cx| snippets::all(cx).is_empty());
         app.update(|window, cx| assert!(!window.has_active_dialog(cx)));

@@ -38,6 +38,8 @@ use crate::{
 };
 use paint::Marks;
 pub use paint::paint_dots;
+#[cfg(test)]
+pub use paint::table_color;
 pub use zoom::{Zoom, zoom_buttons};
 
 const CONTEXT: &str = "Diagram";

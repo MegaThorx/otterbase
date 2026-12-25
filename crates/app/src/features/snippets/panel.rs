@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     base::dock::DockPlacement,
     component::{
-        Icon, h_flex,
+        Icon, WindowExt as _, h_flex,
         input::{InputEvent, InputState},
         menu::ContextMenuExt as _,
         v_flex,
@@ -189,11 +189,21 @@ fn entries(snippet: &Snippet) -> Vec<Entry> {
         entry("Edit…", "2 edit", |snippet, window, cx| {
             edit::show(snippet.clone(), window, cx);
         }),
-        entry("Delete…", "3 delete", confirm_delete).danger(),
+        entry("Delete…", "3 delete", |snippet, window, cx| {
+            confirm_delete(snippet, false, window, cx);
+        })
+        .danger(),
     ]
 }
 
-pub(super) fn confirm_delete(snippet: &Snippet, window: &mut Window, cx: &mut App) {
+/// `in_drawer` if the query is being edited. The drawer stays open unless it is
+/// deleted.
+pub(super) fn confirm_delete(
+    snippet: &Snippet,
+    in_drawer: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let (id, name) = (snippet.id, snippet.name.clone());
     ui::open_dialog(window, cx, move |dialog, _, _| {
         dialog
@@ -201,8 +211,12 @@ pub(super) fn confirm_delete(snippet: &Snippet, window: &mut Window, cx: &mut Ap
             .w(px(420.))
             .child(format!("“{name}” is deleted for good."))
             .footer(ui::danger_footer("ok", "Delete"))
-            .on_ok(move |_, _, cx| {
+            .on_ok(move |_, window, cx| {
                 delete(id, cx);
+                // The question, and with the next one the drawer.
+                if in_drawer {
+                    window.close_dialog(cx);
+                }
                 true
             })
     });

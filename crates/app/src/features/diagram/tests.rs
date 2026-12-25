@@ -23,7 +23,7 @@ use crate::{
     state::{State, links},
     tests::{TestApp, connect_to},
     ui::{
-        diagram::{DiagramView, Target},
+        diagram::{DiagramView, Target, table_color},
         menus::outline,
     },
 };
@@ -391,6 +391,17 @@ fn details_search_and_files(cx: &mut TestAppContext) {
 }
 
 /// Virtual keys are only for looking at: no statement may ever know them.
+/// Saved diagrams have only the numbers of the colors.
+#[gpui_kit::test]
+fn colors_of_tables_keep_their_names(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let hues = app.update(|_, cx| [0, 2, 3].map(|color| table_color(color, cx).h * 360.));
+    let [blue, teal, yellow] = hues;
+    assert!((210. ..=250.).contains(&blue), "{blue}");
+    assert!((165. ..=195.).contains(&teal), "{teal}");
+    assert!((35. ..=60.).contains(&yellow), "{yellow}");
+}
+
 #[gpui_kit::test]
 fn menus_are_short_and_keep_everything(cx: &mut TestAppContext) {
     let Some(mut t) = Tester::start("OTTERBASE_TEST_URL", "diagram_menus", cx) else {
