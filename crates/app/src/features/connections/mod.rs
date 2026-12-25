@@ -8,10 +8,7 @@ mod prompts;
 mod quick;
 mod status;
 
-use gpui_kit::{
-    App, Window,
-    component::{button::ButtonVariant, dialog::DialogButtonProps},
-};
+use gpui_kit::{App, ParentElement as _, Window};
 use otterbase_core::{ConnectionParams, Remember};
 use uuid::Uuid;
 
@@ -24,6 +21,7 @@ use crate::{
         connections::{ConnectionState, ConnectionsEvent},
         notices,
     },
+    ui,
 };
 
 pub fn register(registry: &mut Registry) {
@@ -248,27 +246,22 @@ fn name(id: Uuid, cx: &App) -> String {
 }
 
 fn confirm_remove(id: Uuid, window: &mut Window, cx: &mut App) {
-    use gpui_kit::component::WindowExt as _;
     let title = format!("Remove “{}”?", name(id, cx));
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        alert
+    ui::open_dialog(window, cx, move |dialog, _, _| {
+        dialog
             .title(title.clone())
-            .description(
+            .child(
                 "Otterbase forgets this connection and its passwords. The database itself \
                  isn't changed.",
             )
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text("Remove")
-                    .ok_variant(ButtonVariant::Danger)
-                    .show_cancel(true),
-            )
+            .footer(ui::danger_footer("ok", "Remove"))
             .on_ok(move |_, _, cx| {
                 let connections = State::global(cx).connections.clone();
                 connections.update(cx, |connections, cx| connections.remove(id, cx));
                 true
             })
     });
+    ui::hold_focus(window, cx);
 }
 
 fn start(window: &mut Window, cx: &mut App) {

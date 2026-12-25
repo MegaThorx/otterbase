@@ -1,13 +1,7 @@
 //! Opens a pasted URL at once, without saving anything.
 
 use gpui_kit::{
-    component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
-        button::ButtonVariants as _,
-        h_flex,
-        input::{Input, InputState},
-        v_flex,
-    },
+    component::{WindowExt as _, h_flex, input::InputState, v_flex},
     prelude::*,
     *,
 };
@@ -15,7 +9,7 @@ use otterbase_core::{ConnectError, driver, parse_url};
 use uuid::Uuid;
 
 use super::files;
-use crate::ui;
+use crate::ui::{self, ActiveLook as _, Letters as _, size};
 
 /// Opens a connection that is gone after this run, unless the user saves it.
 pub fn open(url: &str, cx: &mut App) -> Result<Uuid, ConnectError> {
@@ -75,15 +69,13 @@ impl QuickOpen {
         }
         let entries = recent.into_iter().enumerate().map(|(ix, path)| {
             let (name, folder) = files::name_and_folder(&path);
-            let muted = cx.theme().muted_foreground;
+            let muted = cx.look().quiet;
             let row = h_flex()
                 .w_full()
-                .gap_2()
+                .gap(size(8.))
                 .child(div().flex_shrink_0().child(name))
                 .child(div().min_w_0().truncate().text_color(muted).child(folder));
-            ui::button(("recent", ix))
-                .ghost()
-                .small()
+            ui::ghost_button(("recent", ix), "")
                 .w_full()
                 .child(row)
                 .on_click(cx.listener(move |_, _, window, cx| {
@@ -92,19 +84,19 @@ impl QuickOpen {
                 }))
         });
         let list = v_flex().children(entries.collect::<Vec<_>>());
-        Some(v_flex().gap_1().child("Recent files").child(list))
+        Some(v_flex().gap(size(4.)).child("Recent files").child(list))
     }
 }
 
 impl Render for QuickOpen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let recent = self.recent(cx);
-        let theme = cx.theme();
+        let look = *cx.look();
         v_flex()
-            .gap_2()
-            .text_sm()
-            .child(Input::new(&self.url).aria_label("Database URL"))
-            .child(div().text_color(theme.muted_foreground).child(
+            .gap(size(8.))
+            .body()
+            .child(ui::field(&self.url, cx).aria_label("Database URL"))
+            .child(div().text_color(look.quiet).child(
                 "A URL such as postgres://, mysql://, or jdbc:…, or host=… dbname=…, or the path \
                  of a database file. The connection isn't saved unless you save it later.",
             ))
@@ -112,7 +104,7 @@ impl Render for QuickOpen {
             .children(
                 self.error
                     .clone()
-                    .map(|error| div().text_color(theme.danger).child(error)),
+                    .map(|error| div().text_color(look.danger).child(error)),
             )
     }
 }
