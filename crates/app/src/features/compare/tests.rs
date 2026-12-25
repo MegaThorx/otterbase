@@ -246,6 +246,21 @@ fn rows_become_like_others(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_schema_without_tables_says_so(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let Some((id, from)) = start(&mut app, "select 1") else {
+        return;
+    };
+    let page: Entity<CopyPage> = app.update(|window, cx| {
+        let kept = copy::Kept::new(on(id, &from), on(id, "public"), Vec::new());
+        shell::open::<CopyPage>(kept.saved(), window, cx)
+    });
+    refresh(&mut app, &[(id, &from)]);
+    app.wait(|_, cx| page.read(cx).nothing(cx) == "This schema has no tables.");
+    finish(&mut app, id, &from);
+}
+
+#[gpui_kit::test]
 fn tables_go_to_another_kind_of_server(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     let sql = "create table $schema.a (id int primary key, flags boolean, tags text[], \

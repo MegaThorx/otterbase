@@ -344,6 +344,17 @@ impl CopyPage {
         tables.iter().find(|table| table.from == *from)
     }
 
+    /// What stands in place of the tables.
+    pub fn nothing(&self, cx: &App) -> &'static str {
+        let from = self.from.read(cx);
+        let (catalog, schema) = (from.catalog(cx), from.chosen(cx).schema);
+        let schema = schema.and_then(|name| catalog.as_ref()?.schema(&name).map(|it| it.loaded));
+        match schema {
+            Some(true) => "This schema has no tables.",
+            _ => "The tables appear here once the first side is connected.",
+        }
+    }
+
     /// Shows the columns of the selected table.
     fn show_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(table) = self.selected.clone() else {
@@ -1031,11 +1042,7 @@ impl Render for CopyPage {
                     .flex_1()
                     .min_h_0()
                     .child(head)
-                    .child(table_list(
-                        self,
-                        "The tables appear here once the first side is connected.",
-                        cx,
-                    )),
+                    .child(table_list(self, self.nothing(cx), cx)),
             );
         v_flex()
             .size_full()
