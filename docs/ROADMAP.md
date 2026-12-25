@@ -1,11 +1,10 @@
 # Otterbase roadmap
 
 A fast, native desktop client for SQL databases.
-PostgreSQL on Linux first, then MySQL and others. Windows and macOS are prepared.
+It knows PostgreSQL, MySQL, MariaDB, and SQLite.
 
-Status: features and stack are decided. The phase order is a proposal. The frame
-for all features works, with part of phase 1: saved connections with encryption, SSH, and the
-system keychain, a tree of schemas and tables, query tabs that survive a restart, streamed results, and cancel.
+Status: every feature below works on Linux, except for those without a tick. Windows and macOS still
+have to be tried on real computers.
 
 ## Stack
 
