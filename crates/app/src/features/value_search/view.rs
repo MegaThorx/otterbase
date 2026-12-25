@@ -2,15 +2,15 @@ use std::{collections::HashSet, ops::Range, time::Duration};
 
 use gpui_kit::{
     assets::IconName,
+    base::actions::{SelectDown, SelectUp},
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::ButtonVariants as _,
+        Disableable as _, Icon, Sizable as _,
         checkbox::Checkbox,
         h_flex,
-        input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+        input::{InputEvent, InputState},
+        menu::{ContextMenuExt as _, DropdownMenu as _},
+        scroll::ScrollableElement as _,
         spinner::Spinner,
-        table::TableEvent,
         v_flex,
     },
     prelude::*,
@@ -33,8 +33,11 @@ use crate::{
     features::table_data,
     registry::{Document, DocumentEvent, Saved},
     state::{State, jobs::JobsEvent},
-    ui::{self, Record, RecordColumn, RecordTable, RecordTableExt as _, record_table, record_view},
+    ui::{self, ActiveLook as _, Letters as _, Scene, menus::Entry, size},
 };
+
+/// How tall a line of the results is.
+const LINE: f32 = 32.;
 
 pub(super) fn state(place: Option<&ObjectName>) -> Value {
     json!({ "schema": place.map(|place| &place.schema), "table": place.map(|place| &place.name) })
@@ -57,7 +60,15 @@ pub struct SearchView {
     case_sensitive: bool,
     types: Vec<SearchType>,
     hits: Vec<SearchHit>,
-    list: RecordTable<SearchHit>,
+    /// The rows that were found, by table.
+    groups: Vec<Group>,
+    lines: Vec<Line>,
+    /// One of the hits.
+    selected: Option<usize>,
+    /// What the hits were found with.
+    searched: Option<ValueSearch>,
+    results: UniformListScrollHandle,
+    results_focus: FocusHandle,
     job: Option<u64>,
     /// How the last search went.
     summary: SharedString,
@@ -66,30 +77,92 @@ pub struct SearchView {
     focus: FocusHandle,
 }
 
-impl Record for SearchHit {
-    fn key(&self) -> u64 {
-        ui::record_key((&self.table.schema, &self.table.name, &self.key))
-    }
+/// What was found in a table.
+struct Group {
+    table: ObjectName,
+    /// The columns that say which row it is, and those that match in any.
+    keys: Vec<String>,
+    columns: Vec<String>,
+    hits: Vec<usize>,
+}
 
-    fn columns() -> Vec<RecordColumn<Self>> {
-        vec![
-            RecordColumn::new("Table", 180., |hit: &Self| hit.table.to_string()),
-            RecordColumn::new("Columns", 130., |hit: &Self| {
-                let names = hit.matches.iter().map(|(name, _)| name.as_str());
-                names.collect::<Vec<_>>().join(", ")
-            }),
-            RecordColumn::new("Value", 340., |hit: &Self| {
-                let values = hit.matches.iter().map(|(_, value)| value.as_str());
-                values.collect::<Vec<_>>().join(" · ")
-            })
-            .code(),
-            RecordColumn::new("Row", 220., |hit: &Self| {
-                let key = hit.key.iter();
-                let key = key.map(|(name, value)| format!("{} = {value}", name.replace('"', "")));
-                key.collect::<Vec<_>>().join(", ")
-            }),
-        ]
+/// The results from top to bottom. All lines have the same height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    Gap,
+    Title(usize),
+    Names(usize),
+    /// The group, and which of the hits.
+    Hit(usize, usize),
+}
+
+fn group(hits: &[SearchHit]) -> (Vec<Group>, Vec<Line>) {
+    let mut groups: Vec<Group> = Vec::new();
+    for (ix, hit) in hits.iter().enumerate() {
+        // The rows of a table come together.
+        if groups.last().is_none_or(|last| last.table != hit.table) {
+            groups.push(Group {
+                table: hit.table.clone(),
+                keys: hit.key.iter().map(|(name, _)| name.clone()).collect(),
+                columns: Vec::new(),
+                hits: Vec::new(),
+            });
+        }
+        let Some(group) = groups.last_mut() else {
+            continue;
+        };
+        for (name, _) in &hit.matches {
+            if !group.columns.contains(name) {
+                group.columns.push(name.clone());
+            }
+        }
+        group.hits.push(ix);
     }
+    let lines = groups.iter().enumerate().flat_map(|(ix, group)| {
+        let gap = (ix > 0).then_some(Line::Gap);
+        let hits = group.hits.iter().map(move |hit| Line::Hit(ix, *hit));
+        let head = [Line::Title(ix), Line::Names(ix)];
+        gap.into_iter().chain(head).chain(hits)
+    });
+    let lines = lines.collect();
+    (groups, lines)
+}
+
+/// Where in a value the text is that was looked for.
+fn marks(value: &str, search: &ValueSearch) -> Vec<Range<usize>> {
+    let fold = |c: char| match search.case_sensitive {
+        true => c,
+        false => c.to_lowercase().next().unwrap_or(c),
+    };
+    let ends_at = |start: usize| {
+        let mut rest = value[start..].char_indices();
+        let mut end = start;
+        for wanted in search.text.chars() {
+            let (at, found) = rest.next()?;
+            if fold(found) != fold(wanted) {
+                return None;
+            }
+            end = start + at + found.len_utf8();
+        }
+        (end > start).then_some(end)
+    };
+    if search.kind == MatchKind::Pattern {
+        // Only the server knows how it reads the pattern.
+        return Vec::new();
+    }
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for (start, _) in value.char_indices() {
+        if search.kind != MatchKind::Contains && start > 0 {
+            break;
+        }
+        if found.last().is_some_and(|last| start < last.end) {
+            continue;
+        }
+        if let Some(end) = ends_at(start) {
+            found.push(start..end);
+        }
+    }
+    found
 }
 
 impl EventEmitter<DocumentEvent> for SearchView {}
@@ -116,19 +189,6 @@ impl Document for SearchView {
         })
         .detach();
         let id = saved.connection.unwrap_or_default();
-        let list = record_table(
-            move |hit: &SearchHit, menu, _, _| hit_menu(id, hit, menu),
-            window,
-            cx,
-        );
-        cx.subscribe_in(&list, window, move |this, _, event, window, cx| {
-            if matches!(event, TableEvent::DoubleClickedRow(_))
-                && let Some(hit) = this.list.selected(cx)
-            {
-                open_row(id, &hit.clone(), window, cx);
-            }
-        })
-        .detach();
         // It can be cancelled from the status bar as well.
         let jobs = State::global(cx).jobs.clone();
         cx.subscribe(&jobs, |this, jobs, _: &JobsEvent, cx| {
@@ -153,7 +213,12 @@ impl Document for SearchView {
             case_sensitive: false,
             types: SearchType::ALL.to_vec(),
             hits: Vec::new(),
-            list,
+            groups: Vec::new(),
+            lines: Vec::new(),
+            selected: None,
+            searched: None,
+            results: UniformListScrollHandle::new(),
+            results_focus: cx.focus_handle(),
             job: None,
             summary: SharedString::default(),
             error: None,
@@ -188,33 +253,44 @@ impl Document for SearchView {
 
 /// Opens the table with only this row.
 pub fn open_row(connection: Uuid, hit: &SearchHit, window: &mut Window, cx: &mut App) {
+    open_rows(connection, &[hit], window, cx);
+}
+
+/// The same with some rows of one table.
+fn open_rows(connection: Uuid, hits: &[&SearchHit], window: &mut Window, cx: &mut App) {
+    let Some(first) = hits.first() else {
+        return;
+    };
     let connections = State::global(cx).connections.read(cx);
     let Some(open) = connections.connection(connection) else {
         return;
     };
     let filter = Filter {
-        sql: hit.condition(open.dialect()),
+        sql: match hits {
+            [hit] => hit.condition(open.dialect()),
+            hits => {
+                let each = hits.iter();
+                let each = each.map(|hit| format!("({})", hit.condition(open.dialect())));
+                each.collect::<Vec<_>>().join(" or ")
+            }
+        },
         ..Filter::default()
     };
-    table_data::open(connection, hit.table.clone(), filter, window, cx);
+    table_data::open(connection, first.table.clone(), filter, window, cx);
 }
 
-fn hit_menu(connection: Uuid, hit: &SearchHit, menu: PopupMenu) -> PopupMenu {
+fn hit_menu(connection: Uuid, hit: &SearchHit) -> Vec<Entry> {
     let opened = hit.clone();
-    let mut menu = menu.item(
-        PopupMenuItem::new("Open row").on_click(move |_, window, cx| {
-            open_row(connection, &opened, window, cx);
-        }),
-    );
-    for (name, value) in &hit.matches {
+    let open = Entry::new("Open row", "open", move |window, cx| {
+        open_row(connection, &opened, window, cx);
+    });
+    let copy = hit.matches.iter().map(|(name, value)| {
         let value = value.clone();
-        menu = menu.item(
-            PopupMenuItem::new(format!("Copy {name}")).on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-            }),
-        );
-    }
-    menu
+        Entry::new(format!("Copy {name}"), "copy", move |_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        })
+    });
+    std::iter::once(open).chain(copy).collect()
 }
 
 impl SearchView {
@@ -307,12 +383,31 @@ impl SearchView {
         };
         self.fates.fill(Fate::Waiting);
         self.hits.clear();
-        self.list.set_rows(Vec::new(), cx);
+        self.arrange_hits();
+        self.selected = None;
         self.summary = SharedString::default();
+        self.searched = Some(search.clone());
         let tables = self.tables.iter().cloned().enumerate();
         let tables = tables.filter(|(ix, _)| self.picked.contains(ix)).collect();
         self.job = Some(run::start(cx.weak_entity(), connection, search, tables, cx));
         cx.notify();
+    }
+
+    fn arrange_hits(&mut self) {
+        (self.groups, self.lines) = group(&self.hits);
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let last = self.hits.len().saturating_sub(1);
+        let at = self.selected;
+        let hit = at.map_or(0, |at| at.saturating_add_signed(by).min(last));
+        let mut lines = self.lines.iter();
+        let line = lines.position(|line| matches!(line, Line::Hit(_, other) if *other == hit));
+        if let Some(line) = line {
+            self.selected = Some(hit);
+            self.results.scroll_to_item(line, ScrollStrategy::Nearest);
+            cx.notify();
+        }
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
@@ -335,7 +430,7 @@ impl SearchView {
         }
         if !hits.is_empty() {
             self.hits.extend(hits);
-            self.list.set_rows(self.hits.clone(), cx);
+            self.arrange_hits();
         }
         cx.notify();
     }
@@ -401,28 +496,26 @@ impl SearchView {
     fn row(&self, place: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ix = *self.shown.get(place)?;
         let table = self.tables.get(ix)?;
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let look = *cx.look();
+        let quiet = look.quiet;
         let is_picked = self.picked.contains(&ix);
         let fate = &self.fates[ix];
         let note = match fate {
-            Fate::Waiting => div().text_color(muted).child(match table.rows {
+            Fate::Waiting => div().text_color(quiet).child(match table.rows {
                 Some(rows) => format!("~{}", ui::grouped(rows as usize)),
                 None => String::new(),
             }),
             Fate::Searching => div().child(Spinner::new().xsmall()),
-            Fate::Skipped => div().text_color(muted).child("no such column"),
-            Fate::Found(0) => div().text_color(muted).child("–"),
-            Fate::Found(count) if *count >= ROWS_PER_TABLE => div()
-                .font_weight(FontWeight::MEDIUM)
-                .child(format!("first {count}")),
-            Fate::Found(count) => div()
-                .font_weight(FontWeight::MEDIUM)
-                .child(ui::grouped(*count)),
+            Fate::Skipped => div().text_color(quiet).child("no such column"),
+            Fate::Found(0) => div().text_color(quiet).child("–"),
+            Fate::Found(count) if *count >= ROWS_PER_TABLE => {
+                div().title_font().child(format!("first {count}"))
+            }
+            Fate::Found(count) => div().title_font().child(ui::grouped(*count)),
             Fate::Failed(_) => div().child(
                 Icon::new(IconName::TriangleAlert)
                     .xsmall()
-                    .text_color(theme.warning),
+                    .text_color(look.warning),
             ),
         };
         let hint = match fate {
@@ -437,11 +530,12 @@ impl SearchView {
             h_flex()
                 .id(ix)
                 .w_full()
-                .h(px(26.))
-                .px_2()
-                .gap_2()
-                .text_sm()
-                .hover(|this| this.bg(theme.list_hover))
+                .h(size(30.))
+                .px(size(10.))
+                .gap(size(9.))
+                .rounded(size(10.))
+                .body()
+                .hover(move |this| this.bg(look.chosen.opacity(0.35)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.picked.remove(&ix) {
                         this.picked.insert(ix);
@@ -456,7 +550,7 @@ impl SearchView {
                         .truncate()
                         .child(table.name.to_string()),
                 )
-                .child(div().flex_shrink_0().text_xs().child(note))
+                .child(div().flex_shrink_0().small_text().child(note))
                 .when_some(hint, |this, hint| {
                     this.tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
@@ -472,29 +566,22 @@ impl SearchView {
         });
         let all = self.shown.iter().all(|ix| self.picked.contains(ix));
         v_flex()
-            .w(px(300.))
+            .w(size(290.))
             .h_full()
             .flex_shrink_0()
-            .border_r_1()
-            .border_color(cx.theme().border)
+            .gap(size(6.))
             .child(
                 h_flex()
-                    .p_2()
-                    .gap_2()
+                    .gap(size(4.))
                     .child(
-                        div().flex_1().child(
-                            Input::new(&self.filter)
-                                .small()
-                                .cleanable(true)
-                                .aria_label("Filter tables"),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(ui::search_field(&self.filter, cx).aria_label("Filter tables")),
                     )
                     .child(
-                        ui::button("all")
-                            .label(if all { "None" } else { "All" })
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        ui::ghost_button("all", if all { "None" } else { "All" }).on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 for ix in &this.shown {
                                     match all {
                                         true => this.picked.remove(ix),
@@ -502,7 +589,8 @@ impl SearchView {
                                     };
                                 }
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     ),
             )
             .child(
@@ -513,10 +601,9 @@ impl SearchView {
             )
             .child(
                 div()
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .px(size(10.))
+                    .small_text()
+                    .text_color(cx.look().quiet)
                     .child(format!(
                         "{} of {}",
                         ui::grouped(self.picked.len()),
@@ -525,8 +612,167 @@ impl SearchView {
             )
     }
 
-    fn form(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.weak_entity();
+    /// One line of the results.
+    fn line(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let look = *cx.look();
+        let line = *self.lines.get(ix)?;
+        let base = || h_flex().w_full().h(size(LINE)).gap(size(10.)).body();
+        let (group_ix, hit_ix) = match line {
+            Line::Gap => return Some(base().into_any_element()),
+            Line::Title(group) => {
+                let shown = self.groups.get(group)?;
+                let count = ui::count(shown.hits.len(), "row", "rows");
+                let open = ui::ghost_button(("open", group), "Open these rows")
+                    .icon(IconName::ChevronRight)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let hits = this.groups.get(group).map(|group| &group.hits);
+                        let hits = hits.into_iter().flatten();
+                        let hits: Vec<_> = hits.filter_map(|ix| this.hits.get(*ix)).collect();
+                        open_rows(this.id, &hits, window, cx);
+                    }));
+                return Some(
+                    base()
+                        .child(
+                            Icon::new(IconName::Table2)
+                                .size(size(16.))
+                                .text_color(look.rows),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .title_font()
+                                .child(shown.table.to_string()),
+                        )
+                        .child(div().text_color(look.quiet).child(count))
+                        .child(ui::gap())
+                        .child(open)
+                        .into_any_element(),
+                );
+            }
+            Line::Names(group) => (group, None),
+            Line::Hit(group, hit) => (group, Some(hit)),
+        };
+        let group = self.groups.get(group_ix)?;
+        let key = || div().flex_1().flex_basis(px(0.)).min_w_0().truncate();
+        let value = || {
+            let mut cell = key();
+            cell.style().flex_grow = Some(2.);
+            cell
+        };
+        let is_last = !matches!(self.lines.get(ix + 1), Some(Line::Hit(..)));
+        let base = base()
+            .px(size(10.))
+            .bg(look.window)
+            .when(is_last, |this| this.rounded_b(size(14.)));
+        let Some(hit_ix) = hit_ix else {
+            let names = group.keys.iter().map(|name| name.replace('"', ""));
+            return Some(
+                base.rounded_t(size(14.))
+                    .title_font()
+                    .text_color(look.quiet)
+                    .children(names.map(|name| key().child(name)))
+                    .children(group.columns.iter().map(|name| value().child(name.clone())))
+                    .into_any_element(),
+            );
+        };
+        let hit = self.hits.get(hit_ix)?;
+        let is_selected = self.selected == Some(hit_ix);
+        let found = HighlightStyle {
+            // Both can be read on each other in any color scheme.
+            background_color: Some(look.key),
+            color: Some(look.sheet),
+            ..HighlightStyle::default()
+        };
+        let values = group.columns.iter().map(|name| {
+            let mut matches = hit.matches.iter();
+            let text = matches.find(|(other, _)| other == name);
+            value().children(text.map(|(_, text)| {
+                let text = text.replace(['\n', '\r', '\t'], " ");
+                let search = self.searched.as_ref();
+                let marks = search.map_or(Vec::new(), |search| marks(&text, search));
+                StyledText::new(text).with_highlights(marks.into_iter().map(|mark| (mark, found)))
+            }))
+        });
+        let (id, opened, shown) = (self.id, hit.clone(), hit.clone());
+        let label = hit
+            .matches
+            .iter()
+            .map(|(name, value)| format!("{name} {value}"));
+        let label = format!("{}: {}", hit.table, label.collect::<Vec<_>>().join(", "));
+        Some(
+            base.id(("hit", hit_ix))
+                .test_support()
+                .role(Role::ListItem)
+                .aria_label(label)
+                .aria_selected(is_selected)
+                .border_t_1()
+                .border_color(look.row_line)
+                .when(is_selected, |this| this.bg(look.chosen))
+                .when(!is_selected, |this| {
+                    this.hover(move |this| this.bg(look.raised))
+                })
+                .children(hit.key.iter().map(|(_, value)| key().child(value.clone())))
+                .children(values)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.results_focus.focus(window, cx);
+                        this.selected = Some(hit_ix);
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(hit_ix);
+                        cx.notify();
+                    }),
+                )
+                .on_click(move |event, window, cx| {
+                    if event.click_count() == 2 {
+                        open_row(id, &opened, window, cx);
+                    }
+                })
+                .context_menu(move |menu, window, cx| {
+                    ui::menus::fill(menu, hit_menu(id, &shown), window, cx)
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn results(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lines = cx.processor(|this: &mut Self, range: Range<usize>, _, cx| {
+            range.filter_map(|ix| this.line(ix, cx)).collect::<Vec<_>>()
+        });
+        div()
+            .id("results")
+            .key_context("Tree")
+            .track_focus(&self.results_focus)
+            .role(Role::List)
+            .aria_label("Rows that were found")
+            .relative()
+            .size_full()
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let keys = &event.keystroke;
+                let hit = this.selected.and_then(|ix| this.hits.get(ix)).cloned();
+                if let Some(hit) = hit.filter(|_| keys.key == "enter" && !keys.modifiers.modified())
+                {
+                    open_row(this.id, &hit, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                uniform_list("hits", self.lines.len(), lines)
+                    .track_scroll(&self.results)
+                    .size_full(),
+            )
+            .vertical_scrollbar(&self.results)
+    }
+
+    fn form(&self, status: SharedString, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (kind, types) = (self.kind, self.types.clone());
         let types_label = match types.len() {
             count if count == SearchType::ALL.len() => "In all types".to_owned(),
@@ -536,85 +782,95 @@ impl SearchView {
         let can_start = self.connection.is_some()
             && !self.text.read(cx).value().is_empty()
             && !self.picked.is_empty();
-        let kinds = this.clone();
-        h_flex()
+        let (kinds, this) = (cx.weak_entity(), cx.weak_entity());
+        let kinds = ui::select_button("kind", kind.name(), cx)
+            .w(size(170.))
+            .dropdown_menu(move |menu, window, cx| {
+                let entries = MatchKind::ALL.map(|other| {
+                    let this = kinds.clone();
+                    let choose = move |_: &mut Window, cx: &mut App| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.kind = other;
+                            cx.notify();
+                        });
+                    };
+                    Entry::new(other.name(), "kind", choose).checked(other == kind)
+                });
+                ui::menus::fill(menu, entries.into(), window, cx)
+            });
+        let types = ui::select_button("types", types_label, cx)
+            .w(size(150.))
+            .dropdown_menu(move |menu, window, cx| {
+                let entries = SearchType::ALL.iter().map(|other| {
+                    let (this, other) = (this.clone(), *other);
+                    let choose = move |_: &mut Window, cx: &mut App| {
+                        let _ = this.update(cx, |this, cx| {
+                            match this.types.contains(&other) {
+                                // Without any there is nothing to do.
+                                true if this.types.len() == 1 => {}
+                                true => this.types.retain(|kind| *kind != other),
+                                false => this.types.push(other),
+                            }
+                            cx.notify();
+                        });
+                    };
+                    Entry::new(other.name(), "type", choose).checked(types.contains(&other))
+                });
+                ui::menus::fill(menu, entries.collect(), window, cx)
+            });
+        let run = match self.job.is_some() {
+            true => ui::plain_button("stop", "Stop")
+                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+            false => ui::primary_button("search", "Search")
+                .disabled(!can_start)
+                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+        };
+        let title = match &self.place {
+            Some(place) if place.name.is_empty() => format!("Search in {}", place.schema),
+            Some(place) => format!("Search in {place}"),
+            None => "Search in tables".to_owned(),
+        };
+        v_flex()
             .flex_shrink_0()
-            .p_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .gap(size(12.))
+            .child(div().page_title().truncate().child(title))
             .child(
-                ui::button("kind")
-                    .label(kind.name())
-                    .outline()
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for other in MatchKind::ALL {
-                            let this = kinds.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(other.name())
-                                    .checked(other == kind)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = this.update(cx, |this, cx| {
-                                            this.kind = other;
-                                            cx.notify();
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
+                h_flex()
+                    .gap(size(8.))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            ui::search_field(&self.text, cx)
+                                .h(size(42.))
+                                .rounded(size(14.))
+                                .aria_label("Value"),
+                        ),
+                    )
+                    .child(run.h(size(42.)).px(size(22.)).rounded(px(100.))),
             )
             .child(
-                div()
-                    .flex_1()
-                    .child(Input::new(&self.text).cleanable(true).aria_label("Value")),
+                h_flex()
+                    .gap(size(14.))
+                    .child(kinds)
+                    .child(types)
+                    .child(
+                        ui::checkbox("case", "Case sensitive")
+                            .checked(self.case_sensitive)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                this.case_sensitive = *on;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_right()
+                            .body()
+                            .text_color(cx.look().quiet)
+                            .child(status),
+                    ),
             )
-            .child(
-                ui::checkbox("case", "Case sensitive")
-                    .checked(self.case_sensitive)
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                        this.case_sensitive = *on;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                ui::button("types")
-                    .label(types_label)
-                    .outline()
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for other in SearchType::ALL {
-                            let this = this.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(other.name())
-                                    .checked(types.contains(&other))
-                                    .on_click(move |_, _, cx| {
-                                        let _ = this.update(cx, |this, cx| {
-                                            match this.types.contains(&other) {
-                                                // Without any there is nothing to do.
-                                                true if this.types.len() == 1 => {}
-                                                true => this.types.retain(|kind| *kind != other),
-                                                false => this.types.push(other),
-                                            }
-                                            cx.notify();
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
-            )
-            .child(match self.job.is_some() {
-                true => ui::button("stop")
-                    .label("Stop")
-                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                false => ui::button("search")
-                    .label("Search")
-                    .primary()
-                    .disabled(!can_start)
-                    .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
-            })
     }
 }
 
@@ -629,68 +885,119 @@ impl Render for SearchView {
         if self.connection.is_none() && self.reading.is_none() && self.error.is_none() {
             self.read_tables(cx);
         }
-        let hint = "One table after another is read, the small ones first, without taking \
-                    locks that others would notice. Large tables that take too long are given up \
-                    on.";
-        let status = match self.job.is_some() {
+        let status: SharedString = match self.job.is_some() {
             true => format!("{} so far", ui::count(self.hits.len(), "row", "rows")).into(),
             false => self.summary.clone(),
         };
-        let has_results = !status.is_empty();
-        let muted = cx.theme().muted_foreground;
-        let has_failed = self.error.is_some();
+        let is_new = status.is_empty();
+        let error = self.error.clone().map(|error| {
+            let again =
+                ui::plain_button("again", "Try again").on_click(cx.listener(|this, _, _, cx| {
+                    this.error = None;
+                    cx.notify();
+                }));
+            ui::banner_with(error, true, again, cx)
+        });
+        let results = match self.hits.is_empty() {
+            false => self.results(cx).into_any_element(),
+            true if is_new => ui::empty(
+                Scene::Peek,
+                "Where is it?",
+                "One table after another is read, the small ones first, without taking locks that \
+                 others would notice. Large tables that take too long are given up on.",
+            )
+            .into_any_element(),
+            true if self.job.is_some() => h_flex()
+                .size_full()
+                .justify_center()
+                .child(Spinner::new())
+                .into_any_element(),
+            true => ui::empty(
+                Scene::Dive,
+                "Nothing found",
+                "No row of these tables has it. Look at the left for tables that were left out.",
+            )
+            .into_any_element(),
+        };
         v_flex()
             .size_full()
-            .children(self.error.clone().map(|error| ui::banner(error, true, cx)))
-            .when(has_failed, |this| {
-                this.child(
-                    h_flex()
-                        .p_3()
-                        .child(ui::button("again").label("Try again").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.error = None;
-                                cx.notify();
-                            },
-                        ))),
-                )
-            })
-            .child(self.form(cx))
+            .pt(size(18.))
+            .children(error)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(size(24.))
+                    .pb(size(14.))
+                    .child(self.form(status, cx)),
+            )
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
+                    .px(size(24.))
+                    .pb(size(12.))
+                    .gap(size(18.))
                     .child(self.tables(cx))
-                    .child(match has_results {
-                        true => v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(record_view(&self.list, "Rows that were found")),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px_3()
-                                    .py_1()
-                                    .border_t_1()
-                                    .border_color(cx.theme().border)
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(status),
-                            ),
-                        false => v_flex().flex_1().min_w_0().p_6().items_center().child(
-                            div()
-                                .max_w(px(460.))
-                                .text_sm()
-                                .text_center()
-                                .text_color(muted)
-                                .child(hint),
-                        ),
-                    }),
+                    .child(div().flex_1().min_w_0().h_full().child(results)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(table: &str, key: &str, matches: &[(&str, &str)]) -> SearchHit {
+        let own = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        SearchHit {
+            table: ObjectName::new("s", table),
+            key: vec![("id".into(), key.into())],
+            key_types: vec!["int".into()],
+            any: None,
+            matches: matches.iter().map(own).collect(),
+        }
+    }
+
+    #[test]
+    fn hits_stand_below_their_table() {
+        let hits = [
+            hit("a", "1", &[("x", "lena")]),
+            hit("a", "2", &[("y", "lena"), ("x", "lena")]),
+            hit("b", "1", &[("z", "lena")]),
+        ];
+        let (groups, lines) = group(&hits);
+        assert_eq!(groups[0].columns, ["x", "y"]);
+        assert_eq!(groups[0].hits, [0, 1]);
+        let expected = [
+            Line::Title(0),
+            Line::Names(0),
+            Line::Hit(0, 0),
+            Line::Hit(0, 1),
+            Line::Gap,
+            Line::Title(1),
+            Line::Names(1),
+            Line::Hit(1, 2),
+        ];
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn marks_what_was_looked_for() {
+        let mut search = ValueSearch {
+            text: "é.".into(),
+            kind: MatchKind::Contains,
+            case_sensitive: false,
+            types: SearchType::ALL.to_vec(),
+            rows_per_table: 1,
+            time_per_table: Duration::from_secs(1),
+        };
+        assert_eq!(marks("aÉ. é.", &search), [1..4, 5..8]);
+        search.kind = MatchKind::StartsWith;
+        assert!(marks("aé.", &search).is_empty());
+        search.case_sensitive = true;
+        assert!(marks("É.", &search).is_empty());
+        search.kind = MatchKind::Pattern;
+        assert!(marks("é.", &search).is_empty());
     }
 }
