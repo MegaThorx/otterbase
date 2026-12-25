@@ -868,6 +868,7 @@ impl JobForm {
                     .child(
                         Editor::new(&sql.text)
                             .bordered(false)
+                            .bg(cx.look().field)
                             .h(size(130.))
                             .aria_label("SQL"),
                     )
@@ -1065,6 +1066,6 @@ impl Render for JobForm {
                         .child("Looking at what it does…"),
                 )
             });
-        parts::two_columns(370., left, right, self.error.clone(), window, cx)
+        parts::two_columns(390., left, right, self.error.clone(), window, cx)
     }
 }
