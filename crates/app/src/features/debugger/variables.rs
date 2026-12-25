@@ -26,11 +26,28 @@ use crate::{
 
 const ROW: Pixels = px(30.);
 
+/// The shares of the columns.
+const NAME: f32 = 0.34;
+const VALUE: f32 = 0.33;
+const TYPE: f32 = 0.33;
+
+fn cell(share: f32) -> Div {
+    div()
+        .w(relative(share))
+        .flex_shrink_0()
+        .px(size(10.))
+        .truncate()
+}
+
 /// The variables in the order they are shown, with titles between them.
 pub(super) enum Row {
     Title(&'static str),
+    /// What the columns below are.
+    Head,
     Variable(usize),
     Unreadable(SharedString),
+    /// What the marked values are.
+    Changed,
 }
 
 fn title(text: &'static str) -> Div {
@@ -49,9 +66,12 @@ impl DebuggerTab {
                 .filter(|(_, variable)| variable.is_argument == is_argument)
                 .peekable();
             if some.peek().is_some() {
-                self.rows.push(Row::Title(name));
+                self.rows.extend([Row::Title(name), Row::Head]);
                 self.rows.extend(some.map(|(ix, _)| Row::Variable(ix)));
             }
+        }
+        if stop.variables.iter().any(|variable| variable.has_changed) {
+            self.rows.push(Row::Changed);
         }
         if !stop.unreadable.is_empty() {
             self.rows.push(Row::Title("The server doesn't show these"));
@@ -82,13 +102,31 @@ impl DebuggerTab {
         let muted = look.quiet;
         let variable = match &self.rows[ix] {
             Row::Title(text) => return title(text).into_any_element(),
-            Row::Unreadable(name) => {
+            Row::Head => {
+                let cells = [("Name", NAME), ("Value", VALUE), ("Type", TYPE)];
+                let head = h_flex()
+                    .w_full()
+                    .h(ROW)
+                    .rounded_t(size(14.))
+                    .bg(look.window)
+                    .small_text()
+                    .title_font()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted)
+                    .children(cells.map(|(name, share)| cell(share).child(name)));
+                return div().w_full().px(size(16.)).child(head).into_any_element();
+            }
+            Row::Changed | Row::Unreadable(_) => {
+                let text = match &self.rows[ix] {
+                    Row::Unreadable(name) => name.clone(),
+                    _ => "Marked values were changed by the last step.".into(),
+                };
                 return h_flex()
                     .h(ROW)
-                    .px(size(12.))
-                    .body()
+                    .px(size(16.))
+                    .small_text()
                     .text_color(muted)
-                    .child(name.clone())
+                    .child(text)
                     .into_any_element();
             }
             Row::Variable(ix) => self.stop.as_ref().and_then(|stop| stop.variables.get(*ix)),
@@ -104,46 +142,31 @@ impl DebuggerTab {
             }
             None => "NULL".into(),
         };
-        let color = match (&variable.value, variable.has_changed) {
-            (_, true) => look.changed,
-            (None, _) => muted,
-            _ => look.text,
-        };
+        let is_last = !matches!(self.rows.get(ix + 1), Some(Row::Variable(_)));
         let line = h_flex()
-            .w_full()
+            .size_full()
             .min_w_0()
-            .gap(size(8.))
             .body()
+            .child(cell(NAME).child(variable.name.clone()))
             .child(
-                div()
-                    .flex_shrink_0()
-                    .max_w(size(160.))
-                    .truncate()
-                    .child(variable.name.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(ui::CODE_FONT)
-                    .small_text()
-                    .text_color(color)
+                cell(VALUE)
+                    .h_full()
+                    .line_height(ROW)
+                    .when(variable.has_changed, |this| this.bg(look.changed))
+                    .when(variable.value.is_none(), |this| this.text_color(muted))
                     .child(value),
             )
             .child(
-                div()
-                    .flex_shrink_0()
-                    .max_w(size(140.))
-                    .truncate()
-                    .small_text()
+                cell(TYPE)
                     .text_color(muted)
                     .child(variable.type_name.clone()),
             );
-        ListItem::new(ix)
+        let row = ListItem::new(ix)
             .w_full()
-            .h(ROW)
-            .px(size(12.))
+            .h(ROW - px(1.))
+            .p_0()
+            .rounded_none()
+            .when(is_last, |this| this.rounded_b(size(14.)))
             .selected(self.selected == Some(ix))
             .accessibility_label(SharedString::from(variable.name.clone()))
             .child(line)
@@ -154,8 +177,16 @@ impl DebuggerTab {
                     this.edit_variable(ix, window, cx);
                 }
                 cx.notify();
-            }))
-            .into_any_element()
+            }));
+        let row = div()
+            .w_full()
+            .h(ROW)
+            .border_t_1()
+            .border_color(look.row_line)
+            .bg(look.window)
+            .when(is_last, |this| this.rounded_b(size(14.)))
+            .child(row);
+        div().w_full().px(size(16.)).child(row).into_any_element()
     }
 
     /// Shows the whole value, to change it if that is possible.
@@ -188,7 +219,8 @@ impl DebuggerTab {
     fn variables(&self, cx: &mut Context<Self>) -> AnyElement {
         let hint = |text: &'static str| {
             div()
-                .p(size(12.))
+                .px(size(16.))
+                .py(size(12.))
                 .body()
                 .text_color(cx.look().quiet)
                 .child(text)
@@ -247,8 +279,10 @@ impl DebuggerTab {
             let arguments: String = frame.arguments.chars().take(300).collect();
             ListItem::new(ix)
                 .w_full()
-                .h(ROW)
+                .h(px(34.))
                 .px(size(12.))
+                .rounded(size(12.))
+                .when(!is_selected, |this| this.bg(look.window))
                 .selected(is_selected)
                 .accessibility_label(label)
                 .child(
@@ -297,7 +331,9 @@ impl DebuggerTab {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(rows),
+                    .px(size(16.))
+                    .pb(size(12.))
+                    .child(v_flex().gap(size(8.)).children(rows)),
             )
             .into_any_element()
     }
@@ -306,7 +342,8 @@ impl DebuggerTab {
         let is_hidden = self.stop.as_ref().zip(self.looked_at).is_some();
         let variables = match is_hidden {
             true => div()
-                .p(size(12.))
+                .px(size(16.))
+                .py(size(12.))
                 .body()
                 .text_color(cx.look().quiet)
                 .child(

@@ -948,7 +948,7 @@ impl DebuggerTab {
                         .px(size(8.))
                         .py(size(2.))
                         .rounded(size(10.))
-                        .bg(look.changed.opacity(0.35))
+                        .bg(look.changed)
                         .small_text()
                         .title_font()
                         .font_weight(FontWeight::BOLD)
@@ -1052,20 +1052,21 @@ impl DebuggerTab {
                     .bordered(false)
                     .aria_label("Code"),
             );
-        v_resizable("debugger-panels")
+        let output = resizable_panel().size(px(190.)).child(self.output.clone());
+        h_resizable("debugger-panels")
             .child(
                 resizable_panel().child(
-                    h_resizable("debugger-top")
+                    v_resizable("debugger-code")
                         .child(resizable_panel().child(code))
-                        .child(
-                            resizable_panel()
-                                .size(px(340.))
-                                .size_range(px(220.)..px(1200.))
-                                .child(self.side(cx)),
-                        ),
+                        .child(output),
                 ),
             )
-            .child(resizable_panel().size(px(190.)).child(self.output.clone()))
+            .child(
+                resizable_panel()
+                    .size(px(340.))
+                    .size_range(px(220.)..px(1200.))
+                    .child(self.side(cx)),
+            )
             .into_any_element()
     }
 }

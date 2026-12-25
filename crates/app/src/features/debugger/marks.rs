@@ -26,11 +26,10 @@ impl Marked {
     /// the cursor over the bands below, so its text is marked as well.
     pub fn standing(&self, cx: &App) -> Option<(usize, Hsla)> {
         let look = *cx.look();
-        let error = self.error.map(|line| (line, look.danger));
+        let error = self.error.map(|line| (line, look.danger.opacity(0.3)));
         let current = self.current.map(|line| (line, look.changed));
-        let caller = self.caller.map(|line| (line, look.success));
-        let (line, color) = error.or(current).or(caller)?;
-        Some((line, color.opacity(0.3)))
+        let caller = self.caller.map(|line| (line, look.success.opacity(0.3)));
+        error.or(current).or(caller)
     }
 }
 
@@ -47,7 +46,7 @@ impl LineDecorationProvider for Marks {
             let (icon, color) = if marked.error == line {
                 (IconName::CircleX, look.danger)
             } else if marked.current == line {
-                (IconName::ArrowRight, look.changed)
+                (IconName::ArrowRight, look.warning)
             } else if marked.caller == line {
                 (IconName::CornerDownRight, look.success)
             } else if has_breakpoint {
@@ -57,8 +56,11 @@ impl LineDecorationProvider for Marks {
             };
             // A breakpoint shows by its color where another mark stands.
             let dot = if has_breakpoint { look.danger } else { color };
-            let strength = if marked.current == line { 0.3 } else { 0.12 };
-            let line = LineDecoration::new(row).with_background(color.opacity(strength));
+            let band = match marked.current == line && marked.error != line {
+                true => look.changed,
+                false => color.opacity(0.12),
+            };
+            let line = LineDecoration::new(row).with_background(band);
             Some(line.with_gutter_icon(icon.path(), dot))
         };
         rows.filter_map(of).collect()
