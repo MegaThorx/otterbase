@@ -12,8 +12,10 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use otterbase_core::ddl::{Plan, Warning};
-
+use otterbase_core::{
+    Environment,
+    ddl::{Plan, Warning},
+};
 use uuid::Uuid;
 
 use super::runner::quote;
@@ -330,7 +332,7 @@ pub fn review(
         Some(connections.profile(id)?.environment)
     });
     let pane = with_plan(plan, window, cx);
-    let is_lossy = pane.read(cx).loses_data();
+    let is_danger = pane.read(cx).loses_data() || environment == Some(Environment::Production);
     let yes = Rc::new(yes);
     ui::open_dialog(window, cx, move |dialog, _, cx| {
         let (yes, shown) = (yes.clone(), pane.clone());
@@ -347,7 +349,7 @@ pub fn review(
                     )
                     .child(pane.clone()),
             )
-            .footer(match is_lossy {
+            .footer(match is_danger {
                 true => ui::danger_footer("ok", ok),
                 false => ui::dialog_footer(ok),
             })
