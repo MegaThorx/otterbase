@@ -9,9 +9,7 @@ use std::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Selectable as _, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
+        Selectable as _, Sizable as _, h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         spinner::Spinner,
         v_flex,
@@ -26,7 +24,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    draw::{self, DOT, Key, Painting, Pen, Style},
+    draw::{self, CHOSEN_DOT, DOT, Key, Painting, Pen, Style},
     load::{self, Shapes},
     tiles::{self, HasLayer, Layer},
 };
@@ -39,7 +37,8 @@ use crate::{
     shell,
     state::State,
     ui::{
-        self,
+        self, ActiveLook as _, Letters as _, NoteKind, Scene,
+        diagram::{Zoom, zoom_buttons},
         grid::{GridView, Model, RowId},
     },
 };
@@ -617,11 +616,8 @@ impl MapDocument {
         let first = none.map(|none| (None, SharedString::from(none)));
         let options = options.into_iter().map(|name| (Some(name.clone()), name));
         let options: Vec<_> = first.into_iter().chain(options).collect();
-        ui::button(id)
-            .label(format!("{label}: {value}"))
-            .small()
-            .outline()
-            .dropdown_caret(true)
+        let button = ui::select_button(id, value, cx)
+            .min_w(ui::size(130.))
             .dropdown_menu(move |mut menu, _, _| {
                 for (option, name) in options.clone() {
                     let this = this.clone();
@@ -638,7 +634,13 @@ impl MapDocument {
                     ));
                 }
                 menu
-            })
+            });
+        h_flex()
+            .flex_shrink_0()
+            .gap(ui::size(8.))
+            .body()
+            .child(div().text_color(cx.look().quiet).child(label))
+            .child(button)
     }
 
     fn controls(&self, shapes: &Shapes, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -648,14 +650,23 @@ impl MapDocument {
         let others: Vec<_> = others.map(|ix| name(&ix)).collect();
         let places: Vec<_> = places.iter().map(name).collect();
         let color = self.color.clone().filter(|name| others.contains(name));
-        let middle = Spot::new(0., 0.);
-        h_flex()
-            .flex_shrink_0()
+        let title = self.column.clone().unwrap_or("Map".into());
+        ui::bar()
             .flex_wrap()
-            .p_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .py(ui::size(8.))
+            .gap(ui::size(12.))
+            .child(div().min_w_0().truncate().part_title().child(title))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .body()
+                    .text_color(cx.look().quiet)
+                    .child(ui::count(shapes.rows.len(), "row", "rows")),
+            )
+            .when(self.reading.is_some(), |bar| {
+                bar.child(Spinner::new().small())
+            })
+            .child(ui::gap())
             .when(places.len() > 1, |bar| {
                 let now = self.column.clone();
                 bar.child(self.choice(
@@ -674,7 +685,7 @@ impl MapDocument {
             })
             .child(self.choice(
                 "color",
-                "Color by",
+                "Color",
                 color,
                 Some("nothing"),
                 others,
@@ -686,10 +697,7 @@ impl MapDocument {
             ))
             .when(shapes.could_be_degrees || self.as_degrees, |bar| {
                 bar.child(
-                    ui::button("degrees")
-                        .label("Longitude and latitude")
-                        .small()
-                        .outline()
+                    ui::plain_button("degrees", "Longitude and latitude")
                         .selected(self.as_degrees)
                         .tooltip("Take the numbers for longitude and latitude")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -698,34 +706,25 @@ impl MapDocument {
                         })),
                 )
             })
-            .child(div().flex_1())
-            .when(self.reading.is_some(), |bar| {
-                bar.child(Spinner::new().small())
-            })
-            .children([
-                ui::button("out")
-                    .icon(IconName::ZoomOut)
-                    .small()
-                    .ghost()
-                    .tooltip("Zoom out")
-                    .on_click(cx.listener(move |this, _, _, cx| this.zoom(0.5, middle, cx))),
-                ui::button("in")
-                    .icon(IconName::ZoomIn)
-                    .small()
-                    .ghost()
-                    .tooltip("Zoom in")
-                    .on_click(cx.listener(move |this, _, _, cx| this.zoom(2., middle, cx))),
-                ui::button("fit")
-                    .icon(IconName::Maximize)
-                    .small()
-                    .ghost()
-                    .tooltip("Show all shapes")
-                    .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
-            ])
+    }
+
+    fn zoom_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        let run = move |zoom: Zoom, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let middle = Spot::new(0., 0.);
+                match zoom {
+                    Zoom::Out => this.zoom(0.5, middle, cx),
+                    Zoom::In => this.zoom(2., middle, cx),
+                    Zoom::Full | Zoom::Fit => this.fit(cx),
+                }
+            });
+        };
+        zoom_buttons(None, run, cx)
     }
 
     fn legend(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let theme = cx.theme();
+        let look = cx.look();
         let title = self.color.clone()?;
         if self.colors.labels.is_empty() {
             return None;
@@ -734,8 +733,14 @@ impl MapDocument {
         let rows = palette.into_iter().zip(&self.colors.labels);
         let rows = rows.map(|(color, label)| {
             h_flex()
-                .gap_2()
-                .child(div().size_2p5().flex_shrink_0().rounded_xs().bg(color))
+                .gap(ui::size(8.))
+                .child(
+                    div()
+                        .size(ui::size(10.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(color),
+                )
                 .child(div().truncate().child(one_line(label)))
         });
         Some(
@@ -744,27 +749,21 @@ impl MapDocument {
                 .top_3()
                 .left_3()
                 .max_w(px(220.))
-                .px_2p5()
-                .py_2()
-                .gap_0p5()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .text_xs()
-                .text_color(theme.popover_foreground)
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title),
-                )
+                .px(ui::size(12.))
+                .py(ui::size(10.))
+                .gap(ui::size(4.))
+                .rounded(ui::size(14.))
+                .bg(look.raised)
+                .shadow_md()
+                .small_text()
+                .text_color(look.text)
+                .child(div().truncate().title_font().child(title))
                 .children(rows),
         )
     }
 
     fn tooltip(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let theme = cx.theme();
+        let look = *cx.look();
         let (ix, pointer) = (self.hover?, self.pointer?);
         let shapes = self.shapes.as_ref()?;
         let row = *shapes.rows.get(ix)?;
@@ -774,23 +773,26 @@ impl MapDocument {
         let is_low = at.y > bounds.size.height / 2.;
         let geometry = load::columns(&shapes.model);
         let shown = shapes.model.shown.iter().map(|shown| shown.column);
-        let columns: Vec<_> = shown.filter(|column| !geometry.contains(column)).collect();
+        let mut columns: Vec<_> = shown.filter(|column| !geometry.contains(column)).collect();
+        // What the color stands for comes first, for those who can't tell it.
+        let by = |column: &usize| Some(&shapes.model.columns[*column].key) != self.color.as_ref();
+        columns.sort_by_key(by);
         let more = columns.len().saturating_sub(MAX_VALUES);
         let rows = columns.into_iter().take(MAX_VALUES).map(|column| {
             let value = shapes.model.cell(row, column).text();
             h_flex()
-                .gap_3()
+                .gap(ui::size(12.))
                 .child(
                     div()
                         .w(px(100.))
                         .flex_shrink_0()
                         .truncate()
-                        .text_color(theme.muted_foreground)
+                        .text_color(look.quiet)
                         .child(shapes.model.columns[column].key.clone()),
                 )
                 .child(div().truncate().map(|this| match value {
                     Some(text) => this.child(one_line(text)),
-                    None => this.text_color(theme.muted_foreground).child("NULL"),
+                    None => this.text_color(look.quiet).child("NULL"),
                 }))
         });
         let rows: Vec<_> = rows.collect();
@@ -809,36 +811,34 @@ impl MapDocument {
                     false => this.top(at.y),
                 })
                 .max_w(px(320.))
-                .px_2p5()
-                .py_2()
-                .gap_0p5()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
+                .px(ui::size(14.))
+                .py(ui::size(12.))
+                .gap(ui::size(4.))
+                .rounded(ui::size(14.))
+                .bg(look.raised)
                 .shadow_md()
-                .text_xs()
-                .text_color(theme.popover_foreground)
+                .small_text()
+                .text_color(look.text)
                 .children(rows)
                 .when(more > 0, |this| {
                     let more = format!("and {}", ui::count(more, "more column", "more columns"));
-                    this.child(div().text_color(theme.muted_foreground).child(more))
+                    this.child(div().text_color(look.quiet).child(more))
                 }),
         )
     }
 
     /// Whom the background is from, and where the pointer is.
     fn corner(&self, shapes: &Shapes, has_tiles: bool, cx: &App) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let label = || {
+        let look = *cx.look();
+        let label = move || {
             div()
                 .absolute()
                 .bottom_0()
-                .px_1p5()
-                .py_0p5()
-                .bg(theme.background.opacity(0.8))
-                .text_xs()
-                .text_color(theme.muted_foreground)
+                .px(ui::size(8.))
+                .py(ui::size(4.))
+                .bg(look.sheet.opacity(0.85))
+                .small_text()
+                .text_color(look.quiet)
         };
         let credit: SharedString = match has_tiles {
             true => tiles::credit(cx).into(),
@@ -877,14 +877,15 @@ impl MapDocument {
 
     fn canvas(&self, shapes: &Shapes, has_tiles: bool, cx: &App) -> impl IntoElement + use<> {
         let size = self.bounds.clone();
-        let is_dark = cx.theme().is_dark();
+        let look = cx.look();
+        let scheme = [look.sheet, look.water.1, look.quiet, look.accent];
         let key = self.camera.map(|camera| Key {
             camera,
             bounds: *self.bounds.borrow(),
             sketch: self.sketch.clone(),
             world: self.world.clone(),
             colors: self.colors.clone(),
-            is_dark,
+            scheme,
             has_tiles,
         });
         let pictures = match has_tiles {
@@ -911,8 +912,13 @@ impl MapDocument {
                 let Some(mut key) = key else { return };
                 key.bounds = bounds;
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    if is_plain {
-                        draw::grid(key.camera, bounds, window, cx);
+                    match (is_plain, has_tiles) {
+                        (true, _) => draw::grid(key.camera, bounds, window, cx),
+                        // The sea, with the countries on it.
+                        (false, false) => {
+                            window.paint_quad(fill(bounds, cx.look().water.1));
+                        }
+                        (false, true) => {}
                     }
                     tiles::paint(&pictures, key.camera, bounds, window);
                     let mut painted = painted.borrow_mut();
@@ -924,17 +930,22 @@ impl MapDocument {
                         painting.paint(window, cx);
                     }
                     let mut painting = Painting::default();
-                    let color = cx.theme().foreground;
-                    let mut pens =
-                        [(0.45, 1., 2.5), (0.12, 0.6, 1.5)].map(|(fill, line, width)| {
-                            let style = Style {
-                                fill: Some(color.opacity(fill)),
-                                line: color.opacity(line),
-                                width,
-                                dot: color,
-                            };
-                            Pen::new(key.camera, bounds, style)
-                        });
+                    let look = *cx.look();
+                    // Larger as well, as not everybody can tell the colors.
+                    let marks = [
+                        (look.key, 0.45, 1., 2.5, CHOSEN_DOT),
+                        (look.text, 0.12, 0.6, 1.5, DOT),
+                    ];
+                    let mut pens = marks.map(|(color, fill, line, width, radius)| {
+                        let style = Style {
+                            fill: Some(color.opacity(fill)),
+                            line: color.opacity(line),
+                            width,
+                            dot: color,
+                            radius,
+                        };
+                        Pen::new(key.camera, bounds, style)
+                    });
                     for (ix, is_selected) in marked {
                         if let Some(Some(drawing)) = key.sketch.drawings.get(ix) {
                             pens[usize::from(!is_selected)].draw(&drawing.shape, &drawing.bounds);
@@ -1017,6 +1028,7 @@ impl MapDocument {
             }))
             .child(self.canvas(shapes, has_tiles, cx))
             .children(self.legend(cx))
+            .child(self.zoom_buttons(cx))
             .child(self.corner(shapes, has_tiles, cx))
             .when(!is_moving, |this| this.children(self.tooltip(cx)))
     }
@@ -1046,12 +1058,13 @@ impl MapDocument {
 fn paint(key: &Key, bounds: Bounds<Pixels>, cx: &App) -> Painting {
     let mut painting = Painting::default();
     if !key.has_tiles {
-        let theme = cx.theme();
+        let look = cx.look();
         let style = Style {
-            fill: Some(theme.muted_foreground.opacity(0.1)),
-            line: theme.muted_foreground.opacity(0.45),
+            fill: Some(look.sheet),
+            line: look.sheet.blend(look.quiet.opacity(0.45)),
             width: 1.,
-            dot: theme.muted_foreground,
+            dot: look.quiet,
+            radius: DOT,
         };
         let mut pen = Pen::new(key.camera, bounds, style);
         for country in key.world.drawings.iter().flatten() {
@@ -1085,17 +1098,18 @@ impl Render for MapDocument {
             .on_key_down(cx.listener(|this, event, _, cx| this.key(event, cx)));
         let Some(shapes) = self.shapes.clone() else {
             let is_gone = self.grid().is_none();
-            let hint = v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().muted_foreground);
             return view.child(match (self.reading.is_some(), is_gone) {
-                (true, _) => hint.child(Spinner::new()),
-                (false, true) => {
-                    hint.child("The rows of this map are gone. Open it from a result again.")
-                }
-                (false, false) => hint.child("These rows have no shapes."),
+                (true, _) => ui::empty(Scene::Dive, "Reading the shapes…", ""),
+                (false, true) => ui::empty(
+                    Scene::Sleep,
+                    "The rows of this map are gone",
+                    "Open it from a result again.",
+                ),
+                (false, false) => ui::empty(
+                    Scene::Float,
+                    "These rows have no shapes",
+                    "A map needs a column with places, lines, or areas.",
+                ),
             });
         };
         let mut notes = shapes.notes.join(" ");
@@ -1107,30 +1121,15 @@ impl Render for MapDocument {
         let view = view.child(self.controls(&shapes, cx));
         let view = match shapes.bounds {
             Some(_) => view.child(div().flex_1().min_h_0().child(self.map(&shapes, cx))),
-            None => view.child(
-                v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("There is nothing to draw in this column."),
-            ),
+            None => view.child(ui::empty(
+                Scene::Float,
+                "There is nothing to draw in this column",
+                "All of its values are empty.",
+            )),
         };
-        let theme = cx.theme();
         view.when(!notes.trim().is_empty(), |this| {
-            this.child(
-                h_flex()
-                    .flex_shrink_0()
-                    .px_3()
-                    .py_2()
-                    .gap_1p5()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(Icon::new(IconName::Info).small())
-                    .child(div().flex_1().min_w_0().child(notes.trim().to_owned())),
-            )
+            let note = ui::note(NoteKind::Info, notes.trim().to_owned(), cx);
+            this.child(div().flex_shrink_0().p(ui::size(12.)).child(note))
         })
     }
 }
