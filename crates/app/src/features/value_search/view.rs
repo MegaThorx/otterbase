@@ -128,6 +128,17 @@ fn group(hits: &[SearchHit]) -> (Vec<Group>, Vec<Line>) {
     (groups, lines)
 }
 
+/// Black or white can be read on any color, one of them always well enough.
+fn mark_style(color: Hsla) -> HighlightStyle {
+    let is_dark = ui::contrast(white(), color) > ui::contrast(black(), color);
+    HighlightStyle {
+        background_color: Some(color),
+        color: Some(if is_dark { white() } else { black() }),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..HighlightStyle::default()
+    }
+}
+
 /// Where in a value the text is that was looked for.
 fn marks(value: &str, search: &ValueSearch) -> Vec<Range<usize>> {
     let fold = |c: char| match search.case_sensitive {
@@ -678,12 +689,7 @@ impl SearchView {
         };
         let hit = self.hits.get(hit_ix)?;
         let is_selected = self.selected == Some(hit_ix);
-        let found = HighlightStyle {
-            // Both can be read on each other in any color scheme.
-            background_color: Some(look.key),
-            color: Some(look.sheet),
-            ..HighlightStyle::default()
-        };
+        let found = mark_style(look.key);
         let values = group.columns.iter().map(|name| {
             let mut matches = hit.matches.iter();
             let text = matches.find(|(other, _)| other == name);
@@ -946,7 +952,10 @@ impl Render for SearchView {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Duration, Line, MatchKind, ObjectName, SearchHit, SearchType, ValueSearch, group, hsla,
+        mark_style, marks, ui,
+    };
 
     fn hit(table: &str, key: &str, matches: &[(&str, &str)]) -> SearchHit {
         let own = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
@@ -980,6 +989,18 @@ mod tests {
             Line::Hit(1, 2),
         ];
         assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn marks_can_be_read_on_any_color() {
+        for ix in 0..360 {
+            for light in 0..=20 {
+                let color = hsla(ix as f32 / 360., 0.6, light as f32 / 20., 1.);
+                let style = mark_style(color);
+                let contrast = ui::contrast(style.color.unwrap(), color);
+                assert!(contrast >= 4.5, "{color:?}: {contrast}");
+            }
+        }
     }
 
     #[test]
