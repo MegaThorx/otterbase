@@ -221,6 +221,9 @@ pub(super) fn columns(scope: &Scope) -> String {
        on nn.conrelid = a.attrelid and nn.contype = 'n' and nn.conkey[1] = a.attnum",
         ),
     };
+    // Since 15.20, 16.16, 17.12, and 18.7 the server notes a number of its own
+    // among the options. It differs in every table, and nobody can set it.
+    let options = r"array(select o from unnest(a.attoptions) o where o not like 'pg\_attver=%')";
     let privileges = privileges("a.attacl", "c", "c.relowner");
     let filter = &scope.relations;
     format!(
@@ -234,7 +237,7 @@ select a.attrelid, a.attnum, a.attname, format_type(a.atttypid, a.atttypmod), a.
          case a.attstorage when 'p' then 'PLAIN' when 'e' then 'EXTERNAL'
                            when 'm' then 'MAIN' else 'EXTENDED' end end,
        {compression}, case when a.attstattarget >= 0 then a.attstattarget end,
-       a.attoptions, a.attfdwoptions, {privileges}
+       {options}, a.attfdwoptions, {privileges}
 from pg_catalog.pg_attribute a
 join pg_catalog.pg_class c on c.oid = a.attrelid
 join pg_catalog.pg_namespace n on n.oid = c.relnamespace

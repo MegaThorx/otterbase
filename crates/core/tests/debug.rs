@@ -12,9 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{block_on, fetch, open_url, run};
+use common::{block_on, catalogs, fetch, open_url, run};
 use otterbase_core::{
     Connection, Core, QueryEvent, Session,
+    catalog::Introspect,
     debug::{
         Breakpoint, CallEnd, Command, Debugger, Debugging, Event, Launch, Plan, Source, Stop,
         Variable, stop_all,
@@ -963,5 +964,35 @@ fn a_read_only_connection_stays_that() {
         assert!(error.message.contains("read-only"), "{error:?}");
         call.ended();
         assert_eq!(server.rivers(), 0);
+    }
+}
+
+/// These servers are newer than the others here: they note a number of their
+/// own among the options of each column.
+#[test]
+fn numbers_of_the_server_are_not_options() {
+    let _guard = one_at_a_time();
+    for url in urls() {
+        let (_core, connection) = open(&url);
+        let session = connection.open_session().recv_blocking().unwrap().unwrap();
+        run(
+            &session,
+            "drop schema if exists otter_options cascade;
+             create schema otter_options;
+             create table otter_options.river (id int, name text);
+             alter table otter_options.river alter name set (n_distinct = 5);",
+        );
+        let catalog = catalogs::read(&connection, Introspect::schema("otter_options"));
+        let table = catalog
+            .schema("otter_options")
+            .unwrap()
+            .relation("river")
+            .unwrap();
+        let options = table.columns.iter().map(|column| &column.options);
+        assert_eq!(
+            options.collect::<Vec<_>>(),
+            [&vec![], &vec!["n_distinct=5".to_owned()]]
+        );
+        run(&session, "drop schema otter_options cascade");
     }
 }
