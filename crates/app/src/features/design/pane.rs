@@ -142,6 +142,37 @@ fn shown(plan: &Plan) -> Vec<Shown> {
     all
 }
 
+/// SQL to read, in its colors. It needs a height.
+pub fn sql_block(editor: &Entity<EditorState>, cx: &App) -> Div {
+    div()
+        .rounded(size(12.))
+        .overflow_hidden()
+        .bg(cx.look().field)
+        .py(size(6.))
+        .child(
+            Editor::new(editor)
+                .readonly(true)
+                .bordered(false)
+                .bg(cx.look().field)
+                .h(relative(1.))
+                .aria_label("SQL"),
+        )
+}
+
+fn loses_data(warnings: &[Shown]) -> bool {
+    warnings.iter().any(|it| it.level == Level::Danger)
+}
+
+fn builds_index(sql: &str) -> bool {
+    let words = sql.split_whitespace().take(3).map(str::to_lowercase);
+    let words: Vec<_> = words.collect();
+    let words: Vec<_> = words.iter().map(String::as_str).collect();
+    matches!(
+        *words,
+        ["create", "index", _] | ["create", "unique", "index"]
+    )
+}
+
 impl Pane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| {
@@ -172,14 +203,8 @@ impl Pane {
 
     /// Whether it builds an index of a table that is there.
     pub fn has_indexes(&self) -> bool {
-        let steps = self.plan.iter().flat_map(|plan| &plan.steps);
-        let mut words = steps.map(|step| step.step.sql.split_whitespace().take(3));
-        words.any(|mut words| {
-            let is = |word: Option<&str>, name: &str| {
-                word.is_some_and(|word| word.eq_ignore_ascii_case(name))
-            };
-            is(words.next(), "create") && words.any(|word| is(Some(word), "index"))
-        })
+        let mut steps = self.plan.iter().flat_map(|plan| &plan.steps);
+        steps.any(|step| builds_index(&step.step.sql))
     }
 
     /// What to know about the plan, or why there is none.
@@ -211,19 +236,7 @@ impl Pane {
 
     /// The SQL alone.
     pub fn sql(&self, cx: &App) -> Div {
-        div()
-            .rounded(size(12.))
-            .overflow_hidden()
-            .bg(cx.look().field)
-            .py(size(6.))
-            .child(
-                Editor::new(&self.editor)
-                    .readonly(true)
-                    .bordered(false)
-                    .bg(cx.look().field)
-                    .h(relative(1.))
-                    .aria_label("SQL"),
-            )
+        sql_block(&self.editor, cx)
     }
 
     /// A plan to show, or why there is none.
@@ -260,6 +273,11 @@ impl Pane {
     #[cfg(test)]
     pub fn notices(&self) -> Vec<SharedString> {
         self.warnings.iter().map(|w| w.text.clone()).collect()
+    }
+
+    /// Whether something is gone for good after it.
+    pub fn loses_data(&self) -> bool {
+        loses_data(&self.warnings)
     }
 
     /// Whether to ask once more before it runs.
@@ -312,6 +330,7 @@ pub fn review(
         Some(connections.profile(id)?.environment)
     });
     let pane = with_plan(plan, window, cx);
+    let is_lossy = pane.read(cx).loses_data();
     let yes = Rc::new(yes);
     ui::open_dialog(window, cx, move |dialog, _, cx| {
         let (yes, shown) = (yes.clone(), pane.clone());
@@ -328,7 +347,10 @@ pub fn review(
                     )
                     .child(pane.clone()),
             )
-            .footer(ui::dialog_footer(ok))
+            .footer(match is_lossy {
+                true => ui::danger_footer("ok", ok),
+                false => ui::dialog_footer(ok),
+            })
             .on_ok(move |_, _, cx| {
                 yes(shown.read(cx).is_whole, cx);
                 true
@@ -363,4 +385,37 @@ pub fn frame(cx: &App) -> Div {
         .rounded(size(10.))
         .bg(cx.look().field)
         .overflow_hidden()
+}
+
+#[cfg(test)]
+mod tests {
+    use otterbase_core::{
+        catalog::ObjectRef,
+        ddl::{Plan, PlanStep, Warning},
+    };
+
+    use super::{builds_index, loses_data, shown};
+
+    #[test]
+    fn knows_when_values_are_lost() {
+        let plan = |warnings| Plan {
+            steps: vec![PlanStep {
+                warnings,
+                ..PlanStep::new(ObjectRef::schema("a"), "alter")
+            }],
+            delimiter: None,
+        };
+        let lost = Warning::LosesData("The values are lost.".into());
+        assert!(loses_data(&shown(&plan(vec![Warning::Scans, lost]))));
+        assert!(!loses_data(&shown(&plan(vec![Warning::Rewrites]))));
+        assert!(!loses_data(&shown(&plan(Vec::new()))));
+    }
+
+    #[test]
+    fn finds_statements_that_build_an_index() {
+        assert!(builds_index("CREATE INDEX a ON b (c)"));
+        assert!(builds_index("create unique index concurrently a on b (c)"));
+        assert!(!builds_index("CREATE TABLE index (a int)"));
+        assert!(!builds_index("DROP INDEX a"));
+    }
 }
