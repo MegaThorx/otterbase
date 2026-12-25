@@ -51,6 +51,11 @@ jobs:
           - os: windows-2025
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env:
+      # Thousands of small changes to files that nobody keeps. Without this, SQLite
+      # waits for the disk after each, which took 13 minutes on Windows. The
+      # packages are built by another job, without it.
+      LIBSQLITE3_FLAGS: -DSQLITE_NO_SYNC
     defaults:
       run:
         shell: bash
@@ -73,8 +78,8 @@ jobs:
         id: kept
         with:
           path: ${{ env.KEPT }}
-          key: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+          key: ${{ github.job }}-no-sync-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.job }}-no-sync-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
 
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
