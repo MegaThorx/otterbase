@@ -3,7 +3,11 @@
 
 use gpui_kit::{
     base::TestSupportExt as _,
-    component::{h_flex, v_flex},
+    component::{
+        h_flex,
+        scroll::{ScrollableElement as _, ScrollbarAxis},
+        v_flex,
+    },
     prelude::*,
     *,
 };
@@ -21,7 +25,8 @@ use crate::{
 const WIDTH: f32 = 330.;
 const HEIGHT: f32 = 104.;
 /// Between a session and those that wait for it. The lines are there.
-const ACROSS: f32 = 96.;
+/// With this, three of them fit beside the tree of a window 1440 px wide.
+const ACROSS: f32 = 56.;
 const BETWEEN: f32 = 20.;
 const MARGIN: f32 = 20.;
 
@@ -143,7 +148,7 @@ impl ActivityView {
                 )
             })
             .collect();
-        div()
+        let drawing = div()
             .id("waiting")
             .size_full()
             .overflow_scroll()
@@ -155,7 +160,12 @@ impl ActivityView {
                     .h(size(top(lowest) + HEIGHT + MARGIN))
                     .children(lines)
                     .children(cards),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(drawing)
+            .scrollbar(&self.scroll, ScrollbarAxis::Both)
             .into_any_element()
     }
 
