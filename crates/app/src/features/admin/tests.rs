@@ -26,6 +26,7 @@ use crate::{
     shell,
     state::State,
     tests::{TestApp, connect_to},
+    ui::RecordTableExt as _,
 };
 
 struct Unpark(Thread);
@@ -839,7 +840,11 @@ fn the_waiting_are_a_view_of_the_sessions(cx: &mut TestAppContext) {
     let tab = setup.open(Section::Locks);
     let section = |setup: &mut Setup| setup.app.update(|_, cx| tab.read(cx).section);
     assert_eq!(section(&mut setup), Section::Locks);
-    setup.app.pass(Duration::from_millis(100));
+    // Until then, the page only says that it connects.
+    let page = tab.clone();
+    setup
+        .app
+        .wait(move |_, cx| page.read(cx).server.read(cx).link().is_some());
     setup.app.click_label_in("sessions-view", "All");
     assert_eq!(section(&mut setup), Section::Sessions);
     setup.app.click_label_in("sections", "Maintenance");
@@ -848,6 +853,36 @@ fn the_waiting_are_a_view_of_the_sessions(cx: &mut TestAppContext) {
     assert_eq!(section(&mut setup), Section::Sessions);
     let tabs = setup.app.update(|_, cx| shell::contents(cx).len());
     assert_eq!(tabs, 1);
+}
+
+#[gpui_kit::test]
+fn a_menu_says_which_sessions_are_listed(cx: &mut TestAppContext) {
+    let Some(mut setup) = Setup::start(cx) else {
+        return;
+    };
+    let tab = setup.open(Section::Sessions);
+    let activity = setup.app.update(|_, cx| tab.read(cx).activity.clone());
+    let list = activity.clone();
+    setup
+        .app
+        .wait(move |_, cx| list.read(cx).table.count(cx) > 0);
+    let has_server = |setup: &mut Setup| {
+        setup.app.update(|_, cx| {
+            let view = activity.read(cx);
+            view.table.count(cx) == view.activity.sessions.len()
+        })
+    };
+    assert!(!has_server(&mut setup));
+    setup.app.click_label("Clients");
+    setup.app.click_label("With server processes");
+    assert!(has_server(&mut setup));
+    // The button says what is chosen.
+    setup.app.click_label("Clients and server");
+    setup.app.click_label("Only busy ones");
+    assert!(!has_server(&mut setup));
+    setup.app.click_label("Busy ones");
+    setup.app.click_label("With server processes");
+    setup.app.click_label("Busy clients");
 }
 
 #[gpui_kit::test]

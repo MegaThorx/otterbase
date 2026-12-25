@@ -6,6 +6,7 @@ use gpui_kit::{
         button::Button,
         h_flex,
         input::{InputEvent, InputState},
+        menu::{DropdownMenu as _, PopupMenuItem},
         table::TableEvent,
         v_flex,
     },
@@ -44,7 +45,7 @@ pub struct ActivityView {
     pub(super) activity: Rc<Activity>,
     pub(super) locks: Rc<Vec<LockRow>>,
     pub shows_locks: bool,
-    table: RecordTable<ServerSession>,
+    pub(super) table: RecordTable<ServerSession>,
     /// What those that wait want.
     wanted: RecordTable<Wanted>,
     search: Entity<InputState>,
@@ -152,6 +153,10 @@ impl Record for ServerSession {
                 state_name(session).to_owned()
             })
             .draw(|session, cx| {
+                // The parts of the server itself have none.
+                if state_name(session).is_empty() {
+                    return div().into_any_element();
+                }
                 h_flex()
                     .gap(size(8.))
                     .child(
@@ -391,6 +396,44 @@ impl ActivityView {
             }))
     }
 
+    /// Which sessions the list shows. The label says so while it is closed.
+    fn which_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let which = self.which;
+        let label = match (which.only_busy, which.with_server) {
+            (false, false) => "Clients",
+            (true, false) => "Busy clients",
+            (false, true) => "Clients and server",
+            (true, true) => "Busy ones",
+        };
+        let this = cx.weak_entity();
+        ui::select_button("which", label, cx)
+            .accessibility_label(label)
+            .tooltip("Which sessions are listed")
+            .dropdown_menu(move |menu, _, _| {
+                let entry = |title: &'static str, is_on: bool, change: fn(&mut Which)| {
+                    let this = this.clone();
+                    PopupMenuItem::new(title)
+                        .checked(is_on)
+                        .on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                change(&mut this.which);
+                                this.show_only(this.which, cx);
+                            });
+                        })
+                };
+                menu.item(entry("Only busy ones", which.only_busy, |which| {
+                    which.only_busy = !which.only_busy;
+                }))
+                .item(entry(
+                    "With server processes",
+                    which.with_server,
+                    |which| {
+                        which.with_server = !which.with_server;
+                    },
+                ))
+            })
+    }
+
     fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let look = *cx.look();
         let id = self.server.read(cx).id;
@@ -443,22 +486,7 @@ impl ActivityView {
                             ui::search_field(&self.search, cx).aria_label("Filter sessions"),
                         ),
                     )
-                    .child(
-                        ui::checkbox("busy", "Only busy ones")
-                            .checked(self.which.only_busy)
-                            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                this.which.only_busy = *on;
-                                this.show_only(this.which, cx);
-                            })),
-                    )
-                    .child(
-                        ui::checkbox("all", "With server processes")
-                            .checked(self.which.with_server)
-                            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                this.which.with_server = *on;
-                                this.show_only(this.which, cx);
-                            })),
-                    )
+                    .child(self.which_button(cx))
                     .child(quiet(ui::count(
                         self.table.count(cx),
                         "session",
