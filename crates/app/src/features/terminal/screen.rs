@@ -66,7 +66,7 @@ fn look(cell: &Character, is_selected: bool, changed: &Colors, cx: &App) -> Look
     if is_selected {
         background = Some(cx.theme().selection);
         if flags.contains(Flags::INVERSE) {
-            text = cx.theme().foreground;
+            text = cx.look().text;
         }
     }
     if flags.contains(Flags::HIDDEN) {
@@ -337,7 +337,7 @@ impl Element for ScreenElement {
             let run = TextRun {
                 len: session.composing.len(),
                 font: font.clone(),
-                color: cx.theme().foreground,
+                color: cx.look().text,
                 background_color: None,
                 underline: Some(UnderlineStyle {
                     thickness: px(1.),
