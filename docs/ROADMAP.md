@@ -56,12 +56,12 @@ display on the development machine, 2026-12-23:
 
 | Action | Target | Measured |
 | --- | --- | --- |
-| Start to usable window | under 300 ms | 105 to 151 ms; 486 ms on the very first launch |
-| Drawing a frame while typing | under 16 ms | 1.0 ms busy on average, no dropped frames |
+| Start to usable window | under 300 ms | 129 to 176 ms (2026-12-25); 486 ms on the very first launch |
+| Drawing a frame while typing | under 16 ms | 1.4 ms busy on average |
 | The same in a script of 10,000 lines, checked against 10,000 tables | under 16 ms | 2.1 to 3.0 ms busy on average, with other builds running; the check takes 10 to 25 ms on another thread, 1 to 3 ms after a change |
-| Drawing a frame while scrolling 1 million rows | under 16 ms | 1.6 to 2.1 ms busy on average, no dropped frames |
+| Drawing a frame while scrolling 1 million rows | under 16 ms | 2.0 to 2.2 ms busy on average |
 | A diagram of 500 tables with 625 relations, moving a table, going around, zooming | under 16 ms | 1.4 to 2.0 ms busy on average, with other builds running; it is there after 0.6 s, laid out on another thread |
-| Memory when idle with one connection | under 150 MB | **missed**: 153 to 164 MB on 2026-12-24, 127 MB the day before |
+| Memory when idle with one connection | under 150 MB | **not always**: 144 to 161 MB (2026-12-25) |
 | First rows on screen after the server sends them | under 50 ms | not measured on its own yet |
 | Autocomplete list, with 10,000 tables cached | under 50 ms | 1 to 5 ms; 11 ms with other builds running |
 | Search by name in 10,000 tables with 100,000 columns | under 50 ms | 9 ms for the slowest, with other builds running |
