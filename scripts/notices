@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""scripts/notices FILE: writes the licenses of everything that is in the program.
+
+It takes the crates that are built in on this system, or on the one in TARGET,
+and the texts that come with them. The same text is only written once.
+"""
+import collections
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+NAMES = ("license", "licence", "copying", "notice", "unlicense", "copyright")
+root = pathlib.Path(__file__).resolve().parent.parent
+
+
+def main(out):
+    target = os.environ.get("TARGET") or next(
+        line.split()[1]
+        for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
+        if line.startswith("host:")
+    )
+    data = json.loads(
+        subprocess.check_output(
+            ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target],
+            cwd=root,
+        )
+    )
+    crates = {package["id"]: package for package in data["packages"]}
+    nodes = {node["id"]: node for node in data["resolve"]["nodes"]}
+    # Only what ends up in the program: neither tests nor what runs during the build.
+    seen = set()
+    todo = [i for i in data["workspace_members"] if crates[i]["name"] == "otterbase"]
+    while todo:
+        crate = todo.pop()
+        if crate in seen:
+            continue
+        seen.add(crate)
+        for dep in nodes[crate]["deps"]:
+            if any(kind["kind"] is None for kind in dep["dep_kinds"]):
+                todo.append(dep["pkg"])
+
+    texts = collections.defaultdict(list)
+    without = []
+    for crate in sorted((crates[i] for i in seen), key=lambda c: (c["name"], c["version"])):
+        if crate["source"] is None:
+            continue
+        name = f"{crate['name']} {crate['version']} ({crate['license'] or 'see its text'})"
+        folder = pathlib.Path(crate["manifest_path"]).parent
+        files = sorted(
+            f for f in folder.iterdir() if f.is_file() and f.name.lower().startswith(NAMES)
+        )
+        if not files:
+            without.append(f"{name}  {crate['repository'] or ''}".rstrip())
+        for file in files:
+            text = file.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip()
+            if name not in texts[text]:
+                texts[text].append(name)
+    for file in sorted((root / "assets/fonts").rglob("*.txt")):
+        texts[file.read_text(encoding="utf-8").strip()].append(f"The font {file.parent.name}")
+
+    line = "=" * 80
+    parts = ["Otterbase is under the Apache License 2.0. It contains the following works."]
+    if without:
+        parts.append("These name their license, but bring no text of it:\n\n" + "\n".join(without))
+    for text, names in texts.items():
+        parts.append("\n".join(names) + "\n\n" + text)
+    pathlib.Path(out).write_text(f"\n\n{line}\n\n".join(parts) + "\n", encoding="utf-8")
+    print(f"{len(seen)} crates, {len(texts)} texts, {len(without)} without one", file=sys.stderr)
+
+
+if len(sys.argv) != 2:
+    sys.exit("usage: scripts/notices FILE")
+main(sys.argv[1])
