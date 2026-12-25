@@ -342,7 +342,7 @@ impl Arguments {
 
     pub fn view(&self, cx: &App) -> Div {
         v_flex()
-            .gap_3()
+            .gap(crate::ui::size(14.))
             .child(
                 div()
                     .id("arguments")

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, h_flex,
+        Icon, h_flex,
         input::{Editor, EditorState},
         v_flex,
     },
@@ -17,7 +17,10 @@ use otterbase_core::ddl::{Plan, Warning};
 use uuid::Uuid;
 
 use super::runner::quote;
-use crate::{state::State, ui};
+use crate::{
+    state::State,
+    ui::{self, ActiveLook as _, Letters as _, NoteKind, size},
+};
 
 /// More SQL than this is cut off, as nobody reads it.
 const SHOWN: usize = 200_000;
@@ -32,6 +35,55 @@ pub struct Pane {
     pub is_whole: bool,
     warnings: Vec<Shown>,
     height: Option<Pixels>,
+}
+
+/// A note with more about it in a second line.
+pub fn note(
+    kind: NoteKind,
+    title: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let look = *cx.look();
+    let (icon, color) = match kind {
+        NoteKind::Info => (IconName::Info, look.info),
+        NoteKind::Warning => (IconName::TriangleAlert, look.warning),
+        NoteKind::Danger => (IconName::CircleAlert, look.danger),
+        NoteKind::Good => (IconName::CircleCheck, look.success),
+    };
+    let text = text.into();
+    h_flex()
+        .flex_shrink_0()
+        .items_start()
+        .px(size(12.))
+        .py(size(10.))
+        .gap(size(10.))
+        .rounded(size(12.))
+        .bg(look.window)
+        .text_color(look.text)
+        .body()
+        .child(
+            Icon::new(icon)
+                .size(size(16.))
+                .mt(size(2.))
+                .flex_shrink_0()
+                .text_color(color),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(title.into())
+                .when(!text.is_empty(), |note| {
+                    note.child(
+                        div()
+                            .truncate()
+                            .small_text()
+                            .text_color(look.quiet)
+                            .child(text),
+                    )
+                }),
+        )
 }
 
 struct Shown {
@@ -114,6 +166,66 @@ impl Pane {
         self
     }
 
+    pub fn has_plan(&self) -> bool {
+        self.plan.is_some()
+    }
+
+    /// Whether it builds an index of a table that is there.
+    pub fn has_indexes(&self) -> bool {
+        let steps = self.plan.iter().flat_map(|plan| &plan.steps);
+        let mut words = steps.map(|step| step.step.sql.split_whitespace().take(3));
+        words.any(|mut words| {
+            let is = |word: Option<&str>, name: &str| {
+                word.is_some_and(|word| word.eq_ignore_ascii_case(name))
+            };
+            is(words.next(), "create") && words.any(|word| is(Some(word), "index"))
+        })
+    }
+
+    /// What to know about the plan, or why there is none.
+    pub fn notes(&self, cx: &App) -> Vec<AnyElement> {
+        if self.plan.is_none() {
+            let lines = self.message.lines().map(|line| {
+                let line = line.to_owned();
+                match self.is_problem {
+                    true => note(NoteKind::Warning, line, "", cx).into_any_element(),
+                    false => div()
+                        .body()
+                        .text_color(cx.look().quiet)
+                        .child(line)
+                        .into_any_element(),
+                }
+            });
+            return lines.collect();
+        }
+        let warnings = self.warnings.iter().map(|warning| {
+            let kind = match warning.level {
+                Level::Danger => NoteKind::Danger,
+                Level::Warning => NoteKind::Warning,
+                Level::Note => NoteKind::Info,
+            };
+            note(kind, warning.text.clone(), warning.about.clone(), cx).into_any_element()
+        });
+        warnings.collect()
+    }
+
+    /// The SQL alone.
+    pub fn sql(&self, cx: &App) -> Div {
+        div()
+            .rounded(size(12.))
+            .overflow_hidden()
+            .bg(cx.look().field)
+            .py(size(6.))
+            .child(
+                Editor::new(&self.editor)
+                    .readonly(true)
+                    .bordered(false)
+                    .bg(cx.look().field)
+                    .h(relative(1.))
+                    .aria_label("SQL"),
+            )
+    }
+
     /// A plan to show, or why there is none.
     pub fn set(
         &mut self,
@@ -163,74 +275,25 @@ impl Pane {
 
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
         let body = v_flex()
             .size_full()
+            .gap(size(10.))
             .when_some(self.height, |body, height| body.h(height));
-        if self.plan.is_none() {
-            return body
-                .px_3()
-                .py_2()
-                .text_sm()
-                .when(!self.is_problem, |body| body.text_color(muted))
-                .children(self.message.lines().map(|line| {
-                    let icon = Icon::new(IconName::TriangleAlert).small();
-                    h_flex()
-                        .gap_2()
-                        .when(self.is_problem, |row| {
-                            row.child(icon.text_color(theme.warning))
-                        })
-                        .child(div().min_w_0().child(line.to_owned()))
-                }));
-        }
-        let warnings = self.warnings.iter().enumerate().map(|(ix, warning)| {
-            let (icon, color) = match warning.level {
-                Level::Danger => (IconName::TriangleAlert, theme.danger),
-                Level::Warning => (IconName::TriangleAlert, theme.warning),
-                Level::Note => (IconName::Info, muted),
-            };
-            h_flex()
-                .id(("warning", ix))
-                .gap_2()
-                .items_start()
-                .child(Icon::new(icon).xsmall().mt_1().text_color(color))
-                .child(div().flex_shrink_0().child(warning.text.clone()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(muted)
-                        .child(warning.about.clone()),
-                )
-        });
-        let warnings: Vec<_> = warnings.collect();
-        body.when(!warnings.is_empty(), |body| {
+        let notes = self.notes(cx);
+        body.when(!notes.is_empty(), |body| {
             body.child(
                 v_flex()
                     .id("warnings")
                     .flex_shrink_0()
-                    .max_h(px(110.))
+                    .max_h(relative(0.5))
                     .overflow_y_scroll()
-                    .px_3()
-                    .py_2()
-                    .gap_1()
-                    .text_sm()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .children(warnings),
+                    .gap(size(6.))
+                    .children(notes),
             )
         })
-        .child(
-            div().flex_1().min_h_0().child(
-                Editor::new(&self.editor)
-                    .readonly(true)
-                    .bordered(false)
-                    .h(relative(1.))
-                    .aria_label("SQL"),
-            ),
-        )
+        .when(self.plan.is_some(), |body| {
+            body.child(self.sql(cx).flex_1().min_h_0())
+        })
     }
 }
 
@@ -254,16 +317,16 @@ pub fn review(
         let (yes, shown) = (yes.clone(), pane.clone());
         dialog
             .title(title.clone())
-            .w(px(760.))
+            .w(px(680.))
             .child(
                 v_flex()
-                    .gap_2()
+                    .gap(size(12.))
                     .children(
                         environment
                             .and_then(|environment| ui::environment_tag(environment, cx))
                             .map(|tag| h_flex().child(tag)),
                     )
-                    .child(framed(&pane, cx)),
+                    .child(pane.clone()),
             )
             .footer(ui::dialog_footer(ok))
             .on_ok(move |_, _, cx| {
@@ -276,27 +339,28 @@ pub fn review(
 /// Shows a plan only to read it.
 pub fn look_at(title: &'static str, plan: Plan, window: &mut Window, cx: &mut App) {
     let pane = with_plan(Rc::new(plan), window, cx);
-    ui::open_dialog(window, cx, move |dialog, _, cx| {
-        dialog.title(title).w(px(760.)).child(framed(&pane, cx))
+    ui::open_dialog(window, cx, move |dialog, _, _| {
+        dialog.title(title).w(px(680.)).child(pane.clone())
     });
 }
 
 fn with_plan(plan: Rc<Plan>, window: &mut Window, cx: &mut App) -> Entity<Pane> {
     cx.new(|cx| {
-        let mut pane = Pane::new(window, cx).height(px(360.));
+        let mut pane = Pane::new(window, cx);
         pane.set(Ok(plan), "Nothing that can be seen here.", window, cx);
-        pane
+        // As high as it has to be, so that nothing is empty.
+        let lines = pane.editor.read(cx).value().lines().count();
+        let height = 62. + 22. * lines as f32 + 66. * pane.warnings.len().min(3) as f32;
+        pane.height(px(height.clamp(120., 380.)))
     })
 }
 
-pub fn framed(pane: &Entity<Pane>, cx: &App) -> Div {
-    frame(cx).child(pane.clone())
-}
-
+/// Around a text that is edited in a dialog.
 pub fn frame(cx: &App) -> Div {
     div()
         .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
+        .border_color(cx.look().line)
+        .rounded(size(10.))
+        .bg(cx.look().field)
         .overflow_hidden()
 }

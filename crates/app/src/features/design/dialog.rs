@@ -3,10 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    component::{
-        Disableable as _, WindowExt as _, button::ButtonVariants as _, dialog::DialogAction,
-        h_flex, v_flex,
-    },
+    component::{Disableable as _, WindowExt as _, dialog::DialogAction, h_flex, v_flex},
     prelude::*,
     *,
 };
@@ -18,10 +15,13 @@ use uuid::Uuid;
 
 use super::{
     form::{Field, Form, FormChanged},
-    pane::{Pane, framed},
+    pane::Pane,
     runner::{Runner, RunnerEvent, Work},
 };
-use crate::{state::State, ui};
+use crate::{
+    state::State,
+    ui::{self, size},
+};
 
 /// Why there can't be a plan yet, or the plan.
 type Make<M> = Rc<dyn Fn(&M) -> Result<Plan, String>>;
@@ -108,19 +108,17 @@ pub fn ask<M: 'static>(ask: Ask<M>, window: &mut Window, cx: &mut App) {
         let busy = this.runner.read(cx).is_running();
         let ready = !busy && !this.is_over && this.pane.read(cx).plan.is_some();
         let on_ok = shown.clone();
-        let button = ui::button("ok")
-            .label(this.ask.ok)
-            .disabled(!ready)
-            .map(|button| match this.ask.danger {
-                true => button.danger(),
-                false => button.primary(),
-            });
+        let button = match this.ask.danger {
+            true => ui::danger_button("ok", this.ask.ok),
+            false => ui::primary_button("ok", this.ask.ok),
+        };
+        let button = button.disabled(!ready);
         dialog
             .title(title.clone())
             .w(px(640.))
             .overlay_closable(false)
             .child(shown.clone())
-            .footer(ui::footer().child(DialogAction::new().child(button)))
+            .footer(ui::footer().child(div().child(DialogAction::new().child(button))))
             .on_ok(move |_, _, cx| {
                 on_ok.update(cx, |this, cx| this.run(cx));
                 // It closes once everything has worked.
@@ -192,17 +190,21 @@ impl<M: 'static> Render for Asked<M> {
         let environment = connections
             .profile(self.ask.connection)
             .map_or(Environment::default(), |profile| profile.environment);
+        let runner = self.runner.read(cx);
+        let has_news = runner.is_running() || runner.error().is_some();
         v_flex()
-            .gap_3()
+            .gap(size(14.))
             .children(ui::environment_tag(environment, cx).map(|tag| h_flex().child(tag)))
             .child(
                 div()
                     .id("fields")
                     .max_h(px(360.))
                     .overflow_y_scroll()
+                    // For the ring around the field with the focus.
+                    .p(px(4.))
                     .child(self.form.clone()),
             )
-            .child(framed(&self.pane, cx))
-            .child(self.runner.clone())
+            .child(self.pane.clone())
+            .when(has_news, |this| this.child(self.runner.clone()))
     }
 }
