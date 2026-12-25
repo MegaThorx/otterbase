@@ -251,6 +251,33 @@ fn tabs_can_stand_side_by_side(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_tab_in_front_is_in_view(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.resize(1400., 900.);
+    // The last tab is in front. Its button comes right before that for a new one.
+    let assert_in_view = |app: &mut TestApp, tabs: usize| {
+        app.pass(Duration::from_millis(200));
+        app.update(|window, _| {
+            let close = window.find_all_by_label("Close tab");
+            assert_eq!(close.len(), tabs);
+            let (close, new) = (close[tabs - 1].bounds(), window.find("new-tab").bounds());
+            assert!(
+                close.right() <= new.left(),
+                "{tabs} tabs: {close:?} is behind {new:?}"
+            );
+        });
+    };
+    for ix in 1..=20 {
+        app.press("ctrl-t");
+        assert_in_view(&mut app, ix);
+    }
+    app.resize(900., 900.);
+    assert_in_view(&mut app, 20);
+    app.resize(1400., 900.);
+    assert_in_view(&mut app, 20);
+}
+
+#[gpui_kit::test]
 fn a_reset_keeps_the_tab_in_front(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     for text in ["one", "two", "three"] {

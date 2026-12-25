@@ -159,7 +159,7 @@ struct Group {
     usual: Rc<dyn TabGroupRenderer>,
     scroll: ScrollHandle,
     /// The tab that was last scrolled to.
-    shown: Rc<std::cell::Cell<Option<PanelId>>>,
+    shown: Rc<std::cell::Cell<(Option<PanelId>, Pixels)>>,
 }
 
 /// What is where. The dock can't be asked while it draws, so this is looked up
@@ -393,9 +393,13 @@ fn new_tab(cx: &App) -> Div {
 impl Group {
     fn tabs(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> AnyElement {
         let look = *cx.look();
+        // The room for the tabs is only known once they were drawn. It changes
+        // with a split, with the window, and with the button that lists them all.
         let shown = group.active_panel().map(|panel| panel.panel_id(cx));
-        if self.shown.replace(shown) != shown {
+        let now = (shown, self.scroll.bounds().size.width);
+        if self.shown.replace(now) != now {
             self.scroll.scroll_to_item(group.active_ix());
+            window.request_animation_frame();
         }
         let tabs: Vec<_> = group.panels().iter().enumerate().collect();
         let tabs: Vec<_> = tabs
