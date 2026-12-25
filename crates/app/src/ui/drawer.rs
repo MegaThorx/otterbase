@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::{
     component::{
         WindowExt as _,
-        dialog::{Dialog, DialogAction},
+        dialog::{Dialog, DialogAction, DialogId},
         h_flex,
         scroll::ScrollableElement as _,
         v_flex,
@@ -35,6 +35,7 @@ pub struct Drawer {
     left: Option<Part>,
     right: Option<Part>,
     ok: Option<Ok>,
+    stays: bool,
 }
 
 impl Drawer {
@@ -50,6 +51,7 @@ impl Drawer {
             left: None,
             right: None,
             ok: None,
+            stays: false,
         }
     }
 
@@ -93,6 +95,12 @@ impl Drawer {
         self.ok = Some(Rc::new(ok));
         self
     }
+
+    /// A click next to it doesn't close it, for when much is typed into it.
+    pub fn stays(mut self) -> Self {
+        self.stays = true;
+        self
+    }
 }
 
 /// “Cancel” and what the drawer is for. The right button does what Enter does.
@@ -108,11 +116,11 @@ pub fn drawer_buttons(ok: impl Into<SharedString>) -> impl IntoElement {
 }
 
 /// Opens it above everything else. Escape, a click next to it, and
-/// `window.close_dialog(cx)` close it.
-pub fn open_drawer(drawer: Drawer, window: &mut Window, cx: &mut App) {
+/// `window.close_dialog(cx)` close it, see also [`Drawer::stays`].
+pub fn open_drawer(drawer: Drawer, window: &mut Window, cx: &mut App) -> DialogId {
     window.open_dialog(cx, move |dialog, window, cx| {
         draw(&drawer, dialog, window, cx)
-    });
+    })
 }
 
 fn draw(drawer: &Drawer, dialog: Dialog, window: &mut Window, cx: &mut App) -> Dialog {
@@ -165,6 +173,7 @@ fn draw(drawer: &Drawer, dialog: Dialog, window: &mut Window, cx: &mut App) -> D
         .children(right);
     let ok = drawer.ok.clone();
     dialog
+        .overlay_closable(!drawer.stays)
         .w(width)
         .h(height)
         .max_h(height)
