@@ -191,7 +191,8 @@ Each phase ends with something usable.
 
 - [ ] Windows and macOS builds. Both pass their tests, but nobody has used them yet, see below
 - [x] SQLite, with everything of phases 1 to 5 that it has
-- [ ] Other databases, such as SQL Server and Oracle
+
+Not planned for now: other databases, such as SQL Server and Oracle.
 
 ## Known constraints
 
