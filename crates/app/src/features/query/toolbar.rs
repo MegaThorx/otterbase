@@ -23,7 +23,8 @@ impl QueryEditor {
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         ui::bar()
             .flex_wrap()
-            .child(match self.is_running(cx) {
+            // One that waits for somebody to scroll down can be run again.
+            .child(match self.is_busy(cx) {
                 true => ui::danger_button("cancel", "Stop")
                     .icon(IconName::Square)
                     .tooltip(commands::with_shortcut(
@@ -293,6 +294,12 @@ pub(super) fn more(this: &WeakEntity<QueryEditor>, cx: &App) -> Vec<Entry> {
             }
         })],
     };
+    if editor.is_running(cx) && !editor.is_busy(cx) {
+        let stop = entry("Stop reading rows", "run", "query.cancel", |this, _, cx| {
+            this.cancel(cx);
+        });
+        entries.push(stop);
+    }
     if editor.can_measure(cx) {
         entries.push(entry(
             "Run and measure",

@@ -345,6 +345,8 @@ fn shows_a_tab_for_each_result(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_waiting_result_never_blocks(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestQueryExt as _;
+
     let Some((mut app, _)) = connected(cx) else {
         return;
     };
@@ -352,6 +354,17 @@ fn a_waiting_result_never_blocks(cx: &mut TestAppContext) {
     let long = "select * from generate_series(1, 100000)";
     run(&mut app, &editor, long, What::All);
     assert!(app.update(|_, cx| editor.read(cx).is_running(cx)));
+    // It can be run again, and stopping it is only behind the “…”.
+    app.wait(|_, cx| !editor.read(cx).is_busy(cx));
+    app.update(|window, cx| {
+        window.find_by_label("Run");
+        let entries = super::toolbar::more(&editor.downgrade(), cx);
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.title == "Stop reading rows")
+        );
+    });
     app.update(|_, cx| {
         let outcome = editor.read(cx).outcome.clone();
         outcome.update(cx, |outcome, cx| outcome.pin(0, cx));

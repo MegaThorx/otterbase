@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use gpui_kit::{
-    App, Hsla, IntoElement, Role, SharedString, Window,
+    App, Global, Hsla, IntoElement, Role, SharedString, Window,
     base::TestSupportExt as _,
     component::{
         Theme, ThemeMode, ThemeRegistry, h_flex,
@@ -107,6 +107,16 @@ pub fn register(registry: &mut Registry) {
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, cx| apply(window, cx));
             });
+        })
+        .detach();
+        // The driver switches between light and dark without the settings.
+        cx.observe_global::<Theme>(|cx| {
+            let theme = Theme::global(cx);
+            let is_dark = theme.is_dark();
+            if cx.global::<IsDark>().0 != is_dark {
+                cx.set_global(Look::of(theme));
+                cx.set_global(IsDark(is_dark));
+            }
         })
         .detach();
     });
@@ -261,6 +271,11 @@ fn is_fixed_width(name: &str) -> bool {
         })
 }
 
+/// What the look was made for.
+struct IsDark(bool);
+
+impl Global for IsDark {}
+
 pub fn apply(window: &mut Window, cx: &mut App) {
     let dark = match APPEARANCE.get(cx) {
         Appearance::System => ThemeMode::from(window.appearance()).is_dark(),
@@ -303,6 +318,7 @@ pub fn apply(window: &mut Window, cx: &mut App) {
         false => Look::of(Theme::global(cx)),
     };
     cx.set_global(look);
+    cx.set_global(IsDark(dark));
 }
 
 /// Loads the letters, and gives every role a color before anything is drawn.
@@ -328,7 +344,10 @@ fn default_font(cx: &App) -> &'static SharedString {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{
+        TestAppContext,
+        component::{Theme, ThemeMode},
+    };
     use otterbase_store::Store;
 
     use super::{
@@ -361,6 +380,16 @@ mod tests {
             assert_eq!(DARK_SCHEME.get(cx), other);
             assert_eq!(cx.look().sheet, chosen);
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_look_follows_the_driver(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        app.update(|_, cx| APPEARANCE.set(Appearance::Dark, cx));
+        app.update(apply);
+        app.update(|_, cx| assert_eq!(cx.look().sheet, super::otter_river().sheet));
+        app.update(|window, cx| Theme::change(ThemeMode::Light, Some(window), cx));
+        app.update(|_, cx| assert!(cx.look().sheet.l > 0.9));
     }
 
     #[gpui_kit::test]

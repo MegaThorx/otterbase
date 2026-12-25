@@ -99,7 +99,7 @@ impl Look {
         let water = |color: Hsla| (over(window, color, 0.38), over(window, color, 0.2));
         let field = match theme.is_dark() {
             true => over(sheet, black(), 0.25),
-            false => over(sheet, white(), 0.6),
+            false => over(sheet, black(), 0.04),
         };
         let behind = [field, window, sheet, theme.secondary];
         let accent = clear(theme.primary);
