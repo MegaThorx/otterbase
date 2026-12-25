@@ -1012,6 +1012,18 @@ mod tests {
             create view heavy as select id from otters where weight > 10;
             insert into otters values (1, 12)";
         fetch(&mut app, id, make);
+        // The place in the tab is only certain once the column is known.
+        let catalogs = app.update(|_, cx| State::global(cx).catalogs.clone());
+        app.update(|_, cx| {
+            catalogs.update(cx, |all, cx| {
+                all.read(id, Introspect::schema("main"), cx);
+            });
+        });
+        app.wait(|_, cx| {
+            let known = catalogs.read(cx).catalog(id);
+            let otters = ObjectName::new("main", "otters");
+            known.is_some_and(|all| all.relation(&otters).is_some())
+        });
         let sql = "select o.weight from otters o; select 'otters'";
         let tab = app.update(|window, cx| query::open(sql, Some(id), window, cx));
         let mut rename = |kind, detail: Option<&str>, new: &str| {
