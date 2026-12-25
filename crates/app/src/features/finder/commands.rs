@@ -59,6 +59,8 @@ pub struct Entry {
     pub matched: Vec<Range<usize>>,
     /// Where it works, if that isn't here.
     pub elsewhere: Option<&'static str>,
+    /// How well the title fits what was typed, as [`fuzzy`] counts it.
+    pub fit: i32,
 }
 
 /// What can be done, with the object that the user is looking at first.
@@ -75,6 +77,7 @@ pub fn all(node: Option<&TreeNode>, cx: &App) -> Vec<Entry> {
             heading: "This object",
             matched: Vec::new(),
             elsewhere: None,
+            fit: 0,
         }));
     }
     let entry = |command: &Command, heading| Entry {
@@ -83,6 +86,7 @@ pub fn all(node: Option<&TreeNode>, cx: &App) -> Vec<Entry> {
         heading,
         matched: Vec::new(),
         elsewhere: (!command.is_here(cx)).then_some(command.place.title),
+        fit: 0,
     };
     // Opening the search from the search makes no sense.
     let commands = registry.commands.iter();
@@ -139,17 +143,19 @@ pub fn filter(entries: &[Entry], text: &str) -> Vec<Entry> {
     let mut found: Vec<(i32, Entry)> = entries
         .iter()
         .filter_map(|entry| {
-            let mut score = match entry.heading {
-                "Recent" => 100,
-                _ => 0,
-            };
+            let mut fit = 0;
             let mut matched = Vec::new();
             for word in &words {
                 let (one, ranges) = fuzzy(&entry.title, word)?;
-                score += one;
+                fit += one;
                 matched.extend(ranges);
             }
+            let score = match entry.heading {
+                "Recent" => fit + 100,
+                _ => fit,
+            };
             let entry = Entry {
+                fit: fit / words.len() as i32,
                 matched: merge(matched),
                 heading: "",
                 ..entry.clone()
@@ -200,6 +206,7 @@ mod tests {
             heading,
             matched: Vec::new(),
             elsewhere: None,
+            fit: 0,
         }
     }
 

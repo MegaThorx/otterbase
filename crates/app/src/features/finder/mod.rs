@@ -94,7 +94,9 @@ struct Finder {
     /// What stands in the list, headings included.
     lines: Vec<Line>,
     list: ListState,
-    /// The chosen one, over hits, saved queries, and commands.
+    /// Whether a command fits better than any object, see [`Self::source`].
+    commands_first: bool,
+    /// The chosen one, as they stand in the list.
     at: usize,
     searching: Option<Task<()>>,
     /// Enter was pressed before the search was done.
@@ -177,6 +179,7 @@ impl Finder {
             input,
             names,
             hits: Vec::new(),
+            commands_first: false,
             saved: Vec::new(),
             shown: commands.clone(),
             commands,
@@ -246,8 +249,14 @@ impl Finder {
             lines.extend((ix..ix + count).map(Line::Item));
             ix += count;
         };
-        part("Objects", self.hits.len());
-        part("Saved queries", self.saved.len());
+        let command = self.shown.first();
+        let command = command.filter(|entry| entry.elsewhere.is_none());
+        let object = self.hits.first().map(|hit| hit.found.score);
+        self.commands_first = command.is_some_and(|entry| object.is_some_and(|it| entry.fit > it));
+        if !self.commands_first {
+            part("Objects", self.hits.len());
+            part("Saved queries", self.saved.len());
+        }
         for range in groups(&self.shown) {
             let heading = match self.shown[range.start].heading {
                 "" if self.kind == Kind::Everything => "Commands",
@@ -255,10 +264,25 @@ impl Finder {
             };
             part(heading, range.len());
         }
+        if self.commands_first {
+            part("Objects", self.hits.len());
+            part("Saved queries", self.saved.len());
+        }
         self.at = self.at.min(ix.saturating_sub(1));
         self.list.reset(lines.len());
         self.lines = lines;
         self.reveal();
+    }
+
+    /// Where something in the list comes from, counted over hits, saved queries,
+    /// and commands.
+    fn source(&self, ix: usize) -> usize {
+        let others = self.hits.len() + self.saved.len();
+        match self.commands_first {
+            true if ix < self.shown.len() => ix + others,
+            true => ix - self.shown.len(),
+            false => ix,
+        }
     }
 
     fn count(&self) -> usize {
@@ -306,6 +330,7 @@ impl Finder {
     }
 
     fn open(&mut self, ix: usize, how: Open, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.source(ix);
         // The dialog gives the focus back first, as commands may depend on it.
         if let Some(hit) = self.hits.get(ix) {
             let (connection, object) = (hit.connection, hit.found.object.clone());
@@ -463,6 +488,7 @@ impl Finder {
 
     /// How the one at this place looks.
     fn found(&self, ix: usize, cx: &App) -> Found {
+        let ix = self.source(ix);
         if let Some(hit) = self.hits.get(ix) {
             let object = &hit.found.object;
             let mut others = self.hits.iter().map(|hit| hit.connection);

@@ -106,3 +106,46 @@ fn the_connection_in_front_comes_first(cx: &mut TestAppContext) {
         app.wait(|_, cx| current(cx).is_none());
     }
 }
+
+#[gpui_kit::test]
+fn a_command_comes_before_objects_that_fit_worse(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let Some(id) = connect(&mut app) else {
+        return;
+    };
+    // An editor asks for these, with functions such as make_interval.
+    app.update(|_, cx| {
+        let connections = State::global(cx).connections.clone();
+        connections.update(cx, |connections, cx| connections.set_active(id, cx));
+        let catalogs = State::global(cx).catalogs.clone();
+        catalogs.update(cx, |catalogs, cx| {
+            catalogs.want_schema(id, "pg_catalog", cx)
+        });
+    });
+    app.press("ctrl-p");
+    app.input("mainte");
+    app.wait(|_, cx| {
+        let finder = current(cx).unwrap().read(cx);
+        finder.searching.is_none() && !finder.hits.is_empty()
+    });
+    app.update(|_, cx| {
+        let finder = current(cx).unwrap().read(cx);
+        assert_eq!(finder.found(0, cx).title, "Maintenance");
+        // All are there once.
+        let titles = (0..finder.count()).map(|ix| finder.found(ix, cx).title);
+        assert!(titles.into_iter().any(|title| title == "make_interval"));
+    });
+    app.press("escape");
+    app.wait(|_, cx| current(cx).is_none());
+
+    app.press("ctrl-p");
+    app.input("pg_monitor");
+    app.wait(|_, cx| {
+        let finder = current(cx).unwrap().read(cx);
+        finder.searching.is_none() && !finder.hits.is_empty()
+    });
+    app.update(|_, cx| {
+        let finder = current(cx).unwrap().read(cx);
+        assert_eq!(finder.found(0, cx).title, "pg_monitor");
+    });
+}
