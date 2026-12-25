@@ -3,11 +3,9 @@ use std::rc::Rc;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
-        button::ButtonVariants as _,
         h_flex,
-        input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu as _, PopupMenuItem},
+        input::{InputEvent, InputState},
+        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         table::TableEvent,
         v_flex,
     },
@@ -25,7 +23,10 @@ use super::{
 };
 use crate::{
     features::{explain, query},
-    ui::{self, Record, RecordColumn, RecordTable, RecordTableExt as _, record_table, record_view},
+    ui::{
+        self, ActiveLook as _, Letters as _, Record, RecordColumn, RecordTable,
+        RecordTableExt as _, menus::Entry, record_table, record_view, size,
+    },
 };
 
 /// The server sorts, so these are the ones that matter.
@@ -67,8 +68,8 @@ fn order_name(order: StatementOrder) -> &'static str {
 fn order_column(order: StatementOrder) -> &'static str {
     match order {
         StatementOrder::TotalTime => "Total time",
-        StatementOrder::MeanTime => "Average",
-        StatementOrder::MaxTime => "Longest",
+        StatementOrder::MeanTime => "Average time",
+        StatementOrder::MaxTime => "Longest time",
         StatementOrder::Calls => "Calls",
         StatementOrder::Rows => "Rows",
         StatementOrder::BlocksRead => "Blocks read",
@@ -119,38 +120,54 @@ impl Record for Row {
 
     fn columns() -> Vec<RecordColumn<Self>> {
         vec![
-            RecordColumn::new("Total time", 100., |row: &Self| time(row.stats.total_time))
-                .number(|row| Some(row.stats.total_time)),
-            RecordColumn::new("Share", 120., |row: &Self| {
+            RecordColumn::new("Share", 160., |row: &Self| {
                 format!("{:.1}%", row.share * 100.)
             })
             .number(|row| Some(row.share))
             .draw(|row, cx| {
+                let look = cx.look();
+                let color = match row.share {
+                    share if share >= 0.3 => look.danger,
+                    share if share >= 0.15 => look.warning,
+                    _ => look.accent,
+                };
                 h_flex()
                     .w_full()
-                    .gap_2()
+                    .gap(size(8.))
                     .child(
-                        div().flex_1().h(px(6.)).child(
-                            div()
-                                .h_full()
-                                .w(relative(row.share.clamp(0., 1.) as f32))
-                                .rounded_r(px(3.))
-                                .bg(ui::series_color(0, cx)),
-                        ),
+                        div()
+                            .flex_1()
+                            .h(size(8.))
+                            .rounded(size(4.))
+                            .bg(look.field)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .min_w(size(4.))
+                                    .w(relative(row.share.clamp(0., 1.) as f32))
+                                    .rounded(size(4.))
+                                    .bg(color),
+                            ),
                     )
-                    .child(format!("{:.1}%", row.share * 100.))
+                    .child(
+                        div()
+                            .w(size(44.))
+                            .child(format!("{:.1}%", row.share * 100.)),
+                    )
                     .into_any_element()
             }),
-            RecordColumn::new("Calls", 80., |row: &Self| whole(row.stats.calls))
-                .number(|row| Some(row.stats.calls)),
-            RecordColumn::new("Average", 90., |row: &Self| time(row.stats.mean_time))
-                .number(|row| Some(row.stats.mean_time)),
             RecordColumn::new("Statement", 440., |row: &Self| {
                 row.stats.sql.clone().unwrap_or_else(|| "hidden".into())
             })
             .code(),
-            RecordColumn::new("Longest", 90., |row: &Self| time(row.stats.max_time))
+            RecordColumn::new("Calls", 80., |row: &Self| whole(row.stats.calls))
+                .number(|row| Some(row.stats.calls)),
+            RecordColumn::new("Average time", 110., |row: &Self| time(row.stats.mean_time))
+                .number(|row| Some(row.stats.mean_time)),
+            RecordColumn::new("Longest time", 110., |row: &Self| time(row.stats.max_time))
                 .number(|row| Some(row.stats.max_time)),
+            RecordColumn::new("Total time", 100., |row: &Self| time(row.stats.total_time))
+                .number(|row| Some(row.stats.total_time)),
             RecordColumn::new("Rows", 90., |row: &Self| whole(row.stats.rows))
                 .number(|row| Some(row.stats.rows)),
             RecordColumn::new("Cache hits", 90., |row: &Self| {
@@ -188,7 +205,7 @@ fn hits(row: &Row) -> Option<f64> {
 
 impl StatementsView {
     pub fn new(server: Entity<Server>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter statements"));
         cx.subscribe(&search, |this, search, event, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = search.read(cx).value();
@@ -199,33 +216,24 @@ impl StatementsView {
         .detach();
         let id = server.read(cx).id;
         let asked = server.clone();
-        let menu = move |row: &Row,
-                         menu: gpui_kit::component::menu::PopupMenu,
-                         _: &mut Window,
-                         cx: &mut App| {
+        let menu = move |row: &Row, menu: PopupMenu, window: &mut Window, cx: &mut App| {
             let Some(sql) = row.stats.sql.clone() else {
                 return menu;
             };
             let (opened, copied) = (sql.clone(), sql);
-            let explained = to_explain(&row.stats, &asked.read(cx).terms());
-            let has_example = explained.is_some();
-            let (explained, database) = (explained.unwrap_or_default(), row.stats.database.clone());
-            menu.item(
-                PopupMenuItem::new("Open in editor").on_click(move |_, window, cx| {
-                    query::open(&opened, Some(id), window, cx);
-                }),
-            )
-            .item(
-                PopupMenuItem::new("Explain")
-                    .disabled(!has_example)
-                    .on_click(move |_, window, cx| {
-                        let (sql, database) = (explained.clone(), database.clone());
-                        explain::open_generic(id, database, sql, window, cx);
-                    }),
-            )
-            .item(PopupMenuItem::new("Copy").on_click(move |_, _, cx| {
+            let mut entries = vec![Entry::new("Open in editor", "", move |window, cx| {
+                query::open(&opened, Some(id), window, cx);
+            })];
+            let database = row.stats.database.clone();
+            entries.extend(to_explain(&row.stats, &asked.read(cx).terms()).map(|sql| {
+                Entry::new("Explain", "", move |window, cx| {
+                    explain::open_generic(id, database.clone(), sql.clone(), window, cx);
+                })
+            }));
+            entries.push(Entry::new("Copy", "", move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-            }))
+            }));
+            ui::menus::fill(menu, entries, window, cx)
         };
         let table = record_table(menu, window, cx);
         table.set_message("No statements yet.", cx);
@@ -328,185 +336,206 @@ impl StatementsView {
             ..
         } = answer
         else {
-            return h_flex();
+            return ui::bar();
         };
         let order = self.order;
         let orders = self.server.read(cx).terms().statement_orders;
         let this = cx.weak_entity();
         let schema = schema.clone();
-        let scopes = [
-            ("here", "This database", true),
-            ("all", "All databases", false),
-        ];
-        h_flex()
-            .flex_shrink_0()
-            .p_2()
-            .gap_2()
+        let only = self.this_database;
+        let scope = |only: bool| match only {
+            true => "This database",
+            false => "All databases",
+        };
+        let scoped = this.clone();
+        ui::bar()
             .child(
-                div().w(px(280.)).child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .aria_label("Filter statements"),
-                ),
-            )
-            .children(scopes.map(|(id, label, only)| {
-                ui::button(id)
-                    .label(label)
-                    .small()
-                    .ghost()
-                    .selected(self.this_database == only)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.this_database = only;
-                        this.refresh(cx);
-                    }))
-            }))
-            .child(
-                ui::button("order")
-                    .label(format!(
-                        "Top {LIMIT} by {}",
-                        order_name(order).to_lowercase()
-                    ))
-                    .small()
-                    .ghost()
-                    .dropdown_caret(true)
-                    .tooltip("Which statements the server picks")
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for &other in orders {
-                            let this = this.clone();
+                ui::select_button("statements-scope", scope(only), cx).dropdown_menu(
+                    move |mut menu, _, _| {
+                        for value in [true, false] {
+                            let this = scoped.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(order_name(other))
-                                    .checked(other == order)
+                                PopupMenuItem::new(scope(value))
+                                    .checked(value == only)
                                     .on_click(move |_, _, cx| {
-                                        let _ =
-                                            this.update(cx, |this, cx| this.set_order(other, cx));
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.this_database = value;
+                                            this.refresh(cx);
+                                        });
                                     }),
                             );
                         }
                         menu
-                    }),
+                    },
+                ),
             )
-            .child(div().flex_1())
+            .child(
+                ui::select_button(
+                    "order",
+                    format!("By {}", order_name(order).to_lowercase()),
+                    cx,
+                )
+                .tooltip(format!("Which {LIMIT} statements the server picks"))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for &other in orders {
+                        let this = this.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(order_name(other))
+                                .checked(other == order)
+                                .on_click(move |_, _, cx| {
+                                    let _ = this.update(cx, |this, cx| this.set_order(other, cx));
+                                }),
+                        );
+                    }
+                    menu
+                }),
+            )
+            .child(
+                div()
+                    .w(size(240.))
+                    .min_w(size(100.))
+                    .child(ui::search_field(&self.search, cx).aria_label("Filter statements")),
+            )
+            .child(ui::gap())
             .children(since.clone().map(|since| {
                 div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .min_w_0()
+                    .truncate()
+                    .body()
+                    .text_color(cx.look().quiet)
                     .child(format!("since {since}"))
             }))
             .when(*can_reset, |this| {
-                this.child(
-                    ui::button("reset")
-                        .label("Reset…")
-                        .small()
-                        .outline()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.reset(schema.clone(), window, cx);
-                        })),
-                )
+                this.child(ui::ghost_button("reset", "Reset…").on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.reset(schema.clone(), window, cx);
+                    },
+                )))
             })
     }
 
     fn details(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let stats = self.table.selected(cx)?.stats.clone();
+        let row = self.table.selected(cx)?;
+        let hits = hits(row);
+        let stats = row.stats.clone();
         let sql = stats.sql.clone()?;
-        let theme = cx.theme();
+        let look = *cx.look();
         let id = self.server.read(cx).id;
-        let usual = match stats.deviation {
-            Some(deviation) => format!("usually ±{} around", time(deviation)),
-            None => "on average".to_owned(),
+        let fact = |name: &'static str, value: String| {
+            h_flex()
+                .gap(size(14.))
+                .child(
+                    div()
+                        .w(size(100.))
+                        .flex_shrink_0()
+                        .text_color(look.quiet)
+                        .child(name),
+                )
+                .child(div().min_w_0().truncate().child(value))
         };
-        let mut facts = format!(
-            "{} · {} to {}, {usual} {}",
-            ui::count(stats.calls as usize, "call", "calls"),
-            time(stats.min_time),
-            time(stats.max_time),
-            time(stats.mean_time),
-        );
-        if stats.io_time > 0. {
-            facts.push_str(&format!(" · {} spent on the disk", time(stats.io_time)));
-        }
+        let average = match stats.deviation {
+            Some(deviation) => format!("{} ± {}", time(stats.mean_time), time(deviation)),
+            None => time(stats.mean_time),
+        };
+        let range = format!("{} to {}", time(stats.min_time), time(stats.max_time));
+        let per_call = stats.rows / stats.calls.max(1.);
+        let facts = [
+            Some(fact("Calls", whole(stats.calls))),
+            Some(fact("Average", average)),
+            Some(fact("Range", range)),
+            Some(fact(
+                "Rows",
+                format!("{} per call", whole(per_call.round())),
+            )),
+            hits.map(|share| fact("Cache hits", format!("{share:.1}%"))),
+            (stats.io_time > 0.).then(|| fact("On the disk", time(stats.io_time))),
+            (!stats.user.is_empty()).then(|| fact("User", stats.user.clone())),
+        ];
         let explained = to_explain(&stats, &self.server.read(cx).terms());
         // Not with the values, which can be personal.
         let opened = sql.clone();
         let has_example = explained.is_some();
-        let (explained, database) = (explained.unwrap_or_default(), stats.database.clone());
+        let database = stats.database.clone();
         Some(
-            v_flex()
+            ui::card(cx)
                 .flex_shrink_0()
-                .p_2()
-                .gap_2()
-                .border_t_1()
-                .border_color(theme.border)
+                .m(size(12.))
+                .flex_row()
+                .items_start()
+                .gap(size(20.))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(facts)
-                        .child(div().flex_1())
-                        .child(
-                            ui::button("explain")
-                                .icon(IconName::Workflow)
-                                .label("Explain")
-                                .small()
-                                .outline()
-                                .disabled(!has_example)
-                                .when(!has_example, |this| {
-                                    this.tooltip(
-                                        "The server keeps no values, and without them it has no \
-                                         plan. Open the statement in the editor and fill them in.",
-                                    )
-                                })
-                                .on_click(move |_, window, cx| {
-                                    let (sql, database) = (explained.clone(), database.clone());
-                                    explain::open_generic(id, database, sql, window, cx);
-                                }),
-                        )
-                        .child(
-                            ui::button("open")
-                                .icon(IconName::SquarePen)
-                                .label("Open in editor")
-                                .small()
-                                .outline()
-                                .on_click(move |_, window, cx| {
-                                    query::open(&opened, Some(id), window, cx);
-                                }),
-                        )
-                        .child(ui::copy_button("copy", sql.clone())),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(ui::code_block(sql.clone().into(), cx)),
                 )
-                .child(ui::code_block(sql.into(), cx)),
+                .child(
+                    v_flex()
+                        .w(size(360.))
+                        .flex_shrink_0()
+                        .gap(size(5.))
+                        .body()
+                        .children(facts.into_iter().flatten())
+                        .when(!has_example, |this| {
+                            this.child(div().small_text().text_color(look.quiet).child(
+                                "The server keeps no values, and without them it has no plan. \
+                                 Open the statement in the editor and fill them in.",
+                            ))
+                        })
+                        .child(
+                            h_flex()
+                                .mt(size(8.))
+                                .gap(size(8.))
+                                .children(explained.map(|sql| {
+                                    ui::primary_button("explain", "Explain")
+                                        .icon(IconName::Workflow)
+                                        .on_click(move |_, window, cx| {
+                                            let (sql, database) = (sql.clone(), database.clone());
+                                            explain::open_generic(id, database, sql, window, cx);
+                                        })
+                                }))
+                                .child(
+                                    ui::plain_button("open", "Open in editor")
+                                        .icon(IconName::SquarePen)
+                                        .on_click(move |_, window, cx| {
+                                            query::open(&opened, Some(id), window, cx);
+                                        }),
+                                )
+                                .child(ui::copy_button("copy", sql)),
+                        ),
+                ),
         )
     }
 
     /// How to turn it on, exactly for this server.
     fn guide(&self, turn_on: &TurnOn, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let look = *cx.look();
         let id = self.server.read(cx).id;
         let steps = turn_on.steps.iter().enumerate().map(|(ix, step)| {
             h_flex()
-                .gap_3()
+                .gap(size(12.))
                 .items_start()
                 .child(
                     div()
-                        .size_6()
+                        .size(size(24.))
                         .flex_shrink_0()
                         .rounded_full()
-                        .bg(theme.muted)
-                        .text_sm()
+                        .bg(look.raised)
+                        .body()
                         .text_center()
-                        .line_height(px(24.))
+                        .line_height(size(24.))
                         .child((ix + 1).to_string()),
                 )
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_1p5()
+                        .gap(size(6.))
                         .child(step.text.clone())
                         .children(step.code.clone().map(|code| {
                             let opened = code.clone();
                             h_flex()
-                                .gap_1()
+                                .gap(size(4.))
                                 .child(
                                     div()
                                         .flex_1()
@@ -516,14 +545,17 @@ impl StatementsView {
                                 .child(ui::copy_button(("copy", ix), code))
                                 .when(step.is_sql, |this| {
                                     this.child(
-                                        ui::button(("open", ix))
-                                            .icon(IconName::SquarePen)
-                                            .xsmall()
-                                            .ghost()
-                                            .tooltip("Open in editor")
-                                            .on_click(move |_, window, cx| {
+                                        ui::icon_button(
+                                            ("open", ix),
+                                            IconName::SquarePen,
+                                            "Open in editor",
+                                            cx,
+                                        )
+                                        .on_click(
+                                            move |_, window, cx| {
                                                 query::open(&opened, Some(id), window, cx);
-                                            }),
+                                            },
+                                        ),
                                     )
                                 })
                         })),
@@ -533,30 +565,20 @@ impl StatementsView {
             .id("guide")
             .size_full()
             .overflow_y_scroll()
-            .p_6()
+            .p(size(24.))
             .items_center()
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(720.))
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Turn on statement statistics"),
-                    )
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(turn_on.why.clone()),
-                    )
+                    .max_w(size(720.))
+                    .body()
+                    .gap(size(16.))
+                    .child(div().page_title().child("Turn on statement statistics"))
+                    .child(div().text_color(look.quiet).child(turn_on.why.clone()))
                     .children(steps)
                     .child(
                         h_flex().child(
-                            ui::button("again")
-                                .label("Look again")
-                                .primary()
+                            ui::primary_button("again", "Look again")
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                         ),
                     ),

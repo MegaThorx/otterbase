@@ -3,21 +3,23 @@ use std::rc::Rc;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Selectable as _, Sizable as _,
-        button::ButtonVariants as _,
+        button::Button,
         h_flex,
-        input::{Input, InputEvent, InputState},
-        menu::{PopupMenu, PopupMenuItem},
+        input::{InputEvent, InputState},
         table::TableEvent,
         v_flex,
     },
     prelude::*,
     *,
 };
-use otterbase_core::admin::{Activity, LockRow, ServerSession, SessionState, lock_tree};
+use otterbase_core::admin::{
+    Activity, LockRow, ServerSession, SessionState, WantedLock, lock_tree,
+};
 
 use super::{
+    Section,
     actions::{Question, age, change},
+    locks, open,
     poll::Poll,
     server::{Link, Server},
     view::interval,
@@ -25,7 +27,10 @@ use super::{
 use crate::{
     features::query,
     state::notices,
-    ui::{self, Record, RecordColumn, RecordTable, RecordTableExt as _, record_table, record_view},
+    ui::{
+        self, ActiveLook as _, Letters as _, Record, RecordColumn, RecordTable,
+        RecordTableExt as _, Scene, menus::Entry, record_table, record_view, size,
+    },
 };
 
 /// After this many seconds, a statement or an open transaction is worth a
@@ -34,42 +39,82 @@ const LONG: f64 = 60.;
 
 /// Everyone on the server, as a list or as the tree of who waits for whom.
 pub struct ActivityView {
-    server: Entity<Server>,
+    pub(super) server: Entity<Server>,
     poll: Poll,
-    activity: Rc<Activity>,
-    locks: Rc<Vec<LockRow>>,
+    pub(super) activity: Rc<Activity>,
+    pub(super) locks: Rc<Vec<LockRow>>,
     pub shows_locks: bool,
     table: RecordTable<ServerSession>,
+    /// What those that wait want.
+    wanted: RecordTable<Wanted>,
     search: Entity<InputState>,
     which: Which,
-    selected_lock: Option<i64>,
+    pub(super) selected_lock: Option<i64>,
+    pub(super) scroll: ScrollHandle,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Which {
-    Clients,
-    Busy,
+/// Who is in the list.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Which {
+    only_busy: bool,
     /// Also the parts of the server itself.
-    All,
+    with_server: bool,
 }
 
 impl Which {
     fn fits(self, session: &ServerSession) -> bool {
-        match self {
-            Self::Clients => session.is_client,
-            Self::Busy => session.is_client && session.state != SessionState::Idle,
-            Self::All => true,
-        }
+        (session.is_client || self.with_server)
+            && (session.state != SessionState::Idle || !self.only_busy)
     }
 }
 
+/// A lock that a session waits for.
+struct Wanted(ServerSession);
+
+impl Record for Wanted {
+    fn key(&self) -> u64 {
+        self.0.key()
+    }
+
+    fn columns() -> Vec<RecordColumn<Self>> {
+        fn wanted(it: &Wanted) -> Option<&WantedLock> {
+            it.0.wanted.as_ref()
+        }
+        vec![
+            RecordColumn::new("Session", 90., |it: &Self| it.0.id.to_string())
+                .number(|it| Some(it.0.id as f64)),
+            RecordColumn::new("User", 150., |it: &Self| it.0.user.clone()),
+            RecordColumn::new("Object", 320., |it: &Self| {
+                wanted(it)
+                    .map(|lock| lock.object.clone())
+                    .unwrap_or_default()
+            }),
+            RecordColumn::new("Kind", 220., |it: &Self| {
+                wanted(it).map(|lock| lock.mode.clone()).unwrap_or_default()
+            }),
+            RecordColumn::new("Waits for", 170., |it: &Self| waits_for(&it.0))
+                .color(|_, cx| Some(cx.look().danger)),
+            RecordColumn::new("For", 90., |it: &Self| {
+                waiting(&it.0).map(age).unwrap_or_default()
+            })
+            .number(|it| waiting(&it.0)),
+        ]
+    }
+}
+
+/// For how many seconds it has been waiting.
+fn waiting(session: &ServerSession) -> Option<f64> {
+    let wanted = session.wanted.as_ref().and_then(|wanted| wanted.waiting);
+    wanted.or(session.statement_age)
+}
+
 fn state_color(session: &ServerSession, cx: &App) -> Hsla {
-    let theme = cx.theme();
+    let look = cx.look();
     match session.state {
-        _ if !session.blocked_by.is_empty() => theme.danger,
-        SessionState::Active => theme.success,
-        SessionState::IdleInTransaction | SessionState::FailedTransaction => theme.warning,
-        SessionState::Idle | SessionState::Unknown => theme.muted_foreground.opacity(0.5),
+        _ if !session.blocked_by.is_empty() => look.danger,
+        SessionState::Active => look.success,
+        SessionState::IdleInTransaction | SessionState::FailedTransaction => look.warning,
+        SessionState::Idle | SessionState::Unknown => look.quiet,
     }
 }
 
@@ -95,15 +140,23 @@ impl Record for ServerSession {
         vec![
             RecordColumn::new("Id", 70., |session: &Self| session.id.to_string())
                 .number(|session| Some(session.id as f64)),
-            RecordColumn::new("State", 165., |session: &Self| {
+            RecordColumn::new("User", 120., |session: &Self| session.user.clone()),
+            RecordColumn::new("Database", 110., |session: &Self| session.database.clone()),
+            RecordColumn::new("Application", 130., |session: &Self| {
+                match session.is_client {
+                    true => session.application.clone(),
+                    false => session.kind.clone(),
+                }
+            }),
+            RecordColumn::new("State", 160., |session: &Self| {
                 state_name(session).to_owned()
             })
             .draw(|session, cx| {
                 h_flex()
-                    .gap_2()
+                    .gap(size(8.))
                     .child(
                         div()
-                            .size_2()
+                            .size(size(8.))
                             .flex_shrink_0()
                             .rounded_full()
                             .bg(state_color(session, cx)),
@@ -111,21 +164,13 @@ impl Record for ServerSession {
                     .child(div().truncate().child(state_name(session)))
                     .into_any_element()
             }),
-            RecordColumn::new("For", 90., |session: &Self| {
+            RecordColumn::new("Waits for", 130., waits_for)
+                .color(|session, cx| (!session.blocked_by.is_empty()).then_some(cx.look().danger)),
+            RecordColumn::new("For", 70., |session: &Self| {
                 session.duration().map(age).unwrap_or_default()
             })
             .number(ServerSession::duration)
-            .color(|session, cx| is_long(session).then_some(cx.theme().warning)),
-            RecordColumn::new("Waits for", 170., waits_for)
-                .color(|session, cx| (!session.blocked_by.is_empty()).then_some(cx.theme().danger)),
-            RecordColumn::new("User", 110., |session: &Self| session.user.clone()),
-            RecordColumn::new("Database", 110., |session: &Self| session.database.clone()),
-            RecordColumn::new("Application", 150., |session: &Self| {
-                match session.is_client {
-                    true => session.application.clone(),
-                    false => session.kind.clone(),
-                }
-            }),
+            .color(|session, cx| is_long(session).then_some(cx.look().warning)),
             RecordColumn::new("Statement", 420., |session: &Self| {
                 session.statement.clone().unwrap_or_default()
             })
@@ -133,7 +178,7 @@ impl Record for ServerSession {
             .color(|session, cx| {
                 // The last one, which is over.
                 let is_over = session.state != SessionState::Active;
-                is_over.then_some(cx.theme().muted_foreground)
+                is_over.then_some(cx.look().quiet)
             }),
             RecordColumn::new("Client", 120., |session: &Self| session.client.clone()),
         ]
@@ -153,7 +198,7 @@ fn waits_for(session: &ServerSession) -> String {
 
 impl ActivityView {
     pub fn new(server: Entity<Server>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions"));
         cx.subscribe(&search, |this, search, event, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = search.read(cx).value();
@@ -164,8 +209,11 @@ impl ActivityView {
         .detach();
         let this = cx.weak_entity();
         let table = record_table(
-            move |session: &ServerSession, menu, _, cx| match this.upgrade() {
-                Some(this) => this.read(cx).menu(session, menu),
+            move |session: &ServerSession, menu, window, cx| match this.upgrade() {
+                Some(this) => {
+                    let entries = this.read(cx).entries(session);
+                    ui::menus::fill(menu, entries, window, cx)
+                }
                 None => menu,
             },
             window,
@@ -177,7 +225,26 @@ impl ActivityView {
             }
         })
         .detach();
-        table.set_filter(|session| Which::Clients.fits(session), cx);
+        table.set_filter(|session| Which::default().fits(session), cx);
+        let this = cx.weak_entity();
+        let wanted = record_table(
+            move |wanted: &Wanted, menu, window, cx| match this.upgrade() {
+                Some(this) => {
+                    let entries = this.read(cx).entries(&wanted.0);
+                    ui::menus::fill(menu, entries, window, cx)
+                }
+                None => menu,
+            },
+            window,
+            cx,
+        );
+        cx.subscribe(&wanted, |this, wanted, event, cx| {
+            if matches!(event, TableEvent::SelectRow(_)) {
+                this.selected_lock = wanted.selected(cx).map(|wanted| wanted.0.id);
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             server,
             poll: Poll::default(),
@@ -185,9 +252,11 @@ impl ActivityView {
             locks: Rc::default(),
             shows_locks: false,
             table,
+            wanted,
             search,
-            which: Which::Clients,
+            which: Which::default(),
             selected_lock: None,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -204,6 +273,10 @@ impl ActivityView {
     fn got(&mut self, activity: Activity, cx: &mut Context<Self>) {
         self.locks = Rc::new(lock_tree(&activity.sessions));
         self.table.set_rows(activity.sessions.clone(), cx);
+        let sessions = activity.sessions.iter();
+        let waiting = sessions.filter(|session| !session.blocked_by.is_empty());
+        self.wanted
+            .set_rows(waiting.cloned().map(Wanted).collect(), cx);
         self.activity = Rc::new(activity);
     }
 
@@ -214,26 +287,29 @@ impl ActivityView {
         cx.notify();
     }
 
-    fn menu(&self, session: &ServerSession, menu: PopupMenu) -> PopupMenu {
-        let server = self.server.clone();
-        let act =
-            |label: &'static str,
-             act: fn(&Entity<Server>, ServerSession, &mut Window, &mut App)| {
-                let (session, server) = (session.clone(), server.clone());
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    act(&server, session.clone(), window, cx);
-                })
-            };
-        let is_running = session.state == SessionState::Active;
-        let has_sql = session.statement.is_some();
-        menu.item(act("Cancel statement…", cancel).disabled(!is_running || session.is_own))
-            .item(act("End session…", end).disabled(session.is_own || !session.is_client))
-            .separator()
-            .item(act("Open statement in editor", open_statement).disabled(!has_sql))
-            .item(act("Copy statement", copy_statement).disabled(!has_sql))
+    /// What the menu of a session offers.
+    fn entries(&self, session: &ServerSession) -> Vec<Entry> {
+        let act = |label: &'static str, group: &'static str, act: Act| {
+            let (session, server) = (session.clone(), self.server.clone());
+            Entry::new(label, group, move |window, cx| {
+                act(&server, session.clone(), window, cx);
+            })
+        };
+        let mut entries = Vec::new();
+        if session.statement.is_some() {
+            entries.push(act("Open statement in editor", "statement", open_statement));
+            entries.push(act("Copy statement", "statement", copy_statement));
+        }
+        if can_cancel(session) {
+            entries.push(act("Cancel statement…", "session", cancel));
+        }
+        if can_end(session) {
+            entries.push(act("End session…", "session", end).danger());
+        }
+        entries
     }
 
-    /// Who the panel at the bottom is about.
+    /// Who the buttons and the panel at the bottom are about.
     fn selected(&self, cx: &App) -> Option<ServerSession> {
         if self.shows_locks {
             let id = self.selected_lock?;
@@ -243,13 +319,13 @@ impl ActivityView {
         self.table.selected(cx).cloned()
     }
 
-    fn details(&self, session: ServerSession, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+    fn details(&self, session: ServerSession, cx: &App) -> impl IntoElement + use<> {
+        let look = cx.look();
         let fact = |name: &'static str, value: String| {
             (!value.is_empty()).then(|| {
                 h_flex()
-                    .gap_1()
-                    .child(div().text_color(theme.muted_foreground).child(name))
+                    .gap(size(5.))
+                    .child(div().text_color(look.quiet).child(name))
                     .child(value)
             })
         };
@@ -266,63 +342,29 @@ impl ActivityView {
             fact("waits for", waits_for(&session)),
             fact("wants", wanted.unwrap_or_default()),
         ];
-        let (cancelled, ended) = (session.clone(), session.clone());
-        let server = self.server.clone();
-        let other = self.server.clone();
-        let opened = session.statement.clone();
         let id = self.server.read(cx).id;
-        v_flex()
+        ui::card(cx)
             .flex_shrink_0()
-            .p_2()
-            .gap_2()
-            .border_t_1()
-            .border_color(theme.border)
+            .m(size(12.))
             .child(
                 h_flex()
-                    .gap_3()
-                    .text_sm()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(format!("Session {}", session.id)),
-                    )
+                    .flex_wrap()
+                    .gap_x(size(16.))
+                    .body()
+                    .child(div().part_title().child(format!("Session {}", session.id)))
                     .children(facts.into_iter().flatten())
-                    .child(div().flex_1())
                     .when(session.is_own, |this| {
                         this.child(
                             div()
-                                .text_color(theme.muted_foreground)
+                                .text_color(look.quiet)
                                 .child("This is the session that reads this list."),
-                        )
-                    })
-                    .when(!session.is_own && session.is_client, |this| {
-                        this.when(session.state == SessionState::Active, |this| {
-                            this.child(
-                                ui::button("cancel")
-                                    .label("Cancel statement…")
-                                    .small()
-                                    .outline()
-                                    .on_click(move |_, window, cx| {
-                                        cancel(&server, cancelled.clone(), window, cx);
-                                    }),
-                            )
-                        })
-                        .child(
-                            ui::button("end")
-                                .label("End session…")
-                                .small()
-                                .outline()
-                                .danger()
-                                .on_click(move |_, window, cx| {
-                                    end(&other, ended.clone(), window, cx);
-                                }),
                         )
                     }),
             )
-            .children(opened.map(|sql| {
+            .children(session.statement.map(|sql| {
                 h_flex()
                     .items_start()
-                    .gap_1()
+                    .gap(size(6.))
                     .child(
                         div()
                             .flex_1()
@@ -330,11 +372,7 @@ impl ActivityView {
                             .child(ui::code_block(sql.clone().into(), cx)),
                     )
                     .child(
-                        ui::button("open")
-                            .icon(IconName::SquarePen)
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Open in editor")
+                        ui::icon_button("open", IconName::SquarePen, "Open in editor", cx)
                             .on_click({
                                 let sql = sql.clone();
                                 move |_, window, cx| {
@@ -346,202 +384,139 @@ impl ActivityView {
             }))
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let choices = [
-            ("clients", "Clients", Which::Clients),
-            ("busy", "Busy", Which::Busy),
-            ("all", "With server processes", Which::All),
-        ];
-        let blocked = self.activity.sessions.iter();
-        let blocked = blocked
+    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let look = *cx.look();
+        let id = self.server.read(cx).id;
+        let waiting = self.activity.sessions.iter();
+        let waiting = waiting
             .filter(|session| !session.blocked_by.is_empty())
             .count();
-        h_flex()
-            .flex_shrink_0()
-            .p_2()
-            .gap_2()
-            .child(
-                div().w(px(280.)).child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .aria_label("Filter sessions"),
-                ),
-            )
-            .children(choices.map(|(id, label, which)| {
-                ui::button(id)
-                    .label(label)
-                    .small()
-                    .ghost()
-                    .selected(self.which == which)
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_only(which, cx)))
-            }))
-            .child(div().flex_1())
-            .when(blocked > 0, |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(format!("{} blocked", ui::grouped(blocked))),
-                )
-            })
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(ui::count(self.table.count(cx), "session", "sessions")),
-            )
-    }
-
-    fn lock_row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let row = self.locks.get(ix)?.clone();
-        let session = self.activity.sessions.get(row.session)?.clone();
-        let theme = cx.theme();
-        let is_root = session.blocked_by.is_empty();
-        let what = match &session.wanted {
-            _ if row.is_deadlock => "waits for one above: a deadlock".to_owned(),
-            Some(wanted) => {
-                let waiting = wanted.waiting.or(session.statement_age);
-                format!(
-                    "waits {} for {} on {}",
-                    waiting.map(age).unwrap_or_default(),
-                    wanted.mode,
-                    wanted.object
-                )
-            }
-            None if is_root => {
-                let blocks = ui::count(row.blocks, "session", "sessions");
-                let duration = session.duration().map(age).unwrap_or_default();
-                format!("blocks {blocks}, {} for {duration}", session.state.name())
-            }
-            None => "waits".to_owned(),
+        let waiting = match waiting {
+            0 => "Waiting".into(),
+            waiting => format!("Waiting {}", ui::grouped(waiting)),
         };
-        let who = [&session.user, &session.database, &session.application];
-        let who: Vec<_> = who.into_iter().filter(|part| !part.is_empty()).collect();
-        let who = who.into_iter().cloned().collect::<Vec<_>>().join(" · ");
-        let (id, server) = (session.id, self.server.clone());
-        let sql = session.statement.clone().unwrap_or_default();
-        let is_selected = self.selected_lock == Some(id);
-        let can_end = session.is_client && !session.is_own;
-        Some(
-            h_flex()
-                .id(ix)
-                .w_full()
-                .h(px(52.))
-                .pl(px(12. + 28. * row.depth as f32))
-                .pr_3()
-                .gap_2()
-                .border_b_1()
-                .border_color(theme.border.opacity(0.5))
-                .when(is_selected, |this| this.bg(theme.list_active))
-                .when(!is_selected, |this| {
-                    this.hover(|this| this.bg(theme.list_hover))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected_lock = Some(id);
-                    cx.notify();
-                }))
-                .child(
-                    Icon::new(match row.depth {
-                        0 => IconName::Lock,
-                        _ => IconName::CornerDownRight,
-                    })
-                    .small()
-                    .text_color(match is_root {
-                        true => theme.danger,
-                        false => theme.muted_foreground,
-                    }),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .text_sm()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(session.id.to_string()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_color(match is_root || row.is_deadlock {
-                                            true => theme.danger,
-                                            false => theme.foreground,
-                                        })
-                                        .child(what),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(theme.muted_foreground)
-                                        .child(who),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_color(theme.muted_foreground)
-                                .child(query::one_line(&sql)),
-                        ),
-                )
-                .when(is_root && can_end, |this| {
-                    this.child(
-                        ui::button(("end", ix))
-                            .label("End session…")
-                            .small()
-                            .outline()
-                            .danger()
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                end(&server, session.clone(), window, cx);
-                            }),
+        let selected = self.selected(cx);
+        let button = |button: Button, session: ServerSession, act: Act| {
+            let server = self.server.clone();
+            button.on_click(move |_, window, cx| act(&server, session.clone(), window, cx))
+        };
+        let cancelled = selected.clone().filter(can_cancel);
+        let ended = selected.filter(can_end);
+        let quiet = |text: String| {
+            div()
+                .min_w_0()
+                .truncate()
+                .body()
+                .text_color(look.quiet)
+                .child(text)
+        };
+        ui::bar()
+            .child(ui::segments(
+                "sessions-view",
+                [SharedString::from("All"), waiting.into()],
+                Some(usize::from(self.shows_locks)),
+                move |ix, window, cx| {
+                    let section = [Section::Sessions, Section::Locks][ix];
+                    open(id, section, window, cx);
+                },
+            ))
+            .map(|bar| match self.shows_locks {
+                true => bar
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .mx(size(8.))
+                            .part_title()
+                            .child("Who waits for whom"),
                     )
-                })
-                .into_any_element(),
-        )
+                    .child(quiet(locks::summary(&self.locks))),
+                false => bar
+                    .child(
+                        div().w(size(260.)).min_w(size(100.)).child(
+                            ui::search_field(&self.search, cx).aria_label("Filter sessions"),
+                        ),
+                    )
+                    .child(
+                        ui::checkbox("busy", "Only busy ones")
+                            .checked(self.which.only_busy)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                this.which.only_busy = *on;
+                                this.show_only(this.which, cx);
+                            })),
+                    )
+                    .child(
+                        ui::checkbox("all", "With server processes")
+                            .checked(self.which.with_server)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                this.which.with_server = *on;
+                                this.show_only(this.which, cx);
+                            })),
+                    )
+                    .child(quiet(ui::count(
+                        self.table.count(cx),
+                        "session",
+                        "sessions",
+                    ))),
+            })
+            .child(ui::gap())
+            .children(cancelled.map(|session| {
+                button(
+                    ui::plain_button("cancel", "Cancel statement…"),
+                    session,
+                    cancel,
+                )
+            }))
+            .children(
+                ended.map(|session| button(ui::danger_button("end", "End session…"), session, end)),
+            )
     }
 
-    fn lock_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.locks.is_empty() {
-            let rows = cx.processor(|this: &mut Self, range: std::ops::Range<usize>, _, cx| {
-                range.filter_map(|ix| this.lock_row(ix, cx)).collect()
-            });
-            return uniform_list("locks", self.locks.len(), rows)
-                .size_full()
-                .into_any_element();
+    fn waiting(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        const ROW: f32 = 34.;
+        if self.locks.is_empty() {
+            let (title, text) = match self.activity.hides_locks {
+                _ if !self.poll.has_read() => return div().into_any_element(),
+                true => (
+                    "The server doesn't show who waits for a lock",
+                    "What would change that stands above.",
+                ),
+                false => (
+                    "Nobody waits for a lock",
+                    "As soon as a session blocks another, both appear here.",
+                ),
+            };
+            return ui::empty(Scene::Sleep, title, text).into_any_element();
         }
-        let theme = cx.theme();
+        let rows = self.wanted.count(cx).min(6) as f32;
         v_flex()
             .size_full()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .when(self.poll.has_read(), |this| {
-                this.child(
-                    Icon::new(IconName::LockOpen)
-                        .size_6()
-                        .text_color(theme.muted_foreground),
-                )
-                .child(match self.activity.hides_locks {
-                    true => "The server doesn't show who waits for a lock",
-                    false => "Nobody waits for a lock",
-                })
-                .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    match self.activity.hides_locks {
-                        true => "What would change that stands above.",
-                        false => "As soon as a session blocks another, both appear here.",
-                    },
-                ))
-            })
+            .child(div().flex_1().min_h_0().child(self.drawing(window, cx)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(size(20.))
+                    .py(size(8.))
+                    .part_title()
+                    .child("Locks they wait for"),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h(size(ROW * (rows + 1.) + 8.))
+                    .child(record_view(&self.wanted, "Locks they wait for")),
+            )
             .into_any_element()
     }
+}
+
+type Act = fn(&Entity<Server>, ServerSession, &mut Window, &mut App);
+
+fn can_cancel(session: &ServerSession) -> bool {
+    session.state == SessionState::Active && !session.is_own && session.is_client
+}
+
+fn can_end(session: &ServerSession) -> bool {
+    session.is_client && !session.is_own
 }
 
 fn copy_statement(_: &Entity<Server>, session: ServerSession, _: &mut Window, cx: &mut App) {
@@ -632,7 +607,7 @@ fn signal(
 }
 
 impl Render for ActivityView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let server = self.server.clone();
         let every = interval(cx);
         self.poll.look(
@@ -658,15 +633,11 @@ impl Render for ActivityView {
                     .clone()
                     .map(|text| ui::banner(text, false, cx)),
             )
-            .map(|this| match self.shows_locks {
-                true => this.child(div().flex_1().min_h_0().child(self.lock_list(cx))),
-                false => this.child(self.toolbar(cx)).child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(record_view(&self.table, "Sessions")),
-                ),
-            })
+            .child(self.bar(cx))
+            .child(div().flex_1().min_h_0().child(match self.shows_locks {
+                true => self.waiting(window, cx),
+                false => record_view(&self.table, "Sessions").into_any_element(),
+            }))
             .children(details)
     }
 }

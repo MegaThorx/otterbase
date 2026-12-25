@@ -4,11 +4,10 @@ use std::{collections::HashSet, ops::Range, rc::Rc};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _,
-        button::ButtonVariants as _,
+        Sizable as _,
         checkbox::Checkbox,
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         spinner::Spinner,
         v_flex,
@@ -22,7 +21,7 @@ use super::{
     super::server::Server,
     privileges::{Objects, Privileges},
 };
-use crate::ui;
+use crate::ui::{self, ActiveLook as _, Letters as _, size};
 
 struct Picker {
     server: Entity<Server>,
@@ -42,7 +41,7 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+    let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter objects"));
     let focused = search.clone();
     let picker = cx.new(|cx| {
         cx.subscribe(&search, |this: &mut Picker, _, event, cx| {
@@ -138,11 +137,11 @@ impl Render for Picker {
                     h_flex()
                         .id(ix)
                         .w_full()
-                        .h(px(28.))
-                        .px_2()
-                        .gap_2()
-                        .text_sm()
-                        .hover(|this| this.bg(cx.theme().list_hover))
+                        .h(size(28.))
+                        .px(size(8.))
+                        .gap(size(8.))
+                        .body()
+                        .hover(|this| this.bg(cx.look().chosen.opacity(0.35)))
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(&object, cx)))
                         .child(Checkbox::new(("picked", ix)).checked(is_picked))
                         .child(div().min_w_0().truncate().child(title)),
@@ -151,18 +150,15 @@ impl Render for Picker {
             rows.collect::<Vec<_>>()
         });
         let all = self.shown.len();
-        let theme = cx.theme();
+        let look = *cx.look();
         v_flex()
-            .gap_2()
+            .gap(size(8.))
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(size(8.))
                     .child(
-                        ui::button("kind")
-                            .label(kinds.name_of(kind))
-                            .outline()
-                            .dropdown_caret(true)
-                            .dropdown_menu(move |mut menu, _, _| {
+                        ui::select_button("kind", kinds.name_of(kind), cx).dropdown_menu(
+                            move |mut menu, _, _| {
                                 for (other, name) in kinds.kinds.iter().copied() {
                                     let this = this.clone();
                                     menu = menu.item(
@@ -177,46 +173,46 @@ impl Render for Picker {
                                     );
                                 }
                                 menu
-                            }),
+                            },
+                        ),
                     )
                     .child(
-                        div().flex_1().child(
-                            Input::new(&self.search)
-                                .cleanable(true)
-                                .aria_label("Filter objects"),
-                        ),
+                        div()
+                            .flex_1()
+                            .child(ui::search_field(&self.search, cx).aria_label("Filter objects")),
                     ),
             )
             .when(kind.is_future(), |this| {
-                this.child(div().text_sm().text_color(theme.muted_foreground).child(
+                this.child(div().body().text_color(look.quiet).child(
                     "These are default privileges: they apply to what somebody creates \
                              from now on, and not to what is there.",
                 ))
             })
             .child(
                 div()
-                    .h(px(320.))
+                    .h(size(320.))
                     .border_1()
-                    .border_color(theme.border)
-                    .rounded(theme.radius)
+                    .border_color(look.line)
+                    .rounded(size(8.))
                     .overflow_hidden()
                     .map(|this| match (&self.error, self.reading.is_some()) {
-                        (_, true) => this.p_4().child(Spinner::new().small()),
-                        (Some(error), _) => {
-                            this.p_4().text_color(theme.danger).child(error.clone())
-                        }
+                        (_, true) => this.p(size(16.)).child(Spinner::new().small()),
+                        (Some(error), _) => this
+                            .p(size(16.))
+                            .text_color(look.danger)
+                            .child(error.clone()),
                         (None, _) if all == 0 => this
-                            .p_4()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .p(size(16.))
+                            .body()
+                            .text_color(look.quiet)
                             .child("Nothing of this kind."),
                         _ => this.child(uniform_list("objects", all, rows).size_full()),
                     }),
             )
             .child(
                 h_flex()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .body()
+                    .text_color(look.quiet)
                     .child(ui::count(
                         self.picked.len(),
                         "object picked",
@@ -224,10 +220,7 @@ impl Render for Picker {
                     ))
                     .child(div().flex_1())
                     .child(
-                        ui::button("pick-all")
-                            .label(format!("Pick all {}", ui::grouped(all)))
-                            .small()
-                            .ghost()
+                        ui::ghost_button("pick-all", format!("Pick all {}", ui::grouped(all)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let shown = this.shown.iter();
                                 let objects = shown.map(|ix| this.objects[*ix].clone());

@@ -4,10 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
-        input::{Input, InputEvent, InputState},
+        Disableable as _, h_flex,
+        input::{InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
@@ -24,7 +22,7 @@ use super::super::{
     actions::run,
     server::{Link, Server},
 };
-use crate::ui;
+use crate::ui::{self, ActiveLook as _, Letters as _, NoteKind, size};
 
 struct RoleForm {
     link: Link,
@@ -62,21 +60,12 @@ pub fn open(
     let ok = if role.is_some() { "Save" } else { "Create" };
     let form = cx.new(|cx| RoleForm::new(link, roles, role, window, cx));
     let name = form.read(cx).name.clone();
-    ui::open_dialog(window, cx, move |dialog, window, _| {
-        let (saved, done) = (form.clone(), done.clone());
-        dialog
-            .title(title.clone())
-            .w(px(680.))
-            .child(
-                div()
-                    .id("role-form")
-                    .max_h((window.viewport_size().height * 0.7).min(px(720.)))
-                    .overflow_y_scroll()
-                    .child(form.clone()),
-            )
-            .footer(ui::dialog_footer(ok))
-            .on_ok(move |_, _, cx| saved.update(cx, |form, cx| form.save(done.clone(), cx)))
-    });
+    let saved = form.clone();
+    let drawer = ui::Drawer::new(title, move |_, _| form.clone())
+        .width(680.)
+        .buttons(move |_, _| ui::drawer_buttons(ok))
+        .on_ok(move |_, cx| saved.update(cx, |form, cx| form.save(done.clone(), cx)));
+    ui::open_drawer(drawer, window, cx);
     name.update(cx, |input, cx| input.focus(window, cx));
     ui::hold_focus(window, cx);
 }
@@ -246,7 +235,7 @@ impl RoleForm {
     }
 
     fn groups(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let look = *cx.look();
         let options = self.link.terms().roles.membership_options;
         let rows = self.after.member_of.iter().enumerate().map(|(ix, member)| {
             // Roles that nobody logs in with have those of others anyway.
@@ -273,13 +262,13 @@ impl RoleForm {
             });
             let options: Vec<_> = options.collect();
             h_flex()
-                .gap_3()
+                .gap(size(12.))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_sm()
+                        .body()
                         .child(member.role.clone()),
                 )
                 .children(options)
@@ -293,15 +282,16 @@ impl RoleForm {
                         })),
                 )
                 .child(
-                    ui::button(("leave", ix))
-                        .icon(gpui_kit::assets::IconName::X)
-                        .xsmall()
-                        .ghost()
-                        .tooltip("Leave this group")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.after.member_of.remove(ix);
-                            this.changed(cx);
-                        })),
+                    ui::icon_button(
+                        ("leave", ix),
+                        gpui_kit::assets::IconName::X,
+                        "Leave this group",
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.after.member_of.remove(ix);
+                        this.changed(cx);
+                    })),
                 )
         });
         let rows: Vec<_> = rows.collect();
@@ -318,36 +308,26 @@ impl RoleForm {
         let others: Vec<String> = others.map(|role| role.name.clone()).collect();
         let this = cx.weak_entity();
         v_flex()
-            .gap_1p5()
+            .gap(size(6.))
             .when(rows.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("In no group."),
-                )
+                this.child(div().body().text_color(look.quiet).child("In no group."))
             })
             .children(rows)
             .child(
-                h_flex().child(
-                    ui::button("join")
-                        .label("Add to group")
-                        .small()
-                        .outline()
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for name in others.clone() {
-                                let this = this.clone();
-                                menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                    move |_, _, cx| {
-                                        let role = name.clone();
-                                        let _ = this.update(cx, |this, cx| this.join(role, cx));
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
-                ),
+                h_flex().child(ui::select_button("join", "Add to group", cx).dropdown_menu(
+                    move |mut menu, _, _| {
+                        for name in others.clone() {
+                            let this = this.clone();
+                            menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                move |_, _, cx| {
+                                    let role = name.clone();
+                                    let _ = this.update(cx, |this, cx| this.join(role, cx));
+                                },
+                            ));
+                        }
+                        menu
+                    },
+                )),
             )
     }
 }
@@ -374,20 +354,11 @@ impl Render for RoleForm {
         });
         let boxes: Vec<_> = boxes.collect();
         let groups = self.groups(cx).into_any_element();
-        let theme = cx.theme();
+        let look = *cx.look();
         let field = |label: &'static str, input: &Entity<InputState>| {
-            h_flex()
-                .gap_3()
-                .child(div().w(px(160.)).flex_shrink_0().text_sm().child(label))
-                .child(div().flex_1().child(Input::new(input).aria_label(label)))
+            ui::form_row(label, ui::field(input, cx).aria_label(label), cx)
         };
-        let heading = |text: &'static str| {
-            div()
-                .pt_1()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(text)
-        };
+        let heading = |text: &'static str| div().pt(size(10.)).part_title().child(text);
         let several = (self.statements.len() > 1
             && !self.link.connection.capabilities().transactional_ddl)
             .then_some("Each statement takes effect at once. If one fails, those before it stay.");
@@ -398,15 +369,10 @@ impl Render for RoleForm {
             .as_ref()
             .is_some_and(|role| role.password != PasswordState::None);
         v_flex()
-            .gap_2()
-            .pr_2()
+            .gap(size(10.))
             .child(match is_group || is_limited {
                 // The server can't rename those, or not for this user.
-                true => h_flex()
-                    .gap_3()
-                    .text_sm()
-                    .child(div().w(px(160.)).flex_shrink_0().child("Name"))
-                    .child(self.after.name.clone()),
+                true => ui::form_row("Name", self.after.name.clone(), cx),
                 false => field("Name", &self.name),
             })
             .when(!is_bare, |this| {
@@ -415,7 +381,7 @@ impl Render for RoleForm {
             })
             .when(had_password && !is_bare, |this| {
                 this.child(
-                    h_flex().pl(px(172.)).child(
+                    h_flex().pl(size(144.)).child(
                         ui::checkbox("no-password", terms.remove_password)
                             .checked(self.removes_password)
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
@@ -436,38 +402,33 @@ impl Render for RoleForm {
             })
             .when(!is_limited, |this| {
                 this.child(heading("Attributes"))
-                    .child(h_flex().flex_wrap().gap_y_1p5().children(boxes))
+                    .child(h_flex().flex_wrap().gap_y(size(6.)).children(boxes))
                     .child(heading("Groups"))
                     .child(groups)
             })
             .when(is_limited, |this| {
                 this.child(
                     div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .body()
+                        .text_color(look.quiet)
                         .child("You may only change your own password."),
                 )
             })
             .children(
                 self.problem
                     .clone()
-                    .map(|problem| div().text_sm().text_color(theme.danger).child(problem)),
+                    .map(|problem| ui::note(NoteKind::Danger, problem, cx)),
             )
             .child(heading("What will run"))
             .child(match sql.is_empty() {
                 true => div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .body()
+                    .text_color(look.quiet)
                     .child("Nothing has changed.")
                     .into_any_element(),
                 false => ui::code_block((sql + ";").into(), cx).into_any_element(),
             })
-            .children(several.map(|text| {
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text)
-            }))
+            .children(several.map(|text| div().body().text_color(cx.look().quiet).child(text)))
     }
 }
 
@@ -507,7 +468,7 @@ pub fn confirm_drop(
             .title(title.clone())
             .w(px(560.))
             .child(form.clone())
-            .footer(ui::dialog_footer("Drop role"))
+            .footer(ui::danger_footer("ok", "Drop role"))
             .on_ok(move |_, _, cx| {
                 let form = dropped.read(cx);
                 let (connection, statements) = (form.link.connection.clone(), form.statements());
@@ -533,7 +494,6 @@ impl DropForm {
 
 impl Render for DropForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let terms = self.link.terms().roles;
         let ties = self.ties.iter().map(|tie| {
             if !terms.has_owners {
@@ -569,8 +529,8 @@ impl Render for DropForm {
         let others: Vec<String> = others.map(|role| role.name.clone()).collect();
         let this = cx.weak_entity();
         v_flex()
-            .gap_3()
-            .text_sm()
+            .gap(size(12.))
+            .body()
             .map(|this| match (ties.is_empty(), terms.has_owners) {
                 (true, true) => this.child("This role owns nothing and has no privileges."),
                 (true, false) => {
@@ -585,39 +545,38 @@ impl Render for DropForm {
                     .children(ties),
             })
             .when(!self.ties.is_empty() && terms.has_owners, |parent| {
-                parent.child(
-                    ui::button("heir")
-                        .label(label)
-                        .outline()
-                        .small()
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            let none = std::iter::once(None);
-                            for other in none.chain(others.iter().cloned().map(Some)) {
-                                let this = this.clone();
-                                let label = other.clone().unwrap_or_else(|| "Leave it".into());
-                                menu = menu.item(
-                                    PopupMenuItem::new(label).checked(other == heir).on_click(
-                                        move |_, _, cx| {
-                                            let heir = other.clone();
-                                            let _ = this.update(cx, |this, cx| {
-                                                this.heir = heir;
-                                                cx.notify();
-                                            });
-                                        },
-                                    ),
-                                );
-                            }
-                            menu
-                        }),
-                )
+                parent.child(ui::select_button("heir", label, cx).dropdown_menu(
+                    move |mut menu, _, _| {
+                        let none = std::iter::once(None);
+                        for other in none.chain(others.iter().cloned().map(Some)) {
+                            let this = this.clone();
+                            let label = other.clone().unwrap_or_else(|| "Leave it".into());
+                            menu = menu.item(
+                                PopupMenuItem::new(label).checked(other == heir).on_click(
+                                    move |_, _, cx| {
+                                        let heir = other.clone();
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.heir = heir;
+                                            cx.notify();
+                                        });
+                                    },
+                                ),
+                            );
+                        }
+                        menu
+                    },
+                ))
             })
             .when(!elsewhere.is_empty(), |this| {
-                this.child(div().text_color(theme.warning).child(format!(
-                    "It also has something in {}. That has to be given away while connected \
+                this.child(ui::note(
+                    NoteKind::Warning,
+                    format!(
+                        "It also has something in {}. That has to be given away while connected \
                      there, or the server refuses to drop the role.",
-                    elsewhere.join(", ")
-                )))
+                        elsewhere.join(", ")
+                    ),
+                    cx,
+                ))
             })
             .child(ui::code_block(
                 (self.statements().join(";\n") + ";").into(),

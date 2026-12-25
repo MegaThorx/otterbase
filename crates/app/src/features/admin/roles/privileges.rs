@@ -3,10 +3,8 @@ use std::{ops::Range, rc::Rc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
-        input::{Input, InputEvent, InputState},
+        Disableable as _, Sizable as _, h_flex,
+        input::{InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         spinner::Spinner,
         v_flex,
@@ -23,7 +21,10 @@ use super::{
     },
     add,
 };
-use crate::{state::notices, ui};
+use crate::{
+    state::notices,
+    ui::{self, ActiveLook as _, Letters as _, size},
+};
 
 /// An object with what a role may do, now and after the changes.
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +131,7 @@ pub struct Privileges {
 
 impl Privileges {
     pub fn new(server: Entity<Server>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter privileges"));
         cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.arrange(cx);
@@ -345,15 +346,15 @@ impl Privileges {
         has_options: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
+        let look = *cx.look();
         let has_options = has_options && self.grantee != Some(Grantee::Everyone);
         let now = Line::state(&line.now, &privilege);
         let wanted = Line::state(&line.wanted, &privilege);
         let is_changed = now != wanted;
         let color = match (is_changed, wanted) {
-            (true, None) => theme.danger,
-            (true, Some(_)) => theme.success,
-            _ => theme.foreground,
+            (true, None) => look.danger,
+            (true, Some(_)) => look.success,
+            _ => look.accent,
         };
         let name = privilege.to_lowercase();
         let label = match wanted {
@@ -373,12 +374,12 @@ impl Privileges {
         let clicked = privilege.clone();
         div()
             .id(SharedString::from(format!("{ix}-{privilege}")))
-            .px_1p5()
-            .py_0p5()
+            .px(size(8.))
+            .py(size(2.))
             .flex_shrink_0()
-            .rounded(theme.radius)
+            .rounded(size(10.))
             .border_1()
-            .text_xs()
+            .small_text()
             .cursor_pointer()
             .map(|this| match wanted.is_some() {
                 true => this
@@ -387,11 +388,11 @@ impl Privileges {
                 false => this
                     .border_color(match is_changed {
                         true => color.opacity(0.5),
-                        false => theme.border,
+                        false => look.line,
                     })
                     .text_color(match is_changed {
                         true => color,
-                        false => theme.muted_foreground.opacity(0.7),
+                        false => look.quiet,
                     }),
             })
             .when(is_changed && wanted.is_none(), |this| this.line_through())
@@ -440,15 +441,15 @@ impl Privileges {
                 .into_iter()
                 .map(|name| self.chip(ix, line, name, terms.has_grant_options, cx));
             let chips: Vec<_> = chips.collect();
-            let muted = cx.theme().muted_foreground;
+            let muted = cx.look().quiet;
             blocks.push(
                 h_flex()
-                    .gap_3()
+                    .gap(size(12.))
                     .items_start()
-                    .text_sm()
+                    .body()
                     .child(
                         div()
-                            .w(px(110.))
+                            .w(size(110.))
                             .flex_shrink_0()
                             .text_color(muted)
                             .child(line.object.kind.name()),
@@ -458,7 +459,7 @@ impl Privileges {
                             .flex_1()
                             .min_w_0()
                             .flex_wrap()
-                            .gap_1()
+                            .gap(size(4.))
                             .children(chips)
                             .when(is_empty, |this| {
                                 this.child(div().text_color(muted).child("nothing"))
@@ -477,28 +478,24 @@ impl Privileges {
             v_flex()
                 .id("whole")
                 .flex_shrink_0()
-                .max_h(px(260.))
+                .max_h(size(260.))
                 .overflow_y_scroll()
-                .px_3()
-                .pt_2()
-                .pb_1()
-                .gap_2()
+                .px(size(20.))
+                .pt(size(8.))
+                .pb(size(4.))
+                .gap(size(8.))
                 .border_b_1()
-                .border_color(cx.theme().border)
+                .border_color(cx.look().line)
                 .children(blocks)
                 .when(self.shows_all || hidden > 0, |this| {
-                    this.child(
-                        h_flex().pl(px(118.)).child(
-                            ui::button("show-all")
-                                .label(label)
-                                .xsmall()
-                                .ghost()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.shows_all = !this.shows_all;
-                                    cx.notify();
-                                })),
-                        ),
-                    )
+                    this.child(h_flex().pl(size(118.)).child(
+                        ui::ghost_button("show-all", label).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.shows_all = !this.shows_all;
+                                cx.notify();
+                            },
+                        )),
+                    ))
                 })
                 .into_any_element(),
         )
@@ -522,39 +519,39 @@ impl Privileges {
             .admin
             .privileges(link.connection.server(), GrantKind::Table);
         let is_long = of_tables.len() > 8;
-        let theme = cx.theme();
+        let look = *cx.look();
         Some(
             h_flex()
                 .w_full()
-                .h(px(34.))
-                .px_3()
-                .gap_3()
-                .text_sm()
+                .h(size(34.))
+                .px(size(20.))
+                .gap(size(12.))
+                .body()
                 .border_b_1()
-                .border_color(theme.border.opacity(0.5))
-                .hover(|this| this.bg(theme.list_hover))
+                .border_color(look.line.opacity(0.5))
+                .hover(|this| this.bg(look.chosen.opacity(0.35)))
                 .child(
                     div()
-                        .w(px(110.))
+                        .w(size(110.))
                         .flex_shrink_0()
                         .truncate()
-                        .text_color(theme.muted_foreground)
+                        .text_color(look.quiet)
                         .child(terms.name_of(line.object.kind)),
                 )
                 .child(
                     h_flex()
                         .map(|this| match is_long {
-                            true => this.w(px(250.)).flex_shrink_0(),
-                            false => this.flex_1().min_w(px(90.)),
+                            true => this.w(size(250.)).flex_shrink_0(),
+                            false => this.flex_1().min_w(size(90.)),
                         })
-                        .gap_2()
+                        .gap(size(8.))
                         .child(div().min_w_0().truncate().child(line.object.title()))
                         .when(line.is_owner, |this| {
                             this.child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .small_text()
+                                    .text_color(look.quiet)
                                     .child("owner"),
                             )
                         }),
@@ -568,16 +565,13 @@ impl Privileges {
                             false => this.w(px(500.)),
                         })
                         .min_w_0()
-                        .gap_1()
+                        .gap(size(4.))
                         .overflow_x_scroll()
                         .children(chips),
                 )
                 .when(all.len() > 1, |this| {
                     this.child(
-                        ui::button(("all", ix))
-                            .label(if has_all { "none" } else { "all" })
-                            .xsmall()
-                            .ghost()
+                        ui::ghost_button(("all", ix), if has_all { "none" } else { "all" })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(line) = this.lines.get_mut(ix) {
                                     for name in &all {
@@ -603,51 +597,37 @@ impl Privileges {
         };
         let this = cx.weak_entity();
         let owned = self.lines.iter().filter(|line| line.is_owner).count();
-        h_flex()
-            .flex_shrink_0()
-            .p_2()
-            .gap_2()
+        ui::bar()
             .child(
-                div().w(px(240.)).child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .aria_label("Filter privileges"),
-                ),
+                div()
+                    .w(size(240.))
+                    .child(ui::search_field(&self.search, cx).aria_label("Filter privileges")),
             )
-            .child(
-                ui::button("kind")
-                    .label(named(kind))
-                    .small()
-                    .ghost()
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        let kinds = kinds.iter().map(|(kind, _)| Some(*kind));
-                        for other in std::iter::once(None).chain(kinds) {
-                            let this = this.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(named(other))
-                                    .checked(other == kind)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = this.update(cx, |this, cx| {
-                                            this.kind = other;
-                                            this.arrange(cx);
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
-            )
+            .child(ui::select_button("kind", named(kind), cx).dropdown_menu(
+                move |mut menu, _, _| {
+                    let kinds = kinds.iter().map(|(kind, _)| Some(*kind));
+                    for other in std::iter::once(None).chain(kinds) {
+                        let this = this.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(named(other))
+                                .checked(other == kind)
+                                .on_click(move |_, _, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.kind = other;
+                                        this.arrange(cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                },
+            ))
             .when(owned > 0, |this| {
                 this.child(
-                    ui::button("owned")
-                        .label(format!("Also {} it owns", ui::grouped(owned)))
-                        .small()
-                        .ghost()
-                        .selected(self.shows_owned)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.shows_owned = !this.shows_owned;
+                    ui::checkbox("owned", "Also what it owns")
+                        .checked(self.shows_owned)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            this.shows_owned = *on;
                             this.arrange(cx);
                         })),
                 )
@@ -657,11 +637,8 @@ impl Privileges {
             })
             .child(div().flex_1())
             .child(
-                ui::button("add")
+                ui::plain_button("add", "Grant on…")
                     .icon(IconName::Plus)
-                    .label("Grant on…")
-                    .small()
-                    .outline()
                     .on_click(cx.listener(|this, _, window, cx| {
                         let view = cx.weak_entity();
                         add::open(&this.server, this.kind, view, window, cx);
@@ -672,45 +649,36 @@ impl Privileges {
     /// The SQL of the changes, and the buttons to run or forget it.
     fn preview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let statements = self.statements(cx);
+        let changes = self.lines.iter().map(|line| line.changes().count()).sum();
         let mut count = ui::count(statements.len(), "statement", "statements");
         if let (Some(link), 2..) = (self.server.read(cx).link(), statements.len()) {
             count = format!("{count}, {}", how_they_count(&link.connection));
         }
-        v_flex()
+        let label = format!("Apply {}", ui::count(changes, "change", "changes"));
+        ui::card(cx)
             .flex_shrink_0()
-            .p_2()
-            .gap_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
+            .mx(size(20.))
+            .mb(size(16.))
+            .p(size(12.))
+            .bg(cx.look().raised)
             .child(ui::code_block((statements.join(";\n") + ";").into(), cx))
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(size(8.))
+                    .child(div().size(size(8.)).rounded_full().bg(cx.look().changed))
+                    .child(div().body().child(count))
+                    .child(ui::gap())
+                    .child(ui::ghost_button("discard", "Discard").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            for line in &mut this.lines {
+                                line.wanted = line.now.clone();
+                            }
+                            this.lines.retain(Line::is_worth_it);
+                            this.arrange(cx);
+                        },
+                    )))
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(count),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        ui::button("discard")
-                            .label("Discard")
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                for line in &mut this.lines {
-                                    line.wanted = line.now.clone();
-                                }
-                                this.lines.retain(Line::is_worth_it);
-                                this.arrange(cx);
-                            })),
-                    )
-                    .child(
-                        ui::button("apply")
-                            .label("Apply")
-                            .small()
-                            .primary()
+                        ui::primary_button("apply", label)
                             .loading(self.is_applying)
                             .disabled(self.is_applying)
                             .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
@@ -759,19 +727,16 @@ impl Render for Privileges {
             .children(self.pinned.as_ref().map(|object| {
                 h_flex()
                     .flex_shrink_0()
-                    .px_3()
-                    .pt_2()
-                    .gap_2()
-                    .text_sm()
+                    .px(size(20.))
+                    .pt(size(8.))
+                    .gap(size(8.))
+                    .body()
                     .child(format!(
                         "Pick a role on the left to change what it may do with {}.",
                         object.title()
                     ))
                     .child(
-                        ui::button("unpin")
-                            .label("Done")
-                            .xsmall()
-                            .outline()
+                        ui::plain_button("unpin", "Done")
                             .on_click(cx.listener(|this, _, _, cx| this.unpin(cx))),
                     )
             }))
@@ -782,10 +747,10 @@ impl Render for Privileges {
                     false => this.child(list),
                     true => this.child(
                         div()
-                            .p_6()
-                            .text_sm()
+                            .p(size(24.))
+                            .body()
                             .text_center()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(cx.look().quiet)
                             .child(message),
                     ),
                 }
