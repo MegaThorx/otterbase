@@ -242,6 +242,7 @@ impl Setup {
         );
     }
 
+    #[track_caller]
     fn wait_for_dialog(&mut self, is_there: bool) {
         self.app
             .wait(|window, cx| window.has_active_dialog(cx) == is_there);
@@ -252,6 +253,7 @@ impl Setup {
     }
 
     /// Runs what the open dialog shows.
+    #[track_caller]
     fn agree(&mut self) {
         self.wait_for_dialog(true);
         self.click("ok");
@@ -755,7 +757,10 @@ fn sql_that_was_cut_off_is_asked_about_again(cx: &mut TestAppContext) {
         });
         setup.plan(&tab, &format!("DROP COLUMN {name}"));
         setup.app.press("secondary-s");
-        setup.wait_for_dialog(true);
+        setup.app.wait_or(
+            |window, cx| window.has_active_dialog(cx),
+            |_, cx| tab.read(cx).doing(cx),
+        );
     };
     drop_column(&mut setup, "note", "Short".into());
     setup.agree();

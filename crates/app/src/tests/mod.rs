@@ -176,16 +176,20 @@ impl TestApp {
         instead: impl FnOnce(&mut Window, &mut App) -> String,
     ) {
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(20) {
+        let mut tries = 0;
+        // Drawing long texts can take seconds, so some tries are always made.
+        while started.elapsed() < Duration::from_secs(20) || tries < 40 {
             if self.update(&mut done) {
                 return;
             }
+            tries += 1;
             std::thread::sleep(Duration::from_millis(5));
             self.cx.executor().advance_clock(Duration::from_millis(50));
         }
         let (instead, notices) =
             self.update(|window, cx| (instead(window, cx), window.notifications(cx).len()));
-        panic!("this took too long. {instead} ({notices} notices)");
+        let time = started.elapsed().as_secs();
+        panic!("this took too long. {instead} ({notices} notices, {tries} tries in {time} s)");
     }
 
     /// Closes the window, which quits the app.
