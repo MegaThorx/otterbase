@@ -209,10 +209,45 @@ impl Render for Form {
 
 #[cfg(test)]
 mod tests {
-    use otterbase_store::Snippet;
+    use gpui_kit::{TestAppContext, component::WindowExt as _};
+    use otterbase_store::{Snippet, Store};
     use uuid::Uuid;
 
-    use super::problem;
+    use super::{problem, show};
+    use crate::{features::snippets, tests::TestApp};
+
+    #[gpui_kit::test]
+    fn the_drawer_edits_and_deletes(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        app.update(|window, cx| snippets::save_new("select 1".into(), window, cx));
+        // Nothing to delete yet, and no name.
+        app.click_label("Save");
+        app.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            assert!(snippets::all(cx).is_empty());
+        });
+        app.input("One");
+        app.click_label("SQL");
+        app.press("ctrl-end");
+        app.press("enter");
+        app.input("-- two");
+        app.click_label("Save");
+        app.wait(|_, cx| !snippets::all(cx).is_empty());
+        let saved = app.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            snippets::all(cx)[0].clone()
+        });
+        assert_eq!(saved.name, "One");
+        // Enter is a new line there, and doesn't save.
+        assert_eq!(saved.sql, "select 1\n-- two");
+
+        app.update(|window, cx| show(saved, window, cx));
+        app.click_label("Delete…");
+        app.update(|_, cx| assert_eq!(snippets::all(cx).len(), 1));
+        app.click_label("Delete");
+        app.wait(|_, cx| snippets::all(cx).is_empty());
+        app.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+    }
 
     #[test]
     fn finds_problems() {

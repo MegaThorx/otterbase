@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     base::dock::DockPlacement,
     component::{
-        ActiveTheme as _, Icon, h_flex,
+        Icon, h_flex,
         input::{InputEvent, InputState},
         menu::ContextMenuExt as _,
         v_flex,
@@ -100,9 +100,11 @@ impl SavedQueries {
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let look = *cx.look();
         let muted = look.quiet;
-        let line = |selected: bool| {
+        let line = |selected: bool, name: &str| {
             h_flex()
                 .id(ix)
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(name.to_owned()))
                 .w_full()
                 .h(size(28.))
                 .px(size(8.))
@@ -120,14 +122,14 @@ impl SavedQueries {
                     true => IconName::ChevronDown,
                     false => IconName::ChevronRight,
                 };
-                line(false)
+                line(false, &name)
                     .child(Icon::new(arrow).size(size(14.)).text_color(muted))
                     .child(
                         Icon::new(IconName::Folder)
                             .size(size(15.))
                             .text_color(look.key),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child(div().min_w_0().truncate().title_font().child(name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.closed.remove(&name) {
                             this.closed.insert(name.clone());
@@ -143,19 +145,18 @@ impl SavedQueries {
                 let is_selected = self.selected == Some(id);
                 // The quieter one can't be read on a chosen row.
                 let muted = if is_selected { look.text } else { muted };
-                line(is_selected)
+                line(is_selected, &snippet.name)
                     .when(in_folder, |this| this.pl(size(42.)))
                     .child(
                         Icon::new(IconName::Bookmark)
                             .size(size(14.))
                             .text_color(muted),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(snippet.name))
+                    .child(div().min_w_0().truncate().title_font().child(snippet.name))
                     .children(snippet.abbreviation.map(|text| {
                         div()
                             .flex_shrink_0()
                             .small_text()
-                            .font_family(cx.theme().mono_font_family.clone())
                             .text_color(muted)
                             .child(text)
                     }))
