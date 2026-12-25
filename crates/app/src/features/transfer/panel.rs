@@ -31,6 +31,10 @@ impl Tool for Transfers {
     const OFFERED: bool = true;
     const SIZE: Pixels = px(240.);
 
+    fn is_busy(cx: &App) -> bool {
+        super::run::is_running(cx)
+    }
+
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         let log = log(cx);
         cx.observe(&log, |this, log, cx| {

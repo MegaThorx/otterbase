@@ -537,3 +537,22 @@ fn a_drawer_closes_with_escape_or_when_it_is_done(cx: &mut TestAppContext) {
     assert!(!is_open(&mut app));
     assert_eq!(done.get(), 1);
 }
+
+#[gpui_kit::test]
+fn the_start_page_has_no_names_of_panels(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let has_names = |app: &mut TestApp| {
+        app.update(|_, _| ());
+        app.update(|window, _| window.try_find("panel-transfers").is_some())
+    };
+    assert!(!has_names(&mut app));
+    // Its command still works, and brings them all.
+    app.update(|window, cx| commands::run("history", window, cx));
+    assert!(has_names(&mut app));
+    // Its name hides it again.
+    app.update(|window, cx| window.click("panel-history", cx));
+    app.pass(Duration::from_millis(300));
+    assert!(!has_names(&mut app));
+    app.press("ctrl-t");
+    assert!(has_names(&mut app));
+}

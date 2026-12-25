@@ -66,6 +66,9 @@ impl DockAreaRenderer for Skin {
         let frame = self.0.center_frame(window, cx);
         let has_strip = cx.global::<Shape>().has_bottom;
         // Otherwise the panels at the bottom bring it.
+        if !has_strip && cx.global::<Shape>().is_start {
+            return frame.pb(size(8.));
+        }
         frame.when(!has_strip, |this| {
             this.relative().pb(size(STRIP)).child(
                 strip(None, cx)
@@ -168,6 +171,9 @@ struct Shape {
     tools: Vec<&'static str>,
     has_bottom: bool,
     is_split: bool,
+    /// There is neither a tab nor a connection, nor anything going on in a
+    /// panel. Their names would only be in the way then.
+    is_start: bool,
     /// The node that fills the middle as long as there is no tab.
     empty: Option<NodeId>,
 }
@@ -180,7 +186,13 @@ pub(super) fn look_up(cx: &mut App) {
     let documents = super::documents(cx).read(cx);
     let is_empty = documents.is_ready() && documents.is_empty();
     let center = dock.layout(DockPlacement::Center).filter(|_| is_empty);
+    let connections = State::global(cx).connections.read(cx);
+    let is_busy = Registry::global(cx)
+        .tools
+        .iter()
+        .any(|tool| (tool.is_busy)(cx));
     let mut shape = Shape {
+        is_start: is_empty && !is_busy && connections.active().is_none(),
         empty: center.map(|tree| tree.root().id()),
         has_bottom: dock.has_dock(DockPlacement::Bottom),
         is_split: groups::is_split(cx),
@@ -690,6 +702,10 @@ fn names(group: &TabGroupContext, side: DockPlacement, cx: &App) -> AnyElement {
 /// The names of the panels at the bottom. Some are always offered.
 fn strip(group: Option<&TabGroupContext>, cx: &App) -> Div {
     let look = *cx.look();
+    let is_open = group.is_some_and(|group| !group.is_collapsed());
+    if cx.global::<Shape>().is_start && !is_open {
+        return div().w_full().bg(look.window);
+    }
     let panels = group.map_or(&[][..], TabGroupContext::panels);
     let mut names: Vec<Name> = Vec::new();
     let everywhere = &cx.global::<Shape>().tools;
@@ -713,7 +729,6 @@ fn strip(group: Option<&TabGroupContext>, cx: &App) -> Div {
         }
     }
     names.extend(here);
-    let is_open = group.is_some_and(|group| !group.is_collapsed());
     let draw = |id, title: SharedString, is_on, cx: &App| {
         let look = *cx.look();
         ui::segment(id, title, is_on, cx)

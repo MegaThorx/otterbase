@@ -18,6 +18,11 @@ pub trait Tool: Render + Focusable + Sized {
     const OFFERED: bool = false;
     const SHORTCUT: Option<&'static str> = None;
 
+    /// Whether something goes on in it, so that its name has to be in view.
+    fn is_busy(_: &App) -> bool {
+        false
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self;
 }
 
@@ -29,6 +34,7 @@ pub struct ToolType {
     pub placement: DockPlacement,
     pub size: Pixels,
     pub open: bool,
+    pub is_busy: fn(&App) -> bool,
     pub register: fn(&mut App),
     pub show: fn(&mut Window, &mut App),
 }
@@ -42,6 +48,7 @@ impl ToolType {
             placement: T::PLACEMENT,
             size: T::SIZE,
             open: T::OPEN,
+            is_busy: T::is_busy,
             register: shell::register_tool::<T>,
             show: shell::show_tool::<T>,
         }

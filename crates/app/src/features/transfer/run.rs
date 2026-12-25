@@ -110,6 +110,11 @@ pub fn log(cx: &mut App) -> Entity<Log> {
     log
 }
 
+pub fn is_running(cx: &App) -> bool {
+    let shared = cx.try_global::<Shared>();
+    shared.is_some_and(|shared| shared.0.read(cx).entries.iter().any(Entry::is_running))
+}
+
 impl Log {
     fn add(
         &mut self,
