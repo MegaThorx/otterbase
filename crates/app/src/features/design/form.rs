@@ -10,9 +10,7 @@ use gpui_kit::{
         button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
-        input::{
-            Editor, EditorState, Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp,
-        },
+        input::{Editor, EditorState, Enter, Escape, InputEvent, InputState, MoveDown, MoveUp},
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
@@ -20,9 +18,12 @@ use gpui_kit::{
     *,
 };
 
-use crate::features::query::completion;
+use crate::{
+    features::query::completion,
+    ui::{self, ActiveLook as _, Letters as _, size},
+};
 
-const LABEL_WIDTH: Pixels = px(104.);
+const LABEL_WIDTH: f32 = 104.;
 /// More suggestions than anybody reads.
 const SUGGESTED: usize = 9;
 
@@ -549,8 +550,9 @@ impl<M: 'static> Form<M> {
                         }
                     }))
                     .child(
-                        Input::new(input)
+                        ui::field(input, cx)
                             .small()
+                            .min_h(size(28.))
                             .readonly(self.locked)
                             .aria_label(label)
                             .when(*mono, |input| input.font_family(font)),
@@ -561,13 +563,15 @@ impl<M: 'static> Form<M> {
             (Kind::Code { lines, .. }, Some(Control::Code(editor, _))) => div()
                 .w_full()
                 .border_1()
-                .border_color(cx.theme().input)
-                .rounded(cx.theme().radius)
+                .border_color(cx.look().line)
+                .rounded(size(10.))
+                .bg(cx.look().field)
                 .overflow_hidden()
                 .child(
                     Editor::new(editor)
                         .h(px(lines * 20. + 10.))
                         .bordered(false)
+                        .bg(cx.look().field)
                         .readonly(self.locked)
                         .aria_label(label),
                 )
@@ -589,12 +593,8 @@ impl<M: 'static> Form<M> {
                 let shown = options.iter().find(|(value, _)| *value == current);
                 let shown = shown.map_or(current.clone().into(), |(_, title)| title.clone());
                 let (this, set) = (cx.weak_entity(), set.clone());
-                crate::ui::button(id.clone())
-                    .label(shown)
+                ui::select_button(id.clone(), shown, cx)
                     .accessibility_label(label)
-                    .small()
-                    .outline()
-                    .dropdown_caret(true)
                     .dropdown_menu(move |menu, _, _| {
                         options.iter().cloned().fold(menu, |menu, (value, title)| {
                             let (this, set, id) = (this.clone(), set.clone(), id.clone());
@@ -614,19 +614,16 @@ impl<M: 'static> Form<M> {
             (Kind::List { get, set, options }, _) => self.list(&id, get, set, options, cx),
             (Kind::Button { icon, act }, _) => {
                 let act = act.clone();
-                let button = crate::ui::button(id.clone())
-                    .label(field.label.clone())
+                let button = ui::ghost_button(id.clone(), field.label.clone())
                     .icon(*icon)
-                    .small()
-                    .ghost()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.act(id.clone(), &act, window, cx);
                     }));
                 h_flex().child(button).into_any_element()
             }
             (Kind::Note(text), _) => div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .small_text()
+                .text_color(cx.look().quiet)
                 .child(text.clone())
                 .into_any_element(),
             _ => div().into_any_element(),
@@ -636,15 +633,15 @@ impl<M: 'static> Form<M> {
         }
         let buttons = field.actions.iter().map(|(icon, title, act)| {
             let (act, id) = (act.clone(), field.id.clone());
-            crate::ui::button(SharedString::from(format!("{title} {id}")))
-                .icon(*icon)
-                .xsmall()
-                .ghost()
-                .tooltip(*title)
-                .accessibility_label(*title)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.act(id.clone(), &act, window, cx);
-                }))
+            ui::icon_button(
+                SharedString::from(format!("{title} {id}")),
+                *icon,
+                *title,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.act(id.clone(), &act, window, cx);
+            }))
         });
         h_flex()
             .w_full()
@@ -665,17 +662,19 @@ impl<M: 'static> Form<M> {
 
     fn popup(&self, id: &SharedString, cx: &mut Context<Self>) -> Option<AnyElement> {
         let found = self.suggestions.as_ref().filter(|s| s.field == *id)?;
-        let theme = cx.theme();
-        let (active, hover) = (theme.list_active, theme.list_hover);
+        let look = *cx.look();
         let items = found.items.iter().enumerate().map(|(ix, item)| {
             div()
                 .id(("suggestion", ix))
-                .px_2()
-                .py_0p5()
-                .text_sm()
+                .px(size(10.))
+                .py(size(4.))
+                .rounded(size(8.))
+                .body()
                 .truncate()
-                .when(ix == found.selected, |this| this.bg(active))
-                .hover(|this| this.bg(hover))
+                .when(ix == found.selected, |this| this.bg(look.chosen))
+                .when(ix != found.selected, |this| {
+                    this.hover(|this| this.bg(look.sheet))
+                })
                 .child(item.clone())
                 // Before the input loses the focus.
                 .on_mouse_down(
@@ -692,12 +691,12 @@ impl<M: 'static> Form<M> {
             .min_w(px(180.))
             .max_w(px(420.))
             .mt_1()
-            .py_1()
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
+            .p(size(4.))
+            .bg(look.raised)
+            .text_color(look.text)
             .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius)
+            .border_color(look.line)
+            .rounded(size(12.))
             .shadow_md()
             .children(items.collect::<Vec<_>>());
         // Above the dialog that the form may be in.
@@ -726,21 +725,21 @@ impl<M: 'static> Form<M> {
             .into_iter()
             .filter(|option| !chosen.contains(option) && !option.is_empty())
             .collect();
-        let theme = cx.theme();
-        let (chip, radius) = (theme.secondary, theme.radius);
+        let look = *cx.look();
         let chips = chosen.iter().enumerate().map(|(ix, name)| {
             let (set, id, mut rest) = (set.clone(), id.clone(), chosen.clone());
             rest.remove(ix);
             h_flex()
-                .h(px(24.))
-                .pl_2()
-                .gap_0p5()
-                .rounded(radius)
-                .bg(chip)
-                .text_sm()
+                .h(size(26.))
+                .pl(size(10.))
+                .gap(size(2.))
+                .rounded(size(13.))
+                .bg(look.raised)
+                .text_color(look.text)
+                .body()
                 .child(name.clone())
                 .child(
-                    crate::ui::button(("remove", ix))
+                    ui::button(("remove", ix))
                         .icon(IconName::X)
                         .xsmall()
                         .ghost()
@@ -753,7 +752,7 @@ impl<M: 'static> Form<M> {
         });
         let chips: Vec<_> = chips.collect();
         let (this, set, id) = (cx.weak_entity(), set.clone(), id.clone());
-        let add = crate::ui::button(SharedString::from(format!("add {id}")))
+        let add = ui::button(SharedString::from(format!("add {id}")))
             .icon(IconName::Plus)
             .small()
             .ghost()
@@ -793,7 +792,7 @@ impl<M: 'static> Form<M> {
                 _ => lines.push((field, vec![control])),
             }
         }
-        let muted = cx.theme().muted_foreground;
+        let quiet = cx.look().quiet;
         let lines = lines.into_iter().map(|(field, mut line)| {
             let is_flag = matches!(field.kind, Kind::Flag { .. });
             let label = match field.kind {
@@ -812,7 +811,7 @@ impl<M: 'static> Form<M> {
                     .id(SharedString::from(format!("text {id}")))
                     .flex_1()
                     .min_w_0()
-                    .text_sm()
+                    .body()
                     .cursor_pointer()
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -820,8 +819,8 @@ impl<M: 'static> Form<M> {
                         this.change(id.clone(), window, cx, |model| set(model, !checked));
                     }));
                 return h_flex()
-                    .gap_2()
-                    .pl(LABEL_WIDTH + px(8.))
+                    .gap(size(8.))
+                    .pl(size(LABEL_WIDTH + 8.))
                     .child(line.remove(0))
                     .child(text);
             }
@@ -829,20 +828,20 @@ impl<M: 'static> Form<M> {
                 .into_iter()
                 .map(|control| div().flex_1().min_w_0().child(control));
             h_flex()
-                .gap_2()
+                .gap(size(8.))
                 .when(is_tall, |line| line.items_start())
                 .child(
                     div()
-                        .w(LABEL_WIDTH)
+                        .w(size(LABEL_WIDTH))
                         .flex_shrink_0()
-                        .text_sm()
-                        .text_color(muted)
+                        .body()
+                        .text_color(quiet)
                         .when(is_tall, |label| label.pt_1())
                         .child(label),
                 )
                 .children(stretch.collect::<Vec<_>>())
         });
-        v_flex().gap_2().children(lines.collect::<Vec<_>>())
+        v_flex().gap(size(8.)).children(lines.collect::<Vec<_>>())
     }
 }
 

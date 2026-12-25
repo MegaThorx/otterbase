@@ -11,11 +11,11 @@ use gpui_kit::{
     assets::IconName,
     base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp},
     component::{
-        ActiveTheme as _, Icon, Selectable as _, Sizable as _,
+        Icon, Sizable as _,
         button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         list::ListItem,
         scroll::ScrollableElement as _,
         v_flex,
@@ -28,10 +28,13 @@ use otterbase_core::{
     compare::{Item, State},
 };
 
-use super::{state_color, state_sign};
-use crate::{features::object_tree::icon_of, ui};
+use super::{state_color, state_icon};
+use crate::{
+    features::object_tree::icon_of,
+    ui::{self, ActiveLook as _, Letters as _, size},
+};
 
-const ROW_HEIGHT: Pixels = px(24.);
+const ROW_HEIGHT: f32 = 30.;
 const PAGE: isize = 20;
 
 pub enum DiffTreeEvent {
@@ -104,7 +107,7 @@ fn name(object: &ObjectRef) -> String {
 
 impl DiffTree {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter objects"));
         cx.subscribe(&filter, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.arrange(cx);
@@ -352,33 +355,37 @@ impl DiffTree {
         cx.stop_propagation();
     }
 
+    /// How many there are of each kind. A click hides or shows them.
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let look = *cx.look();
         let chips = STATES.map(|state| {
             let is_shown = self.shown.contains(&state);
             let count = self.count(state);
+            let (background, color) = match state {
+                State::Missing => look.development,
+                State::Different => look.key_tag,
+                State::Extra => (look.removed, look.text),
+                State::Same => (look.raised, look.text),
+            };
             ui::button(title(state))
                 .xsmall()
                 .ghost()
-                .selected(is_shown)
+                .h(size(22.))
+                .px(size(8.))
+                .rounded(px(11.))
                 .accessibility_label(title(state))
                 .tooltip(match is_shown {
                     true => "Click to hide them",
                     false => "Click to show them",
                 })
+                .when(is_shown, |chip| chip.bg(background))
                 .child(
                     h_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_color(state_color(state, cx))
-                                .child(state_sign(state)),
-                        )
-                        .child(title(state))
-                        .child(
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(ui::grouped(count)),
-                        ),
+                        .gap(size(4.))
+                        .text_size(size(11.5))
+                        .text_color(if is_shown { color } else { look.quiet })
+                        .child(ui::grouped(count))
+                        .child(title(state).to_lowercase()),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     match this.shown.iter().position(|shown| *shown == state) {
@@ -390,18 +397,10 @@ impl DiffTree {
         });
         v_flex()
             .flex_shrink_0()
-            .p_1p5()
-            .gap_1p5()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(h_flex().flex_wrap().gap_1().children(chips))
-            .child(
-                Input::new(&self.filter)
-                    .small()
-                    .cleanable(true)
-                    .aria_label("Filter")
-                    .prefix(Icon::new(IconName::Search).xsmall()),
-            )
+            .pb(size(6.))
+            .gap(size(6.))
+            .child(h_flex().flex_wrap().gap(size(6.)).children(chips))
+            .child(ui::search_field(&self.filter, cx).aria_label("Filter"))
     }
 
     fn check(&self, ix: usize, row: &Row, label: &str, cx: &mut Context<Self>) -> Option<Checkbox> {
@@ -425,8 +424,10 @@ impl DiffTree {
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[ix];
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let look = *cx.look();
+        let selected = self.selected.as_ref() == Some(&row.place);
+        // Nothing quieter can be read on what is chosen.
+        let quiet = if selected { look.text } else { look.quiet };
         let item = row.item.map(|item| &self.items[item]);
         let mut state = item.map(|item| item.state);
         let mut reject = None;
@@ -481,20 +482,20 @@ impl DiffTree {
                 true => IconName::ChevronDown,
                 false => IconName::ChevronRight,
             })
-            .xsmall()
-            .text_color(muted)
+            .size(size(14.))
+            .text_color(quiet)
         });
         let check = self.check(ix, row, &label, cx);
         let line = h_flex()
-            .h(ROW_HEIGHT)
+            .h(size(ROW_HEIGHT))
             .w_full()
-            .gap_1p5()
-            .pl(px(row.depth as f32 * 14.))
-            .text_sm()
+            .gap(size(8.))
+            .pl(size(row.depth as f32 * 14.))
+            .body()
             .child(
                 div()
                     .id(("arrow", ix))
-                    .w_4()
+                    .w(size(14.))
                     .flex_shrink_0()
                     .children(arrow)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -503,21 +504,32 @@ impl DiffTree {
                     })),
             )
             .when(self.can_tick && row.depth < 2, |line| {
-                line.child(div().w_4().flex_shrink_0().children(check))
+                line.child(div().w(size(16.)).flex_shrink_0().children(check))
             })
-            .child(div().w_3().flex_shrink_0().when_some(state, |sign, state| {
-                sign.text_color(state_color(state, cx))
-                    .child(state_sign(state))
+            .children(state.map(|state| {
+                Icon::new(state_icon(state))
+                    .size(size(14.))
+                    .text_color(state_color(state, cx))
             }))
-            .children(icon.map(|icon| Icon::new(icon).xsmall().text_color(muted)))
-            .child(div().flex_shrink_0().child(one_line(label.clone())))
+            .children(icon.map(|icon| {
+                Icon::new(icon)
+                    .size(size(14.))
+                    .text_color(ui::icon_color(&icon, cx))
+            }))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .when(row.item.is_none(), |name| name.title_font())
+                    .child(one_line(label.clone())),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_xs()
-                    .text_color(muted)
+                    .small_text()
+                    .text_color(quiet)
+                    .when(row.depth < 2, |detail| detail.text_right())
                     .child(one_line(detail)),
             )
             .children(reject.map(|(object, column)| {
@@ -534,9 +546,11 @@ impl DiffTree {
         let state = state.map_or(String::new(), |state| format!(", {}", title(state)));
         ListItem::new(ix)
             .w_full()
-            .px_1()
+            .px(size(8.))
             .py_0()
-            .selected(self.selected.as_ref() == Some(&row.place))
+            .rounded(size(10.))
+            .selected(selected)
+            .when(selected, |line| line.bg(look.chosen))
             .accessibility_label(format!("{label}{state}"))
             .child(line)
             .on_mouse_down(MouseButton::Left, {
@@ -590,28 +604,31 @@ impl Render for DiffTree {
                 _ => "Nothing fits the filter.",
             };
             div()
-                .p_4()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .p(size(12.))
+                .body()
+                .text_color(cx.look().quiet)
                 .child(text)
         });
-        v_flex().size_full().child(self.header(cx)).child(
-            div()
-                .id("differences")
-                .key_context("Tree")
-                .track_focus(&self.focus)
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .p_1()
-                .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
-                .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
-                .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.left(cx)))
-                .on_action(cx.listener(|this, _: &SelectRight, _, cx| this.right(cx)))
-                .on_key_down(cx.listener(Self::on_key))
-                .children(nothing)
-                .child(list)
-                .vertical_scrollbar(&self.scroll),
-        )
+        v_flex()
+            .size_full()
+            .p(size(8.))
+            .child(self.header(cx))
+            .child(
+                div()
+                    .id("differences")
+                    .key_context("Tree")
+                    .track_focus(&self.focus)
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(-1, cx)))
+                    .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(1, cx)))
+                    .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.left(cx)))
+                    .on_action(cx.listener(|this, _: &SelectRight, _, cx| this.right(cx)))
+                    .on_key_down(cx.listener(Self::on_key))
+                    .children(nothing)
+                    .child(list)
+                    .vertical_scrollbar(&self.scroll),
+            )
     }
 }

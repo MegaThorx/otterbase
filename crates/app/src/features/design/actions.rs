@@ -16,6 +16,7 @@ use super::{execute, objects, table, templates::Template, text};
 use crate::{
     registry::{Registry, TreeAction, TreeNode},
     state::State,
+    ui::{self, size},
 };
 
 /// Besides everything that changes how an object is called or described.
@@ -370,12 +371,10 @@ fn choose(connection: Uuid, schema: String, window: &mut Window, cx: &mut App) {
     let all = NEW.into_iter().filter(|(_, new)| new.is_there(&has));
     let all: Vec<_> = all.collect();
     let title = SharedString::from(format!("New in {schema}"));
-    crate::ui::open_dialog(window, cx, move |dialog, _, _| {
+    ui::open_dialog(window, cx, move |dialog, _, _| {
         let button = |(name, new): (&'static str, New)| {
             let schema = schema.clone();
-            crate::ui::button(name)
-                .label(name)
-                .outline()
+            ui::plain_button(name, name)
                 .flex_1()
                 .on_click(move |_, window, cx| {
                     window.close_dialog(cx);
@@ -388,13 +387,13 @@ fn choose(connection: Uuid, schema: String, window: &mut Window, cx: &mut App) {
         let lines = all.chunks(2).map(|pair| {
             h_flex()
                 .w_full()
-                .gap_2()
+                .gap(size(8.))
                 .children(pair.iter().map(|one| button(*one)))
         });
         dialog
             .title(title.clone())
             .w(px(420.))
-            .child(v_flex().gap_2().children(lines.collect::<Vec<_>>()))
+            .child(v_flex().gap(size(8.)).children(lines.collect::<Vec<_>>()))
     });
 }
 

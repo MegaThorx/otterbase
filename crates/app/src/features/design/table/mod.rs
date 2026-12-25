@@ -656,7 +656,7 @@ impl TableDesigner {
         let title = format!("Change the table “{name}”?");
         review(
             title,
-            "Save",
+            "Change the table",
             self.connection,
             plan.clone(),
             window,

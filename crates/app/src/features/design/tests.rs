@@ -861,7 +861,8 @@ fn a_save_can_take_a_while(cx: &mut TestAppContext) {
     setup.app.wait(|_, _| true);
     setup.app.pass(Duration::from_secs(1));
     setup.app.wait(|_, _| true);
-    setup.click("refresh");
+    setup.click("more");
+    setup.app.click_label("Read it again");
     setup.app.wait(|_, cx| !tab.read(cx).is_locked(cx));
     setup.app.update(|_, cx| {
         let tab = tab.read(cx);

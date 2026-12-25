@@ -5,10 +5,7 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     assets::IconName,
-    component::{
-        ActiveTheme as _, Icon, Sizable as _, button::ButtonVariants as _, h_flex,
-        spinner::Spinner, v_flex,
-    },
+    component::{Icon, Sizable as _, h_flex, spinner::Spinner, v_flex},
     prelude::*,
     *,
 };
@@ -19,7 +16,12 @@ use otterbase_core::{
 };
 use uuid::Uuid;
 
-use crate::{features::query::one_line, guard, state::State};
+use crate::{
+    features::query::one_line,
+    guard,
+    state::State,
+    ui::{self, ActiveLook as _, Letters as _, size},
+};
 
 /// How much of a statement is quoted.
 const QUOTED: usize = 90;
@@ -345,8 +347,15 @@ fn refresh(connection: Uuid, plan: &Plan, cx: &mut App) {
 
 impl Render for Runner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let line = h_flex().w_full().gap_2().text_sm();
+        let look = *cx.look();
+        let line = h_flex()
+            .w_full()
+            .gap(size(10.))
+            .px(size(12.))
+            .py(size(8.))
+            .rounded(size(12.))
+            .bg(look.window)
+            .body();
         match &self.state {
             State_::Idle => div(),
             State_::Running { step, total, .. } => {
@@ -356,23 +365,21 @@ impl Render for Runner {
                     (step, total) => format!("Step {step} of {total}…"),
                 };
                 line.items_center()
-                    .child(Spinner::new().small())
+                    .child(Spinner::new().small().color(look.accent))
                     .child(div().flex_1().child(text))
                     .child(
-                        crate::ui::button("stop")
-                            .label("Stop")
-                            .xsmall()
-                            .outline()
+                        ui::plain_button("stop", "Stop")
                             .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                     )
             }
             State_::Failed(error) => line
                 .items_start()
                 .child(
-                    Icon::new(IconName::CircleX)
-                        .small()
-                        .mt_0p5()
-                        .text_color(theme.danger),
+                    Icon::new(IconName::CircleAlert)
+                        .size(size(16.))
+                        .mt(size(2.))
+                        .flex_shrink_0()
+                        .text_color(look.danger),
                 )
                 .child(
                     v_flex()
@@ -384,11 +391,7 @@ impl Render for Runner {
                         .children(error.lines().map(|line| div().child(line.to_owned()))),
                 )
                 .child(
-                    crate::ui::button("dismiss")
-                        .icon(IconName::X)
-                        .xsmall()
-                        .ghost()
-                        .accessibility_label("Close")
+                    ui::icon_button("dismiss", IconName::X, "Close", cx)
                         .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
                 ),
         }

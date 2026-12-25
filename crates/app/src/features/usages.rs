@@ -8,8 +8,8 @@ use gpui_kit::{
         dock::DockPlacement,
     },
     component::{
-        ActiveTheme as _, Icon, Sizable as _, button::ButtonVariants as _, h_flex, input::Position,
-        list::ListItem, scroll::ScrollableElement as _, spinner::Spinner, v_flex,
+        ActiveTheme as _, Icon, h_flex, input::Position, list::ListItem,
+        scroll::ScrollableElement as _, v_flex,
     },
     prelude::*,
     *,
@@ -30,7 +30,7 @@ use crate::{
     registry::{Command, Menu, Place, Registry, Tool, TreeAction, TreeNode},
     shell::{self, Content},
     state::{State, links},
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, Scene, size},
 };
 
 pub fn register(registry: &mut Registry) {
@@ -75,6 +75,9 @@ pub fn find(node: &TreeNode, window: &mut Window, cx: &mut App) {
         }
     });
 }
+
+/// The height of a row, titles included.
+const ROW: f32 = 34.;
 
 pub struct Usages {
     target: Option<(Uuid, ObjectRef)>,
@@ -224,15 +227,19 @@ impl Usages {
     }
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let look = *cx.look();
+        let selected = self.selected == Some(ix);
+        // Nothing quieter can be read on what is chosen.
+        let quiet = if selected { look.text } else { look.quiet };
         let (icon, name, detail, code) = match &self.rows[ix] {
             Row::Title(title) => {
                 return h_flex()
-                    .h(px(26.))
-                    .px_3()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted)
+                    .h(size(ROW))
+                    .px(size(18.))
+                    .items_end()
+                    .pb(size(6.))
+                    .small_text()
+                    .text_color(look.quiet)
                     .child(title.clone())
                     .into_any_element();
             }
@@ -246,13 +253,13 @@ impl Usages {
                     true => format!("{}.{}", object.name, object.short_name()),
                     false => object.name.to_string(),
                 };
-                let detail = format!("{}{line}", object.kind.label());
+                let detail = format!("{}{line}", upper(object.kind.label()));
                 (object_tree::icon_of(object.kind), name, detail, code)
             }
             Row::Key(key) => (
                 IconName::Link2,
                 format!("{} ({})", key.table, key.columns.join(", ")),
-                "virtual key".to_owned(),
+                "Virtual key".to_owned(),
                 None,
             ),
             Row::Tab {
@@ -263,89 +270,134 @@ impl Usages {
             } => (
                 content.icon(cx),
                 title.to_string(),
-                format!("line {line}"),
+                format!("Open tab, line {line}"),
                 Some(text.to_string()),
             ),
         };
         let line = h_flex()
             .w_full()
             .min_w_0()
-            .gap_2()
-            .text_sm()
-            .child(Icon::new(icon).xsmall().text_color(muted))
+            .gap(size(12.))
+            .body()
+            .child(
+                Icon::new(icon)
+                    .size(size(15.))
+                    .flex_shrink_0()
+                    .text_color(ui::icon_color(&icon, cx)),
+            )
             .child(
                 div()
                     .flex_shrink_0()
-                    .max_w(px(420.))
+                    .max_w(size(420.))
                     .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(name.clone()),
             )
             .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(detail),
-            )
-            .children(code.map(|code| {
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_family(cx.theme().mono_font_family.clone())
-                    .text_xs()
-                    .child(code)
-            }));
-        ListItem::new(ix)
+                    .children(code),
+            )
+            .child(div().flex_shrink_0().text_color(quiet).child(detail));
+        div()
+            .h(size(ROW))
             .w_full()
-            .h(px(26.))
-            .px_3()
-            .selected(self.selected == Some(ix))
-            .accessibility_label(name)
-            .child(line)
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.selected = Some(ix);
-                cx.notify();
-                match event.click_count() {
-                    2 => this.open(ix, window, cx),
-                    _ => this.focus_handle.focus(window, cx),
-                }
-            }))
+            .px(size(8.))
+            .child(
+                ListItem::new(ix)
+                    .size_full()
+                    .px(size(10.))
+                    .py_0()
+                    .rounded(size(10.))
+                    .selected(selected)
+                    .when(selected, |item| item.bg(look.chosen))
+                    .accessibility_label(name)
+                    .child(line)
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.selected = Some(ix);
+                        cx.notify();
+                        match event.click_count() {
+                            2 => this.open(ix, window, cx),
+                            _ => this.focus_handle.focus(window, cx),
+                        }
+                    })),
+            )
             .into_any_element()
     }
 
+    /// How many places there are.
+    fn count(&self) -> usize {
+        let rows = self.rows.iter();
+        rows.filter(|row| !matches!(row, Row::Title(_))).count()
+    }
+
     fn header(&self, object: &ObjectRef, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.rows.iter().filter(|row| !matches!(row, Row::Title(_)));
-        let state = match &self.state {
-            Search::Running(_) => Spinner::new().xsmall().into_any_element(),
-            Search::Failed(error) => error.clone().into_any_element(),
-            Search::Done => match count.count() {
-                0 => "Nothing uses it, as far as can be seen.".into_any_element(),
-                count => ui::count(count, "usage", "usages").into_any_element(),
+        let look = *cx.look();
+        let state: SharedString = match &self.state {
+            Search::Running(_) => "Searching…".into(),
+            Search::Failed(error) => error.clone(),
+            Search::Done => match self.count() {
+                0 => SharedString::default(),
+                count => format!("in {}", ui::count(count, "place", "places")).into(),
             },
         };
-        h_flex()
-            .flex_shrink_0()
-            .h_8()
-            .px_3()
-            .gap_2()
-            .text_sm()
-            .child(format!(
-                "{} {}",
-                object.kind.label(),
-                object::full_name(object)
-            ))
-            .child(div().text_color(cx.theme().muted_foreground).child(state))
-            .child(div().flex_1())
+        let color = match self.state {
+            Search::Failed(_) => look.danger,
+            _ => look.quiet,
+        };
+        let name = match object.kind.is_part() {
+            true => format!("{}.{}", object.name.name, object.short_name()),
+            false => object::full_name(object),
+        };
+        ui::bar()
+            .px(size(14.))
+            .gap(size(8.))
             .child(
-                ui::button("again")
-                    .icon(IconName::RefreshCw)
-                    .xsmall()
-                    .ghost()
-                    .tooltip("Search again")
+                div()
+                    .flex_shrink_0()
+                    .max_w(relative(0.6))
+                    .truncate()
+                    .part_title()
+                    .child(format!("Usages of {name}")),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .body()
+                    .text_color(color)
+                    .child(state),
+            )
+            .child(ui::gap())
+            .child(
+                ui::icon_button("again", IconName::RefreshCw, "Search again", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.again(cx))),
             )
     }
+}
+
+/// The first letter in upper case.
+fn upper(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().map(|first| first.to_ascii_uppercase());
+    first.into_iter().chain(letters).collect()
+}
+
+/// An otter with a sentence, as low as the panel is.
+fn nothing(scene: Scene, text: &'static str, cx: &App) -> Div {
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(size(10.))
+        .overflow_hidden()
+        .body()
+        .text_color(cx.look().quiet)
+        .children(ui::otter(scene, 180., cx))
+        .child(text)
 }
 
 fn object_rows(usages: Vec<Usage>) -> Vec<Row> {
@@ -429,13 +481,9 @@ impl Focusable for Usages {
 impl Render for Usages {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some((_, object)) = self.target.clone() else {
-            return div()
-                .size_full()
-                .p_4()
+            let text = "Right-click a table, column, or function and choose Find usages.";
+            return nothing(Scene::Float, text, cx)
                 .track_focus(&self.focus_handle)
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Right-click a table, column, or function and choose Find usages.")
                 .into_any_element();
         };
         let list = uniform_list(
@@ -448,6 +496,9 @@ impl Render for Usages {
         )
         .track_scroll(&self.scroll)
         .size_full();
+        let is_nowhere = self.count() == 0 && matches!(self.state, Search::Done);
+        let nothing =
+            is_nowhere.then(|| nothing(Scene::Dive, "Nothing uses it, as far as can be seen.", cx));
         v_flex()
             .size_full()
             .child(self.header(&object, cx))
@@ -467,6 +518,7 @@ impl Render for Usages {
                             cx.stop_propagation();
                         }
                     }))
+                    .children(nothing)
                     .child(list)
                     .vertical_scrollbar(&self.scroll),
             )

@@ -3,21 +3,20 @@
 #[cfg(test)]
 mod mysql_tests;
 mod overview;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 
 use gpui_kit::{
     assets::IconName,
+    base::TestSupportExt as _,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::ButtonVariants as _,
-        h_flex,
+        ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex,
         input::{Editor, EditorState},
-        menu::{DropdownMenu as _, PopupMenuItem},
         notification::Notification,
         scroll::ScrollableElement as _,
         spinner::Spinner,
-        tab::{Tab, TabBar},
         tooltip::Tooltip,
         v_flex,
     },
@@ -26,19 +25,20 @@ use gpui_kit::{
 };
 use otterbase_core::{
     catalog::{Catalog, Introspect, ObjectKind, ObjectRef, RelationKind, RelationSize},
+    data::Reference,
     ddl::{self, Script},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    features::{debugger, object_tree, query},
+    features::{debugger, design, object_tree, query},
     registry::{Document, DocumentEvent, Registry, Saved, TreeAction, TreeNode},
     shell,
     state::{State, connections::ConnectionsEvent},
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, NoteKind, Scene, menus::Entry, size},
 };
-use overview::Line;
+use overview::{Line, Look, Pages};
 
 pub fn register(registry: &mut Registry) {
     registry.document::<ObjectTab>();
@@ -76,7 +76,21 @@ pub fn register(registry: &mut Registry) {
 pub enum Page {
     #[default]
     Overview,
+    Keys,
+    Privileges,
+    /// The definition.
     Ddl,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Keys => "Keys and indexes",
+            Self::Privileges => "Privileges",
+            Self::Ddl => "Definition",
+        }
+    }
 }
 
 fn has_overview(node: &TreeNode) -> bool {
@@ -173,8 +187,9 @@ pub struct ObjectTab {
     page: Page,
     options: ddl::Options,
     content: Content,
-    lines: Vec<Line>,
-    scroll: UniformListScrollHandle,
+    pages: Pages,
+    /// The lines of the page that is shown.
+    list: ListState,
     ddl: Entity<EditorState>,
     /// The text of `ddl`, once it is written.
     script: Option<SharedString>,
@@ -219,8 +234,8 @@ impl Document for ObjectTab {
             page: state.page,
             options: ddl::Options::default(),
             content: Content::Offline,
-            lines: Vec::new(),
-            scroll: UniformListScrollHandle::new(),
+            pages: Pages::default(),
+            list: ListState::new(0, ListAlignment::Top, px(400.)),
             ddl,
             script: None,
             focus_handle: cx.focus_handle(),
@@ -296,9 +311,47 @@ impl ObjectTab {
     fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
+            self.reset();
             cx.emit(DocumentEvent::Changed);
             cx.notify();
         }
+    }
+
+    /// The page that is shown. Another version of the object may not have the
+    /// one that was chosen.
+    fn page(&self) -> Page {
+        match self.has(self.page) {
+            true => self.page,
+            false => Page::Overview,
+        }
+    }
+
+    /// Whether there is anything to see on a page.
+    fn has(&self, page: Page) -> bool {
+        let object = self.object.as_ref();
+        let is_part = object.is_some_and(|object| object.kind.is_part());
+        match page {
+            Page::Overview => !is_part,
+            Page::Ddl => true,
+            // Not known before it is read.
+            _ if !matches!(self.content, Content::Ready(_)) => self.page == page,
+            Page::Keys => !self.pages.keys.is_empty(),
+            Page::Privileges => !self.pages.privileges.is_empty(),
+        }
+    }
+
+    fn lines(&self) -> &[Line] {
+        match self.page() {
+            Page::Overview => &self.pages.overview,
+            Page::Keys => &self.pages.keys,
+            Page::Privileges => &self.pages.privileges,
+            Page::Ddl => &[],
+        }
+    }
+
+    /// Starts at the top of the page.
+    fn reset(&mut self) {
+        self.list.reset(self.lines().len());
     }
 
     /// Reads the object, if its connection is open.
@@ -314,6 +367,10 @@ impl ObjectTab {
             let name = &object.name;
             connection.sizes(&name.schema, Some(&name.name))
         });
+        // Nothing points at a view.
+        let is_table = matches!(object.kind, ObjectKind::Relation(kind)
+            if !matches!(kind, RelationKind::View | RelationKind::MaterializedView));
+        let details = is_table.then(|| connection.describe_table(&object.name));
         let work = cx.spawn_in(window, async move |this, cx| {
             let catalog = catalog.recv().await;
             // The rest is worth showing even without the size.
@@ -322,9 +379,15 @@ impl ObjectTab {
                 None => None,
             };
             let size = size.and_then(|sizes| sizes.into_iter().next());
+            let details = match details {
+                Some(details) => details.recv().await.ok().and_then(Result::ok),
+                None => None,
+            };
+            let incoming = details.flatten().map(|details| details.referenced_by);
+            let incoming = incoming.unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
                 match catalog {
-                    Ok(Ok(catalog)) => this.show(Arc::new(catalog), size, window, cx),
+                    Ok(Ok(catalog)) => this.show(Arc::new(catalog), size, &incoming, window, cx),
                     Ok(Err(error)) => this.content = Content::Failed(error.message.into()),
                     Err(_) => this.content = Content::Offline,
                 }
@@ -339,16 +402,17 @@ impl ObjectTab {
         &mut self,
         catalog: Arc<Catalog>,
         size: Option<RelationSize>,
+        incoming: &[Reference],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(object) = &self.object else {
             return;
         };
-        let lines = overview::lines(&catalog, object, size.as_ref());
-        self.content = match lines {
-            Some(lines) => {
-                self.lines = lines;
+        let pages = overview::lines(&catalog, object, size.as_ref(), incoming);
+        self.content = match pages {
+            Some(pages) => {
+                self.pages = pages;
                 Content::Ready(catalog)
             }
             None => {
@@ -356,6 +420,7 @@ impl ObjectTab {
                 Content::Failed(format!("There is no such {kind} any longer.").into())
             }
         };
+        self.reset();
         self.write_ddl(window, cx);
     }
 
@@ -415,188 +480,352 @@ impl ObjectTab {
     }
 
     fn line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
-        let line = h_flex().w_full().h(px(28.)).px_4().gap_4().text_sm();
+        let look = *cx.look();
+        let lines = self.lines();
+        let Some(line) = lines.get(ix) else {
+            return div().into_any_element();
+        };
+        let row = h_flex().w_full().h(size(30.)).px(size(14.)).gap(size(14.));
         let share = |width: f32| {
             let mut cell = div().min_w_0().truncate();
             cell.style().flex_grow = Some(width);
             cell.flex_shrink(1.).flex_basis(px(0.))
         };
-        match &self.lines[ix] {
-            Line::Space => line.into_any_element(),
-            Line::Title(title) => line
-                .items_end()
-                .pb_1()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(*title)
+        let title = |title: Option<&'static str>| {
+            div()
+                .flex_1()
+                .flex_basis(px(0.))
+                .part_title()
+                .text_size(size(15.))
+                .children(title)
+        };
+        let content = match line {
+            Line::Title(text) => title(Some(text))
+                .when(ix > 0, |title| title.pt(size(18.)))
+                .pb(size(8.))
                 .into_any_element(),
-            Line::Head(columns) => line
-                .border_b_1()
-                .border_color(border)
-                .text_xs()
-                .text_color(muted)
-                .children(
-                    columns
-                        .iter()
-                        .map(|(name, width)| share(*width).child(*name)),
-                )
+            Line::Titles(one, other) => h_flex()
+                .gap(size(20.))
+                .pt(size(18.))
+                .child(title(*one))
+                .when_some(*other, |row, other| match one {
+                    Some(_) => row.child(title(Some(other))),
+                    None => row.child(title(Some(other))).flex_row_reverse(),
+                })
+                .into_any_element(),
+            Line::Facts(facts) => h_flex()
+                .gap(size(10.))
+                .children(facts.iter().map(|(name, value)| {
+                    v_flex()
+                        .flex_1()
+                        .flex_basis(px(0.))
+                        .min_w_0()
+                        .px(size(16.))
+                        .py(size(14.))
+                        .rounded(size(14.))
+                        .bg(look.window)
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(size(12.5))
+                                .text_color(look.quiet)
+                                .child(*name),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .title_font()
+                                .font_weight(FontWeight::EXTRA_BOLD)
+                                .text_size(size(20.))
+                                .child(value.clone()),
+                        )
+                }))
+                .into_any_element(),
+            Line::Head(columns) => row
+                .rounded_t(size(14.))
+                .bg(look.window)
+                .title_font()
+                .text_size(size(12.5))
+                .text_color(look.quiet)
+                .children(columns.iter().map(|(name, width)| {
+                    share(*width)
+                        .when(is_check(name), |cell| cell.text_center())
+                        .child(*name)
+                }))
                 .into_any_element(),
             Line::Cells(columns, cells) => {
-                let is_property = columns[0].0 == "Property";
-                let link = theme.link;
                 let cells = columns.iter().zip(cells).enumerate();
-                let cells = cells.map(|(column, ((_, width), cell))| {
-                    let text = cell.text.clone();
-                    let target = cell.link.clone();
-                    share(*width)
-                        .id(("cell", column))
-                        .when(is_property && column == 0, |this| this.text_color(muted))
-                        .child(one_line(&text))
-                        .when(!text.is_empty(), |this| {
-                            this.tooltip(move |window, cx| {
-                                Tooltip::new(text.clone()).build(window, cx)
-                            })
-                        })
-                        .when_some(target, |this, target| {
-                            this.text_color(link).cursor_pointer().on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.follow(target.clone(), window, cx);
-                                },
-                            ))
-                        })
-                });
-                line.id(("line", ix))
-                    .hover(|this| this.bg(theme.list_hover))
-                    .children(cells)
+                let cells =
+                    cells.map(|(at, (column, cell))| self.cell(at, share(column.1), cell, cx));
+                row.id(("line", ix))
+                    .border_b_1()
+                    .border_color(look.row_line)
+                    .hover(|this| this.bg(look.window))
+                    .children(cells.collect::<Vec<_>>())
                     .into_any_element()
             }
-        }
+            Line::References(both) => {
+                let sides = [&both.0, &both.1].into_iter().enumerate();
+                let sides = sides.map(|(side, reference)| {
+                    let place = div().flex_1().flex_basis(px(0.)).min_w_0();
+                    let Some(reference) = reference else {
+                        return place.into_any_element();
+                    };
+                    let target = reference.link.clone();
+                    place
+                        .id(("reference", side))
+                        .test_support()
+                        .role(Role::Link)
+                        .aria_label(reference.title.clone())
+                        .cursor_pointer()
+                        .rounded(size(12.))
+                        .hover(|this| this.opacity(0.85))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.follow(target.clone(), window, cx);
+                        }))
+                        .child(design::note(
+                            NoteKind::Info,
+                            reference.title.clone(),
+                            reference.text.clone(),
+                            cx,
+                        ))
+                        .into_any_element()
+                });
+                // Without any from here, the others start at the left.
+                let is_alone = !lines[..ix]
+                    .iter()
+                    .rev()
+                    .any(|line| matches!(line, Line::Titles(Some(_), _)));
+                h_flex()
+                    .items_start()
+                    .gap(size(20.))
+                    .pt(size(8.))
+                    .when(is_alone, |row| row.flex_row_reverse())
+                    .children(sides.collect::<Vec<_>>())
+                    .into_any_element()
+            }
+        };
+        div()
+            .w_full()
+            .px(size(20.))
+            .when(ix == 0, |this| this.pt(size(8.)))
+            .when(ix + 1 == lines.len(), |this| this.pb(size(20.)))
+            .child(content)
+            .into_any_element()
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let debugged = self.connection.zip(self.object.clone());
-        let debugged = debugged.filter(|(id, object)| debugger::applies(*id, object, cx));
-        let has_overview = self
-            .object
-            .as_ref()
-            .is_some_and(|object| !object.kind.is_part());
-        let this = cx.weak_entity();
-        let options = self.options;
-        let is_ddl = self.page == Page::Ddl;
-        let script = self.script.clone();
-        let (copied, opened) = (script.clone(), script.clone());
-        let connection = self.connection;
-        h_flex()
-            .flex_shrink_0()
-            .h_10()
-            .px_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .when(has_overview, |bar| {
-                bar.child(
-                    TabBar::new("pages")
-                        .segmented()
-                        .small()
-                        .selected_index(usize::from(is_ddl))
-                        .child(Tab::new().label("Overview"))
-                        .child(Tab::new().label("DDL"))
-                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                            let pages = [Page::Overview, Page::Ddl];
-                            this.set_page(pages[(*ix).min(1)], cx);
-                        })),
-                )
+    fn cell(
+        &self,
+        at: usize,
+        place: Div,
+        cell: &overview::Cell,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = *cx.look();
+        let text = cell.text.clone();
+        if text.is_empty() {
+            return place.into_any_element();
+        }
+        let icon = |icon, color| {
+            h_flex()
+                .size_full()
+                .justify_center()
+                .child(Icon::new(icon).size(size(14.)).text_color(color))
+                .into_any_element()
+        };
+        let content = match cell.look {
+            Look::Check => icon(IconName::Check, look.accent),
+            Look::Key => icon(IconName::KeyRound, look.key),
+            _ => one_line(&text).into_any_element(),
+        };
+        let target = cell.link.clone();
+        place
+            .id(("cell", at))
+            .when(cell.look == Look::Quiet, |this| this.text_color(look.quiet))
+            .when(cell.look == Look::Code, |this| {
+                this.font_family(cx.theme().mono_font_family.clone())
             })
-            .when_some(self.object.as_ref(), |bar, object| {
+            .child(content)
+            .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            .when_some(target, |this, target| {
+                this.text_color(look.accent)
+                    .cursor_pointer()
+                    .hover(|this| this.underline())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.follow(target.clone(), window, cx);
+                    }))
+            })
+            .into_any_element()
+    }
+
+    /// The name of the object, and what is done with it most.
+    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = *cx.look();
+        let object = self.object.as_ref();
+        let icon = self.icon();
+        ui::bar()
+            .px(size(14.))
+            .gap(size(8.))
+            .child(
+                Icon::new(icon)
+                    .size(size(18.))
+                    .flex_shrink_0()
+                    .text_color(ui::icon_color(&icon, cx)),
+            )
+            .when_some(object, |bar, object| {
                 bar.child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} {}", object.kind.label(), full_name(object))),
-                )
-            })
-            .child(div().flex_1())
-            .when_some(debugged, |bar, (connection, object)| {
-                bar.child(
-                    ui::button("debug")
-                        .label("Debug…")
-                        .icon(IconName::Bug)
-                        .small()
-                        .ghost()
-                        .on_click(move |_, window, cx| {
-                            debugger::open(connection, object.clone(), window, cx);
-                        }),
-                )
-            })
-            .when(is_ddl, |bar| {
-                bar.child(
-                    ui::button("include")
-                        .label("Include")
-                        .small()
-                        .ghost()
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |menu, _, _| {
-                            type Flag = fn(&mut ddl::Options) -> &mut bool;
-                            let flags: [(&str, Flag); 3] = [
-                                ("Owners", |options| &mut options.owners),
-                                ("Privileges", |options| &mut options.privileges),
-                                ("Comments", |options| &mut options.comments),
-                            ];
-                            flags.into_iter().fold(menu, |menu, (title, flag)| {
-                                let (this, mut changed) = (this.clone(), options);
-                                let flag = flag(&mut changed);
-                                let checked = std::mem::replace(flag, !*flag);
-                                menu.item(PopupMenuItem::new(title).checked(checked).on_click(
-                                    move |_, window, cx| {
-                                        let _ = this.update(cx, |this, cx| {
-                                            this.set_options(changed, window, cx);
-                                        });
-                                    },
-                                ))
-                            })
-                        }),
+                        .part_title()
+                        .text_size(size(17.))
+                        .child(full_name(object)),
                 )
                 .child(
-                    ui::button("copy")
-                        .label("Copy")
+                    div()
+                        .flex_shrink_0()
+                        .body()
+                        .text_color(look.quiet)
+                        .child(object.kind.label()),
+                )
+            })
+            .child(ui::gap())
+            .children(self.actions(cx))
+            .child(self.more(cx))
+    }
+
+    /// The first two things a double click or the menu of the tree would do.
+    fn actions(&self, cx: &App) -> Vec<AnyElement> {
+        // The titles in the tree, with those of the buttons.
+        const ACTIONS: [(&str, &str, IconName); 6] = [
+            ("Open data", "Open rows", IconName::Table2),
+            ("Run…", "Run…", IconName::Play),
+            ("Design table", "Design", IconName::Pencil),
+            ("Design", "Design", IconName::Pencil),
+            ("Edit definition", "Edit definition", IconName::Pencil),
+            ("Edit…", "Edit…", IconName::Pencil),
+        ];
+        let Some(node) = self.node() else {
+            return Vec::new();
+        };
+        let all = &Registry::global(cx).tree_actions;
+        let found = ACTIONS.into_iter().filter_map(|(title, label, icon)| {
+            let mut all = all.iter();
+            let action = all.find(|it| it.title == title && (it.applies)(&node, cx))?;
+            Some((action.run, label, icon))
+        });
+        let buttons = found.take(2).enumerate().map(|(ix, (run, label, icon))| {
+            let button = match ix {
+                0 => ui::primary_button("first", label),
+                _ => ui::plain_button("second", label),
+            };
+            let node = node.clone();
+            button
+                .icon(icon)
+                .on_click(move |_, window, cx| run(&node, window, cx))
+                .into_any_element()
+        });
+        buttons.collect()
+    }
+
+    fn more(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let entries = move |_: &mut Window, cx: &mut App| {
+            let Some(tab) = this.upgrade() else {
+                return Vec::new();
+            };
+            let tab = tab.read(cx);
+            let mut entries = Vec::new();
+            let debugged = tab.connection.zip(tab.object.clone());
+            let debugged = debugged.filter(|(id, object)| debugger::applies(*id, object, cx));
+            entries.extend(debugged.map(|(connection, object)| {
+                Entry::new("Debug…", "1 run", move |window, cx| {
+                    debugger::open(connection, object.clone(), window, cx);
+                })
+            }));
+            let again = this.clone();
+            entries.push(Entry::new("Read it again", "2 read", move |window, cx| {
+                let _ = again.update(cx, |this, cx| this.read(window, cx));
+            }));
+            if tab.page() == Page::Ddl {
+                type Flag = fn(&mut ddl::Options) -> &mut bool;
+                let flags: [(&str, Flag); 3] = [
+                    ("With owners", |options| &mut options.owners),
+                    ("With privileges", |options| &mut options.privileges),
+                    ("With comments", |options| &mut options.comments),
+                ];
+                entries.extend(flags.into_iter().map(|(title, flag)| {
+                    let (this, mut changed) = (this.clone(), tab.options);
+                    let flag = flag(&mut changed);
+                    let checked = std::mem::replace(flag, !*flag);
+                    Entry::new(title, "3 with", move |window, cx| {
+                        let _ = this.update(cx, |this, cx| this.set_options(changed, window, cx));
+                    })
+                    .checked(checked)
+                }));
+            }
+            entries
+        };
+        ui::menus::more_button("more", entries, cx)
+    }
+
+    /// The pages, and what can be done with the definition.
+    fn pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pages = [Page::Overview, Page::Keys, Page::Privileges, Page::Ddl];
+        let pages: Vec<_> = pages.into_iter().filter(|page| self.has(*page)).collect();
+        let titles: Vec<_> = pages.iter().map(|page| page.title()).collect();
+        let shown = pages.iter().position(|page| *page == self.page());
+        let this = cx.weak_entity();
+        let is_ddl = self.page() == Page::Ddl;
+        let is_ready = self.script.is_some();
+        h_flex()
+            .flex_shrink_0()
+            .min_h(size(32.))
+            .px(size(20.))
+            .pb(size(8.))
+            .gap(size(6.))
+            .when(pages.len() > 1, |row| {
+                row.child(ui::segments("pages", titles, shown, move |ix, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.set_page(pages[ix], cx));
+                }))
+            })
+            .child(ui::gap())
+            .when(is_ddl, |row| {
+                row.child(
+                    ui::ghost_button("copy", "Copy")
                         .icon(IconName::Copy)
-                        .small()
-                        .ghost()
-                        .disabled(copied.is_none())
-                        .on_click(move |_, window, cx| {
-                            if let Some(script) = &copied {
+                        .disabled(!is_ready)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(script) = &this.script {
                                 let text = ClipboardItem::new_string(script.to_string());
                                 cx.write_to_clipboard(text);
                                 window.push_notification(Notification::new().message("Copied"), cx);
                             }
-                        }),
+                        })),
                 )
                 .child(
-                    ui::button("open-in-editor")
-                        .label("Open in editor")
+                    ui::ghost_button("open-in-editor", "Open in editor")
                         .icon(IconName::SquareCode)
-                        .small()
-                        .ghost()
-                        .disabled(opened.is_none())
-                        .on_click(move |_, window, cx| {
-                            if let Some(script) = &opened {
-                                query::open(script, connection, window, cx);
+                        .disabled(!is_ready)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(script) = this.script.clone() {
+                                let connection = this.connection;
+                                window.defer(cx, move |window, cx| {
+                                    query::open(&script, connection, window, cx);
+                                });
                             }
-                        }),
+                        })),
                 )
             })
-            .child(
-                ui::button("refresh")
-                    .icon(IconName::RefreshCw)
-                    .small()
-                    .ghost()
-                    .tooltip("Read it again")
-                    .on_click(cx.listener(|this, _, window, cx| this.read(window, cx))),
-            )
     }
+}
+
+/// Whether a column only has check marks.
+fn is_check(name: &str) -> bool {
+    matches!(
+        name,
+        "Not null" | "Unique" | "May grant it" | "May add others"
+    )
 }
 
 /// Lines all have the same height. The tooltip has the text as it is.
@@ -627,59 +856,55 @@ impl Focusable for ObjectTab {
 
 impl Render for ObjectTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let message = |text: SharedString| {
-            v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_color(cx.theme().muted_foreground)
-                .child(text)
-        };
-        let content = match (&self.content, self.page) {
-            (Content::Offline, _) => message("This tab needs its connection.".into())
-                .child(
-                    ui::button("connect")
-                        .label("Connect")
-                        .outline()
-                        .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
-                )
-                .into_any_element(),
+        let content = match (&self.content, self.page()) {
+            (Content::Offline, _) => ui::empty(
+                Scene::Sleep,
+                "Not connected",
+                "This page needs its connection.",
+            )
+            .child(
+                ui::plain_button("connect", "Connect")
+                    .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+            )
+            .into_any_element(),
             (Content::Reading(_), _) => v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
                 .child(Spinner::new())
                 .into_any_element(),
-            (Content::Failed(error), _) => message(error.clone()).into_any_element(),
+            (Content::Failed(error), _) => {
+                ui::empty(Scene::Dive, "It can't be shown", error.clone())
+                    .child(
+                        ui::plain_button("again", "Try again")
+                            .on_click(cx.listener(|this, _, window, cx| this.read(window, cx))),
+                    )
+                    .into_any_element()
+            }
             (Content::Ready(_), Page::Ddl) => Editor::new(&self.ddl)
                 .h(relative(1.))
                 .bordered(false)
                 .readonly(true)
                 .into_any_element(),
-            (Content::Ready(_), Page::Overview) => div()
+            (Content::Ready(_), _) => div()
                 .relative()
                 .size_full()
-                .py_2()
+                .body()
                 .child(
-                    uniform_list(
-                        "lines",
-                        self.lines.len(),
-                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                            let range = range.start..range.end.min(this.lines.len());
-                            range.map(|ix| this.line(ix, cx)).collect::<Vec<_>>()
-                        }),
+                    list(
+                        self.list.clone(),
+                        cx.processor(|this, ix, _, cx| this.line(ix, cx)),
                     )
-                    .track_scroll(&self.scroll)
                     .size_full(),
                 )
-                .vertical_scrollbar(&self.scroll)
+                .vertical_scrollbar(&self.list)
                 .into_any_element(),
         };
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
-            .child(self.toolbar(cx))
+            .child(self.bar(cx))
+            .child(self.pages(cx))
             .child(div().flex_1().min_h_0().child(content))
     }
 }

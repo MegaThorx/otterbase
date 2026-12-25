@@ -97,7 +97,7 @@ fn shows_every_kind(variable: &str, cx: &mut TestAppContext) {
         app.update(|_, cx| {
             let tab: &ObjectTab = tab.read(cx);
             assert!(matches!(tab.content, Content::Ready(_)));
-            let lines = format!("{:?}", tab.lines);
+            let lines = format!("{:?}", tab.pages);
             assert!(lines.contains(overview), "{lines}");
             let script = tab.script.clone().unwrap();
             assert!(script.contains(ddl), "{script}");

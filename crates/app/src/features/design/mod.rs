@@ -18,7 +18,7 @@ mod templates;
 mod tests;
 pub mod text;
 
-pub use pane::{Pane, review};
+pub use pane::{Pane, note, review};
 pub use runner::{Runner, RunnerEvent, Work};
 
 use gpui_kit::{App, SharedString};

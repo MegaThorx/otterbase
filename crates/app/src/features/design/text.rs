@@ -5,9 +5,7 @@ use std::{rc::Rc, sync::Arc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
+        Disableable as _, Icon, Selectable as _, h_flex,
         highlighter::{Diagnostic, DiagnosticSeverity},
         input::{Editor, EditorState, InputEvent, RopeExt as _},
         resizable::{resizable_panel, v_resizable},
@@ -44,7 +42,7 @@ use crate::{
     registry::{Document, DocumentEvent, Saved},
     shell,
     state::{State, connections::ConnectionsEvent},
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, Scene, Tone, menus::Entry, size},
 };
 
 /// What Postgres says if something can't be replaced as it is.
@@ -610,14 +608,14 @@ impl DefinitionEditor {
             dialog.title("What it is now").w(px(760.)).child(
                 div()
                     .h(px(420.))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(cx.theme().radius)
+                    .rounded(size(12.))
+                    .bg(cx.look().field)
                     .overflow_hidden()
                     .child(
                         Editor::new(&editor)
                             .readonly(true)
                             .bordered(false)
+                            .bg(cx.look().field)
                             .h(relative(1.)),
                     ),
             )
@@ -635,109 +633,117 @@ impl DefinitionEditor {
         let busy = self.is_busy(cx);
         let is_offline = matches!(self.reading, Reading::Offline);
         let can_save = self.is_changed || self.object.is_none();
-        let title = match &self.object {
-            Some(object) => format!("{} {}", object.kind.label(), full_name(object)),
-            None => "New, not created yet".into(),
-        };
-        let routine = self
-            .object
-            .clone()
-            .filter(|object| execute::can_run(object.kind));
+        let icon = self.icon();
         let connection = self.connection;
-        h_flex()
-            .flex_shrink_0()
-            .h_10()
-            .px_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        // What stands here isn't there yet, so only what is saved can run.
+        let saved = self.object.clone().filter(|_| !self.is_changed && !busy);
+        let routine = saved.filter(|object| execute::can_run(object.kind));
+        let routine = routine.zip(connection);
+        let debugged = routine.clone();
+        let debugged = debugged.filter(|(object, id)| debugger::applies(*id, object, cx));
+        let can_preview = can_save && !busy;
+        let can_read = self.object.is_some() && !self.is_working(cx);
+        let has_more = debugged.is_some() || can_read;
+        let this = cx.weak_entity();
+        let more = move |_: &mut Window, _: &mut App| {
+            let debugged = debugged.clone().map(|(object, connection)| {
+                Entry::new("Debug…", "1 run", move |window, cx| {
+                    debugger::open(connection, object.clone(), window, cx);
+                })
+            });
+            let this = this.clone();
+            let read = can_read.then(|| {
+                Entry::new("Read it again", "2 read", move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.read(window, cx));
+                })
+            });
+            debugged.into_iter().chain(read).collect()
+        };
+        ui::bar()
+            .px(size(14.))
+            .gap(size(8.))
+            .child(
+                Icon::new(icon)
+                    .size(size(18.))
+                    .flex_shrink_0()
+                    .text_color(ui::icon_color(&icon, cx)),
+            )
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(title),
+                    .part_title()
+                    .child(match &self.object {
+                        Some(object) => full_name(object).into(),
+                        None => self.title(cx),
+                    }),
             )
-            .when_some(routine.zip(connection), |bar, (object, connection)| {
-                let debugged = object.clone();
-                let can_debug = debugger::applies(connection, &object, cx);
-                bar.when(can_debug, |bar| {
-                    bar.child(
-                        ui::button("debug")
-                            .label("Debug…")
-                            .icon(IconName::Bug)
-                            .small()
-                            .ghost()
-                            .disabled(self.is_changed || busy)
-                            .on_click(move |_, window, cx| {
-                                debugger::open(connection, debugged.clone(), window, cx);
-                            }),
-                    )
-                })
-                .child(
-                    ui::button("run")
-                        .label("Run…")
+            .map(|bar| match (&self.object, self.is_changed) {
+                (None, _) => bar.child(ui::tag("Not created yet", Tone::Key, cx)),
+                (_, true) => bar.child(ui::tag("Changed", Tone::Key, cx)),
+                (Some(object), false) => bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .body()
+                        .text_color(cx.look().quiet)
+                        .child(object.kind.label()),
+                ),
+            })
+            .child(ui::gap())
+            .when_some(routine, |bar, (object, connection)| {
+                bar.child(
+                    ui::plain_button("run", "Run…")
                         .icon(IconName::Play)
-                        .small()
-                        .ghost()
-                        .disabled(self.is_changed || busy)
                         .on_click(move |_, window, cx| {
                             execute::open(connection, object.clone(), window, cx);
                         }),
                 )
             })
-            .child(
-                ui::button("preview")
-                    .label("SQL to run")
-                    .small()
-                    .ghost()
-                    .selected(self.preview)
-                    .disabled(!can_save || busy && !self.preview)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx))),
-            )
-            .when(self.object.is_some(), |bar| {
+            .when(self.preview || can_preview, |bar| {
                 bar.child(
-                    ui::button("refresh")
-                        .icon(IconName::RefreshCw)
-                        .small()
-                        .ghost()
-                        .tooltip("Read it again")
-                        .accessibility_label("Read it again")
-                        .disabled(self.is_working(cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.read(window, cx))),
+                    ui::ghost_button("preview", "SQL to run")
+                        .selected(self.preview)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)),
+                        ),
                 )
             })
+            .when(has_more, |bar| {
+                bar.child(ui::menus::more_button("more", more, cx))
+            })
             .child(
-                ui::button("save")
-                    .label(if self.object.is_some() {
-                        "Save"
-                    } else {
-                        "Create"
-                    })
-                    .small()
-                    .primary()
-                    .disabled(!can_save || busy || is_offline || self.theirs.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.save_changes(window, cx))),
+                ui::primary_button(
+                    "save",
+                    match self.object.is_some() {
+                        true => "Save",
+                        false => "Create",
+                    },
+                )
+                .disabled(!can_save || busy || is_offline || self.theirs.is_some())
+                .on_click(cx.listener(|this, _, window, cx| this.save_changes(window, cx))),
             )
     }
 
     fn conflict(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         self.theirs.as_ref()?;
-        let theme = cx.theme();
-        let button =
-            |id: &'static str, label: &'static str| ui::button(id).label(label).xsmall().outline();
+        let button = ui::plain_button;
         Some(
             h_flex()
                 .flex_shrink_0()
-                .px_3()
-                .py_1p5()
-                .gap_2()
-                .text_sm()
-                .bg(theme.warning.opacity(0.12))
-                .border_b_1()
-                .border_color(theme.warning.opacity(0.4))
+                .mx(size(12.))
+                .mb(size(8.))
+                .px(size(14.))
+                .py(size(8.))
+                .gap(size(8.))
+                .rounded(size(12.))
+                .bg(cx.look().window)
+                .body()
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .size(size(16.))
+                        .flex_shrink_0()
+                        .text_color(cx.look().warning),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -769,20 +775,8 @@ impl Focusable for DefinitionEditor {
 impl Render for DefinitionEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_text = self.baseline.is_some() || self.is_changed || self.object.is_none();
-        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
-        let message = |text: SharedString| {
-            v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_color(muted)
-                .child(text)
-        };
         let connect = |cx: &mut Context<Self>| {
-            ui::button("connect")
-                .label("Connect")
-                .outline()
+            ui::plain_button("connect", "Connect")
                 .on_click(cx.listener(|this, _, _, cx| this.connect(cx)))
         };
         let view = v_flex()
@@ -791,36 +785,33 @@ impl Render for DefinitionEditor {
             .child(self.toolbar(cx));
         if !has_text {
             return view.child(match &self.reading {
-                Reading::Offline => {
-                    message("This tab needs its connection.".into()).child(connect(cx))
+                Reading::Offline => ui::empty(
+                    Scene::Sleep,
+                    "Not connected",
+                    "This page needs its connection.",
+                )
+                .child(connect(cx))
+                .into_any_element(),
+                Reading::Failed(error) => {
+                    ui::empty(Scene::Dive, "It can't be edited", error.clone()).into_any_element()
                 }
-                Reading::Failed(error) => message(error.clone()),
-                _ => message(SharedString::default()).child(Spinner::new()),
+                _ => v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child(Spinner::new())
+                    .into_any_element(),
             });
         }
-        let line = || {
-            h_flex()
-                .flex_shrink_0()
-                .px_3()
-                .py_1p5()
-                .gap_2()
-                .text_sm()
-                .border_b_1()
-                .border_color(border)
-        };
-        let offline = matches!(self.reading, Reading::Offline).then(|| {
-            line()
-                .text_color(muted)
-                .child(div().flex_1().child("Saving needs the connection."))
-        });
-        let offline = offline.map(|line| line.child(connect(cx).xsmall()));
+        let offline = matches!(self.reading, Reading::Offline)
+            .then(|| ui::banner_with("Saving needs the connection.", false, connect(cx), cx));
         let failed = match &self.reading {
             Reading::Failed(error) => Some(ui::banner(error.clone(), true, cx)),
             _ => None,
         };
         let runner = self.runner.read(cx);
         let news = (runner.is_running() || runner.error().is_some())
-            .then(|| line().child(self.runner.clone()));
+            .then(|| div().px(size(12.)).pb(size(8.)).child(self.runner.clone()));
         let editor = Editor::new(&self.editor)
             .readonly(self.is_locked(cx))
             .h(relative(1.))
@@ -832,11 +823,15 @@ impl Render for DefinitionEditor {
             .children(news)
             .child(div().flex_1().min_h_0().map(|body| {
                 match self.preview {
-                    true => body.child(
-                        v_resizable("definition-panels")
-                            .child(resizable_panel().child(editor))
-                            .child(resizable_panel().size(px(260.)).child(self.pane.clone())),
-                    ),
+                    true => {
+                        body.child(
+                            v_resizable("definition-panels")
+                                .child(resizable_panel().child(editor))
+                                .child(resizable_panel().size(px(260.)).child(
+                                    div().size_full().p(size(12.)).child(self.pane.clone()),
+                                )),
+                        )
+                    }
                     false => body.child(editor),
                 }
             }))
