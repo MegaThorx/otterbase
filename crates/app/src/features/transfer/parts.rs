@@ -331,6 +331,8 @@ pub fn rows_view(
                 .flex_shrink_0()
                 .w(whole)
                 .min_w_full()
+                // The bar for scrolling lies there.
+                .pb(size(8.))
                 .child(head)
                 .children(body),
         ),

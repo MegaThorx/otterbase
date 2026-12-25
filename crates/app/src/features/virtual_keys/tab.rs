@@ -23,7 +23,7 @@ use crate::{
         catalogs::CatalogEvent,
         links::{self, LinksEvent},
     },
-    ui::{self, ActiveLook as _, Letters as _, size},
+    ui::{self, ActiveLook as _, Letters as _, menus::Entry, size},
 };
 
 /// How tall a line is.
@@ -500,6 +500,7 @@ impl Render for VirtualKeys {
         let likely: Vec<VirtualKey> = likely.map(|proposal| proposal.key.clone()).collect();
         let look = *cx.look();
         let are_all_likely = likely.iter().all(|key| self.chosen.contains(key));
+        let page = cx.weak_entity();
         let bar = ui::bar()
             .child(
                 div()
@@ -528,28 +529,8 @@ impl Render for VirtualKeys {
                         .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                 )
             })
-            .when(!are_all_likely, |bar| {
-                bar.child(
-                    ui::ghost_button("likely", "Choose all likely ones").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.chosen = likely.iter().cloned().collect();
-                            cx.notify();
-                        },
-                    )),
-                )
-            })
             .when(count > 0, |bar| {
                 bar.child(
-                    ui::ghost_button("check-chosen", "Check chosen")
-                        .disabled(!is_open)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let order = this.proposals.iter().map(|p| p.key.clone());
-                            let chosen: Vec<_> =
-                                order.filter(|key| this.chosen.contains(key)).collect();
-                            this.check(chosen, cx);
-                        })),
-                )
-                .child(
                     ui::plain_button(
                         "add-chosen",
                         format!("Use {}", ui::count(count, "key", "keys")),
@@ -569,6 +550,35 @@ impl Render for VirtualKeys {
                             });
                         }
                     })),
+            })
+            .when(!are_all_likely || count > 0, |bar| {
+                bar.child(ui::menus::more_button(
+                    "more",
+                    move |_, _| {
+                        let (page, likely) = (page.clone(), likely.clone());
+                        let choose = Entry::new("Choose all likely ones", "keys", {
+                            let page = page.clone();
+                            move |_, cx| {
+                                let _ = page.update(cx, |this, cx| {
+                                    this.chosen = likely.iter().cloned().collect();
+                                    cx.notify();
+                                });
+                            }
+                        });
+                        let check = Entry::new("Check chosen", "keys", move |_, cx| {
+                            let _ = page.update(cx, |this, cx| {
+                                let order = this.proposals.iter().map(|p| p.key.clone());
+                                let chosen: Vec<_> =
+                                    order.filter(|key| this.chosen.contains(key)).collect();
+                                this.check(chosen, cx);
+                            });
+                        });
+                        let choose = (!are_all_likely).then_some(choose);
+                        let check = (count > 0 && is_open).then_some(check);
+                        choose.into_iter().chain(check).collect()
+                    },
+                    cx,
+                ))
             });
         v_flex()
             .size_full()

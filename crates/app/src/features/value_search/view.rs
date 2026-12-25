@@ -229,7 +229,7 @@ impl Document for SearchView {
             selected: None,
             searched: None,
             results: UniformListScrollHandle::new(),
-            results_focus: cx.focus_handle(),
+            results_focus: cx.focus_handle().tab_stop(true),
             job: None,
             summary: SharedString::default(),
             error: None,
@@ -295,11 +295,13 @@ fn hit_menu(connection: Uuid, hit: &SearchHit) -> Vec<Entry> {
     let open = Entry::new("Open row", "open", move |window, cx| {
         open_row(connection, &opened, window, cx);
     });
-    let copy = hit.matches.iter().map(|(name, value)| {
+    let copy = hit.matches.iter().enumerate().map(|(ix, (name, value))| {
         let value = value.clone();
-        Entry::new(format!("Copy {name}"), "copy", move |_, cx| {
+        let entry = Entry::new(format!("Copy {name}"), "copy", move |_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-        })
+        });
+        // The menu stays short.
+        if ix < 5 { entry } else { entry.rare() }
     });
     std::iter::once(open).chain(copy).collect()
 }
