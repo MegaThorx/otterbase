@@ -1,12 +1,17 @@
 # Builds, tests, and packs Otterbase for every system. The packages of the main
 # branch, and of runs that are started by hand, stay next to the run for two weeks.
 # Only a tag such as v0.1.0 publishes them, once everything has passed.
+#
+# The libraries take far longer to compile than Otterbase itself. So what the main
+# branch has compiled of them is kept, until Cargo.lock or the compiler changes.
 name: Build
 
 on:
   push:
     branches: [main]
     tags: ["v*"]
+    # Tags are built in any case.
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
   workflow_dispatch:
 
@@ -19,9 +24,23 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  AWS_LC_SYS_PREBUILT_NASM: 1
+  # Nobody runs a debugger here, and without this there is less to keep.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  # The compiled libraries, but nothing of Otterbase. Some look at the times of
+  # their own sources, so these are kept too.
+  KEPT: |
+    ~/.cargo/registry/index
+    ~/.cargo/registry/cache
+    ~/.cargo/registry/src/*/*-sys-*
+    target/debug/build/*
+    target/release/build/*
+    !target/debug/build/otterbase*
+    !target/release/build/otterbase*
 
 jobs:
-  build:
+  test:
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +50,7 @@ jobs:
           - os: macos-15
           - os: windows-2025
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -45,17 +64,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev squashfs-tools
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
 
       # As rust-toolchain.toml says.
       - run: rustup show active-toolchain || rustup toolchain install
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: kept
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-          key: cargo-${{ hashFiles('Cargo.lock') }}
+          path: ${{ env.KEPT }}
+          key: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
 
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
@@ -104,14 +123,19 @@ jobs:
           echo "OTTERBASE_TEST_KEYCHAIN=yes" >>"$GITHUB_ENV"
 
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-        env:
-          AWS_LC_SYS_PREBUILT_NASM: 1
+
+      - run: cargo test --workspace --locked --no-run
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.kept.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.KEPT }}
+          key: ${{ steps.kept.outputs.cache-primary-key }}
 
       - name: Tests
         run: cargo test --workspace --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/tests.log"
         timeout-minutes: 60
         env:
-          AWS_LC_SYS_PREBUILT_NASM: 1
           # The real launchd and Task Scheduler, on a computer that is thrown away.
           OTTERBASE_TEST_JOBS: yes
 
@@ -130,10 +154,51 @@ jobs:
             on && $0 != "" && lines++ < 25 { gsub(/%/, "%25"); text = text $0 "%0A" }
             END { show(); if (slow ~ /[^ ]/) print "::error::Never ended: " slow }'
 
+  # Beside the tests, not after them, as it compiles everything in another way.
+  pack:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # An old one, so that the program also runs on older systems.
+          - os: ubuntu-22.04
+          - os: macos-15
+          - os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Libraries for the window
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev squashfs-tools
+
+      # As rust-toolchain.toml says.
+      - run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: kept
+        with:
+          path: ${{ env.KEPT }}
+          key: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.job }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+
       - name: Pack
         run: scripts/package
-        env:
-          AWS_LC_SYS_PREBUILT_NASM: 1
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.kept.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.KEPT }}
+          key: ${{ steps.kept.outputs.cache-primary-key }}
 
       - name: Try what was packed
         run: |
@@ -175,7 +240,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [test, pack]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
