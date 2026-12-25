@@ -252,6 +252,7 @@ impl Render for PairForm {
             div().body().child(name).into_any_element()
         };
         let head = ui::list_head(cx)
+            .rounded_t(size(14.))
             .child(div().w(size(40.)).child("Key"))
             .child(div().flex_1().child("Column"))
             .child(div().w(size(260.)).child("Compared with"));

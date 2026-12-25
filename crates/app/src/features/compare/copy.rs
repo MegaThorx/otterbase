@@ -650,7 +650,7 @@ impl CopyPage {
             .gap(size(12.))
             .pb(size(10.))
             .body()
-            .child(div().part_title().child("How"))
+            .child(h_flex().min_h(size(32.)).part_title().child("How"))
             .child(choice(
                 "If a table is there",
                 self.if_there
@@ -710,6 +710,7 @@ impl CopyPage {
         let keeps_table = planned.is_some_and(|planned| planned.keeps_table);
         let (first, second, third) = (size(200.), size(150.), size(180.));
         let head = ui::list_head(cx)
+            .rounded_t(size(14.))
             .child(div().w(first).flex_shrink_0().child("Column"))
             .child(div().w(second).flex_shrink_0().child("Type here"))
             .child(div().w(third).flex_shrink_0().child("Type there"))
@@ -1006,12 +1007,14 @@ impl Render for CopyPage {
         };
         let title = h_flex()
             .flex_shrink_0()
+            .min_h(size(32.))
             .child(div().part_title().child("Tables"))
             .child(ui::gap())
             .child(tick("all", "Tick all", true, cx))
             .child(tick("none", "Tick none", false, cx));
         let cell = |width: f32| div().w(size(width)).flex_shrink_0();
         let head = ui::list_head(cx)
+            .rounded_t(size(14.))
             .gap(size(9.))
             // Below it, there is the box, and the icon.
             .child(div().flex_1().pl(size(50.)).child("Table"))

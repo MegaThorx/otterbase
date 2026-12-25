@@ -488,7 +488,8 @@ impl Render for Side {
                         div()
                             .map(|this| grow(this, 2.))
                             .flex_basis(px(0.))
-                            .min_w_0()
+                            // “All schemas” fits.
+                            .min_w(size(122.))
                             .child(self.schema.field("Schema")),
                     ),
                 false => row.child(div().flex_1().min_w_0().child(self.file.clone())),

@@ -284,7 +284,6 @@ impl TableDelegate for DiffRows {
                 .min_w_0()
                 .truncate()
                 .when(value.is_none(), |text| text.italic().text_color(quiet))
-                .when(state == State::Different, |text| text.text_color(quiet))
                 .child(short(value)),
         )
         .into_any_element()

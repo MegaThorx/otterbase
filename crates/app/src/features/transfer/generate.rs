@@ -709,6 +709,7 @@ impl Render for GenerateForm {
             );
         let rows: Vec<_> = (0..self.lines.len()).map(|ix| self.row(ix, cx)).collect();
         let head = ui::list_head(cx)
+            .rounded_t(size(14.))
             .child(div().w(size(COLUMN)).flex_shrink_0().child("Column"))
             .child(div().w(size(KIND)).flex_shrink_0().child("Filled with"))
             .child(ui::gap())

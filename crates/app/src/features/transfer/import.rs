@@ -1206,6 +1206,7 @@ impl ImportForm {
         let is_new = self.details.is_none();
         let lines: Vec<_> = (0..self.lines.len()).map(|ix| self.line(ix, cx)).collect();
         let head = ui::list_head(cx)
+            .rounded_t(size(14.))
             .child(div().w(size(FROM)).flex_shrink_0().child("In the file"))
             .child(div().flex_1().child("Column"))
             .when(is_new, |head| {

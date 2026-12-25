@@ -1062,6 +1062,7 @@ impl RowsPage {
                 .child(text)
         };
         let head = ui::list_head(cx)
+            .rounded_t(size(14.))
             .px_0()
             .gap_0()
             .child(

@@ -8,7 +8,7 @@ use gpui_kit::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _,
         checkbox::Checkbox,
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         list::{ListDelegate, ListItem, ListState},
         scroll::ScrollableElement as _,
         spinner::Spinner,
@@ -44,7 +44,21 @@ pub fn row(label: impl Into<SharedString>, field: impl IntoElement) -> Div {
 }
 
 pub fn input(label: &'static str, state: &Entity<InputState>) -> Div {
-    row(label, Input::new(state).aria_label(label))
+    let state = state.clone();
+    row(label, Field { label, state })
+}
+
+/// Finds its color by itself, so that [`input`] can be called without `cx`.
+#[derive(IntoElement)]
+struct Field {
+    label: &'static str,
+    state: Entity<InputState>,
+}
+
+impl RenderOnce for Field {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        ui::field(&self.state, cx).aria_label(self.label)
+    }
 }
 
 /// In line with the fields.
@@ -78,7 +92,7 @@ pub fn heading(text: impl Into<SharedString>) -> Div {
 pub fn content_height(window: &Window) -> Pixels {
     // Its title, its buttons, and what is around them.
     let around = size(142.).to_pixels(window.rem_size()) + px(34.);
-    (window.viewport_size().height - around).max(px(280.))
+    (ui::room(window).height - around).max(px(280.))
 }
 
 /// The options of a drawer on the left, and what they are about on the right.
@@ -104,10 +118,21 @@ pub fn two_columns(
                     left.id("options")
                         .w(size(width))
                         .flex_shrink_0()
+                        // Room for the line around the field with the focus.
+                        .p(px(3.))
+                        .m(px(-3.))
                         .gap(size(10.))
                         .overflow_y_scroll(),
                 )
-                .child(right.flex_1().min_w_0().min_h_0().gap(size(8.))),
+                .child(
+                    right
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .pt(px(3.))
+                        .mt(px(-3.))
+                        .gap(size(8.)),
+                ),
         )
         .children(error.map(|error| problem(Some(error), cx).flex_shrink_0()))
 }
@@ -471,7 +496,7 @@ impl Render for PathField {
             .gap(size(4.))
             .child(
                 div().flex_1().min_w_0().child(
-                    Input::new(&self.input)
+                    ui::field(&self.input, cx)
                         .aria_label(self.label)
                         .list(&self.names),
                 ),
