@@ -156,6 +156,12 @@ impl Dashboard {
         });
         let (throughput, per_second) = self.server.read(cx).terms().throughput;
         let unknown = || "–".to_owned();
+        // The version is in the status bar, too, but not that it is a copy.
+        let copies = overview.and_then(|overview| match overview {
+            overview if !overview.sources.is_empty() => Some("replica"),
+            overview if overview.is_standby => Some("standby"),
+            _ => None,
+        });
         let tiles = [
             (
                 "Connections",
@@ -201,29 +207,21 @@ impl Dashboard {
                     let mut words = overview.version.split([' ', '-']);
                     words.next().unwrap_or_default().to_owned()
                 }),
-                match overview {
-                    Some(overview) if !overview.sources.is_empty() => "replica".into(),
-                    Some(overview) if overview.is_standby => "standby".into(),
-                    // `11.8.2-MariaDB`
-                    Some(overview) => {
-                        let mut parts = overview.version.split('-').skip(1);
-                        let is_name = |part: &&str| part.chars().all(char::is_alphabetic);
-                        parts.next().filter(is_name).unwrap_or_default().to_owned()
-                    }
-                    None => String::new(),
-                },
+                copies.unwrap_or_default().to_owned(),
                 false,
             ),
             (
                 "Running for",
-                overview.map_or_else(unknown, |overview| age(overview.uptime)),
+                overview.map_or_else(unknown, |overview| about(overview.uptime)),
                 String::new(),
                 false,
             ),
         ];
         let look = *cx.look();
+        let tiles = tiles.into_iter();
+        let tiles = tiles.filter(|(name, ..)| *name != "Version" || copies.is_some());
         h_flex().flex_shrink_0().gap(size(12.)).children(tiles.map(
-            |(name, value, more, is_bad)| {
+            move |(name, value, more, is_bad)| {
                 v_flex()
                     .flex_1()
                     .min_w(size(104.))
@@ -240,7 +238,7 @@ impl Dashboard {
                     )
                     .child(
                         h_flex()
-                            .items_baseline()
+                            .items_end()
                             .gap(size(6.))
                             .overflow_hidden()
                             .child(
@@ -252,7 +250,14 @@ impl Dashboard {
                                     .when(is_bad, |this| this.text_color(look.danger))
                                     .child(value),
                             )
-                            .child(div().truncate().body().text_color(look.quiet).child(more)),
+                            .child(
+                                div()
+                                    .pb(size(4.))
+                                    .whitespace_nowrap()
+                                    .body()
+                                    .text_color(look.quiet)
+                                    .child(more),
+                            ),
                     )
             },
         ))
@@ -502,6 +507,17 @@ fn chart(panel: &Panel, moments: &VecDeque<Moment>) -> Chart {
         range: panel.range,
         from_zero: true,
         ..Chart::default()
+    }
+}
+
+/// In the largest unit that fits. Nobody needs the seconds of a server's age.
+fn about(seconds: f64) -> String {
+    let whole = seconds.max(0.) as usize;
+    match whole {
+        0..60 => ui::count(whole, "second", "seconds"),
+        60..3600 => format!("{} min", whole / 60),
+        3600..86400 => ui::count(whole / 3600, "hour", "hours"),
+        _ => ui::count(whole / 86400, "day", "days"),
     }
 }
 

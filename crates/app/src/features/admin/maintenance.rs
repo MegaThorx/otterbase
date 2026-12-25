@@ -508,12 +508,14 @@ impl Maintenance {
     }
 }
 
+type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Something to do, on a button or in a menu.
 #[derive(Clone)]
 struct Action {
     label: &'static str,
     group: &'static str,
-    run: Rc<dyn Fn(&mut Window, &mut App)>,
+    run: Run,
 }
 
 impl Action {
@@ -722,7 +724,7 @@ struct Options {
 }
 
 /// Several tables need a statement each where the server takes only one.
-fn statements(
+pub(super) fn statements(
     connection: Uuid,
     task: &MaintenanceTask,
     target: Option<&MaintenanceTarget>,

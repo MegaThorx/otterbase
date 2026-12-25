@@ -828,3 +828,55 @@ fn accounts_of_mysql_8(cx: &mut TestAppContext) {
 fn accounts_of_mariadb(cx: &mut TestAppContext) {
     accounts_of_mysql(1, cx);
 }
+
+#[gpui_kit::test]
+fn the_waiting_are_a_view_of_the_sessions(cx: &mut TestAppContext) {
+    let Some(mut setup) = Setup::start(cx) else {
+        return;
+    };
+    // Whoever saved a tab with the locks gets it back, under the same tab.
+    assert_eq!(Section::Locks.tab(), Section::Sessions);
+    let tab = setup.open(Section::Locks);
+    let section = |setup: &mut Setup| setup.app.update(|_, cx| tab.read(cx).section);
+    assert_eq!(section(&mut setup), Section::Locks);
+    setup.app.pass(Duration::from_millis(100));
+    setup.app.click_label_in("sessions-view", "All");
+    assert_eq!(section(&mut setup), Section::Sessions);
+    setup.app.click_label_in("sections", "Maintenance");
+    assert_eq!(section(&mut setup), Section::Maintenance);
+    setup.app.click_label_in("sections", "Sessions");
+    assert_eq!(section(&mut setup), Section::Sessions);
+    let tabs = setup.app.update(|_, cx| shell::contents(cx).len());
+    assert_eq!(tabs, 1);
+}
+
+#[gpui_kit::test]
+fn chosen_tables_are_looked_after_together(cx: &mut TestAppContext) {
+    let Some(mut setup) = Setup::start(cx) else {
+        return;
+    };
+    for name in ["app_first", "app_second"] {
+        setup.sql(&format!(
+            "drop table if exists {name}; create table {name} as select generate_series(1, 9) n"
+        ));
+    }
+    let names = ["app_first", "app_second"].map(|name| ObjectName::new("public", name));
+    let target = MaintenanceTarget::Tables(names.to_vec());
+    let task = MaintenanceTask::Analyze;
+    let id = setup.id;
+    // This server takes one table at a time.
+    let statements = setup
+        .app
+        .update(|_, cx| maintenance::statements(id, &task, Some(&target), cx));
+    assert_eq!(statements.len(), 2);
+    setup
+        .app
+        .update(|window, cx| maintenance::ask(id, task, Some(target), window, cx));
+    setup.wait_for_dialog(true);
+    setup.click("ok");
+    setup.wait_for(
+        "select count(*) = 2 from pg_class where relname in ('app_first', 'app_second') \
+         and reltuples = 9",
+    );
+    setup.sql("drop table app_first, app_second");
+}

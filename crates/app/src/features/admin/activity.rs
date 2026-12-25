@@ -330,8 +330,9 @@ impl ActivityView {
             })
         };
         let wanted = session.wanted.as_ref().map(|wanted| {
-            let waiting = wanted.waiting.map(age).unwrap_or_default();
-            format!("{} on {} {waiting}", wanted.mode, wanted.object)
+            let waiting = wanted.waiting.map(|time| format!(", for {}", age(time)));
+            let waiting = waiting.unwrap_or_default();
+            format!("{} on {}{waiting}", wanted.mode, wanted.object)
         });
         let facts = [
             fact("connected", session.age.map(age).unwrap_or_default()),
@@ -380,7 +381,13 @@ impl ActivityView {
                                 }
                             }),
                     )
-                    .child(ui::copy_button("copy", sql))
+                    .child(
+                        ui::icon_button("copy", IconName::Copy, "Copy", cx).on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(sql.clone()));
+                            },
+                        ),
+                    )
             }))
     }
 

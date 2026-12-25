@@ -20,7 +20,10 @@ use super::{
 };
 use crate::{
     registry::{Document, DocumentEvent, Saved},
-    state::State,
+    state::{
+        State,
+        connections::{ConnectionState, ConnectionsEvent},
+    },
     ui::{self, Scene, menus::Entry},
 };
 
@@ -59,6 +62,10 @@ impl Document for Administration {
         let id = saved.connection.unwrap_or_default();
         let server = cx.new(|cx| Server::new(id, cx));
         cx.observe(&server, |_, _, cx| cx.notify()).detach();
+        // The connection can also be opened from elsewhere.
+        let connections = State::global(cx).connections.clone();
+        cx.subscribe(&connections, |_, _, _: &ConnectionsEvent, cx| cx.notify())
+            .detach();
         Self {
             connection: saved.connection,
             section,
@@ -221,7 +228,8 @@ impl Administration {
         let connections = State::global(cx).connections.read(cx);
         let name = connections.profile(server.id);
         let name = name.map_or_else(String::new, |profile| profile.name.clone());
-        if server.is_opening() {
+        let is_connecting = connections.state(server.id) == ConnectionState::Connecting;
+        if is_connecting || server.is_opening() {
             return ui::empty(Scene::Pair, format!("Connecting to {name}…"), "");
         }
         let problem = server.problem().unwrap_or_default();
