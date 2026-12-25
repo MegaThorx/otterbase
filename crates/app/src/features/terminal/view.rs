@@ -15,7 +15,11 @@ use super::{
     screen::ScreenElement,
     session::{Screen, Session},
 };
-use crate::{registry::commands, shell, ui::ActiveLook as _};
+use crate::{
+    registry::commands,
+    shell,
+    ui::{self, ActiveLook as _},
+};
 
 pub const CONTEXT: &str = "Terminal";
 const PADDING: Pixels = px(14.);
@@ -510,6 +514,7 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .size_full()
             .p(PADDING)
+            .rounded(ui::size(14.))
             .bg(cx.look().field)
             .child(ScreenElement(cx.entity()))
             .vertical_scrollbar(&self.scroll)

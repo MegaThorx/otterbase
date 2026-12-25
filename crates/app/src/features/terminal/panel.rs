@@ -282,7 +282,10 @@ impl Terminals {
                 "Statements typed here run without a warning. The session starts read-only, but \
                  can be told otherwise."
             }
-            false => "Statements typed here run without a warning, even on production.",
+            false if open.environment == Environment::Production => {
+                "Statements typed here run without a warning, even on production."
+            }
+            false => "Statements typed here run without a warning.",
         };
         let line = h_flex()
             .flex_shrink_0()
