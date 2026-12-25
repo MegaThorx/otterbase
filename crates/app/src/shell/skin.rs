@@ -28,7 +28,7 @@ use gpui_kit::{
 use super::{documents, groups, tool_panel};
 use crate::{
     registry::{Registry, commands},
-    state::State,
+    state::{State, connections::ConnectionState},
     ui::{self, ActiveLook as _, DragPreview, Letters as _, Scene, size},
 };
 
@@ -300,14 +300,24 @@ fn has_connections(cx: &App) -> bool {
     connections.profiles().next().is_some()
 }
 
+/// The name of a connection that is being opened.
+fn connecting(cx: &App) -> Option<SharedString> {
+    let connections = State::global(cx).connections.read(cx);
+    let mut profiles = connections.profiles();
+    profiles
+        .find(|profile| connections.state(profile.id) == ConnectionState::Connecting)
+        .map(|profile| profile.name.clone().into())
+}
+
 /// The middle without any tab.
 fn nothing_open(cx: &App) -> impl IntoElement + use<> {
     let run = |id: &'static str| {
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| commands::run(id, window, cx)
     };
     let has_connections = has_connections(cx);
-    let page = match has_connections {
-        true => ui::empty(
+    let page = match (connecting(cx), has_connections) {
+        (Some(name), _) => ui::empty(Scene::Pair, format!("Connecting to {name}…"), ""),
+        (None, true) => ui::empty(
             Scene::Sleep,
             "No open tabs",
             "Open a table on the left, or write a query.",
@@ -317,7 +327,7 @@ fn nothing_open(cx: &App) -> impl IntoElement + use<> {
                 .icon(IconName::Plus)
                 .on_click(run("query.new")),
         ),
-        false => ui::welcome()
+        (None, false) => ui::welcome()
             .child(
                 ui::primary_button("welcome-add", "Add connection")
                     .icon(IconName::Plus)
