@@ -190,7 +190,8 @@ menu entry, comes for free. Tools stay at the sides and documents in
 the middle, wherever they are dropped. The names of those at the bottom always stand below the sheet if
 they are in `OFFERED` (`registry/tools.rs`). Any other tool, such as usages, only shows up once something
 asked for it. The user may move a tool to another side, so use `shell::show_tool`
-and `shell::tool` instead of assuming a place.
+and `shell::tool` instead of assuming a place. None of them is named on the start page
+without a connection, unless one is open or its `is_busy` says that something goes on in it.
 
 ### Entry in the object tree's context menu
 
@@ -201,7 +202,9 @@ registry.tree_action(TreeAction::new("Copy name", "3 copy", applies, run));
 `applies` and `run` get a `TreeNode`: a connection, an object of its catalog, or a folder of
 connections, which has no connection. The command palette offers it for the selected object, too.
 `.on_double_click()` also runs it on a double click; the first that applies wins. `.rare()` puts it
-behind “More”, and `.danger()` makes it red and the last one. See [Menus](#menus).
+behind “More”, `.rare_on_tables()` does so only for tables and views, and `.danger()` makes it red and the
+last one. If “More” gets too long, its entries go into lists by their group, see `section` in
+`object_tree/view.rs`. See [Menus](#menus).
 
 ### Setting
 
@@ -311,7 +314,8 @@ entries.push(Entry::new("Drop…", "drop", drop).danger());
 ```
 
 `fill` keeps to seven entries, moves `.rare()` ones and what is too much behind “More”, puts lines between
-groups, and red ones last. Leave out what can't work instead of graying it out; `Entry::command` returns
+groups, and red ones last. “More” isn't longer either: entries with the same `section` get a list of their
+own then. One that is both rare and dangerous is red at the end of “More”. Leave out what can't work instead of graying it out; `Entry::command` returns
 `None` by itself if the command doesn't work here. `Entry::list` opens a list next to it, such as formats.
 Every menu gets as tall as the window and scrolls beyond that, so don't limit one yourself.
 

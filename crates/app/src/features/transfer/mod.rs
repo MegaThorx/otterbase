@@ -61,12 +61,9 @@ pub fn register(registry: &mut Registry) {
         )
         .rare(),
     );
-    registry.tree_action(TreeAction::new(
-        "Back up…",
-        "6 backup",
-        can_back_up,
-        back_up,
-    ));
+    registry.tree_action(
+        TreeAction::new("Back up…", "6 backup", can_back_up, back_up).rare_on_tables(),
+    );
     registry.tree_action(
         TreeAction::new(
             "Restore…",

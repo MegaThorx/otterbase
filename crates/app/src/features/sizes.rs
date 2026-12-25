@@ -30,7 +30,7 @@ pub fn register(registry: &mut Registry) {
     registry.document::<Sizes>();
     registry.tree_action(TreeAction::new(
         "Table and index sizes",
-        "1 open",
+        "2 view",
         |node, _| matches!(node, TreeNode::Object { object, .. } if object.kind == ObjectKind::Schema),
         |node, window, cx| {
             if let TreeNode::Object { connection, object } = node {

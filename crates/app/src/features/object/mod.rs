@@ -48,12 +48,15 @@ pub fn register(registry: &mut Registry) {
         |node, _| has_overview(node),
         |node, window, cx| open_node(node, Page::Overview, window, cx),
     ));
-    registry.tree_action(TreeAction::new(
-        "Show DDL",
-        "1 open",
-        |node, _| matches!(node, TreeNode::Object { .. }),
-        |node, window, cx| open_node(node, Page::Ddl, window, cx),
-    ));
+    registry.tree_action(
+        TreeAction::new(
+            "Show DDL",
+            "1 open",
+            |node, _| matches!(node, TreeNode::Object { .. }),
+            |node, window, cx| open_node(node, Page::Ddl, window, cx),
+        )
+        .rare_on_tables(),
+    );
     // Whatever has no better action of its own.
     registry.default_tree_action(TreeAction::new(
         "Open details",

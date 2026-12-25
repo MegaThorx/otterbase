@@ -31,7 +31,8 @@ pub fn register(registry: &mut Registry) {
     let mut add = |title: &'static str, group: &'static str, applies, run| {
         let mut action = TreeAction::new(title, group, applies, run);
         action.danger = group == "9 remove";
-        action.rare = group == "8 edit" || RARE.contains(&title);
+        // Next to “Drop…” it would be too easy to hit.
+        action.rare = group == "8 edit" || title == "Delete all rows…" || RARE.contains(&title);
         registry.tree_action(action);
     };
     add(

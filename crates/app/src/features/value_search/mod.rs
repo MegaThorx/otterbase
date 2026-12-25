@@ -39,7 +39,7 @@ pub fn register(registry: &mut Registry) {
     registry.tree_action(
         TreeAction::new(
             "Search in tables",
-            "1 open",
+            "2 view",
             |node, cx| match node {
                 TreeNode::Connection(id) => can_search(*id, cx),
                 TreeNode::Object { connection, object } => {

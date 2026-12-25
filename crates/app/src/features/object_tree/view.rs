@@ -17,6 +17,8 @@ use gpui_kit::{
     *,
 };
 
+use otterbase_core::catalog::ObjectKind;
+
 use super::{
     ObjectTree, SYSTEM, drag,
     hint::{Drawn, Hint},
@@ -349,7 +351,21 @@ pub fn actions(node: &TreeNode, menu: PopupMenu, window: &mut Window, cx: &mut A
     menus::fill(menu, entries(node, cx), window, cx)
 }
 
-fn entries(node: &TreeNode, cx: &App) -> Vec<Entry> {
+/// Where an entry goes if “More” gets too long.
+fn section(group: &str) -> Option<&'static str> {
+    Some(match group {
+        "2 view" => "View",
+        "1 virtual" | "4 new" => "New",
+        "3 copy" | "8 edit" => "Edit",
+        "5 transfer" | "5b compare" | "6 backup" => "Data",
+        "5 admin" | "6 privileges" => "Maintenance",
+        _ => return None,
+    })
+}
+
+pub(super) fn entries(node: &TreeNode, cx: &App) -> Vec<Entry> {
+    let is_table = matches!(node, TreeNode::Object { object, .. }
+        if matches!(object.kind, ObjectKind::Relation(_)));
     let actions = Registry::global(cx).tree_actions.iter();
     let mut actions: Vec<_> = actions
         .filter(|action| (action.applies)(node, cx))
@@ -361,7 +377,8 @@ fn entries(node: &TreeNode, cx: &App) -> Vec<Entry> {
         let mut entry = Entry::new(action.title, action.group, move |window, cx| {
             run(&node, window, cx)
         });
-        entry.rare = action.rare;
+        entry.rare = action.rare || (is_table && action.rare_on_tables);
+        entry.section = section(action.group);
         entry.danger = action.danger;
         entry
     });

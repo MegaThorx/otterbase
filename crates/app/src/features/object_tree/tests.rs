@@ -15,6 +15,7 @@ use crate::{
     shell,
     state::{State, connections::ConnectionState},
     tests::{TestApp, connect},
+    ui::menus::outline,
 };
 
 const ID: Uuid = Uuid::from_u128(1);
@@ -538,4 +539,33 @@ fn only_long_names_have_a_tooltip(cx: &mut TestAppContext) {
         window.within("rows").hover(long_row, cx);
         window.within("rows").right_click(long_row, cx);
     }));
+}
+
+#[gpui_kit::test]
+fn the_menu_of_a_table_is_short(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let Some(connection) = connect(&mut app) else {
+        return;
+    };
+    let node = TreeNode::Object {
+        connection,
+        object: relation("orders"),
+    };
+    let titles = app.update(|_, cx| outline(super::view::entries(&node, cx)));
+    let top = titles.iter().filter(|title| !title.starts_with(' '));
+    assert_eq!(
+        top.collect::<Vec<_>>(),
+        [
+            "Open data",
+            "Design table",
+            "Overview",
+            "Export…",
+            "More",
+            "Drop…"
+        ],
+        "{titles:#?}"
+    );
+    for title in ["Show DDL", "Delete all rows…"] {
+        assert!(titles.contains(&format!("  {title}")), "{titles:#?}");
+    }
 }

@@ -23,22 +23,28 @@ pub fn register(registry: &mut Registry) {
             }
         },
     ));
-    registry.tree_action(TreeAction::new(
-        "Refresh",
-        "2 view",
-        |node, _| {
-            is_kind(node, |kind| {
-                kind == ObjectKind::Schema || kind.is_in_schema()
-            })
-        },
-        refresh,
-    ));
-    registry.tree_action(TreeAction::new(
-        "Copy name",
-        "3 copy",
-        |node, _| matches!(node, TreeNode::Object { .. }),
-        |node, _, cx| copy_name(node, cx),
-    ));
+    registry.tree_action(
+        TreeAction::new(
+            "Refresh",
+            "2 view",
+            |node, _| {
+                is_kind(node, |kind| {
+                    kind == ObjectKind::Schema || kind.is_in_schema()
+                })
+            },
+            refresh,
+        )
+        .rare_on_tables(),
+    );
+    registry.tree_action(
+        TreeAction::new(
+            "Copy name",
+            "3 copy",
+            |node, _| matches!(node, TreeNode::Object { .. }),
+            |node, _, cx| copy_name(node, cx),
+        )
+        .rare_on_tables(),
+    );
     registry.command(
         Command::new(
             "object.copy_name",

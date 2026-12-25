@@ -34,6 +34,8 @@ pub struct TreeAction {
     pub on_double_click: bool,
     /// Behind “More”, see [`Entry`](crate::ui::menus::Entry).
     pub rare: bool,
+    /// The same, but only for tables, which have more entries than all others.
+    pub rare_on_tables: bool,
     /// Can't be undone.
     pub danger: bool,
     /// Whether the entry is there at all for this row.
@@ -53,6 +55,7 @@ impl TreeAction {
             group,
             on_double_click: false,
             rare: false,
+            rare_on_tables: false,
             danger: false,
             applies,
             run,
@@ -66,6 +69,11 @@ impl TreeAction {
 
     pub const fn rare(mut self) -> Self {
         self.rare = true;
+        self
+    }
+
+    pub const fn rare_on_tables(mut self) -> Self {
+        self.rare_on_tables = true;
         self
     }
 
