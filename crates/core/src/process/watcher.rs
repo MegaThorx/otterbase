@@ -22,7 +22,8 @@ pub fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
     let child = command.process_group(0).spawn()?;
     let id = child.id().ok_or(io::ErrorKind::NotFound)?;
     let watcher = process::Command::new("/bin/sh")
-        .args(["-c", "read -r _; kill -TERM -- \"-$0\"", &id.to_string()])
+        // Without `--`, which dash takes for a number.
+        .args(["-c", "read -r _; kill -TERM \"-$0\"", &id.to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
