@@ -113,7 +113,7 @@ async fn own_roles(session: &Session, version: Version) -> Vec<Membership> {
     let sql = match version.is_maria {
         true => {
             "select role_name, '', is_grantable, is_default = 'YES'
-from information_schema.applicable_roles where grantee = current_user()"
+from information_schema.applicable_roles where grantee = current_user() order by 1"
         }
         false => {
             "select role_name, role_host, is_grantable, is_default = 'YES'
