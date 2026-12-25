@@ -10,14 +10,22 @@ use otterbase_core::{
 use otterbase_store::Store;
 use uuid::Uuid;
 
-use super::{DiagramDocument, export::Format, open};
+use super::{
+    DiagramDocument,
+    document::{more_entries, target_entries},
+    export::Format,
+    open,
+};
 use crate::{
     features::{query::completion, usages, virtual_keys},
     registry::{Document as _, TreeNode},
     shell,
     state::{State, links},
     tests::{TestApp, connect_to},
-    ui::diagram::DiagramView,
+    ui::{
+        diagram::{DiagramView, Target, table_color},
+        menus::outline,
+    },
 };
 
 struct Tester {
@@ -383,6 +391,43 @@ fn details_search_and_files(cx: &mut TestAppContext) {
 }
 
 /// Virtual keys are only for looking at: no statement may ever know them.
+/// Saved diagrams have only the numbers of the colors.
+#[gpui_kit::test]
+fn colors_of_tables_keep_their_names(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let hues = app.update(|_, cx| [0, 2, 3].map(|color| table_color(color, cx).h * 360.));
+    let [blue, teal, yellow] = hues;
+    assert!((210. ..=250.).contains(&blue), "{blue}");
+    assert!((165. ..=195.).contains(&teal), "{teal}");
+    assert!((35. ..=60.).contains(&yellow), "{yellow}");
+}
+
+#[gpui_kit::test]
+fn menus_are_short_and_keep_everything(cx: &mut TestAppContext) {
+    let Some(mut t) = Tester::start("OTTERBASE_TEST_URL", "diagram_menus", cx) else {
+        return;
+    };
+    let document = t.open(Contents::schema(t.schema));
+    let orders = t.table("orders");
+    let targets = [
+        Target::Nothing,
+        Target::Tables(orders.clone(), vec![orders]),
+        Target::Link(t.look(&document, |view| view.graph().links[0].clone())),
+    ];
+    t.app.update(|_, cx| {
+        let this = document.downgrade();
+        let mut menus = vec![outline(more_entries(&this, cx))];
+        menus.extend(targets.map(|target| outline(target_entries(&this, &target, cx))));
+        for menu in &menus {
+            let top = menu.iter().filter(|title| !title.starts_with(' ')).count();
+            assert!((1..=7).contains(&top), "{menu:?}");
+        }
+        for title in ["Save as SVG…", "Save as PNG…", "Virtual keys…", "Rename…"] {
+            assert!(menus[0].iter().any(|entry| entry == title), "{title}");
+        }
+    });
+}
+
 #[gpui_kit::test]
 fn the_database_never_hears_of_virtual_keys(cx: &mut TestAppContext) {
     let Some(mut t) = Tester::start("OTTERBASE_TEST_URL", "diagram_secret", cx) else {

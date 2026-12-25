@@ -3,12 +3,9 @@ use std::sync::Arc;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
+        Disableable as _, Sizable as _, h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         spinner::Spinner,
-        tab::{Tab, TabBar},
         v_flex,
     },
     prelude::*,
@@ -30,7 +27,7 @@ use crate::{
     guard,
     registry::{Document, DocumentEvent, Saved},
     state::{State, notices},
-    ui::{self, ChartView},
+    ui::{self, ActiveLook as _, ChartView, Letters as _, Scene},
 };
 
 /// Rows that are read again for a chart.
@@ -274,15 +271,10 @@ impl ChartDocument {
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let bar = h_flex()
-            .flex_shrink_0()
-            .flex_wrap()
-            .p_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border);
+        let bar = ui::bar();
+        let rows = v_flex().flex_shrink_0();
         let (Some(data), Some(spec)) = (&self.data, &self.spec) else {
-            return bar;
+            return rows;
         };
         let names: Arc<Vec<SharedString>> = Arc::new(
             data.columns
@@ -312,137 +304,142 @@ impl ChartDocument {
         let this = cx.weak_entity();
         let can_stack = matches!(spec.kind, ChartKind::Bar | ChartKind::Area)
             && (spec.group.is_some() || spec.y.len() > 1);
-        bar.child(
-            TabBar::new("kind")
-                .segmented()
-                .small()
-                .selected_index(kind.unwrap_or_default())
-                .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                    let kind = ChartKind::ALL[*ix];
-                    this.change(|spec| spec.kind = kind, cx);
-                }))
-                .children(ChartKind::ALL.map(|kind| Tab::new().label(kind.name()))),
-        )
-        .child(
-            self.choice(
-                "x",
-                if spec.kind == ChartKind::Pie {
-                    "Slices"
-                } else {
-                    "Across"
-                },
-                name(spec.x, "row number"),
-                with_none
-                    .iter()
-                    .map(|ix| (*ix, name(*ix, "row number")))
-                    .collect(),
-                spec.x,
-                |spec, x| spec.x = x,
-                cx,
-            ),
-        )
-        .child(
-            ui::button("y")
-                .label(format!("Values: {values}"))
-                .small()
-                .outline()
-                .dropdown_caret(true)
-                .dropdown_menu({
-                    let names = names.clone();
-                    move |mut menu, _, _| {
-                        let item = |label: SharedString, is_on: bool, ix: Option<usize>| {
-                            let this = this.clone();
-                            PopupMenuItem::new(label)
-                                .checked(is_on)
-                                .on_click(move |_, _, cx| {
-                                    let _ = this.update(cx, |this, cx| this.toggle_value(ix, cx));
-                                })
-                        };
-                        menu = menu.item(item("count of rows".into(), y.is_empty(), None));
-                        for ix in &numbers {
-                            let label = names[*ix].clone();
-                            menu = menu.item(item(label, y.contains(ix), Some(*ix)));
+        let pick = this.clone();
+        let kinds = ui::segments(
+            "kind",
+            ChartKind::ALL.map(|kind| kind.name()),
+            kind,
+            move |ix, _, cx| {
+                let _ = pick.update(cx, |this, cx| {
+                    this.change(|spec| spec.kind = ChartKind::ALL[ix], cx);
+                });
+            },
+        );
+        let bar = bar
+            .flex_wrap()
+            .py(ui::size(8.))
+            .child(kinds)
+            .child(ui::gap())
+            .when(self.work.is_some(), |bar| bar.child(Spinner::new().small()))
+            .when(can_stack, |bar| {
+                bar.child(
+                    ui::checkbox("stacked", "Stacked")
+                        .checked(spec.stacked)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            let on = *on;
+                            this.change(|spec| spec.stacked = on, cx);
+                        })),
+                )
+            })
+            .when(self.connection.is_some() && !self.sql.is_empty(), |bar| {
+                bar.child(
+                    ui::icon_button("reload", IconName::RefreshCw, "Run it again", cx)
+                        .disabled(self.work.is_some())
+                        .tooltip(format!(
+                            "Run the statement again and draw up to {} rows",
+                            ui::grouped(ROWS)
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                )
+            })
+            .child(
+                ui::plain_button("save", "Save picture…")
+                    .icon(IconName::Download)
+                    .tooltip("As an SVG file")
+                    .on_click(cx.listener(|this, _, _, cx| this.save_file(cx))),
+            );
+        let choices = h_flex()
+            .flex_wrap()
+            .px(ui::size(20.))
+            .pb(ui::size(8.))
+            .gap_x(ui::size(20.))
+            .gap_y(ui::size(8.))
+            .child(
+                self.choice(
+                    "x",
+                    if spec.kind == ChartKind::Pie {
+                        "Slices"
+                    } else {
+                        "Across"
+                    },
+                    name(spec.x, "row number"),
+                    with_none
+                        .iter()
+                        .map(|ix| (*ix, name(*ix, "row number")))
+                        .collect(),
+                    spec.x,
+                    |spec, x| spec.x = x,
+                    cx,
+                ),
+            )
+            .child(labeled(
+                "Values",
+                ui::select_button("y", values, cx)
+                    .min_w(ui::size(150.))
+                    .dropdown_menu({
+                        let names = names.clone();
+                        move |mut menu, _, _| {
+                            let item = |label: SharedString, is_on: bool, ix: Option<usize>| {
+                                let this = this.clone();
+                                PopupMenuItem::new(label).checked(is_on).on_click(
+                                    move |_, _, cx| {
+                                        let _ =
+                                            this.update(cx, |this, cx| this.toggle_value(ix, cx));
+                                    },
+                                )
+                            };
+                            menu = menu.item(item("count of rows".into(), y.is_empty(), None));
+                            for ix in &numbers {
+                                let label = names[*ix].clone();
+                                menu = menu.item(item(label, y.contains(ix), Some(*ix)));
+                            }
+                            menu
                         }
-                        menu
-                    }
-                }),
-        )
-        .when(spec.kind != ChartKind::Pie, |bar| {
-            bar.child(self.choice(
-                "group",
-                "Color",
-                name(spec.group, "one"),
-                with_none.iter().map(|ix| (*ix, name(*ix, "one"))).collect(),
-                spec.group,
-                |spec, group| spec.group = group,
+                    }),
                 cx,
             ))
-        })
-        .when(!spec.y.is_empty() && !is_scatter, |bar| {
-            bar.child(
-                self.choice(
-                    "aggregate",
-                    "Several rows",
-                    spec.aggregate.name().to_lowercase().into(),
-                    Aggregate::ALL
-                        .map(|how| (how, how.name().to_lowercase().into()))
-                        .to_vec(),
-                    spec.aggregate,
-                    |spec, how| spec.aggregate = how,
+            .when(spec.kind != ChartKind::Pie, |bar| {
+                bar.child(self.choice(
+                    "group",
+                    "Color",
+                    name(spec.group, "one"),
+                    with_none.iter().map(|ix| (*ix, name(*ix, "one"))).collect(),
+                    spec.group,
+                    |spec, group| spec.group = group,
                     cx,
-                ),
-            )
-        })
-        .when(is_time && !is_scatter, |bar| {
-            bar.child(
-                self.choice(
-                    "bucket",
-                    "Time",
-                    spec.bucket.name().to_lowercase().into(),
-                    Bucket::ALL
-                        .map(|bucket| (bucket, bucket.name().to_lowercase().into()))
-                        .to_vec(),
-                    spec.bucket,
-                    |spec, bucket| spec.bucket = bucket,
-                    cx,
-                ),
-            )
-        })
-        .when(can_stack, |bar| {
-            bar.child(
-                ui::checkbox("stacked", "Stacked")
-                    .checked(spec.stacked)
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                        let on = *on;
-                        this.change(|spec| spec.stacked = on, cx);
-                    })),
-            )
-        })
-        .child(div().flex_1())
-        .when(self.work.is_some(), |bar| bar.child(Spinner::new().small()))
-        .when(self.connection.is_some() && !self.sql.is_empty(), |bar| {
-            bar.child(
-                ui::button("reload")
-                    .icon(IconName::RefreshCw)
-                    .small()
-                    .ghost()
-                    .disabled(self.work.is_some())
-                    .tooltip(format!(
-                        "Run the statement again and draw up to {} rows",
-                        ui::grouped(ROWS)
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-            )
-        })
-        .child(
-            ui::button("save")
-                .icon(IconName::Download)
-                .small()
-                .ghost()
-                .tooltip("Save as SVG…")
-                .accessibility_label("Save as SVG")
-                .on_click(cx.listener(|this, _, _, cx| this.save_file(cx))),
-        )
+                ))
+            })
+            .when(!spec.y.is_empty() && !is_scatter, |bar| {
+                bar.child(
+                    self.choice(
+                        "aggregate",
+                        "Several rows",
+                        spec.aggregate.name().to_lowercase().into(),
+                        Aggregate::ALL
+                            .map(|how| (how, how.name().to_lowercase().into()))
+                            .to_vec(),
+                        spec.aggregate,
+                        |spec, how| spec.aggregate = how,
+                        cx,
+                    ),
+                )
+            })
+            .when(is_time && !is_scatter, |bar| {
+                bar.child(
+                    self.choice(
+                        "bucket",
+                        "Time",
+                        spec.bucket.name().to_lowercase().into(),
+                        Bucket::ALL
+                            .map(|bucket| (bucket, bucket.name().to_lowercase().into()))
+                            .to_vec(),
+                        spec.bucket,
+                        |spec, bucket| spec.bucket = bucket,
+                        cx,
+                    ),
+                )
+            });
+        rows.child(bar).child(choices)
     }
 
     fn toggle_value(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
@@ -471,11 +468,8 @@ impl ChartDocument {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<T> {
         let this = cx.weak_entity();
-        ui::button(id)
-            .label(format!("{label}: {value}"))
-            .small()
-            .outline()
-            .dropdown_caret(true)
+        let button = ui::select_button(id, value, cx)
+            .min_w(ui::size(150.))
             .dropdown_menu(move |mut menu, _, _| {
                 for (option, name) in options.clone() {
                     let this = this.clone();
@@ -488,8 +482,19 @@ impl ChartDocument {
                     ));
                 }
                 menu
-            })
+            });
+        labeled(label, button, cx)
     }
+}
+
+/// A choice with its name before it.
+fn labeled(label: &'static str, choice: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .gap(ui::size(8.))
+        .body()
+        .child(div().text_color(cx.look().quiet).child(label))
+        .child(choice.into_any_element())
 }
 
 fn svg(chart: &Chart, title: &str, theme: &otterbase_core::chart::Theme) -> String {
@@ -554,54 +559,55 @@ impl Render for ChartDocument {
             .track_focus(&self.focus)
             .child(self.controls(cx))
             .children(error);
-        let theme = cx.theme();
         if self.data.is_none() {
             let can_reload = self.connection.is_some() && !self.sql.is_empty();
-            return view.child(
-                v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .text_color(theme.muted_foreground)
-                    .map(|this| match (self.work.is_some(), can_reload) {
-                        (true, _) => this.child(Spinner::new()),
-                        (false, true) => this
-                            .child("The rows aren't kept when the app closes.")
-                            .child(
-                                ui::button("load")
-                                    .label("Run the statement again")
-                                    .primary()
-                                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-                            ),
-                        (false, false) => {
-                            this.child("The rows of this chart are gone. Draw it again.")
-                        }
-                    }),
-            );
+            return view.child(match (self.work.is_some(), can_reload) {
+                (true, _) => ui::empty(
+                    Scene::Dive,
+                    "Reading the rows…",
+                    "The chart appears as soon as they are here.",
+                ),
+                (false, true) => ui::empty(
+                    Scene::Sleep,
+                    "The rows aren’t here any more",
+                    "They aren’t kept when the app closes.",
+                )
+                .child(
+                    ui::primary_button("load", "Run the statement again")
+                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                ),
+                (false, false) => ui::empty(
+                    Scene::Sleep,
+                    "The rows of this chart are gone",
+                    "Draw it again from the result of a statement.",
+                ),
+            });
         }
         let chart = self.chart.read(cx).chart();
-        let is_empty = chart.is_empty();
+        // While the first one is on its way, nothing is known to be missing.
+        let is_empty = chart.is_empty() && self.work.is_none();
         let notes = chart.notes.join(" ");
-        view.child(div().flex_1().min_h_0().p_4().map(|this| {
+        view.child(div().flex_1().min_h_0().map(|this| {
             match is_empty {
-                false => this.child(self.chart.clone()),
-                true => this
-                    .text_color(theme.muted_foreground)
-                    .child("There is nothing to draw with these columns."),
+                false => this
+                    .px(ui::size(28.))
+                    .pt(ui::size(12.))
+                    .pb(ui::size(16.))
+                    .child(self.chart.clone()),
+                true => this.child(ui::empty(
+                    Scene::Float,
+                    "There is nothing to draw with these columns",
+                    "Choose others above, or another kind of chart.",
+                )),
             }
         }))
         .when(!notes.is_empty(), |this| {
             this.child(
-                h_flex()
+                div()
                     .flex_shrink_0()
-                    .px_4()
-                    .pb_3()
-                    .gap_1p5()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(gpui_kit::component::Icon::new(IconName::Info).small())
-                    .child(div().flex_1().min_w_0().child(notes)),
+                    .px(ui::size(12.))
+                    .pb(ui::size(12.))
+                    .child(ui::note(ui::NoteKind::Info, notes, cx)),
             )
         })
     }

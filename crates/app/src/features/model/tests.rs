@@ -20,7 +20,7 @@ use crate::{
     registry::{Document as _, commands},
     shell,
     tests::{TestApp, connect_to},
-    ui::diagram::DiagramEvent,
+    ui::{diagram::DiagramEvent, menus::outline},
 };
 
 fn active(app: &mut TestApp) -> Entity<ModelDocument> {
@@ -58,6 +58,22 @@ fn sheet(
 
 fn run(app: &mut TestApp, command: &'static str) {
     app.update(|window, cx| commands::run(command, window, cx));
+}
+
+#[gpui_kit::test]
+fn an_empty_model_offers_only_what_works(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    app.update(|window, cx| open(Model::new("postgres", "public"), None, window, cx));
+    let tab = active(&mut app);
+    let menu =
+        |app: &mut TestApp| app.update(|_, cx| tab.update(cx, |tab, cx| outline(tab.more(cx))));
+    let empty = menu(&mut app);
+    run(&mut app, "model.table");
+    ready(&mut app, &tab);
+    let full = menu(&mut app);
+    let top = |menu: &[String]| menu.iter().filter(|title| !title.starts_with(' ')).count();
+    assert!(empty.len() < full.len(), "{empty:?} {full:?}");
+    assert!(top(&full) <= 7, "{full:?}");
 }
 
 #[gpui_kit::test]

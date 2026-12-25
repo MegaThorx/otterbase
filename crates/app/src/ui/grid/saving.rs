@@ -4,8 +4,8 @@ use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, WindowExt as _,
-        button::ButtonVariants as _,
+        WindowExt as _,
+        button::Button,
         h_flex,
         input::{Editor, EditorState},
         v_flex,
@@ -19,7 +19,11 @@ use otterbase_core::{
 };
 
 use super::{GridEvent, GridView, Source, Worker, delegate::preview, edits::RowId, model::Model};
-use crate::{guard, state::State, ui};
+use crate::{
+    guard,
+    state::State,
+    ui::{self, ActiveLook as _, Letters as _},
+};
 
 /// More statements than anybody reads.
 const PREVIEWED: usize = 500;
@@ -176,13 +180,8 @@ impl GridView {
                 .w(px(760.))
                 .child(
                     v_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(hint),
-                        )
+                        .gap(ui::size(10.))
+                        .child(div().body().text_color(cx.look().quiet).child(hint))
                         .children(
                             environment
                                 .and_then(|environment| ui::environment_tag(environment, cx))
@@ -194,9 +193,9 @@ impl GridView {
                         .child(
                             div()
                                 .h(px(380.))
+                                .rounded(ui::size(12.))
                                 .border_1()
-                                .border_color(cx.theme().border)
-                                .rounded(cx.theme().radius)
+                                .border_color(cx.look().line)
                                 .overflow_hidden()
                                 .child(
                                     Editor::new(&editor)
@@ -453,18 +452,14 @@ impl GridView {
         let rows = Rc::new(rows);
         let this = cx.weak_entity();
         ui::open_dialog(window, cx, move |dialog, _, cx| {
-            let choose = |id: &'static str, label: &'static str, keep: bool| {
+            let choose = |button: Button, keep: bool| {
                 let this = this.clone();
-                ui::button(id)
-                    .label(label)
-                    .flex_1()
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let _ = this.update(cx, |this, cx| this.resolve(keep, cx));
-                    })
+                button.on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    let _ = this.update(cx, |this, cx| this.resolve(keep, cx));
+                })
             };
-            let theme = cx.theme();
-            let muted = theme.muted_foreground;
+            let muted = cx.look().quiet;
             let entries = rows.iter().map(|(title, note, lines)| {
                 let cell = |text: SharedString| div().flex_1().min_w_0().truncate().child(text);
                 let head = h_flex()
@@ -474,13 +469,11 @@ impl GridView {
                     .child(cell("Before".into()))
                     .child(cell("Now".into()))
                     .child(cell("Yours".into()));
-                v_flex()
-                    .gap_1()
-                    .p_2()
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(theme.radius)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                ui::card(cx)
+                    .flex_shrink_0()
+                    .p(ui::size(12.))
+                    .gap(ui::size(4.))
+                    .child(div().part_title().child(title.clone()))
                     .children(note.clone().map(|note| div().child(note)))
                     .when(!lines.is_empty(), |entry| {
                         entry.child(head).children(lines.iter().map(|line| {
@@ -495,16 +488,22 @@ impl GridView {
                 .child(
                     v_flex()
                         .id("conflicts")
-                        .gap_2()
+                        .gap(ui::size(10.))
                         .max_h(px(420.))
                         .overflow_y_scroll()
-                        .text_sm()
+                        .body()
                         .children(entries.collect::<Vec<_>>()),
                 )
                 .footer(
                     ui::footer()
-                        .child(choose("take-theirs", "Drop my changes", false))
-                        .child(choose("keep-mine", "Keep my changes", true).primary()),
+                        .child(choose(
+                            ui::plain_button("take-theirs", "Drop my changes"),
+                            false,
+                        ))
+                        .child(choose(
+                            ui::primary_button("keep-mine", "Keep my changes"),
+                            true,
+                        )),
                 )
         });
     }

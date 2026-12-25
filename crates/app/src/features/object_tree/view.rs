@@ -363,7 +363,8 @@ fn section(group: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn entries(node: &TreeNode, cx: &App) -> Vec<Entry> {
+/// The same for a menu that has entries of its own.
+pub fn entries(node: &TreeNode, cx: &App) -> Vec<Entry> {
     let is_table = matches!(node, TreeNode::Object { object, .. }
         if matches!(object.kind, ObjectKind::Relation(_)));
     let actions = Registry::global(cx).tree_actions.iter();

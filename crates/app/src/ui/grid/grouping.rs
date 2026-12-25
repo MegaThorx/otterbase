@@ -3,9 +3,7 @@
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
+        Sizable as _,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         v_flex,
     },
@@ -18,7 +16,7 @@ use otterbase_core::{
 };
 
 use super::{GridEvent, GridView, Source, model::Model};
-use crate::ui;
+use crate::ui::{self, ActiveLook as _, Letters as _};
 
 /// The place of the rows while they are grouped.
 pub struct GroupView {
@@ -253,10 +251,11 @@ impl Render for GroupView {
                     cx: &mut Context<Self>,
                     change: fn(&mut Grouping, usize),
                     ix: usize| {
-            ui::button(id)
-                .label(label)
+            ui::plain_button(id, label)
                 .icon(IconName::X)
-                .xsmall()
+                .small()
+                .h(ui::size(26.))
+                .px(ui::size(10.))
                 .tooltip("Remove")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.change(cx, |grouping| change(grouping, ix));
@@ -290,24 +289,24 @@ impl Render for GroupView {
                 )
             })
             .collect();
-        let theme = cx.theme();
+        let quiet = cx.look().quiet;
+        let label = |text: &'static str| div().flex_shrink_0().text_color(quiet).child(text);
+        let add = |id: &'static str, title: &'static str| {
+            ui::ghost_button(id, title)
+                .icon(IconName::Plus)
+                .small()
+                .h(ui::size(26.))
+        };
         let (this, that) = (cx.weak_entity(), cx.weak_entity());
         let parent = self.parent.clone();
-        let bar = h_flex()
+        let bar = ui::bar()
             .id("group-bar")
-            .flex_shrink_0()
             .flex_wrap()
-            .px_2()
-            .py_1p5()
-            .gap_1p5()
-            .border_b_1()
-            .border_color(theme.border)
-            .text_sm()
+            .py(ui::size(8.))
+            .body()
             .child(
-                ui::button("group-back")
+                ui::plain_button("group-back", "Back to rows")
                     .icon(IconName::ArrowLeft)
-                    .label("Back to rows")
-                    .xsmall()
                     .on_click(move |_, window, cx| {
                         let _ = parent.update(cx, |parent, cx| {
                             parent.groups = None;
@@ -316,34 +315,21 @@ impl Render for GroupView {
                         });
                     }),
             )
-            .child(div().text_color(theme.muted_foreground).child("Group by"))
+            .child(label("Group by"))
             .children(by)
             .child(
-                ui::button("group-add")
-                    .icon(IconName::Plus)
-                    .label("Column")
-                    .xsmall()
-                    .ghost()
+                add("group-add", "Column")
                     .dropdown_menu(move |menu, _, cx| Self::by_menu(&this, menu, cx)),
             )
-            .child(div().text_color(theme.muted_foreground).child("Show"))
+            .child(label("Show"))
             .children(totals)
             .child(
-                ui::button("group-add-total")
-                    .icon(IconName::Plus)
-                    .label("Total")
-                    .xsmall()
-                    .ghost()
-                    .dropdown_menu(move |menu, window, cx| {
-                        Self::total_menu(&that, menu, window, cx)
-                    }),
+                add("group-add-total", "Total").dropdown_menu(move |menu, window, cx| {
+                    Self::total_menu(&that, menu, window, cx)
+                }),
             )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(self.covers.clone()),
-            );
+            .child(ui::gap())
+            .child(div().text_color(quiet).child(self.covers.clone()));
         v_flex()
             .size_full()
             .child(bar)

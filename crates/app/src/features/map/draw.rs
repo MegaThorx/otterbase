@@ -7,10 +7,12 @@ use otterbase_core::geo::{
     Bounds as Part, Camera, Colors, Geometry, Point as Place, Sketch, clip_line, clip_ring,
 };
 
-use crate::ui::series_color;
+use crate::ui::{ActiveLook as _, series_color};
 
 /// Half the size of a point.
-pub const DOT: f32 = 4.;
+pub const DOT: f32 = 6.;
+/// The same of one that is selected.
+pub const CHOSEN_DOT: f32 = 9.;
 /// So far beyond the edge everything is still drawn, so that no cut is seen.
 const MARGIN: f64 = 24.;
 /// Points in the same place, in pixels, are drawn once.
@@ -20,7 +22,7 @@ const CELL: f32 = 1.5;
 #[derive(Clone, Default)]
 pub struct Painting {
     paths: Vec<(Path, Hsla)>,
-    dots: Vec<(Point<Pixels>, Hsla)>,
+    dots: Vec<(Point<Pixels>, Hsla, f32)>,
 }
 
 pub struct Style {
@@ -28,6 +30,8 @@ pub struct Style {
     pub line: Hsla,
     pub width: f32,
     pub dot: Hsla,
+    /// Half the size of a point.
+    pub radius: f32,
 }
 
 /// Collects shapes of one style, as few large paths are much faster than many
@@ -146,9 +150,9 @@ impl Pen {
         {
             into.paths.push((path, self.style.line));
         }
-        let color = self.style.dot;
+        let (color, radius) = (self.style.dot, self.style.radius);
         into.dots
-            .extend(self.dots.into_iter().map(|dot| (dot, color)));
+            .extend(self.dots.into_iter().map(|dot| (dot, color, radius)));
     }
 }
 
@@ -157,15 +161,17 @@ impl Painting {
         for (path, color) in &self.paths {
             window.paint_path(path.clone(), *color);
         }
-        let ring = cx.theme().background;
-        for (dot, color) in &self.dots {
-            let corner = *dot - point(px(DOT), px(DOT));
-            let bounds = Bounds::new(corner, size(px(DOT * 2.), px(DOT * 2.)));
+        // Keeps those apart that overlap, and stands out from land and sea.
+        let ring = cx.look().field;
+        for (dot, color, radius) in &self.dots {
+            let radius = px(*radius);
+            let corner = *dot - point(radius, radius);
+            let bounds = Bounds::new(corner, size(radius * 2., radius * 2.));
             window.paint_quad(quad(
                 bounds,
-                px(DOT),
+                radius,
                 *color,
-                px(1.),
+                px(1.5),
                 ring,
                 BorderStyle::Solid,
             ));
@@ -190,6 +196,7 @@ pub fn shapes(
                 line: color,
                 width: 1.,
                 dot: color,
+                radius: DOT,
             };
             Pen::new(camera, bounds, style)
         })
@@ -209,7 +216,7 @@ pub fn shapes(
 pub fn palette(colors: &Colors, cx: &App) -> Vec<Hsla> {
     let count = colors.labels.len().max(1);
     let own = count - usize::from(colors.has_rest);
-    let muted = cx.theme().muted_foreground;
+    let muted = cx.look().quiet;
     (0..count)
         .map(|ix| match (ix < own, colors.is_scale) {
             (false, _) => muted,
@@ -240,8 +247,8 @@ pub fn grid(camera: Camera, bounds: Bounds<Pixels>, window: &mut Window, cx: &mu
         .find(|step| *step >= rough)
         .unwrap_or(rough);
     let decimals = (-step.log10().floor()).clamp(0., 12.) as usize;
-    let color = cx.theme().border.opacity(0.6);
-    let text = cx.theme().muted_foreground;
+    let color = cx.look().row_line;
+    let text = cx.look().quiet;
     let mut line = |is_upright: bool, value: f64| {
         let place = match is_upright {
             true => Place::new(value, 0.),
@@ -308,7 +315,8 @@ pub struct Key {
     pub sketch: Arc<Sketch>,
     pub world: Arc<Sketch>,
     pub colors: Arc<Colors>,
-    pub is_dark: bool,
+    /// Another color scheme needs another painting.
+    pub scheme: [Hsla; 4],
     pub has_tiles: bool,
 }
 
@@ -319,7 +327,7 @@ impl PartialEq for Key {
             && Arc::ptr_eq(&self.sketch, &other.sketch)
             && Arc::ptr_eq(&self.world, &other.world)
             && Arc::ptr_eq(&self.colors, &other.colors)
-            && self.is_dark == other.is_dark
+            && self.scheme == other.scheme
             && self.has_tiles == other.has_tiles
     }
 }

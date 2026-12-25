@@ -3,10 +3,7 @@
 use gpui_kit::{
     App, Entity, SharedString, Window,
     assets::IconName,
-    component::{
-        ActiveTheme as _, Icon, Sizable as _, WindowExt as _, button::ButtonVariants as _, h_flex,
-        v_flex,
-    },
+    component::{Icon, WindowExt as _, v_flex},
     prelude::*,
     *,
 };
@@ -21,7 +18,7 @@ use crate::{
     registry::Saved,
     shell,
     state::{State, links, notices},
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, Scene},
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -73,6 +70,15 @@ pub fn title(name: Option<&str>, contents: &Contents) -> SharedString {
         (None, Some(schema), _) => format!("Diagram: {schema}").into(),
         (None, None, Some((table, _))) => format!("Diagram: {}", table.name).into(),
         (None, None, None) => "Diagram".into(),
+    }
+}
+
+/// The same above the diagram itself, where nothing is cut off.
+pub fn heading(name: Option<&str>, contents: &Contents) -> SharedString {
+    match (name, &contents.schema, &contents.around) {
+        (None, Some(schema), _) => format!("Diagram of {schema}").into(),
+        (None, None, Some((table, _))) => format!("Diagram around {}", table.name).into(),
+        _ => title(name, contents),
     }
 }
 
@@ -132,18 +138,14 @@ impl Chooser {
 
 impl Render for Chooser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let quiet = cx.look().quiet;
         if self.diagrams.is_empty() {
-            return v_flex()
-                .py_4()
-                .gap_1()
-                .items_center()
-                .text_sm()
-                .text_color(muted)
-                .child("There are no diagrams of this database yet.")
-                .child("Open one from the menu of a schema or a table.")
-                .into_any_element();
+            return ui::empty(
+                Scene::Float,
+                "There are no diagrams of this database yet",
+                "Open one from the menu of a schema or a table.",
+            )
+            .into_any_element();
         }
         let connection = self.connection;
         let rows = self.diagrams.iter().map(|(diagram, kept)| {
@@ -151,26 +153,21 @@ impl Render for Chooser {
             let opened = kept.clone();
             // An open one would only be written again.
             let is_open = shell::find::<DiagramDocument>(cx, |tab| tab.id == id).is_some();
-            h_flex()
-                .id(SharedString::from(id.to_string()))
-                .h(px(34.))
-                .px_2()
-                .gap_2()
-                .rounded(theme.radius)
+            ui::list_row(SharedString::from(id.to_string()), false, cx)
                 .cursor_pointer()
-                .hover(|this| this.bg(hover))
-                .child(Icon::new(IconName::Workflow).small().text_color(muted))
+                .child(
+                    Icon::new(IconName::Workflow)
+                        .size(ui::size(16.))
+                        .text_color(cx.look().rows),
+                )
                 .child(div().flex_1().min_w_0().truncate().child(kept.title()))
                 .when(is_open, |this| {
-                    this.child(div().text_xs().text_color(muted).child("open"))
+                    this.child(div().small_text().text_color(quiet).child("open"))
                 })
                 .when(!is_open, |this| {
                     this.child(
-                        ui::button("delete")
-                            .icon(IconName::Trash)
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Delete this diagram")
+                        ui::icon_button("delete", IconName::Trash, "Delete this diagram", cx)
+                            .size(ui::size(26.))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.delete(id, cx);

@@ -2,14 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
     assets::IconName,
-    component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
-        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
-        spinner::Spinner,
-        v_flex,
-    },
+    component::{ActiveTheme as _, Sizable as _, spinner::Spinner, v_flex},
     prelude::*,
     *,
 };
@@ -36,8 +29,9 @@ use crate::{
         notices,
     },
     ui::{
-        self, DraggedObject,
+        self, ActiveLook as _, DraggedObject, Letters as _, Scene,
         diagram::{DiagramEvent, DiagramView, TAB, Target},
+        menus::{self, Entry},
     },
 };
 
@@ -76,14 +70,8 @@ impl Document for DiagramDocument {
         let kept = Kept::read(saved.state).unwrap_or_else(|| Kept::new(Contents::default()));
         let this = cx.weak_entity();
         let view = cx.new(|cx| {
-            let menu = move |target: &Target,
-                             menu: PopupMenu,
-                             window: &mut Window,
-                             cx: &mut Context<PopupMenu>| {
-                target_menu(&this, target, menu, window, cx)
-            };
             DiagramView::new(kept.look, window, cx)
-                .menu(menu)
+                .menu(move |target, cx| target_entries(&this, target, cx))
                 .drawable()
         });
         let state = State::global(cx);
@@ -501,7 +489,7 @@ impl DiagramDocument {
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let [detail, search, size] = self.view.update(cx, |view, cx| view.controls(cx));
+        let [detail, search] = self.view.update(cx, |view, cx| view.controls(cx));
         let graph = self.view.read(cx).graph();
         let count = format!(
             "{}, {}",
@@ -514,152 +502,191 @@ impl DiagramDocument {
                 .connection
                 .is_some_and(|id| State::global(cx).catalogs.read(cx).is_reading(id));
         let this = cx.weak_entity();
-        let theme = cx.theme();
-        h_flex()
-            .flex_shrink_0()
-            .flex_wrap()
-            .p_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(detail)
-            .child(search)
-            .child(div().text_xs().text_color(theme.muted_foreground).child(count))
-            .child(div().flex_1())
+        ui::bar()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .part_title()
+                    .child(saved::heading(self.name.as_deref(), &self.contents)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .body()
+                    .text_color(cx.look().quiet)
+                    .child(count),
+            )
+            .when(is_reading, |bar| bar.child(Spinner::new().small()))
+            .child(ui::gap())
             .when(is_offline, |bar| {
                 bar.child(
-                    ui::button("connect")
-                        .label("Connect")
-                        .small()
-                        .outline()
+                    ui::plain_button("connect", "Connect")
                         .tooltip("The diagram shows what the database was like before")
                         .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
                 )
             })
-            .child(size)
-            .child(
-                ui::button("refresh")
-                    .icon(IconName::RefreshCw)
-                    .small()
-                    .ghost()
-                    .loading(is_reading)
-                    .tooltip(crate::registry::commands::with_shortcut(
-                        "Read the tables again",
-                        "diagram.refresh",
-                        cx,
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
-            .child(
-                ui::button("more")
-                    .icon(IconName::Ellipsis)
-                    .small()
-                    .ghost()
-                    .tooltip("More")
-                    .dropdown_menu(move |menu, _, _| {
-                        let item = |title: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                            let this = this.clone();
-                            PopupMenuItem::new(title).on_click(move |_, window, cx| {
-                                let _ = this.update(cx, |this, cx| act(this, window, cx));
-                            })
-                        };
-                        menu.item(item("Add tables…", Self::add_tables))
-                            .item(item("Rename…", |_, window, cx| {
-                                let this = cx.entity();
-                                window.defer(cx, move |window, cx| saved::rename(&this, window, cx));
-                            }))
-                            .item(item("Virtual keys…", |this, window, cx| {
-                                if let Some(id) = this.connection {
-                                    window.defer(cx, move |window, cx| virtual_keys::show(id, window, cx));
-                                }
-                            }))
-                            .separator()
-                            .item(item("Save as SVG…", |this, _, cx| this.save_file(Format::Svg, cx)))
-                            .item(item("Save as PNG…", |this, _, cx| this.save_file(Format::Png, cx)))
-                    }),
-            )
+            .child(detail)
+            .child(search)
+            .child(menus::more_button(
+                "more",
+                move |_, cx| more_entries(&this, cx),
+                cx,
+            ))
     }
 }
 
-fn target_menu(
+type Act = Box<dyn Fn(&mut DiagramDocument, &mut Window, &mut Context<DiagramDocument>)>;
+
+fn entry(
+    this: &WeakEntity<DiagramDocument>,
+    title: &'static str,
+    group: &'static str,
+    act: Act,
+) -> Entry {
+    let this = this.clone();
+    Entry::new(title, group, move |window, cx| {
+        let _ = this.update(cx, |this, cx| act(this, window, cx));
+    })
+}
+
+/// What the “…” of the bar has.
+pub(super) fn more_entries(this: &WeakEntity<DiagramDocument>, cx: &App) -> Vec<Entry> {
+    let entry = |title, group, act| entry(this, title, group, act);
+    let mut entries = vec![entry(
+        "Add tables…",
+        "1 tables",
+        Box::new(DiagramDocument::add_tables),
+    )];
+    entries.extend(Entry::command("diagram.refresh", "1 tables", cx));
+    entries.extend([
+        entry(
+            "Arrange all tables again",
+            "1 tables",
+            Box::new(|this, window, cx| {
+                this.view
+                    .update(cx, |view, cx| view.ask_to_arrange(window, cx));
+            }),
+        ),
+        entry(
+            "Virtual keys…",
+            "2 diagram",
+            Box::new(|this, window, cx| {
+                if let Some(id) = this.connection {
+                    window.defer(cx, move |window, cx| virtual_keys::show(id, window, cx));
+                }
+            }),
+        ),
+        entry(
+            "Rename…",
+            "2 diagram",
+            Box::new(|_, window, cx| {
+                let this = cx.entity();
+                window.defer(cx, move |window, cx| saved::rename(&this, window, cx));
+            }),
+        ),
+        entry(
+            "Save as SVG…",
+            "3 file",
+            Box::new(|this, _, cx| this.save_file(Format::Svg, cx)),
+        ),
+        entry(
+            "Save as PNG…",
+            "3 file",
+            Box::new(|this, _, cx| this.save_file(Format::Png, cx)),
+        ),
+    ]);
+    entries
+}
+
+/// What can be done with what is under the pointer.
+pub(super) fn target_entries(
     this: &WeakEntity<DiagramDocument>,
     target: &Target,
-    mut menu: PopupMenu,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+    cx: &App,
+) -> Vec<Entry> {
     let Some(document) = this.upgrade() else {
-        return menu;
+        return Vec::new();
     };
+    let entry = |title, group, act| entry(this, title, group, act);
     let connection = document.read(cx).connection;
-    type Act = Box<dyn Fn(&mut DiagramDocument, &mut Window, &mut Context<DiagramDocument>)>;
-    let item = |title: &'static str, act: Act| {
-        let this = this.clone();
-        PopupMenuItem::new(title).on_click(move |_, window, cx| {
-            let _ = this.update(cx, |this, cx| act(this, window, cx));
-        })
-    };
     match target {
-        Target::Nothing => menu
-            .item(item("Add tables…", Box::new(DiagramDocument::add_tables)))
-            .separator(),
+        Target::Nothing => vec![entry(
+            "Add tables…",
+            "1 tables",
+            Box::new(DiagramDocument::add_tables),
+        )],
         Target::Link(link) => {
-            let (from, to) = {
-                let tables = &document.read(cx).view.read(cx).graph().tables;
-                (tables[link.from].name.clone(), tables[link.to].name.clone())
-            };
-            for table in [from, to] {
+            let tables = &document.read(cx).view.read(cx).graph().tables;
+            let ends = [link.from, link.to].map(|table| tables[table].name.clone());
+            let ends = ends.into_iter().map(|table| {
                 let this = this.clone();
-                let title = format!("Go to {}", table.name);
-                menu = menu.item(PopupMenuItem::new(title).on_click(move |_, _, cx| {
+                Entry::new(format!("Go to {}", table.name), "1 go", move |_, cx| {
                     let _ = this.update(cx, |this, cx| {
                         this.view.update(cx, |view, cx| view.reveal(&table, cx));
                     });
-                }));
-            }
+                })
+            });
+            let mut entries: Vec<_> = ends.collect();
             if link.is_virtual {
                 let link = link.clone();
-                menu = menu.separator().item(item(
+                entries.push(entry(
                     "Remove this virtual key",
+                    "2 remove",
                     Box::new(move |this, _, cx| this.remove_link(&link, cx)),
                 ));
             }
-            menu
+            entries
         }
         Target::Tables(table, all) => {
+            let mut entries = Vec::new();
             if let (Some(connection), [_]) = (connection, all.as_slice()) {
-                // The same as in the tree.
+                // The same as in the tree, but what the diagram does comes first.
                 let catalog = document.read(cx).catalog(cx);
                 let node = node_of(connection, table, catalog.as_deref());
-                menu = object_tree::actions(&node, menu, window, cx).separator();
+                let own = object_tree::menu_entries(&node, cx).into_iter().enumerate();
+                entries.extend(own.map(|(ix, mut entry)| {
+                    entry.rare = ix > 0;
+                    if ix == 0 {
+                        entry.group = "0 open";
+                    }
+                    entry
+                }));
                 let table = table.clone();
-                menu = menu.item(item(
+                entries.push(self::entry(
+                    this,
                     "Add its neighbors",
+                    "2 diagram",
                     Box::new(move |this, _, cx| this.add_neighbors(&table, cx)),
                 ));
             }
             let (chosen, hidden) = (all.clone(), all.clone());
-            if let Some(connection) = connection.filter(|id| model::can_model(*id, cx)) {
-                let what = model::What::Tables(all.iter().cloned().collect());
-                menu = menu.item(PopupMenuItem::new("New model of the selection").on_click(
-                    move |_, window, cx| {
-                        model::of_database(connection, what.clone(), window, cx);
-                    },
-                ));
-            }
-            menu.item(item(
+            entries.push(entry(
                 "New diagram of the selection",
+                "2 diagram",
                 Box::new(move |this, window, cx| {
                     let contents = Contents::tables(chosen.iter().cloned());
                     if let Some(connection) = this.connection {
                         window.defer(cx, move |window, cx| open(connection, contents, window, cx));
                     }
                 }),
-            ))
-            .item(item(
+            ));
+            if let Some(connection) = connection.filter(|id| model::can_model(*id, cx)) {
+                let what = model::What::Tables(all.iter().cloned().collect());
+                entries.push(Entry::new(
+                    "New model of the selection",
+                    "2 diagram",
+                    move |window, cx| {
+                        model::of_database(connection, what.clone(), window, cx);
+                    },
+                ));
+            }
+            entries.push(entry(
                 "Take out of the diagram",
+                "3 out",
                 Box::new(move |this, _, cx| this.hide(hidden.clone(), cx)),
-            ))
+            ));
+            entries
         }
     }
 }
@@ -681,12 +708,6 @@ impl Render for DiagramDocument {
             .track_focus(&self.focus)
             .drag_over::<DraggedObject>(|this, _, _, cx| this.bg(cx.theme().drop_target))
             .on_drop(cx.listener(|this, dragged: &DraggedObject, _, cx| this.take(dragged, cx)));
-        let hint = v_flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .text_color(cx.theme().muted_foreground);
         if !self.view.read(cx).is_drawn() {
             let connections = State::global(cx).connections.read(cx);
             let is_open = self
@@ -696,11 +717,18 @@ impl Render for DiagramDocument {
                 connections.state(id) == crate::state::connections::ConnectionState::Connecting
             });
             return view.child(match is_open || is_connecting {
-                true => hint.child(Spinner::new()),
-                false => hint.child("Connect to see the diagram.").child(
-                    ui::button("connect")
-                        .label("Connect")
-                        .primary()
+                true => ui::empty(
+                    Scene::Dive,
+                    "Reading the tables…",
+                    "The diagram appears as soon as they are known.",
+                ),
+                false => ui::empty(
+                    Scene::Sleep,
+                    "Not connected",
+                    "Connect to the database to see the diagram.",
+                )
+                .child(
+                    ui::primary_button("connect", "Connect")
                         .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
                 ),
             });
@@ -709,17 +737,15 @@ impl Render for DiagramDocument {
         let view = view.child(self.toolbar(cx));
         if is_empty {
             let is_named = self.contents == Contents::default();
+            let text = match is_named {
+                true => "Drag tables from the tree into here, or add them from a list.",
+                false => "Nothing is left to show. Add tables from a list.",
+            };
             return view.child(
-                hint.child(Icon::new(IconName::Workflow).large())
-                    .child(match is_named {
-                        true => "Drag tables from the tree into here, or add them from a list.",
-                        false => "There are no tables here.",
-                    })
-                    .child(
-                        ui::button("add").label("Add tables").primary().on_click(
-                            cx.listener(|this, _, window, cx| this.add_tables(window, cx)),
-                        ),
-                    ),
+                ui::empty(Scene::Float, "There are no tables here", text).child(
+                    ui::primary_button("add", "Add tables")
+                        .on_click(cx.listener(|this, _, window, cx| this.add_tables(window, cx))),
+                ),
             );
         }
         // The keys are for the tables as soon as they are there.

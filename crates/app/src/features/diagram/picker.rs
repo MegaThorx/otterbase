@@ -5,10 +5,9 @@ use std::collections::BTreeSet;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
+        Icon,
         checkbox::Checkbox,
-        h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         v_flex,
     },
     prelude::*,
@@ -20,7 +19,10 @@ use otterbase_core::{
 };
 use uuid::Uuid;
 
-use crate::{state::State, ui};
+use crate::{
+    state::State,
+    ui::{self, ActiveLook as _, Letters as _},
+};
 
 struct Picker {
     connection: Uuid,
@@ -130,22 +132,18 @@ impl Picker {
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let table = self.rows[ix].clone();
         let is_chosen = self.chosen.contains(&table);
-        let hover = cx.theme().list_hover;
         let label = table.to_string();
-        h_flex()
-            .id(ix)
-            .h(px(28.))
-            .w_full()
-            .px_2()
-            .gap_2()
-            .text_sm()
+        ui::list_row(ix, is_chosen, cx)
             .cursor_pointer()
-            .rounded(cx.theme().radius)
-            .hover(|this| this.bg(hover))
             .child(
                 Checkbox::new("chosen")
                     .checked(is_chosen)
                     .accessibility_label(SharedString::from(label.clone())),
+            )
+            .child(
+                Icon::new(IconName::Table2)
+                    .size(ui::size(15.))
+                    .text_color(cx.look().rows),
             )
             .child(div().min_w_0().truncate().child(label))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -163,20 +161,20 @@ impl Render for Picker {
             .catalogs
             .read(cx)
             .is_reading(self.connection);
-        let muted = cx.theme().muted_foreground;
+        let quiet = cx.look().quiet;
         let hint = self.rows.is_empty().then(|| {
             div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
+                .p(ui::size(12.))
+                .body()
+                .text_color(quiet)
                 .child(match is_reading {
                     true => "Reading the tables…",
                     false => "There are no other tables with this name.",
                 })
         });
         let color = match self.is_missing && self.chosen.is_empty() {
-            true => cx.theme().danger,
-            false => muted,
+            true => cx.look().danger,
+            false => quiet,
         };
         let count = match self.chosen.len() {
             0 if self.is_missing => "Choose at least one table".to_owned(),
@@ -184,13 +182,8 @@ impl Render for Picker {
             count => format!("{} chosen", ui::count(count, "table", "tables")),
         };
         v_flex()
-            .gap_2()
-            .child(
-                Input::new(&self.filter)
-                    .small()
-                    .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).xsmall()),
-            )
+            .gap(ui::size(10.))
+            .child(ui::search_field(&self.filter, cx))
             .child(
                 div().h(px(320.)).children(hint).child(
                     uniform_list(
@@ -204,6 +197,6 @@ impl Render for Picker {
                     .size_full(),
                 ),
             )
-            .child(div().text_xs().text_color(color).child(count))
+            .child(div().small_text().text_color(color).child(count))
     }
 }

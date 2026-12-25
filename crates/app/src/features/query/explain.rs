@@ -2,7 +2,7 @@
 
 use async_channel::bounded;
 use gpui_kit::{
-    component::{WindowExt as _, button::ButtonVariants as _, dialog::DialogAction, v_flex},
+    component::{WindowExt as _, dialog::DialogAction, v_flex},
     prelude::*,
     *,
 };
@@ -17,7 +17,7 @@ use crate::{
     features::explain::{self, Explained},
     guard,
     state::{State, notices},
-    ui,
+    ui::{self, Letters as _, NoteKind},
 };
 
 /// A statement that is sent whatever happens to the tab, at the latest when
@@ -277,23 +277,21 @@ fn ask(
             .overlay_closable(false)
             .child(
                 v_flex()
-                    .gap_3()
-                    .text_sm()
+                    .gap(ui::size(12.))
+                    .body()
                     .child(ui::code_block(statement.clone().into(), cx))
-                    .child(about),
+                    .child(ui::note(NoteKind::Warning, about, cx)),
             )
             .footer(
                 ui::footer()
                     .when(changes_rows, |this| {
                         this.child(
-                            ui::button("keep")
-                                .label("Run and keep the changes")
-                                .outline()
-                                .danger()
-                                .on_click(move |_, window, cx| {
+                            ui::danger_button("keep", "Run and keep the changes").on_click(
+                                move |_, window, cx| {
                                     let _ = kept.try_send(Changes::Keep);
                                     window.close_dialog(cx);
-                                }),
+                                },
+                            ),
                         )
                     })
                     .when(can_roll_back, |this| {
@@ -301,10 +299,9 @@ fn ask(
                             true => "Run and roll back",
                             false => "Measure",
                         };
-                        this.child(
-                            DialogAction::new()
-                                .child(ui::button("roll-back").label(label).primary()),
-                        )
+                        let button = ui::primary_button("roll-back", label);
+                        // In a box of its own it doesn't grow.
+                        this.child(div().child(DialogAction::new().child(button)))
                     }),
             )
             .on_ok(move |_, _, _| {

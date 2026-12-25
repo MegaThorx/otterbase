@@ -43,7 +43,7 @@ use rows::{Built, Entry, Row, Source, View, Want};
 
 pub use actions::{database, selected};
 pub use contents::icon_of;
-pub use view::{actions, activate};
+pub use view::{activate, entries as menu_entries};
 
 static SYSTEM: Setting<bool> = Setting::new("object_tree.system", false);
 

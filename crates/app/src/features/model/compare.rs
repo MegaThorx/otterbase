@@ -6,13 +6,11 @@ use std::{collections::BTreeSet, rc::Rc, sync::Arc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
-        button::ButtonVariants as _,
+        Disableable as _, Icon,
         checkbox::Checkbox,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         scroll::ScrollableElement as _,
-        spinner::Spinner,
         v_flex,
     },
     prelude::*,
@@ -32,10 +30,8 @@ use crate::{
         runner::{Runner, RunnerEvent, Work},
     },
     state::State,
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, Scene},
 };
-
-const ROW: Pixels = px(30.);
 
 pub struct Compare {
     document: WeakEntity<ModelDocument>,
@@ -332,13 +328,12 @@ impl Compare {
             "The database doesn't have these, so they go from the model: {}. You can undo that.",
             gone.join(", ")
         );
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        ui::open_dialog(window, cx, move |dialog, _, _| {
             let this = this.clone();
-            alert
+            dialog
                 .title("Change the model?")
-                .description(text.clone())
-                .ok_text("Change")
-                .show_cancel(true)
+                .child(text.clone())
+                .footer(ui::dialog_footer("Change"))
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| this.take(window, cx));
                     true
@@ -391,38 +386,26 @@ impl Compare {
             .map(|schema| schema.name.clone())
             .collect();
         let this = cx.weak_entity();
-        h_flex()
-            .flex_shrink_0()
-            .p_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        ui::bar()
+            .flex_wrap()
+            .py(ui::size(8.))
             .child(
-                ui::button("back")
-                    .icon(IconName::ArrowLeft)
-                    .label("Model")
-                    .small()
-                    .ghost()
+                ui::icon_button("back", IconName::ArrowLeft, "Back to the model", cx)
                     .disabled(self.is_running(cx))
                     .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))),
             )
             .child(
                 div()
-                    .text_sm()
                     .min_w_0()
                     .truncate()
+                    .part_title()
                     .child(format!("Compared with {}", self.name(cx))),
             )
             .children(environment.and_then(|environment| ui::environment_tag(environment, cx)))
             .when_some(own, |bar, own| {
                 let current = self.schema.clone().unwrap_or(own);
-                let label = format!("Schema {current}");
                 bar.child(
-                    ui::button("schema")
-                        .label(label)
-                        .small()
-                        .outline()
-                        .dropdown_caret(true)
+                    ui::select_button("schema", format!("Schema {current}"), cx)
                         .disabled(self.is_busy(cx))
                         .tooltip("The schema there to compare with")
                         .dropdown_menu(move |menu, _, _| {
@@ -441,34 +424,31 @@ impl Compare {
                         }),
                 )
             })
-            .child(div().flex_1())
+            .child(ui::gap())
             .child(
-                ui::button("again")
-                    .icon(IconName::RefreshCw)
-                    .small()
-                    .ghost()
-                    .tooltip("Compare again")
+                ui::icon_button("again", IconName::RefreshCw, "Compare again", cx)
                     .disabled(self.is_running(cx))
                     .on_click(cx.listener(|this, _, window, cx| this.again(window, cx))),
             )
-            .child(
-                ui::button("to-model")
-                    .label("Change the model")
-                    .small()
-                    .outline()
-                    .tooltip("Take over what is chosen from the database")
-                    .disabled(self.is_busy(cx) || self.chosen.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.change_model(window, cx))),
-            )
-            .child(
-                ui::button("to-database")
-                    .label("Change the database")
-                    .small()
-                    .primary()
-                    .tooltip("Run the SQL that is shown here")
-                    .disabled(self.is_busy(cx) || self.pane.read(cx).plan.is_none())
-                    .on_click(cx.listener(|this, _, window, cx| this.change_database(window, cx))),
-            )
+            // Neither has anything to do where nothing differs.
+            .when(!self.differences().is_empty(), |bar| {
+                bar.child(
+                    ui::plain_button("to-model", "Change the model")
+                        .tooltip("Take over what is chosen from the database")
+                        .disabled(self.is_busy(cx) || self.chosen.is_empty())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.change_model(window, cx);
+                        })),
+                )
+                .child(
+                    ui::primary_button("to-database", "Change the database")
+                        .tooltip("Run the SQL that is shown here")
+                        .disabled(self.is_busy(cx) || self.pane.read(cx).plan.is_none())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.change_database(window, cx);
+                        })),
+                )
+            })
     }
 
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,11 +462,11 @@ impl Compare {
         let Some(one) = self.differences().get(ix) else {
             return div().into_any_element();
         };
-        let theme = cx.theme();
+        let look = cx.look();
         let (icon, color, text) = match one.state {
-            Side::Missing => (IconName::Plus, theme.success, "Only in the model"),
-            Side::Different => (IconName::Pencil, theme.warning, "Different"),
-            Side::Extra => (IconName::Minus, theme.danger, "Only in the database"),
+            Side::Missing => (IconName::Plus, look.success, "Only in the model"),
+            Side::Different => (IconName::Pencil, look.warning, "Different"),
+            Side::Extra => (IconName::Minus, look.danger, "Only in the database"),
         };
         let text = match &one.was {
             Some(was) => format!("{text}, was {}", was.name),
@@ -495,16 +475,9 @@ impl Compare {
         let name = one.object.name.clone();
         let label = one.object.name.to_string();
         let is_selected = self.selected == Some(ix);
-        let (active, hover) = (theme.list_active, theme.list_hover);
-        h_flex()
-            .id(("difference", ix))
-            .w_full()
-            .h(ROW)
-            .px_3()
-            .gap_2()
-            .text_sm()
-            .when(is_selected, |row| row.bg(active))
-            .when(!is_selected, |row| row.hover(|row| row.bg(hover)))
+        // The quieter one can't be read on a chosen row.
+        let quiet = if is_selected { look.text } else { look.quiet };
+        ui::list_row(("difference", ix), is_selected, cx)
             .child(
                 Checkbox::new(("chosen", ix))
                     .accessibility_label(SharedString::from(label.clone()))
@@ -515,13 +488,13 @@ impl Compare {
                         this.choose(&name, window, cx);
                     })),
             )
-            .child(Icon::new(icon).xsmall().text_color(color))
+            .child(Icon::new(icon).size(ui::size(14.)).text_color(color))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .small_text()
+                    .text_color(quiet)
                     .child(text),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -534,21 +507,8 @@ impl Compare {
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let count = self.differences().len();
         let all = self.chosen.len() == count;
-        let theme = cx.theme();
-        let (border, muted, mono) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.mono_font_family.clone(),
-        );
-        let head = h_flex()
-            .flex_shrink_0()
-            .h(ROW)
-            .px_3()
-            .gap_2()
-            .text_xs()
-            .text_color(muted)
-            .border_b_1()
-            .border_color(border)
+        let look = *cx.look();
+        let head = ui::list_head(cx)
             .child(
                 Checkbox::new("all")
                     .accessibility_label("All")
@@ -563,37 +523,24 @@ impl Compare {
         let details = details.map(|one| {
             v_flex()
                 .flex_shrink_0()
-                .max_h(px(260.))
+                .p(ui::size(12.))
+                .gap(ui::size(6.))
                 .border_t_1()
-                .border_color(border)
+                .border_color(look.line)
                 .child(
                     div()
-                        .px_3()
-                        .pt_2()
-                        .text_xs()
-                        .text_color(muted)
+                        .small_text()
+                        .text_color(look.quiet)
                         .child("What the database would need"),
                 )
-                .child(
-                    div()
-                        .id("details")
-                        .overflow_y_scroll()
-                        .px_3()
-                        .py_2()
-                        .text_xs()
-                        .font_family(mono)
-                        .children(one.sql.lines().map(|line| {
-                            // Lines that start with spaces keep them.
-                            div().child(line.replace("  ", "\u{a0}\u{a0}"))
-                        })),
-                )
+                .child(ui::code_block(one.sql.clone().into(), cx))
         });
         v_flex()
-            .w(px(400.))
+            .w(ui::size(400.))
             .flex_shrink_0()
             .h_full()
             .border_r_1()
-            .border_color(border)
+            .border_color(look.line)
             .child(head)
             .child(
                 div()
@@ -627,13 +574,6 @@ impl Render for Compare {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let runner = self.runner.read(cx);
         let has_news = runner.is_running() || runner.error().is_some();
-        let border = cx.theme().border;
-        let hint = v_flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .text_color(cx.theme().muted_foreground);
         let view = v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -648,20 +588,25 @@ impl Render for Compare {
                 view.child(
                     div()
                         .flex_shrink_0()
-                        .px_3()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(border)
+                        .px(ui::size(12.))
+                        .pb(ui::size(8.))
                         .child(self.runner.clone()),
                 )
             });
         match &self.reading {
-            Reading::Now(_) => view.child(hint.child(Spinner::new())),
+            Reading::Now(_) => view.child(ui::empty(
+                Scene::Dive,
+                "Comparing…",
+                "The model is held against what the database has now.",
+            )),
             Reading::Failed(error) => view.child(ui::banner(error.clone(), true, cx)),
-            Reading::Done(comparison) if comparison.differences.is_empty() => view.child(
-                hint.child(Icon::new(IconName::CircleCheck).large())
-                    .child("The model and the database are the same."),
-            ),
+            Reading::Done(comparison) if comparison.differences.is_empty() => {
+                view.child(div().flex_1().min_h_0().child(ui::empty(
+                    Scene::Pair,
+                    "The model and the database are the same",
+                    "",
+                )))
+            }
             Reading::Done(_) => view.child(
                 h_flex()
                     .flex_1()
