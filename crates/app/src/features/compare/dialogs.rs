@@ -268,12 +268,13 @@ fn open_review(
                                 Editor::new(&editor)
                                     .readonly(true)
                                     .bordered(false)
+                                    .bg(cx.look().field)
                                     .h(relative(1.))
                                     .aria_label("SQL"),
                             ),
                     ),
             )
-            .footer(ui::footer().child(DialogAction::new().child(button)))
+            .footer(ui::footer().child(div().child(DialogAction::new().child(button))))
             .on_ok(move |_, _, cx| {
                 let yes = yes.clone();
                 cx.defer(move |cx| yes(is_whole, cx));
