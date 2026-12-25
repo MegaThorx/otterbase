@@ -139,7 +139,7 @@ impl TestApp {
         self.click_at(at);
     }
 
-    fn click_at(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>) {
+    pub fn click_at(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>) {
         let (window, button) = (self.window, gpui_kit::MouseButton::Left);
         let mut cx = gpui_kit::VisualTestContext::from_window(window, &self.cx);
         cx.simulate_mouse_move(at, None, Default::default());
