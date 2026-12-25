@@ -540,9 +540,12 @@ impl TableData {
         (!status.starts_with(rows)).then_some(text)
     }
 
-    /// Whether rows are on their way.
+    /// Whether rows are on their way. A query that only goes on once somebody
+    /// scrolls down doesn't count.
     pub fn is_busy(&self, cx: &App) -> bool {
-        self.loading.is_some() || self.results.read(cx).is_running()
+        let results = self.results.read(cx);
+        let is_paused = results.grid.read(cx).has_more(cx);
+        self.loading.is_some() || (results.is_running() && !is_paused)
     }
 
     fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

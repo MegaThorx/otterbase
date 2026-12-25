@@ -489,3 +489,18 @@ fn changed_rows_survive_a_reconnect(cx: &mut TestAppContext) {
         assert_eq!(saved, [Some(format!("-{id}"))]);
     }
 }
+
+#[gpui_kit::test]
+fn a_table_with_more_rows_can_be_read_again(cx: &mut TestAppContext) {
+    let Some(mut t) = start("grid_more", MANY, cx) else {
+        return;
+    };
+    t.open_table("t");
+    t.app.pass(std::time::Duration::from_millis(100));
+    assert!(t.act(|view, _, cx| view.has_more(cx)));
+    // Nothing runs until somebody scrolls down, so there is nothing to stop.
+    t.app.update(|window, _| {
+        assert_eq!(window.find_all("table-stop").len(), 0);
+        window.find("table-refresh");
+    });
+}
