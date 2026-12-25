@@ -39,7 +39,7 @@ pub use dialog::{
     hold_focus, open_dialog,
 };
 pub use dragged::{DragPreview, DraggedObject};
-pub use drawer::{Drawer, drawer_buttons, open_drawer};
+pub use drawer::{Drawer, drawer_buttons, open_drawer, room};
 pub use empty::{SHOW_OTTERS, Scene, empty, otter, welcome};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
 #[allow(unused_imports, reason = "for the pages")]

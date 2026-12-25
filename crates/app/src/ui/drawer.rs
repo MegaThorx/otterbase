@@ -9,7 +9,7 @@ use gpui_kit::{
         dialog::{Dialog, DialogAction, DialogId},
         h_flex,
         scroll::ScrollableElement as _,
-        v_flex,
+        v_flex, window_paddings,
     },
     prelude::*,
     *,
@@ -123,9 +123,19 @@ pub fn open_drawer(drawer: Drawer, window: &mut Window, cx: &mut App) -> DialogI
     })
 }
 
+/// How large the window is without the shadow that it draws around itself.
+pub fn room(window: &Window) -> Size<Pixels> {
+    let around = window_paddings(window);
+    let whole = window.viewport_size();
+    gpui_kit::size(
+        whole.width - around.left - around.right,
+        whole.height - around.top - around.bottom,
+    )
+}
+
 fn draw(drawer: &Drawer, dialog: Dialog, window: &mut Window, cx: &mut App) -> Dialog {
     let look = *cx.look();
-    let room = window.viewport_size();
+    let room = room(window);
     let width = size(drawer.width).to_pixels(window.rem_size());
     let width = width.min(room.width - MARGIN * 2.);
     let height = room.height - MARGIN * 2.;
