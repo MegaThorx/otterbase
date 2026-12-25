@@ -6,15 +6,14 @@ use std::ops::Range;
 use gpui_kit::{
     assets::IconName,
     base::actions::{SelectDown, SelectUp},
-    component::{
-        ActiveTheme as _, Icon, Sizable as _, checkbox::Checkbox, h_flex, list::ListItem,
-        scroll::ScrollableElement as _,
-    },
+    component::{Icon, checkbox::Checkbox, h_flex, scroll::ScrollableElement as _},
     prelude::*,
     *,
 };
 
-const ROW_HEIGHT: Pixels = px(26.);
+use crate::ui::{ActiveLook as _, Letters as _, size};
+
+const ROW_HEIGHT: f32 = 32.;
 
 /// What the list needs to stay where it is.
 pub struct ListPlace {
@@ -35,6 +34,9 @@ impl ListPlace {
 pub trait TableList: Render {
     /// What the box of a table does: `Compare`, `Copy`.
     const VERB: &'static str;
+
+    /// How tall a row is.
+    const HEIGHT: f32 = ROW_HEIGHT;
 
     fn place(&self) -> &ListPlace;
     fn count(&self) -> usize;
@@ -64,30 +66,38 @@ fn step<T: TableList>(this: &mut T, by: isize, cx: &mut Context<T>) {
 
 fn row<T: TableList>(this: &T, ix: usize, cx: &mut Context<T>) -> AnyElement {
     let label = this.label(ix);
-    let muted = cx.theme().muted_foreground;
-    ListItem::new(ix)
+    let look = *cx.look();
+    let is_selected = this.selected_ix() == Some(ix);
+    h_flex()
+        .id(ix)
+        .test_support()
+        .role(Role::ListItem)
+        .aria_label(label.clone())
+        .aria_selected(is_selected)
+        .h(size(T::HEIGHT))
         .w_full()
-        .px_1()
-        .py_0()
-        .selected(this.selected_ix() == Some(ix))
-        .accessibility_label(label.clone())
+        .px(size(10.))
+        .gap(size(9.))
+        .rounded(size(10.))
+        .body()
+        .when(is_selected, |this| this.bg(look.chosen))
+        .when(!is_selected, |this| {
+            this.hover(move |this| this.bg(look.chosen.opacity(0.35)))
+        })
         .child(
-            h_flex()
-                .h(ROW_HEIGHT)
-                .w_full()
-                .gap_2()
-                .text_sm()
-                .child(
-                    Checkbox::new(("table", ix))
-                        .tab_stop(false)
-                        .accessibility_label(format!("{} {label}", T::VERB))
-                        .checked(this.is_on(ix))
-                        .on_click(cx.listener(move |this, _, _, cx| this.tick(ix, cx))),
-                )
-                .child(Icon::new(IconName::Table2).xsmall().text_color(muted))
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .child(this.news(ix, cx)),
+            Checkbox::new(("table", ix))
+                .tab_stop(false)
+                .accessibility_label(format!("{} {label}", T::VERB))
+                .checked(this.is_on(ix))
+                .on_click(cx.listener(move |this, _, _, cx| this.tick(ix, cx))),
         )
+        .child(
+            Icon::new(IconName::Table2)
+                .size(size(15.))
+                .text_color(look.rows),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(this.news(ix, cx))
         .on_mouse_down(MouseButton::Left, {
             let this = cx.weak_entity();
             move |_, window, cx| {
@@ -106,7 +116,7 @@ pub fn table_list<T: TableList>(
     nothing: &'static str,
     cx: &mut Context<T>,
 ) -> impl IntoElement + use<T> {
-    let muted = cx.theme().muted_foreground;
+    let quiet = cx.look().quiet;
     let ListPlace { scroll, focus } = this.place();
     let list = uniform_list(
         "tables",
@@ -119,7 +129,7 @@ pub fn table_list<T: TableList>(
     .track_scroll(scroll)
     .size_full();
     let nothing =
-        (this.count() == 0).then(|| div().p_3().text_sm().text_color(muted).child(nothing));
+        (this.count() == 0).then(|| div().p(size(12.)).body().text_color(quiet).child(nothing));
     div()
         .id("table-list")
         .key_context("Tree")
@@ -127,7 +137,6 @@ pub fn table_list<T: TableList>(
         .relative()
         .flex_1()
         .min_h_0()
-        .p_1()
         .on_action(cx.listener(|this, _: &SelectUp, _, cx| step(this, -1, cx)))
         .on_action(cx.listener(|this, _: &SelectDown, _, cx| step(this, 1, cx)))
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {

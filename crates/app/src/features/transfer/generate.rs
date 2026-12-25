@@ -2,8 +2,8 @@
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, h_flex,
-        input::{Input, InputEvent, InputState},
+        Sizable as _, h_flex,
+        input::{InputEvent, InputState},
         spinner::Spinner,
         v_flex,
     },
@@ -22,10 +22,15 @@ use super::{
 };
 use crate::{
     state::State,
-    ui::{self, Choice},
+    ui::{self, ActiveLook as _, Choice, Letters as _, NoteKind, size},
 };
 
 const PREVIEW_ROWS: u64 = 12;
+
+/// How wide the columns of the list of columns are.
+const COLUMN: f32 = 190.;
+const KIND: f32 = 180.;
+const NULLS: f32 = 72.;
 
 /// The generators with their names, in the order they are offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,20 +302,20 @@ pub fn show(connection: Uuid, table: ObjectName, window: &mut Window, cx: &mut A
 }
 
 fn open(form: Entity<GenerateForm>, window: &mut Window, cx: &mut App) {
-    let title = format!("Test data for {}", form.read(cx).table.name);
+    let about = form.read(cx).table.to_string();
     let start = form.read(cx).rows.clone();
-    ui::open_dialog(window, cx, move |dialog, _, _| {
-        let (submitted, scheduled) = (form.clone(), form.clone());
-        dialog
-            .title(title.clone())
-            .w(px(1080.))
-            .overlay_closable(false)
-            .child(form.clone())
-            .footer(run::footer("Add rows", move |cx| {
-                scheduled.update(cx, GenerateForm::submit)
-            }))
-            .on_ok(move |_, _, cx| submitted.update(cx, GenerateForm::submit))
-    });
+    let (submitted, scheduled, counted) = (form.clone(), form.clone(), form.clone());
+    let drawer = ui::Drawer::new("Test data", move |_, _| form.clone())
+        .about(about)
+        .width(960.)
+        .stays()
+        .left(move |_, _| {
+            let form = scheduled.clone();
+            run::schedule_button(move |cx| form.update(cx, GenerateForm::submit))
+        })
+        .buttons(move |_, cx| ui::drawer_buttons(counted.read(cx).wanted(cx)))
+        .on_ok(move |_, cx| submitted.update(cx, GenerateForm::submit));
+    ui::open_drawer(drawer, window, cx);
     start.update(cx, |rows, cx| {
         rows.focus(window, cx);
         rows.select_all(window, cx);
@@ -589,96 +594,111 @@ impl GenerateForm {
         }
     }
 
-    fn row(&self, ix: usize, cx: &mut Context<Self>) -> Div {
+    fn row(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let line = &self.lines[ix];
-        let theme = cx.theme();
+        let quiet = cx.look().quiet;
         let labels = fields_of(line.current);
         let has_short = labels.len() > 1 || line.current == Kind::Boolean;
         // Numbers have the most to fit into a line.
-        let width = if labels.len() > 2 { 84. } else { 104. };
+        let width = if labels.len() > 2 { 58. } else { 104. };
         let fields = line.fields.iter().zip(labels).map(|(field, (label, _))| {
-            let input = Input::new(field).small().aria_label(*label);
+            let input = ui::field(field, cx).aria_label(*label);
             match has_short {
                 false => div().flex_1().min_w_0().child(input),
                 true => h_flex()
-                    .gap_1p5()
-                    .child(parts::note(*label, cx).text_xs())
-                    .child(div().w(px(width)).child(input)),
+                    .gap(size(6.))
+                    .child(parts::note(*label, cx).flex_shrink_0())
+                    .child(div().w(size(width)).child(input)),
             }
         });
-        h_flex()
-            .h(px(36.))
-            .px_2()
-            .gap_3()
-            .border_b_1()
-            .border_color(theme.border)
+        ui::list_row(("line", ix), false, cx)
+            .min_h(size(40.))
             .child(
                 h_flex()
-                    .w(px(250.))
+                    .w(size(COLUMN))
                     .flex_shrink_0()
-                    .gap_2()
-                    .text_sm()
-                    .child(div().flex_shrink_0().child(line.column.clone()))
+                    .gap(size(8.))
+                    .child(
+                        div()
+                            .max_w(relative(0.75))
+                            .flex_shrink_0()
+                            .truncate()
+                            .title_font()
+                            .child(line.column.clone()),
+                    )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .small_text()
+                            .text_color(quiet)
                             .child(line.type_name.clone()),
                     ),
             )
             .child(
                 div()
-                    .w(px(180.))
+                    .w(size(KIND))
                     .flex_shrink_0()
-                    .child(line.kind.field("Generator").small()),
+                    .child(line.kind.field("Generator")),
             )
-            .child(h_flex().flex_1().min_w_0().gap_3().children(fields).when(
-                line.current == Kind::Number,
-                |this| {
-                    this.child(
-                        div()
-                            .w(px(130.))
-                            .child(line.spread.field("Distribution").small()),
-                    )
-                },
-            ))
             .child(
                 h_flex()
-                    .flex_shrink_0()
-                    .gap_1p5()
-                    .child(parts::note("% NULL", cx).text_xs())
-                    .child(
-                        div().w(px(48.)).child(
-                            Input::new(&line.nulls)
-                                .small()
-                                .disabled(!line.nullable)
-                                .aria_label("Percent NULL"),
-                        ),
-                    ),
+                    .flex_1()
+                    .min_w_0()
+                    .gap(size(10.))
+                    .children(fields)
+                    .when(line.current == Kind::Number, |this| {
+                        this.child(
+                            div()
+                                .flex_1()
+                                .min_w(size(96.))
+                                .child(line.spread.field("Distribution")),
+                        )
+                    }),
             )
+            .child(
+                h_flex()
+                    .w(size(NULLS))
+                    .flex_shrink_0()
+                    .gap(size(6.))
+                    // Without it there is nothing to fill in.
+                    .when(line.nullable, |this| {
+                        this.child(
+                            div()
+                                .flex_1()
+                                .child(ui::field(&line.nulls, cx).aria_label("Percent NULL")),
+                        )
+                        .child(parts::note("%", cx))
+                    }),
+            )
+    }
+
+    /// How many rows are asked for, as the button says.
+    fn wanted(&self, cx: &App) -> SharedString {
+        let rows = parts::text(&self.rows, cx).unwrap_or_default();
+        match rows.replace([',', ' '], "").parse::<usize>() {
+            Ok(rows) if rows > 0 => format!("Add {}", ui::count(rows, "row", "rows")).into(),
+            _ => "Add rows".into(),
+        }
     }
 }
 
 impl Render for GenerateForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (border, radius) = (theme.border, theme.radius);
-        let small = |label: &'static str, input: &Entity<InputState>| {
-            h_flex().gap_2().text_sm().child(label).child(
+        let small = |label: &'static str, input: &Entity<InputState>, cx: &App| {
+            h_flex().gap(size(10.)).body().child(label).child(
                 div()
-                    .w(px(110.))
-                    .child(Input::new(input).small().aria_label(label)),
+                    .w(size(100.))
+                    .child(ui::field(input, cx).aria_label(label)),
             )
         };
         let top = h_flex()
             .flex_shrink_0()
-            .gap_5()
-            .child(small("Rows", &self.rows))
-            .child(small("Seed", &self.seed))
+            .gap(size(20.))
+            .child(small("Rows", &self.rows, cx))
+            .child(small("Seed", &self.seed, cx))
             .child(parts::note("The same seed makes the same rows.", cx))
-            .child(div().flex_1())
+            .child(ui::gap())
             .child(
                 ui::checkbox("truncate", "Empty the table first")
                     .checked(self.truncate)
@@ -688,40 +708,46 @@ impl Render for GenerateForm {
                     })),
             );
         let rows: Vec<_> = (0..self.lines.len()).map(|ix| self.row(ix, cx)).collect();
+        let head = ui::list_head(cx)
+            .rounded_t(size(14.))
+            .child(div().w(size(COLUMN)).flex_shrink_0().child("Column"))
+            .child(div().w(size(KIND)).flex_shrink_0().child("Filled with"))
+            .child(ui::gap())
+            .child(div().w(size(NULLS)).flex_shrink_0().child("NULL"));
         let preview = match &self.trouble {
-            Some(trouble) => parts::problem(Some(trouble.clone()), cx).into_any_element(),
+            Some(trouble) => ui::note(NoteKind::Danger, trouble.clone(), cx).into_any_element(),
             None => parts::rows_view("rows", &self.names, &self.preview, cx).into_any_element(),
         };
         v_flex()
-            .gap_2()
+            .h(parts::content_height(window))
+            .gap(size(12.))
+            .child(top)
             .child(
-                v_flex()
-                    .h(parts::content_height(window))
-                    .gap_2()
-                    .child(top)
-                    .child(
-                        div()
-                            .id("columns")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .rounded(radius)
-                            .border_1()
-                            .border_color(border)
-                            .children(rows),
-                    )
-                    .child(
-                        h_flex()
-                            .h(px(20.))
-                            .gap_2()
-                            .child(parts::heading("Preview"))
-                            .when(self.working.is_some(), |this| {
-                                this.child(Spinner::new().xsmall())
-                            }),
-                    )
-                    .child(div().h(px(170.)).flex_shrink_0().child(preview)),
+                parts::sheet(cx).min_h(size(120.)).child(head).child(
+                    div()
+                        .id("columns")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(rows),
+                ),
             )
-            .child(parts::problem(self.error.clone(), cx))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .h(size(20.))
+                    .gap(size(8.))
+                    .child(parts::heading("Preview"))
+                    .when(self.working.is_some(), |this| {
+                        this.child(Spinner::new().xsmall())
+                    }),
+            )
+            .child(div().h(size(240.)).flex_shrink_0().child(preview))
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| parts::problem(Some(error), cx).flex_shrink_0()),
+            )
     }
 }
 

@@ -8,7 +8,9 @@ use std::{
 use async_channel::Receiver;
 use gpui_kit::{
     assets::IconName,
-    component::{Sizable as _, h_flex, input::InputState, v_flex},
+    component::{
+        WindowExt as _, dialog::DialogAction, h_flex, input::InputState, tooltip::Tooltip, v_flex,
+    },
     prelude::*,
     *,
 };
@@ -31,7 +33,7 @@ use super::{
 use crate::{
     registry::Setting,
     state::{State, connections::Opened},
-    ui::{self, Choice},
+    ui::{self, Choice, NoteKind, size},
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -223,20 +225,20 @@ pub fn show(
 }
 
 fn open(form: Entity<BackupForm>, window: &mut Window, cx: &mut App) {
-    let title = format!("Back up {}", name_of(form.read(cx).connection, cx));
+    let about = name_of(form.read(cx).connection, cx);
     let start = form.read(cx).target.clone();
-    ui::open_dialog(window, cx, move |dialog, _, _| {
-        let (submitted, scheduled) = (form.clone(), form.clone());
-        dialog
-            .title(title.clone())
-            .w(px(940.))
-            .overlay_closable(false)
-            .child(form.clone())
-            .footer(run::footer("Back up", move |cx| {
-                scheduled.update(cx, BackupForm::submit)
-            }))
-            .on_ok(move |_, _, cx| submitted.update(cx, BackupForm::submit))
-    });
+    let (submitted, scheduled) = (form.clone(), form.clone());
+    let drawer = ui::Drawer::new("Back up", move |_, _| form.clone())
+        .about(about)
+        .width(880.)
+        .stays()
+        .left(move |_, _| {
+            let form = scheduled.clone();
+            run::schedule_button(move |cx| form.update(cx, BackupForm::submit))
+        })
+        .buttons(|_, _| ui::drawer_buttons("Back up"))
+        .on_ok(move |_, cx| submitted.update(cx, BackupForm::submit));
+    ui::open_drawer(drawer, window, cx);
     start.update(cx, |path, cx| {
         path.input().clone().update(cx, |i, cx| i.focus(window, cx))
     });
@@ -588,8 +590,8 @@ impl BackupForm {
 fn program_note(program: Option<&Result<SharedString, SharedString>>, name: &str, cx: &App) -> Div {
     match program {
         None => parts::hint(format!("Looking for {name}…"), cx),
-        Some(Ok(found)) => parts::hint(found.clone(), cx),
-        Some(Err(missing)) => parts::problem(Some(missing.clone()), cx),
+        Some(Ok(found)) => ui::note(NoteKind::Info, found.clone(), cx),
+        Some(Err(missing)) => ui::note(NoteKind::Danger, missing.clone(), cx),
     }
 }
 
@@ -600,12 +602,7 @@ impl Render for BackupForm {
         let terms = self.terms;
         let is_copy = self.is_copy(cx);
         let left = v_flex()
-            .id("options")
-            .w(px(470.))
-            .flex_shrink_0()
-            .gap_2()
-            .overflow_y_scroll()
-            .child(parts::row("Format", self.format.field("Format").small()))
+            .child(parts::row("Format", self.format.field("Format")))
             .child(parts::row(
                 if format == BackupFormat::Directory {
                     "Folder"
@@ -633,14 +630,14 @@ impl Render for BackupForm {
                 },
             )
             .when(!is_copy, |left| {
-                left.child(parts::row("Content", self.content.field("Content").small()))
+                left.child(parts::row("Content", self.content.field("Content")))
             })
             .when(
                 matches!(format, BackupFormat::Custom | BackupFormat::Directory) && !is_copy,
                 |left| {
                     left.child(parts::row(
                         "Compression",
-                        self.compression.field("Compression").small(),
+                        self.compression.field("Compression"),
                     ))
                 },
             )
@@ -717,28 +714,21 @@ impl Render for BackupForm {
             Scope::Tables | Scope::WithoutRows => self.tables.clone().into_any_element(),
         };
         let right = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_2()
             .when(!is_copy, |right| {
                 right.child(
-                    div()
+                    h_flex()
                         .flex_shrink_0()
-                        .child(self.scope.field("What to back up").small()),
+                        .child(parts::heading("What to back up"))
+                        .child(ui::gap())
+                        .child(
+                            div()
+                                .w(size(220.))
+                                .child(self.scope.field("What to back up")),
+                        ),
                 )
             })
             .child(div().flex_1().min_h_0().child(list));
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .h(parts::content_height(window).min(px(430.)))
-                    .items_stretch()
-                    .gap_5()
-                    .child(left)
-                    .child(right),
-            )
-            .child(parts::problem(self.error.clone(), cx))
+        parts::two_columns(370., left, right, self.error.clone(), window, cx)
     }
 }
 
@@ -783,20 +773,26 @@ pub fn restore(connection: Uuid, window: &mut Window, cx: &mut App) {
 }
 
 fn open_restore(form: Entity<RestoreForm>, window: &mut Window, cx: &mut App) {
-    let title = format!("Restore into {}", name_of(form.read(cx).connection, cx));
+    let about = format!("into {}", name_of(form.read(cx).connection, cx));
     let start = form.read(cx).file.clone();
-    ui::open_dialog(window, cx, move |dialog, _, _| {
-        let (submitted, scheduled) = (form.clone(), form.clone());
-        dialog
-            .title(title.clone())
-            .w(px(1000.))
-            .overlay_closable(false)
-            .child(form.clone())
-            .footer(run::footer("Restore", move |cx| {
-                scheduled.update(cx, RestoreForm::submit)
-            }))
-            .on_ok(move |_, _, cx| submitted.update(cx, RestoreForm::submit))
-    });
+    let (submitted, scheduled) = (form.clone(), form.clone());
+    let drawer = ui::Drawer::new("Restore", move |_, _| form.clone())
+        .about(about)
+        .width(900.)
+        .stays()
+        .left(move |_, _| {
+            let form = scheduled.clone();
+            run::schedule_button(move |cx| form.update(cx, RestoreForm::submit))
+        })
+        .buttons(|_, _| {
+            let cancel = ui::plain_button("cancel", "Cancel");
+            h_flex()
+                .gap(size(8.))
+                .child(cancel.on_click(|_, window, cx| window.close_dialog(cx)))
+                .child(DialogAction::new().child(ui::danger_button("ok", "Restore")))
+        })
+        .on_ok(move |_, cx| submitted.update(cx, RestoreForm::submit));
+    ui::open_drawer(drawer, window, cx);
     start.update(cx, |path, cx| {
         path.input().clone().update(cx, |i, cx| i.focus(window, cx))
     });
@@ -1103,23 +1099,18 @@ impl Render for RestoreForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let terms = self.terms;
         let left = v_flex()
-            .id("options")
-            .w(px(440.))
-            .flex_shrink_0()
-            .gap_2()
-            .overflow_y_scroll()
             .child(parts::row("Backup", self.file.clone()))
             .when(
                 !self.is_copy && !(terms.copies_file && !self.is_there),
                 |left| {
                     left.child(parts::row(
                         "After an error",
-                        self.on_error.field("After an error").small(),
+                        self.on_error.field("After an error"),
                     ))
                 },
             )
             .when(!self.is_sql && !terms.copies_file, |left| {
-                left.child(parts::row("Content", self.content.field("Content").small()))
+                left.child(parts::row("Content", self.content.field("Content")))
                     .child(parts::input("Jobs", &self.jobs))
                     .child(self.tick(
                         "clean",
@@ -1163,19 +1154,21 @@ impl Render for RestoreForm {
                 left.child(program_note(self.program.as_ref(), terms.restore, cx))
             })
             .when(!terms.takes_back, |left| {
-                left.child(parts::note(
+                left.child(ui::note(
+                    NoteKind::Info,
                     "New tables can't be taken back here, so what was restored before an error \
                      stays.",
                     cx,
                 ))
             })
-            .children(self.archive.as_ref().map(|archive| {
-                let lines = archive
-                    .about
-                    .iter()
-                    .map(|(name, value)| parts::note(format!("{name}: {value}"), cx));
-                v_flex().pt_2().gap_0p5().children(lines)
-            }));
+            .when(self.clean && !self.is_sql && !terms.copies_file, |left| {
+                let name = name_of(self.connection, cx);
+                let text = format!(
+                    "What has the same names in {name} is removed first, and what is in it now \
+                     is lost."
+                );
+                left.child(ui::note(NoteKind::Warning, text, cx))
+            });
         let right = match (&self.archive, self.is_sql) {
             (Some(archive), _) if self.is_copy => {
                 let tables = archive.items.iter().filter(|item| item.kind == "TABLE");
@@ -1214,18 +1207,45 @@ impl Render for RestoreForm {
             )
             .into_any_element(),
         };
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .h(parts::content_height(window).min(px(470.)))
-                    .items_stretch()
-                    .gap_5()
-                    .child(left)
-                    .child(div().flex_1().min_w_0().child(right)),
-            )
-            .child(parts::problem(self.error.clone(), cx))
+        let right = v_flex()
+            .when(self.archive.is_some() && !self.is_copy, |right| {
+                let about = self.archive.as_ref().map_or(&[][..], |it| &it.about);
+                let lines = about.iter().map(|(name, value)| format!("{name}: {value}"));
+                let all = SharedString::from(lines.collect::<Vec<_>>().join("\n"));
+                right.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap(size(8.))
+                        .child(parts::heading("Objects"))
+                        .child(
+                            parts::note(origin(about), cx)
+                                .id("about")
+                                .min_w_0()
+                                .truncate()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(all.clone()).build(window, cx)
+                                }),
+                        ),
+                )
+            })
+            .child(div().flex_1().min_h_0().child(right));
+        parts::two_columns(370., left, right, self.error.clone(), window, cx)
     }
+}
+
+/// When a backup was made and by what, in a line. The rest is in its tooltip.
+fn origin(about: &[(String, String)]) -> String {
+    let find = |start: &str| {
+        let mut about = about.iter();
+        about.find_map(|(name, value)| name.starts_with(start).then_some(value.as_str()))
+    };
+    let first = |text: &'static str| find(text)?.split(' ').next();
+    let date = first("Archive created at").and_then(|day| day.parse::<jiff::civil::Date>().ok());
+    let date = date.map(|date| format!("From {}", date.strftime("%-d %B %Y")));
+    let version = first("Dumped from database version");
+    let version = version.map(|version| format!("PostgreSQL {version}"));
+    let known: Vec<_> = date.into_iter().chain(version).collect();
+    known.join(", ")
 }
 
 #[cfg(test)]
@@ -1242,6 +1262,21 @@ mod tests {
         },
         tests::TestApp,
     };
+
+    #[test]
+    fn says_in_a_line_where_a_backup_is_from() {
+        let line = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let about = [
+            line("Archive created at", "2026-12-24 10:00:00 CET"),
+            line("dbname", "shop"),
+            line("Dumped from database version", "18.1 (Debian 18.1-1)"),
+        ];
+        assert_eq!(
+            super::origin(&about),
+            "From 24 December 2026, PostgreSQL 18.1"
+        );
+        assert_eq!(super::origin(&about[1..2]), "");
+    }
 
     fn choose(app: &mut TestApp, field: &Entity<PathField>, path: &std::path::Path) {
         app.update(|window, cx| {

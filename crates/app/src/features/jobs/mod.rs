@@ -2,9 +2,7 @@
 
 use gpui_kit::{
     AnyElement, App, Window,
-    component::{
-        Sizable as _, button::ButtonVariants as _, h_flex, progress::Progress, spinner::Spinner,
-    },
+    component::{Sizable as _, h_flex, progress::Progress, spinner::Spinner},
     prelude::*,
     *,
 };
@@ -12,6 +10,7 @@ use gpui_kit::{
 use crate::{
     registry::{Registry, Side, StatusItem},
     state::State,
+    ui::{self, size},
 };
 
 pub fn register(registry: &mut Registry) {
@@ -37,19 +36,18 @@ fn status(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let (id, jobs) = (job.id, jobs.clone());
     let progress = job.progress.map(|done| {
         Progress::new("job-progress")
-            .w(px(80.))
+            .w(size(80.))
             .value(done.clamp(0., 1.) * 100.)
     });
     let row = h_flex()
-        .gap_2()
+        .gap(size(8.))
         .child(Spinner::new().xsmall())
         .child(div().truncate().child(text))
         .children(progress)
         .child(
-            crate::ui::button("cancel-job")
-                .label("Stop")
-                .xsmall()
-                .ghost()
+            ui::ghost_button("cancel-job", "Stop")
+                .h(size(22.))
+                .px(size(8.))
                 .on_click(move |_, _, cx| jobs.update(cx, |jobs, cx| jobs.cancel(id, cx))),
         );
     Some(row.into_any_element())

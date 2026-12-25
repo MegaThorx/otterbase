@@ -6,10 +6,9 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _,
-        button::ButtonVariants as _,
         checkbox::Checkbox,
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         list::{ListDelegate, ListItem, ListState},
         scroll::ScrollableElement as _,
         spinner::Spinner,
@@ -22,21 +21,21 @@ use otterbase_core::transfer::{Control, JobError, Running};
 
 use crate::{
     state::notices,
-    ui::{ActiveLook as _, Letters as _, size},
+    ui::{self, ActiveLook as _, Letters as _, size},
 };
 
-const LABEL_WIDTH: Pixels = px(116.);
-pub const ROW_HEIGHT: Pixels = px(26.);
+const LABEL_WIDTH: f32 = 112.;
+pub const ROW_HEIGHT: Pixels = px(32.);
 /// How long to wait for the next key before looking at what was typed.
 pub const PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 
 pub fn row(label: impl Into<SharedString>, field: impl IntoElement) -> Div {
     h_flex()
-        .gap_3()
+        .gap(size(12.))
         .items_center()
         .child(
             div()
-                .w(LABEL_WIDTH)
+                .w(size(LABEL_WIDTH))
                 .flex_shrink_0()
                 .body()
                 .child(label.into()),
@@ -45,12 +44,26 @@ pub fn row(label: impl Into<SharedString>, field: impl IntoElement) -> Div {
 }
 
 pub fn input(label: &'static str, state: &Entity<InputState>) -> Div {
-    row(label, Input::new(state).aria_label(label))
+    let state = state.clone();
+    row(label, Field { label, state })
+}
+
+/// Finds its color by itself, so that [`input`] can be called without `cx`.
+#[derive(IntoElement)]
+struct Field {
+    label: &'static str,
+    state: Entity<InputState>,
+}
+
+impl RenderOnce for Field {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        ui::field(&self.state, cx).aria_label(self.label)
+    }
 }
 
 /// In line with the fields.
 pub fn indented(content: impl IntoElement) -> Div {
-    div().pl(LABEL_WIDTH + px(12.)).child(content)
+    div().pl(size(LABEL_WIDTH + 12.)).child(content)
 }
 
 /// Text below a field, in line with it.
@@ -60,34 +73,85 @@ pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
 
 pub fn note(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
+        .small_text()
+        .line_height(relative(1.45))
+        .text_color(cx.look().quiet)
         .child(text.into())
 }
 
 pub fn heading(text: impl Into<SharedString>) -> Div {
     div()
-        .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
+        .title_font()
+        .text_size(size(14.))
+        .line_height(relative(1.4))
         .child(text.into())
 }
 
-/// As tall as the content of a large dialog can be in this window.
+/// As tall as the content of a drawer can be in this window without having to
+/// scroll as a whole.
 pub fn content_height(window: &Window) -> Pixels {
-    (window.viewport_size().height - px(230.)).clamp(px(280.), px(560.))
+    // Its title, its buttons, and what is around them.
+    let around = size(142.).to_pixels(window.rem_size()) + px(34.);
+    (ui::room(window).height - around).max(px(280.))
+}
+
+/// The options of a drawer on the left, and what they are about on the right.
+/// Both scroll by themselves, so what is wrong can always be seen below.
+pub fn two_columns(
+    width: f32,
+    left: Div,
+    right: Div,
+    error: Option<SharedString>,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    v_flex()
+        .h(content_height(window))
+        .gap(size(8.))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .gap(size(28.))
+                .child(
+                    left.id("options")
+                        .w(size(width))
+                        .flex_shrink_0()
+                        // Room for the line around the field with the focus.
+                        .p(px(5.))
+                        .m(px(-5.))
+                        .gap(size(10.))
+                        .overflow_y_scroll(),
+                )
+                .child(
+                    right
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .pt(px(5.))
+                        .mt(px(-5.))
+                        .gap(size(8.)),
+                ),
+        )
+        .children(error.map(|error| problem(Some(error), cx).flex_shrink_0()))
+}
+
+/// Holds a list or a table within a drawer.
+pub fn sheet(cx: &App) -> Div {
+    v_flex()
+        .rounded(size(14.))
+        .bg(cx.look().window)
+        .overflow_hidden()
 }
 
 /// Stands where something appears later.
 pub fn empty(text: impl Into<SharedString>, is_busy: bool, cx: &App) -> Div {
-    let theme = cx.theme();
-    v_flex()
+    sheet(cx)
         .size_full()
-        .p_6()
+        .p(size(24.))
         .items_center()
         .justify_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
         .child(match is_busy {
             true => Spinner::new().into_any_element(),
             false => note(text, cx).text_center().into_any_element(),
@@ -97,12 +161,11 @@ pub fn empty(text: impl Into<SharedString>, is_busy: bool, cx: &App) -> Div {
 /// What is wrong, below everything else. The place is always there, so that
 /// nothing jumps.
 pub fn problem(text: Option<SharedString>, cx: &App) -> Div {
-    let color = cx.theme().danger;
+    let color = cx.look().danger;
     h_flex()
-        .min_h(px(22.))
-        .gap_2()
+        .min_h(size(22.))
         .items_start()
-        .text_sm()
+        .body()
         .children(text.map(|text| {
             h_flex()
                 .flex_1()
@@ -152,11 +215,11 @@ pub fn text_view(id: &'static str, text: SharedString, cx: &App) -> impl IntoEle
         .id(id)
         .size_full()
         .overflow_scroll()
-        .rounded(theme.radius)
+        .rounded(size(12.))
         .bg(cx.look().field)
         .p(size(12.))
         .font_family(theme.mono_font_family.clone())
-        .text_xs()
+        .small_text()
         .children(text.lines().map(|line| {
             let line = match line {
                 "" => " ".into(),
@@ -191,6 +254,13 @@ impl Shown {
             Self::Value(text) | Self::Wrong(text) => text,
         }
     }
+
+    /// `007` is more likely to be a name of something.
+    fn is_number(&self) -> bool {
+        let text = self.text().trim_start_matches('-');
+        let is_padded = text.len() > 1 && text.starts_with('0') && !text.starts_with("0.");
+        !is_padded && text.starts_with(|c: char| c.is_ascii_digit()) && text.parse::<f64>().is_ok()
+    }
 }
 
 /// A few rows of values.
@@ -200,57 +270,73 @@ pub fn rows_view(
     rows: &[Vec<Shown>],
     cx: &App,
 ) -> impl IntoElement {
-    let theme = cx.theme();
-    let (border, muted, danger) = (theme.border, theme.muted_foreground, theme.danger);
+    let look = *cx.look();
+    let cells = |ix: usize| rows.iter().filter_map(move |row| row.get(ix));
     let widths: Vec<_> = columns
         .iter()
         .enumerate()
         .map(|(ix, name)| {
-            let cells = rows.iter().filter_map(|row| row.get(ix));
-            let longest = cells.map(|cell| cell.text().chars().take(40).count()).max();
-            let chars = longest.unwrap_or(4).max(name.chars().count()).clamp(4, 34);
-            px(chars as f32 * 7.6 + 18.)
+            let longest = cells(ix).map(|cell| cell.text().chars().take(40).count());
+            let chars = longest.max().unwrap_or(4);
+            let chars = chars.max(name.chars().count()).clamp(4, 34);
+            chars as f32 * 7.6 + 24.
         })
         .collect();
-    let cell = move |width: Pixels| {
+    let whole = size(widths.iter().sum());
+    let are_numbers: Vec<_> = (0..columns.len())
+        .map(|ix| {
+            let mut values = cells(ix).filter(|cell| **cell != Shown::Null).peekable();
+            values.peek().is_some() && values.all(Shown::is_number)
+        })
+        .collect();
+    let cell = |ix: usize| {
         div()
-            .w(width)
+            .w(size(widths[ix]))
             .flex_shrink_0()
-            .px_2()
-            .py_1()
+            .px(size(10.))
             .truncate()
-            .border_r_1()
-            .border_color(border)
+            .when(are_numbers[ix], |cell| cell.text_right())
     };
-    let head = h_flex()
-        .bg(theme.table_head)
-        .text_color(theme.table_head_foreground)
-        .children(widths.iter().zip(columns).map(|(width, name)| {
-            cell(*width)
-                .font_weight(FontWeight::MEDIUM)
-                .child(name.clone())
-        }));
+    // As wide as its cells, or what is cut off couldn't be scrolled to.
+    let line = || h_flex().h(size(30.)).flex_shrink_0().w(whole).min_w_full();
+    let head = line()
+        .title_font()
+        .text_size(size(12.5))
+        .text_color(look.quiet)
+        .children(
+            columns
+                .iter()
+                .enumerate()
+                .map(|(ix, name)| cell(ix).child(name.clone())),
+        );
     let body = rows.iter().map(|row| {
-        let cells = widths.iter().zip(row).map(|(width, value)| {
+        let cells = row.iter().take(columns.len()).enumerate();
+        let cells = cells.map(|(ix, value)| {
             let line = value.text().lines().next().unwrap_or_default().to_owned();
-            let cell = cell(*width).child(SharedString::from(line));
+            let cell = cell(ix).child(SharedString::from(line));
             match value {
-                Shown::Null => cell.text_color(muted).italic(),
+                Shown::Null => cell.text_color(look.quiet).italic(),
                 Shown::Value(_) => cell,
-                Shown::Wrong(_) => cell.text_color(danger).bg(danger.opacity(0.12)),
+                Shown::Wrong(_) => cell.text_color(look.danger),
             }
         });
-        h_flex().border_t_1().border_color(border).children(cells)
+        line()
+            .border_t_1()
+            .border_color(look.row_line)
+            .children(cells)
     });
-    div()
-        .id(id)
-        .size_full()
-        .overflow_scroll()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
-        .text_xs()
-        .child(v_flex().items_start().child(head).children(body))
+    sheet(cx).max_h_full().child(
+        div().id(id).min_h_0().body().overflow_scrollbar().child(
+            v_flex()
+                .flex_shrink_0()
+                .w(whole)
+                .min_w_full()
+                // The bar for scrolling lies there.
+                .pb(size(8.))
+                .child(head)
+                .children(body),
+        ),
+    )
 }
 
 /// What a path is for.
@@ -405,19 +491,23 @@ impl Focusable for PathField {
 
 impl Render for PathField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let choose = crate::ui::button("choose")
-            .icon(IconName::FolderOpen)
-            .ghost()
-            .small()
-            .tooltip(match self.pick {
-                Pick::Folder => "Choose a folder",
-                _ => "Choose a file",
-            })
+        let name = match self.pick {
+            Pick::Folder => "Choose a folder",
+            _ => "Choose a file",
+        };
+        let choose = ui::icon_button("choose", IconName::FolderOpen, name, cx)
+            .text_color(cx.look().text)
             .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx)));
-        Input::new(&self.input)
-            .aria_label(self.label)
-            .list(&self.names)
-            .suffix(choose)
+        h_flex()
+            .gap(size(4.))
+            .child(
+                div().flex_1().min_w_0().child(
+                    ui::field(&self.input, cx)
+                        .aria_label(self.label)
+                        .list(&self.names),
+                ),
+            )
+            .child(choose)
     }
 }
 
@@ -563,12 +653,12 @@ impl ListDelegate for Names {
             }
         };
         let row = h_flex()
-            .gap_2()
-            .text_sm()
+            .gap(size(8.))
+            .body()
             .child(
                 Icon::new(icon)
-                    .xsmall()
-                    .text_color(cx.theme().muted_foreground),
+                    .size(size(15.))
+                    .text_color(ui::icon_color(&icon, cx)),
             )
             .child(div().min_w_0().truncate().child(name));
         Some(
@@ -685,36 +775,30 @@ impl<T: 'static> PickList<T> {
 
 impl<T: 'static> Render for PickList<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (border, muted, radius) = (theme.border, theme.muted_foreground, theme.radius);
+        let look = *cx.look();
         let picked = self.picked().count();
         let count = format!("{picked} of {}", self.items.len());
         let button = |id: &'static str, label: &'static str, picked: bool| {
-            crate::ui::button(id)
-                .label(label)
-                .xsmall()
-                .ghost()
+            ui::ghost_button(id, label)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_all(picked, cx)))
         };
         let header = h_flex()
             .flex_shrink_0()
-            .gap_1()
+            .gap(size(4.))
             .child(
-                div().flex_1().child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .aria_label("Filter"),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(ui::search_field(&self.search, cx).aria_label("Filter")),
             )
             .child(button("all", "All", true))
             .child(button("none", "None", false))
             .child(
                 div()
-                    .min_w(px(64.))
+                    .min_w(size(64.))
                     .text_right()
-                    .text_xs()
-                    .text_color(muted)
+                    .small_text()
+                    .text_color(look.quiet)
                     .child(count),
             );
         let list = uniform_list(
@@ -727,9 +811,9 @@ impl<T: 'static> Render for PickList<T> {
                     let item = &this.items[ix];
                     h_flex()
                         .h(ROW_HEIGHT)
-                        .px_2()
-                        .gap_2()
-                        .text_sm()
+                        .px(size(12.))
+                        .gap(size(10.))
+                        .body()
                         .child(
                             Checkbox::new(ix)
                                 .accessibility_label(item.name.clone())
@@ -740,14 +824,18 @@ impl<T: 'static> Render for PickList<T> {
                                     cx.notify();
                                 })),
                         )
-                        .child(Icon::new(item.icon).xsmall().text_color(muted))
+                        .child(
+                            Icon::new(item.icon)
+                                .size(size(15.))
+                                .text_color(ui::icon_color(&item.icon, cx)),
+                        )
                         .child(div().min_w_0().truncate().child(item.name.clone()))
                         .child(div().flex_1())
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_xs()
-                                .text_color(muted)
+                                .small_text()
+                                .text_color(look.quiet)
                                 .child(item.detail.clone()),
                         )
                 });
@@ -759,16 +847,14 @@ impl<T: 'static> Render for PickList<T> {
         v_flex()
             .id(self.label.clone())
             .size_full()
-            .gap_1p5()
+            .gap(size(8.))
             .child(header)
             .child(
-                div()
+                sheet(cx)
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(border)
+                    .py(size(6.))
                     .child(list)
                     .vertical_scrollbar(&self.scroll),
             )

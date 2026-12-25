@@ -5,12 +5,11 @@ use std::{collections::BTreeSet, sync::Arc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::ButtonVariants as _,
+        Disableable as _, Icon, Sizable as _,
         checkbox::Checkbox,
         h_flex,
-        input::{Input, InputEvent, InputState},
-        resizable::{h_resizable, resizable_panel},
+        input::{InputEvent, InputState},
+        resizable::{resizable_panel, v_resizable},
         spinner::Spinner,
         v_flex,
     },
@@ -32,7 +31,7 @@ use super::{
     list::{ListPlace, TableList, table_list},
     load,
     rows::tables_of,
-    side::{Chosen, Side, SideChanged, Takes, connection_name, short_names},
+    side::{Chosen, Side, SideChanged, Takes, bottom_bar, connection_name, short_names},
 };
 use crate::{
     features::{
@@ -41,8 +40,13 @@ use crate::{
     },
     registry::{Document, DocumentEvent, Saved},
     state::State,
-    ui::{self, Choice},
+    ui::{self, ActiveLook as _, Choice, Letters as _, NoteKind, Scene, size},
 };
+
+/// How wide the parts of a line in the list of tables are.
+const THERE: f32 = 150.;
+const ROWS: f32 = 84.;
+const WHAT: f32 = 230.;
 
 const IF_THERE: [(IfThere, &str); 4] = [
     (IfThere::Fail, "Stop"),
@@ -155,8 +159,8 @@ impl Document for CopyPage {
     fn open(saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let kept: Kept = serde_json::from_value(saved.state).unwrap_or_default();
         let (from, to) = (kept.from.clone(), kept.to.clone());
-        let from = cx.new(|cx| Side::new("Copy from", Takes::Schema, from, window, cx));
-        let to = cx.new(|cx| Side::new("to", Takes::Schema, to, window, cx));
+        let from = cx.new(|cx| Side::new("Copy from", Takes::Schema, from, window, cx).tall());
+        let to = cx.new(|cx| Side::new("into", Takes::Schema, to, window, cx).tall());
         let if_there = Choice::new(IF_THERE.map(|(v, t)| (v, t.into())), window, cx);
         if_there.select(kept.if_there, window, cx);
         let on_misfit = Choice::new(MISFITS.map(|(v, t)| (v, t.into())), window, cx);
@@ -567,14 +571,34 @@ impl CopyPage {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        v_flex()
+        let side = |side: &Entity<Side>| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .max_w(size(330.))
+                .child(side.clone())
+        };
+        let arrow = || {
+            Icon::new(IconName::ArrowRight)
+                .size(size(20.))
+                .text_color(cx.look().quiet)
+                .into_any_element()
+        };
+        let otters = ui::otter(Scene::Pair, 240., cx).map(IntoElement::into_any_element);
+        h_flex()
             .flex_shrink_0()
-            .p_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(self.from.clone())
-            .child(self.to.clone())
+            .mt(size(10.))
+            .mx(size(12.))
+            .mb(size(8.))
+            .px(size(16.))
+            .py(size(10.))
+            .gap(size(24.))
+            .justify_center()
+            .rounded(size(18.))
+            .bg(cx.look().window)
+            .child(side(&self.from))
+            .child(otters.unwrap_or_else(arrow))
+            .child(side(&self.to))
     }
 
     fn options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -604,9 +628,7 @@ impl CopyPage {
             .into_iter()
             .filter(|(id, ..)| *id != "comments" || has_comments);
         let boxes = boxes.map(|(id, label, is_on, field)| {
-            Checkbox::new(id)
-                .accessibility_label(label)
-                .label(label)
+            ui::checkbox(id, label)
                 .checked(is_on)
                 .on_click(cx.listener(move |this, on, _, cx| {
                     *field(&mut this.kept) = *on;
@@ -615,50 +637,68 @@ impl CopyPage {
         });
         let boxes: Vec<_> = boxes.collect();
         let choice = |label: &'static str, field: AnyElement| {
-            h_flex()
-                .gap_2()
-                .text_sm()
-                .child(label)
-                .child(div().w(px(180.)).child(field))
+            v_flex()
+                .gap(size(6.))
+                .child(div().text_color(cx.look().quiet).child(label))
+                .child(field)
         };
-        h_flex()
+        v_flex()
+            .id("how")
+            .w(size(290.))
             .flex_shrink_0()
-            .flex_wrap()
-            .px_3()
-            .py_2()
-            .gap_x_5()
-            .gap_y_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .overflow_y_scroll()
+            .gap(size(12.))
+            .pb(size(10.))
+            .body()
+            .child(h_flex().min_h(size(32.)).part_title().child("How"))
             .child(choice(
                 "If a table is there",
                 self.if_there
                     .field("If a table is there")
-                    .small()
                     .into_any_element(),
             ))
             .child(choice(
                 "If a value doesn't fit",
                 self.on_misfit
                     .field("If a value doesn't fit")
-                    .small()
                     .into_any_element(),
             ))
             .children(boxes)
+            .child(ui::note(
+                NoteKind::Info,
+                "Views, triggers, and routines stay behind. Each kind of database writes them in \
+                 its own way.",
+                cx,
+            ))
+    }
+
+    /// What becomes of a table, and whether something is lost there.
+    fn fate(&self, table: &ObjectName) -> (&'static str, bool) {
+        if !self.kept.on.contains(table) {
+            return ("It isn't ticked", false);
+        }
+        match self.of_plan(table) {
+            None => ("", false),
+            Some(planned) if planned.drops_table => ("Dropped and made anew", true),
+            Some(planned) if planned.empties_table => ("Loses its rows first", true),
+            Some(planned) if planned.keeps_table => ("Gets these rows as well", false),
+            Some(_) => ("It will be created", false),
+        }
     }
 
     fn details(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let look = *cx.look();
+        let quiet = look.quiet;
         let Some(table) = self.selected.clone().filter(|_| !self.lines.is_empty()) else {
             return v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
-                .p_6()
+                .p(size(24.))
                 .text_center()
-                .text_color(muted)
-                .child(div().max_w(px(480.)).child(
+                .body()
+                .text_color(quiet)
+                .child(div().max_w(size(480.)).child(
                     "Copies tables with their rows, keys, and indexes to another schema or \
                      another database, also of another kind.",
                 ))
@@ -668,19 +708,13 @@ impl CopyPage {
         let chosen = self.table(&table);
         let planned = self.of_plan(&table);
         let keeps_table = planned.is_some_and(|planned| planned.keeps_table);
-        let (first, second, third) = (px(230.), px(190.), px(260.));
-        let head = h_flex()
-            .flex_shrink_0()
-            .px_3()
-            .py_1()
-            .gap_3()
-            .text_xs()
-            .text_color(muted)
-            .border_b_1()
-            .border_color(border)
-            .child(div().w(first).child("Column"))
-            .child(div().w(second).child("Type here"))
-            .child(div().w(third).child("Type there"));
+        let (first, second, third) = (size(200.), size(150.), size(180.));
+        let head = ui::list_head(cx)
+            .rounded_t(size(14.))
+            .child(div().w(first).flex_shrink_0().child("Column"))
+            .child(div().w(second).flex_shrink_0().child("Type here"))
+            .child(div().w(third).flex_shrink_0().child("Type there"))
+            .child(div().flex_1().child("What will be different"));
         let lines = self.lines.iter().enumerate().map(|(ix, line)| {
             let is_copied = !chosen.without.contains(&line.column);
             let column = planned.and_then(|planned| {
@@ -693,16 +727,13 @@ impl CopyPage {
                 _ => None,
             };
             let name = line.column.clone();
-            h_flex()
-                .h(px(34.))
-                .px_3()
-                .gap_3()
-                .text_sm()
+            ui::list_row(("line", ix), false, cx)
+                .min_h(size(38.))
                 .child(
                     h_flex()
                         .w(first)
                         .flex_shrink_0()
-                        .gap_2()
+                        .gap(size(8.))
                         .child(
                             Checkbox::new(("column", ix))
                                 .accessibility_label(format!("Copy {name}"))
@@ -724,115 +755,89 @@ impl CopyPage {
                         .w(second)
                         .flex_shrink_0()
                         .truncate()
-                        .text_color(muted)
+                        .text_color(quiet)
                         .child(line.from_type.clone()),
                 )
                 .child(
                     div().w(third).flex_shrink_0().child(
-                        Input::new(&line.to_type)
-                            .small()
+                        ui::field(&line.to_type, cx)
                             .disabled(!is_copied || keeps_table)
                             .aria_label(format!("Type of {} there", line.column)),
                     ),
                 )
                 .children(warning.map(|warning| {
                     h_flex()
+                        .flex_1()
                         .min_w_0()
-                        .gap_1p5()
-                        .text_xs()
+                        .gap(size(6.))
+                        .small_text()
                         .child(
                             Icon::new(IconName::TriangleAlert)
-                                .xsmall()
-                                .text_color(theme.warning),
+                                .size(size(14.))
+                                .text_color(look.warning),
                         )
                         .child(div().min_w_0().truncate().child(warning))
                 }))
         });
         let lines: Vec<_> = lines.collect();
         let notes = planned.map(|planned| planned.notes.clone());
-        let notes = notes.unwrap_or_default().into_iter().map(|note| {
-            h_flex()
-                .gap_2()
-                .items_start()
-                .child(
-                    Icon::new(IconName::Info)
-                        .xsmall()
-                        .mt_1()
-                        .text_color(theme.info),
-                )
-                .child(div().flex_1().min_w_0().child(note))
-        });
-        let notes: Vec<_> = notes.collect();
-        let what = planned.map(|planned| match () {
-            () if planned.drops_table => "It is there already, and will be dropped and made anew.",
-            () if planned.empties_table => "It is there already, and loses all of its rows first.",
-            () if planned.keeps_table => "It is there already, and gets these rows as well.",
-            () => "It will be created.",
-        });
+        let notes: Vec<_> = notes.unwrap_or_default();
+        let notes = notes.iter().map(|note| note.to_string());
+        let notes = notes.collect::<Vec<_>>().join("\n");
         let what = match is_on {
-            true => what.unwrap_or(""),
+            true => "",
             false => "It isn't ticked, so it won't be copied.",
         };
         v_flex()
             .size_full()
+            .gap(size(8.))
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .px_3()
-                    .py_2()
-                    .gap_3()
-                    .text_sm()
-                    .border_b_1()
-                    .border_color(border)
+                    .gap(size(10.))
+                    .body()
                     .child(
                         div()
                             .flex_shrink_0()
-                            .child(format!("{} becomes", table.name)),
-                    )
-                    .child(
-                        div()
-                            .w(px(220.))
-                            .flex_shrink_0()
-                            .child(Input::new(&self.name).small().aria_label("Name there")),
+                            .max_w(size(300.))
+                            .truncate()
+                            .part_title()
+                            .child(format!("Columns of {}", table.name)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(muted)
+                            .text_color(quiet)
                             .child(what),
+                    )
+                    .child(div().text_color(quiet).child("Name there"))
+                    .child(
+                        div()
+                            .w(size(200.))
+                            .flex_shrink_0()
+                            .child(ui::field(&self.name, cx).aria_label("Name there")),
                     ),
             )
-            .child(head)
             .child(
-                div()
-                    .id("columns")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .py_1()
-                    .children(lines),
+                parts::sheet(cx).min_h_0().child(head).child(
+                    div()
+                        .id("columns")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(lines),
+                ),
             )
             .when(!notes.is_empty(), |page| {
                 page.child(
-                    v_flex()
+                    div()
                         .id("notes")
                         .flex_shrink_0()
-                        .max_h(px(180.))
+                        .max_h(size(110.))
                         .overflow_y_scroll()
-                        .px_3()
-                        .py_2()
-                        .gap_1()
-                        .text_sm()
-                        .border_t_1()
-                        .border_color(border)
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("What will be different"),
-                        )
-                        .children(notes),
+                        .child(ui::note(NoteKind::Info, notes, cx)),
                 )
             })
             .into_any_element()
@@ -840,39 +845,37 @@ impl CopyPage {
 
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_ready = self.planned.is_some();
-        h_flex()
-            .flex_shrink_0()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .children(self.planning.is_some().then(|| Spinner::new().small()))
+        let count = self.kept.on.len();
+        let text = match count {
+            0 => "Nothing is ticked".to_owned(),
+            count => ui::count(count, "table", "tables"),
+        };
+        // Only if it is known of each of them.
+        let rows = self.planned.as_ref().and_then(|planned| {
+            let tables = planned.plan.tables.iter();
+            let rows = tables.map(|table| Some(table.estimated_rows? as usize));
+            rows.sum::<Option<usize>>()
+        });
+        let rows = rows.filter(|_| count > 0);
+        bottom_bar(cx)
+            .child(div().flex_shrink_0().title_font().child(text))
             .child(
                 div()
-                    .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "Views, triggers, and routines aren't copied: each kind of database \
-                         writes them in its own way.",
-                    ),
+                    .text_color(cx.look().quiet)
+                    .children(rows.map(|rows| format!("About {}", ui::count(rows, "row", "rows")))),
             )
+            .children(self.planning.is_some().then(|| Spinner::new().small()))
+            .child(ui::gap())
             .child(
-                ui::button("schedule")
-                    .label("Schedule…")
-                    .small()
-                    .outline()
+                ui::ghost_button("schedule", "Schedule…")
+                    .icon(IconName::Clock)
                     .disabled(!is_ready)
                     .on_click(cx.listener(|this, _, _, cx| this.schedule(cx))),
             )
             .child(
-                ui::button("copy")
-                    .label("Copy…")
-                    .small()
-                    .primary()
+                ui::primary_button("copy", "Copy…")
                     .disabled(!is_ready)
                     .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
             )
@@ -881,6 +884,7 @@ impl CopyPage {
 
 impl TableList for CopyPage {
     const VERB: &'static str = "Copy";
+    const HEIGHT: f32 = 36.;
 
     fn place(&self) -> &ListPlace {
         &self.list
@@ -904,27 +908,52 @@ impl TableList for CopyPage {
     }
 
     fn news(&self, ix: usize, cx: &App) -> AnyElement {
-        let planned = self.of_plan(&self.tables[ix]);
+        let look = *cx.look();
+        let table = &self.tables[ix];
+        let planned = self.of_plan(table);
         let notes = planned.map_or(0, |planned| planned.notes.len());
         let rows = planned.and_then(|planned| planned.estimated_rows);
+        let (fate, is_loss) = self.fate(table);
+        // `quiet` can't be read on the row that is selected.
+        let quiet = match self.selected.as_ref() == Some(table) {
+            true => look.text,
+            false => look.quiet,
+        };
+        let cell = |width: f32| div().w(size(width)).flex_shrink_0().truncate();
         h_flex()
             .flex_shrink_0()
-            .gap_2()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .children(rows.map(|rows| format!("~{}", ui::count(rows as usize, "row", "rows"))))
-            .when(notes > 0, |news| {
-                news.child(
-                    h_flex()
-                        .gap_0p5()
-                        .child(
-                            Icon::new(IconName::Info)
-                                .xsmall()
-                                .text_color(cx.theme().info),
+            .gap(size(9.))
+            .text_color(quiet)
+            .child(cell(THERE).child(self.table(table).to.name))
+            .child(
+                cell(ROWS)
+                    .text_right()
+                    .children(rows.map(|rows| ui::grouped(rows as usize))),
+            )
+            .child(
+                h_flex()
+                    .w(size(WHAT))
+                    .flex_shrink_0()
+                    .pl(size(8.))
+                    .gap(size(6.))
+                    .when(is_loss, |this| {
+                        this.child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(size(14.))
+                                .text_color(look.warning),
                         )
-                        .child(ui::grouped(notes)),
-                )
-            })
+                    })
+                    .child(div().min_w_0().truncate().child(fate))
+                    .child(ui::gap())
+                    .when(notes > 0, |this| {
+                        this.child(
+                            Icon::new(IconName::Info)
+                                .size(size(14.))
+                                .text_color(look.info),
+                        )
+                        .child(div().small_text().child(ui::count(notes, "note", "notes")))
+                    }),
+            )
             .into_any_element()
     }
 
@@ -965,53 +994,82 @@ impl Focusable for CopyPage {
 
 impl Render for CopyPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
-        let are_all_on = self.tables.len() == self.kept.on.len();
+        let tick = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
+            ui::ghost_button(id, label)
+                .disabled(self.tables.is_empty())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.kept.on = match on {
+                        false => BTreeSet::new(),
+                        true => this.tables.iter().cloned().collect(),
+                    };
+                    this.changed(cx);
+                }))
+        };
+        let title = h_flex()
+            .flex_shrink_0()
+            .min_h(size(32.))
+            .child(div().part_title().child("Tables"))
+            .child(ui::gap())
+            .child(tick("all", "Tick all", true, cx))
+            .child(tick("none", "Tick none", false, cx));
+        let cell = |width: f32| div().w(size(width)).flex_shrink_0();
+        let head = ui::list_head(cx)
+            .rounded_t(size(14.))
+            .gap(size(9.))
+            // Below it, there is the box, and the icon.
+            .child(div().flex_1().pl(size(50.)).child("Table"))
+            .child(cell(THERE).child("Name there"))
+            .child(cell(ROWS).text_right().child("Rows, about"))
+            .child(cell(WHAT).pl(size(8.)).child("What happens"));
         let tables = v_flex()
             .size_full()
-            .child(table_list(
-                self,
-                "The tables appear here once the first side is connected.",
-                cx,
-            ))
+            .gap(size(6.))
+            .pb(size(8.))
+            .child(title)
             .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .p_1()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(
-                        ui::button("all")
-                            .label(if are_all_on { "Tick none" } else { "Tick all" })
-                            .small()
-                            .ghost()
-                            .disabled(self.tables.is_empty())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.kept.on = match are_all_on {
-                                    true => BTreeSet::new(),
-                                    false => this.tables.iter().cloned().collect(),
-                                };
-                                this.changed(cx);
-                            })),
-                    ),
+                parts::sheet(cx)
+                    .flex_1()
+                    .min_h_0()
+                    .child(head)
+                    .child(table_list(
+                        self,
+                        "The tables appear here once the first side is connected.",
+                        cx,
+                    )),
             );
         v_flex()
             .size_full()
             .key_context("Compare")
             .track_focus(&self.focus)
             .child(self.header(cx))
-            .child(self.options(cx))
             .children(
                 self.trouble
                     .clone()
                     .map(|e| ui::banner(e, !self.is_copied, cx)),
             )
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("copy-panels")
-                        .child(resizable_panel().size(px(320.)).child(tables))
-                        .child(resizable_panel().child(self.details(cx))),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .px(size(12.))
+                    .gap(size(16.))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            v_resizable("copy-panels")
+                                .child(resizable_panel().child(tables))
+                                .child(
+                                    resizable_panel().child(
+                                        div()
+                                            .size_full()
+                                            .pt(size(6.))
+                                            .pb(size(10.))
+                                            .child(self.details(cx)),
+                                    ),
+                                ),
+                        ),
+                    )
+                    .child(self.options(cx)),
             )
             .child(self.footer(cx))
     }

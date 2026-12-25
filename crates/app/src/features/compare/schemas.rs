@@ -6,19 +6,17 @@ use std::{collections::HashSet, rc::Rc, sync::Arc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
-        menu::{DropdownMenu as _, PopupMenuItem},
+        Disableable as _, Sizable as _, h_flex,
+        menu::DropdownMenu as _,
         resizable::{h_resizable, resizable_panel},
         spinner::Spinner,
-        tab::{Tab, TabBar},
         v_flex,
     },
     prelude::*,
     *,
 };
 use otterbase_core::{
+    Environment,
     catalog::ObjectRef,
     compare::{CompareSchemas, Migration, Other, SchemaDiff, SchemaPair, State as Difference},
     compare::{Suggestion, Then, Wanted},
@@ -31,7 +29,10 @@ use uuid::Uuid;
 use super::{
     dialogs::{AskFile, Saving, ask_file},
     load::{self, Ask, Compared, INCLUDE},
-    side::{Chosen, Kind, Side, SideChanged, Takes, connection_name, connections, names},
+    side::{
+        Chosen, Kind, Side, SideChanged, Takes, bottom_bar, connection_name, connections, names,
+        sides_card,
+    },
 };
 use crate::{
     features::{
@@ -40,9 +41,12 @@ use crate::{
         transfer::run,
     },
     registry::{Document, DocumentEvent, Saved},
+    state::State,
     ui::{
-        self, Choice,
+        self, ActiveLook as _, Choice, Letters as _, NoteKind, Scene,
         diff::{DiffTree, DiffTreeEvent, SideBySide},
+        menus::Entry,
+        size,
     },
 };
 
@@ -569,20 +573,14 @@ impl SchemasPage {
             let (done, page) = (rows.clone(), page.clone());
             let lines = rows.iter().map(|(name, choice)| {
                 h_flex()
-                    .gap_3()
+                    .gap(size(12.))
+                    .body()
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child("is like")
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(name.clone()),
-                    )
-                    .child(div().text_sm().child("is like"))
-                    .child(
-                        div()
-                            .w(px(240.))
-                            .child(choice.field("Schema of the other side").small()),
+                            .w(size(240.))
+                            .child(choice.field("Schema of the other side")),
                     )
             });
             dialog
@@ -593,7 +591,7 @@ impl SchemasPage {
                         .id("pairs")
                         .max_h(px(400.))
                         .overflow_y_scroll()
-                        .gap_2()
+                        .gap(size(8.))
                         .children(lines),
                 )
                 .footer(ui::dialog_footer("Compare"))
@@ -617,71 +615,48 @@ impl SchemasPage {
         let is_busy = self.comparing.is_some();
         let is_running = self.runner.read(cx).is_running();
         let wants_server = self.ask(cx).wants_server();
-        h_flex()
-            .flex_shrink_0()
-            .p_3()
-            .gap_3()
-            .items_start()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .child(self.now.clone())
-                    .child(self.wanted.clone())
-                    .when(wants_server, |sides| {
-                        sides.child(
-                            h_flex()
-                                .gap_2()
-                                .child(div().w(px(84.)).text_sm().child("Try it on"))
-                                .child(
-                                    div()
-                                        .w(px(300.))
-                                        .child(self.server.field("Try the script on").small()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_sm()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("In a database that is made and dropped again."),
-                                ),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        ui::button("swap")
-                            .icon(IconName::ArrowUpDown)
-                            .small()
-                            .ghost()
-                            .tooltip("Swap both sides")
-                            .disabled(is_busy || is_running)
-                            .on_click(cx.listener(|this, _, window, cx| this.swap(window, cx))),
-                    )
-                    .child(match is_busy {
-                        true => ui::button("stop").label("Stop").small().outline().on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.comparing = None;
-                                cx.notify();
-                            }),
-                        ),
-                        false => ui::button("compare")
-                            .label("Compare")
-                            .small()
-                            .primary()
-                            .disabled(is_running)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.runner.update(cx, Runner::clear);
-                                this.compare(cx);
-                            })),
-                    }),
-            )
+        let below = wants_server.then(|| {
+            h_flex()
+                .gap(size(8.))
+                .body()
+                .text_color(cx.look().quiet)
+                .child("Try it on")
+                .child(
+                    div()
+                        .w(size(260.))
+                        .text_color(cx.look().text)
+                        .child(self.server.field("Try the script on")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .small_text()
+                        .child("In a database that is made and dropped again."),
+                )
+        });
+        let swap = ui::icon_button("swap", IconName::ArrowLeftRight, "Swap both sides", cx)
+            .text_color(cx.look().text)
+            .disabled(is_busy || is_running)
+            .on_click(cx.listener(|this, _, window, cx| this.swap(window, cx)));
+        let action = match (is_busy, self.compared.is_some()) {
+            (true, _) => {
+                ui::plain_button("stop", "Stop").on_click(cx.listener(|this, _, _, cx| {
+                    this.comparing = None;
+                    cx.notify();
+                }))
+            }
+            (false, has_result) => match has_result {
+                true => ui::plain_button("compare", "Compare again").icon(IconName::RefreshCw),
+                false => ui::primary_button("compare", "Compare"),
+            }
+            .disabled(is_running)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.runner.update(cx, Runner::clear);
+                this.compare(cx);
+            })),
+        };
+        sides_card([&self.now, &self.wanted], swap, action, below, cx)
     }
 
     fn suggestion_row(
@@ -705,40 +680,28 @@ impl SchemasPage {
             ),
         };
         let text = format!(
-            "{what} could be {to} under its old name ({} % alike).",
+            "{what} could be {to} under its old name ({} % alike). If so, it is renamed.",
             suggestion.likeness
         );
         let (yes, no) = (suggestion.clone(), key(suggestion));
-        h_flex()
-            .gap_2()
-            .text_sm()
+        ui::note(NoteKind::Info, text, cx)
+            .items_center()
+            .py(size(6.))
             .child(
-                Icon::new(IconName::CircleQuestionMark)
-                    .small()
-                    .text_color(cx.theme().info),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(
-                ui::button(("same", ix))
-                    .label("It is the same")
-                    .xsmall()
-                    .outline()
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                ui::plain_button(("same", ix), "It is the same").on_click(cx.listener(
+                    move |this, _, _, cx| {
                         let yes = yes.clone();
                         this.rename(move |diff| diff.accept(&yes), cx);
-                    })),
+                    },
+                )),
             )
-            .child(
-                ui::button(("other", ix))
-                    .label("No")
-                    .xsmall()
-                    .ghost()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.refused.insert(no.clone());
-                        this.suggestions.retain(|s| key(s) != no);
-                        cx.notify();
-                    })),
-            )
+            .child(ui::ghost_button(("other", ix), "No").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.refused.insert(no.clone());
+                    this.suggestions.retain(|s| key(s) != no);
+                    cx.notify();
+                },
+            )))
     }
 
     fn suggestions(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -750,22 +713,17 @@ impl SchemasPage {
             .map(|(ix, suggestion)| self.suggestion_row(ix, suggestion, cx))
             .collect();
         let more = self.suggestions.len().saturating_sub(SUGGESTIONS);
-        let theme = cx.theme();
         Some(
             v_flex()
                 .flex_shrink_0()
-                .px_3()
-                .py_1p5()
-                .gap_1()
-                .bg(theme.info.opacity(0.08))
-                .border_b_1()
-                .border_color(theme.border)
+                .gap(size(6.))
                 .children(shown)
                 .when(more > 0, |rows| {
                     rows.child(
                         div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .px(size(12.))
+                            .small_text()
+                            .text_color(cx.look().quiet)
                             .child(format!("{more} more")),
                     )
                 }),
@@ -774,201 +732,165 @@ impl SchemasPage {
 
     fn details(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let can_migrate = (self.compared.as_ref()).is_some_and(|it| it.diff.can_migrate());
-        let pages = [Page::Definitions, Page::Script, Page::Back];
+        let mut pages = vec![(Page::Definitions, "Definitions")];
+        if can_migrate {
+            pages.extend([(Page::Script, "Script"), (Page::Back, "Way back")]);
+        }
         let page = if can_migrate {
             self.page
         } else {
             Page::Definitions
         };
-        let selected = pages.iter().position(|other| *other == page);
-        let border = cx.theme().border;
-        let muted = cx.theme().muted_foreground;
-        let tabs = TabBar::new("details")
-            .segmented()
-            .small()
-            .selected_index(selected.unwrap_or(0))
-            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                this.page = pages[*ix];
+        let look = *cx.look();
+        let chosen = pages.iter().position(|(other, _)| *other == page);
+        let titles: Vec<_> = pages.iter().map(|(_, title)| *title).collect();
+        let this = cx.weak_entity();
+        let tabs = ui::segments("details", titles, chosen, move |ix, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.page = pages[ix].0;
                 cx.notify();
-            }))
-            .child(Tab::new().label("Definitions"))
-            .when(can_migrate, |tabs| {
-                tabs.child(Tab::new().label("Script"))
-                    .child(Tab::new().label("Way back"))
             });
+        });
         let lost = self.ready.iter().flat_map(|ready| &ready.migration.lost);
-        let lost: Vec<_> = lost.cloned().collect();
+        let lost: Vec<_> = lost.map(|line| line.to_string()).collect();
         let notes = self.tree.read(cx).selected().map(|item| item.notes.clone());
+        let notes = notes.filter(|notes| !notes.is_empty() && page == Page::Definitions);
+        let notes = notes.map(|notes| {
+            let notes: Vec<_> = notes.iter().map(|note| note.to_string()).collect();
+            ui::note(NoteKind::Info, notes.join("\n"), cx)
+        });
         let body = match page {
-            Page::Definitions => v_flex()
-                .size_full()
-                .children(notes.filter(|notes| !notes.is_empty()).map(|notes| {
-                    v_flex()
-                        .flex_shrink_0()
-                        .px_3()
-                        .py_1p5()
-                        .text_sm()
-                        .text_color(muted)
-                        .border_b_1()
-                        .border_color(border)
-                        .children(notes)
-                }))
-                .child(div().flex_1().min_h_0().child(self.texts.clone())),
-            Page::Script => v_flex().size_full().child(self.script.clone()),
-            Page::Back => v_flex()
-                .size_full()
-                .child(
-                    v_flex()
-                        .id("lost")
-                        .flex_shrink_0()
-                        .max_h(px(120.))
-                        .overflow_y_scroll()
-                        .px_3()
-                        .py_1p5()
-                        .gap_1()
-                        .text_sm()
-                        .border_b_1()
-                        .border_color(border)
-                        .child(div().text_color(muted).child(match lost.is_empty() {
-                            true => "This takes the script back, once it has run.",
-                            false => {
-                                "This takes the script back, once it has run. It can't bring back:"
-                            }
-                        }))
-                        .children(lost.into_iter().map(|line| {
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Icon::new(IconName::TriangleAlert)
-                                        .xsmall()
-                                        .text_color(cx.theme().warning),
-                                )
-                                .child(div().min_w_0().child(line))
-                        })),
-                )
-                .child(div().flex_1().min_h_0().child(self.back.clone())),
+            Page::Definitions => self.texts.clone().into_any_element(),
+            Page::Script => self.script.clone().into_any_element(),
+            Page::Back => self.back.clone().into_any_element(),
         };
+        // One can lose a lot, and the script has to stay in view.
+        let lost = (page == Page::Back).then(|| {
+            let note = match lost.is_empty() {
+                true => ui::note(
+                    NoteKind::Info,
+                    "This takes the script back, once it has run.",
+                    cx,
+                ),
+                false => {
+                    let first = "This takes the script back, once it has run. It can't bring back:";
+                    let text = format!("{first}\n{}", lost.join("\n"));
+                    ui::note(NoteKind::Warning, text, cx)
+                }
+            };
+            div()
+                .id("lost")
+                .flex_shrink_0()
+                .max_h(size(140.))
+                .overflow_y_scroll()
+                .child(note)
+        });
         v_flex()
             .size_full()
+            .pl(size(8.))
+            .pr(size(12.))
+            .pb(size(10.))
+            .gap(size(8.))
+            .child(h_flex().flex_shrink_0().child(tabs))
             .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1p5()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(tabs),
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .rounded(size(14.))
+                    .overflow_hidden()
+                    .bg(look.field)
+                    .child(body),
             )
-            .child(div().flex_1().min_h_0().child(body))
+            .children(notes)
+            .children(lost)
+            .children(self.suggestions(cx))
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
         let is_running = self.runner.read(cx).is_running();
         let can_migrate = (self.compared.as_ref()).is_some_and(|it| it.diff.can_migrate());
         let steps = self
             .ready
             .as_ref()
             .map_or(0, |ready| ready.migration.plan.steps.len());
-        let text = match (&self.ready, &self.writing) {
-            _ if !can_migrate => {
-                "The two servers write definitions differently, so they are only compared."
-                    .to_owned()
-            }
-            (_, Some(_)) => "Writing the script…".to_owned(),
+        let (text, detail) = match (&self.ready, &self.writing) {
+            _ if !can_migrate => (
+                "Only compared".to_owned(),
+                "The two servers write definitions differently.".to_owned(),
+            ),
+            (_, Some(_)) => ("Writing the script…".to_owned(), String::new()),
             (Some(ready), _) if ready.objects > 0 => {
                 let own = ready.objects - ready.drawn_in;
                 let mut text = format!("{} to change", ui::count(own, "object", "objects"));
                 if ready.drawn_in > 0 {
                     text += &format!(", and {} that they need", ui::grouped(ready.drawn_in));
                 }
-                text + &format!(" · {}", ui::count(steps, "statement", "statements"))
+                (text, ui::count(steps, "statement", "statements"))
             }
-            _ => "Nothing is ticked.".to_owned(),
+            _ => ("Nothing is ticked".to_owned(), String::new()),
         };
         let asked = self.asked.as_ref();
         let on_server = asked.is_some_and(|asked| asked.now.kind == Kind::Connection);
         let is_ready = steps > 0 && self.writing.is_none() && !is_running;
+        let environment = self.connection.and_then(|id| {
+            let connections = State::global(cx).connections.read(cx);
+            connections.profile(id).map(|profile| profile.environment)
+        });
+        let run = match self.connection {
+            Some(id) => format!("Run on {}…", connection_name(id, cx)),
+            None => "Run…".to_owned(),
+        };
+        let run = match environment {
+            Some(Environment::Production) => ui::danger_button("run", run),
+            _ => ui::primary_button("run", run),
+        };
         let page = cx.weak_entity();
         let runner = self.runner.read(cx);
         let news = (runner.is_running() || runner.error().is_some())
-            .then(|| div().px_3().pt_2().child(self.runner.clone()));
-        v_flex()
-            .flex_shrink_0()
-            .border_t_1()
-            .border_color(theme.border)
-            .children(news)
-            .child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(text),
+            .then(|| div().px(size(12.)).pb(size(8.)).child(self.runner.clone()));
+        let schedule = ui::ghost_button("schedule", "Schedule…")
+            .icon(IconName::Clock)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, window, cx| {
+                let entry = |title: &'static str, makes_changes: bool| {
+                    let page = page.clone();
+                    Entry::new(title, "job", move |_, cx| {
+                        let _ = page.update(cx, |this, cx| this.schedule(makes_changes, cx));
+                    })
+                };
+                let mut entries = vec![entry("Look for differences", false)];
+                if can_migrate {
+                    entries.push(entry("Add and change what differs", true));
+                }
+                ui::menus::fill(menu, entries, window, cx)
+            });
+        v_flex().flex_shrink_0().children(news).child(
+            bottom_bar(cx)
+                .child(div().flex_shrink_0().title_font().child(text))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(cx.look().quiet)
+                        .child(detail),
+                )
+                .when(on_server, |row| row.child(schedule))
+                .when(can_migrate, |row| {
+                    row.child(
+                        ui::plain_button("save-script", "Save script…")
+                            .disabled(!is_ready)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_script(window, cx)),
+                            ),
                     )
-                    .when(on_server, |row| {
-                        row.child(
-                            ui::button("schedule")
-                                .label("Schedule…")
-                                .small()
-                                .outline()
-                                .dropdown_menu_with_anchor(
-                                    Anchor::BottomRight,
-                                    move |menu, _, _| {
-                                        let (look, make) = (page.clone(), page.clone());
-                                        let menu = menu.item(
-                                            PopupMenuItem::new("Look for differences").on_click(
-                                                move |_, _, cx| {
-                                                    let _ = look.update(cx, |this, cx| {
-                                                        this.schedule(false, cx)
-                                                    });
-                                                },
-                                            ),
-                                        );
-                                        match can_migrate {
-                                            true => menu.item(
-                                                PopupMenuItem::new("Add and change what differs")
-                                                    .on_click(move |_, _, cx| {
-                                                        let _ = make.update(cx, |this, cx| {
-                                                            this.schedule(true, cx);
-                                                        });
-                                                    }),
-                                            ),
-                                            false => menu,
-                                        }
-                                    },
-                                ),
-                        )
-                    })
-                    .when(can_migrate, |row| {
-                        row.child(
-                            ui::button("save-script")
-                                .label("Save script…")
-                                .small()
-                                .outline()
-                                .disabled(!is_ready)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.save_script(window, cx)),
-                                ),
-                        )
-                    })
-                    .when(can_migrate && on_server, |row| {
-                        row.child(
-                            ui::button("run")
-                                .label("Run…")
-                                .small()
-                                .primary()
-                                .disabled(!is_ready)
-                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                        )
-                    }),
-            )
+                })
+                .when(can_migrate && on_server, |row| {
+                    row.child(
+                        run.disabled(!is_ready)
+                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
+                    )
+                }),
+        )
     }
 }
 
@@ -1025,33 +947,42 @@ impl Focusable for SchemasPage {
 
 impl Render for SchemasPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let page = v_flex()
             .size_full()
             .key_context("Compare")
             .track_focus(&self.focus)
             .child(self.header(cx))
             .children(self.error.clone().map(|e| ui::banner(e, true, cx)));
-        let middle = |content: Div| {
-            content
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .p_6()
-                .text_center()
-                .text_color(muted)
+        let step = || {
+            h_flex()
+                .flex_shrink_0()
+                .px(size(24.))
+                .pb(size(8.))
+                .gap(size(8.))
+                .body()
+                .text_color(cx.look().quiet)
+                .child(Spinner::new().small())
+                .child(self.step.clone())
         };
         let Some(compared) = &self.compared else {
             return page.child(match self.comparing.is_some() {
-                true => middle(v_flex())
-                    .child(Spinner::new())
-                    .child(self.step.clone()),
-                false => middle(v_flex()).child(div().max_w(px(480.)).child(
-                    "Compares tables, views, routines, and the rest of two databases, and writes \
-                     the script that makes the first like the second. Nothing changes until you \
-                     run it.",
-                )),
+                true => v_flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(step())
+                    .into_any_element(),
+                false => div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(ui::empty(
+                        Scene::Peek,
+                        "What is different?",
+                        "Compares tables, views, routines, and the rest of two databases, and \
+                         writes the script that makes the first like the second. Nothing changes \
+                         until you run it.",
+                    ))
+                    .into_any_element(),
             });
         };
         let can_pair = self
@@ -1060,47 +991,26 @@ impl Render for SchemasPage {
             .is_some_and(|asked| asked.now.schema.is_none() && asked.wanted.schema.is_none())
             && !compared.now.catalog.schemas.is_empty();
         let notes = compared.notes.clone();
-        let again = self.comparing.is_some().then(|| {
-            h_flex()
-                .flex_shrink_0()
-                .px_3()
-                .py_1p5()
-                .gap_2()
-                .text_sm()
-                .text_color(muted)
-                .child(Spinner::new().small())
-                .child(self.step.clone())
-        });
         page.children(notes.into_iter().map(|note| ui::banner(note, false, cx)))
-            .children(self.suggestions(cx))
-            .children(again)
+            .children(self.comparing.is_some().then(step))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("compare-panels")
                         .child(
-                            resizable_panel().size(px(420.)).child(
+                            resizable_panel().size(px(340.)).child(
                                 v_flex()
                                     .size_full()
+                                    .pl(size(12.))
+                                    .pb(size(8.))
                                     .child(div().flex_1().min_h_0().child(self.tree.clone()))
                                     .when(can_pair, |tree| {
-                                        tree.child(
-                                            h_flex()
-                                                .flex_shrink_0()
-                                                .p_1()
-                                                .border_t_1()
-                                                .border_color(cx.theme().border)
-                                                .child(
-                                                    ui::button("pair")
-                                                        .label("Pair schemas…")
-                                                        .small()
-                                                        .ghost()
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.pair(window, cx)
-                                                            },
-                                                        )),
-                                                ),
-                                        )
+                                        tree.child(h_flex().flex_shrink_0().pt(size(6.)).child(
+                                            ui::ghost_button("pair", "Pair schemas…").on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.pair(window, cx)
+                                                }),
+                                            ),
+                                        ))
                                     }),
                             ),
                         )

@@ -12,11 +12,10 @@ use std::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
-        button::ButtonVariants as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         checkbox::Checkbox,
         h_flex,
-        menu::{DropdownMenu as _, PopupMenuItem},
+        menu::DropdownMenu as _,
         resizable::{h_resizable, resizable_panel, v_resizable},
         spinner::Spinner,
         table::{DataTable, TableEvent, TableState},
@@ -26,7 +25,7 @@ use gpui_kit::{
     *,
 };
 use otterbase_core::{
-    Stored,
+    Environment, Stored,
     catalog::{Catalog, ObjectName, RelationKind},
     compare::{
         Comparison, Other, RowChoice, RowState, Sync, SyncOptions, SyncRows, Synced, TableDiff,
@@ -43,15 +42,22 @@ use super::{
     dialogs::{AskFile, Review, ask_file, review},
     list::{ListPlace, TableList, table_list},
     load,
-    side::{Chosen, Side, SideChanged, Takes, connection_name, short_names},
+    side::{
+        Chosen, Side, SideChanged, Takes, bottom_bar, connection_name, short_names, sides_card,
+    },
 };
 use crate::{
-    features::{schedule, transfer::run},
+    features::{
+        schedule,
+        transfer::{parts, run},
+    },
     registry::{Document, DocumentEvent, Saved},
     state::State,
     ui::{
-        self,
+        self, ActiveLook as _, Letters as _, NoteKind, Scene,
         diff::{state_color, state_sign},
+        menus::Entry as MenuEntry,
+        size,
     },
 };
 
@@ -853,22 +859,28 @@ impl TableList for RowsPage {
     }
 
     fn news(&self, ix: usize, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let news = h_flex().flex_shrink_0().gap_2().text_xs();
+        let look = *cx.look();
+        // `quiet` can't be read on the row that is selected.
+        let quiet = match self.selected_ix() == Some(ix) {
+            true => look.text,
+            false => look.quiet,
+        };
+        let news = h_flex().flex_shrink_0().gap(size(8.)).small_text();
         let news = match &self.entries[ix].progress {
             Progress::New => news,
-            Progress::Waiting => news.text_color(muted).child("Waiting"),
+            Progress::Waiting => news.text_color(quiet).child("Waiting"),
             Progress::Reading(rows) => news
-                .text_color(muted)
+                .text_color(quiet)
                 .child(Spinner::new().xsmall())
                 .child(ui::count(*rows as usize, "row", "rows")),
             Progress::Failed(_) => news.child(
                 Icon::new(IconName::CircleX)
                     .xsmall()
-                    .text_color(theme.danger),
+                    .text_color(look.danger),
             ),
-            Progress::Done { diff, .. } if diff.is_same() => news.text_color(muted).child("= Same"),
+            Progress::Done { diff, .. } if diff.is_same() => {
+                news.text_color(quiet).child("the same")
+            }
             Progress::Done { diff, .. } => {
                 let counts = RowState::ALL.map(|state| (state, diff.rows.count(Some(state))));
                 let counts = counts.into_iter().filter(|(_, count)| *count > 0);
@@ -876,6 +888,7 @@ impl TableList for RowsPage {
                     let state = as_state(state);
                     let count = ui::grouped(count as usize);
                     div()
+                        .title_font()
                         .text_color(state_color(state, cx))
                         .child(format!("{}{count}", state_sign(state)))
                 }))
@@ -903,51 +916,26 @@ impl TableList for RowsPage {
 impl RowsPage {
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_busy = self.comparing.is_some();
-        h_flex()
-            .flex_shrink_0()
-            .p_3()
-            .gap_3()
-            .items_start()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .child(self.now.clone())
-                    .child(self.wanted.clone()),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        ui::button("swap")
-                            .icon(IconName::ArrowUpDown)
-                            .small()
-                            .ghost()
-                            .tooltip("Swap both sides")
-                            .disabled(is_busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.swap(window, cx))),
-                    )
-                    .child(match is_busy {
-                        true => ui::button("stop").label("Stop").small().outline().on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.stop(cx);
-                                this.show_rows(cx);
-                            }),
-                        ),
-                        false => ui::button("compare")
-                            .label("Compare")
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.compare(None, cx))),
-                    }),
-            )
+        let has_result = self.entries.iter().any(|entry| entry.diff().is_some());
+        let swap = ui::icon_button("swap", IconName::ArrowLeftRight, "Swap both sides", cx)
+            .text_color(cx.look().text)
+            .disabled(is_busy)
+            .on_click(cx.listener(|this, _, window, cx| this.swap(window, cx)));
+        let action = match is_busy {
+            true => ui::plain_button("stop", "Stop").on_click(cx.listener(|this, _, _, cx| {
+                this.stop(cx);
+                this.show_rows(cx);
+            })),
+            false => match has_result {
+                true => ui::plain_button("compare", "Compare again").icon(IconName::RefreshCw),
+                false => ui::primary_button("compare", "Compare"),
+            }
+            .on_click(cx.listener(|this, _, _, cx| this.compare(None, cx))),
+        };
+        sides_card([&self.now, &self.wanted], swap, action, None, cx)
     }
 
     fn table_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let border = cx.theme().border;
         let are_all_on = self.entries.iter().all(|entry| entry.is_on);
         let sides = [&self.now, &self.wanted].map(|side| side.read(cx).catalog(cx).is_some());
         let nothing = match sides {
@@ -956,19 +944,16 @@ impl RowsPage {
         };
         v_flex()
             .size_full()
+            .pl(size(12.))
+            .pb(size(8.))
+            .gap(size(6.))
             .child(table_list(self, nothing, cx))
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .p_1()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(border)
+                    .gap(size(4.))
                     .child(
-                        ui::button("all")
-                            .label(if are_all_on { "Tick none" } else { "Tick all" })
-                            .small()
-                            .ghost()
+                        ui::ghost_button("all", if are_all_on { "Tick none" } else { "Tick all" })
                             .disabled(self.entries.is_empty())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 for entry in &mut this.entries {
@@ -979,13 +964,11 @@ impl RowsPage {
                             })),
                     )
                     .child(
-                        ui::button("add-pair")
-                            .label("Pair two tables…")
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        ui::ghost_button("add-pair", "Pair two tables…").on_click(cx.listener(
+                            |this, _, window, cx| {
                                 this.pair(true, window, cx);
-                            })),
+                            },
+                        )),
                     ),
             )
     }
@@ -1012,11 +995,16 @@ impl RowsPage {
         let rows = grid.delegate();
         let (_, row) = rows.row(grid.selected_row()?)?;
         let pair = rows.pair()?;
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let look = *cx.look();
+        let quiet = look.quiet;
         let value = |values: &[Option<Stored>], ix: usize, side: usize, color: Option<Hsla>| {
             let kind = row.kinds(ix).and_then(|kinds| kinds[side]);
-            let cell = div().flex_1().flex_basis(px(0.)).min_w_0().px_2().py_1();
+            let cell = div()
+                .flex_1()
+                .flex_basis(px(0.))
+                .min_w_0()
+                .px(size(10.))
+                .py(size(5.));
             let Some(value) = values.get(ix) else {
                 return cell;
             };
@@ -1030,8 +1018,11 @@ impl RowsPage {
                 Some(kind) => format!("{text} ({kind})"),
                 None => text,
             });
-            cell.when_some(color, |cell, color| cell.bg(color.opacity(0.14)))
-                .when(text.is_none(), |cell| cell.italic().text_color(muted))
+            // On a color, only `text` can be read for sure.
+            let is_quiet = text.is_none() && color.is_none();
+            cell.when_some(color, |cell, color| cell.bg(color))
+                .when(text.is_none(), |cell| cell.italic())
+                .when(is_quiet, |cell| cell.text_color(quiet))
                 .child(text.unwrap_or("NULL".into()))
         };
         let lines = pair.columns.iter().enumerate().map(|(ix, column)| {
@@ -1041,26 +1032,21 @@ impl RowsPage {
                 false => format!("{} ⇄ {}", column.now, column.wanted),
             };
             h_flex()
-                .items_start()
-                .border_b_1()
-                .border_color(border)
+                .items_stretch()
+                .border_t_1()
+                .border_color(look.row_line)
                 .child(
                     div()
-                        .w(px(180.))
+                        .w(size(180.))
                         .flex_shrink_0()
-                        .px_2()
-                        .py_1()
+                        .px(size(10.))
+                        .py(size(5.))
                         .truncate()
-                        .text_color(muted)
+                        .text_color(quiet)
                         .child(name),
                 )
-                .child(value(&row.now, ix, 0, is_changed.then_some(theme.danger)))
-                .child(value(
-                    &row.wanted,
-                    ix,
-                    1,
-                    is_changed.then_some(theme.success),
-                ))
+                .child(value(&row.now, ix, 0, is_changed.then_some(look.removed)))
+                .child(value(&row.wanted, ix, 1, is_changed.then_some(look.added)))
         });
         let title = |text: String, is_there: bool| {
             let text = match is_there {
@@ -1072,77 +1058,94 @@ impl RowsPage {
                 .flex_basis(px(0.))
                 .min_w_0()
                 .truncate()
-                .px_2()
-                .py_1()
+                .px(size(10.))
                 .child(text)
         };
-        let head = h_flex()
-            .flex_shrink_0()
-            .text_sm()
-            .border_b_1()
-            .border_color(border)
-            .child(div().w(px(180.)).flex_shrink_0())
+        let head = ui::list_head(cx)
+            .rounded_t(size(14.))
+            .px_0()
+            .gap_0()
+            .child(
+                div()
+                    .w(size(180.))
+                    .flex_shrink_0()
+                    .px(size(10.))
+                    .child("Column"),
+            )
             .child(title(self.now.read(cx).name(cx), !row.now.is_empty()))
             .child(title(self.wanted.read(cx).name(cx), !row.wanted.is_empty()));
+        let is_key = pair.columns.iter().enumerate();
+        let is_key = is_key.filter(|(_, column)| column.is_key).map(|(ix, _)| ix);
+        let key = is_key.filter_map(|ix| {
+            let value = row.now.get(ix).or(row.wanted.get(ix))?.as_ref()?;
+            Some(value.text.chars().take(40).collect::<String>())
+        });
+        let key = key.collect::<Vec<_>>().join(", ");
         Some(
             v_flex()
                 .size_full()
-                .child(head)
+                .gap(size(8.))
+                .child(parts::heading(format!("Row {key}, side by side")).flex_shrink_0())
                 .child(
-                    v_flex()
-                        .id("values")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .text_xs()
-                        .font_family(theme.mono_font_family.clone())
-                        .children(lines),
+                    parts::sheet(cx).max_h_full().child(head).child(
+                        v_flex()
+                            .id("values")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .small_text()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .children(lines),
+                    ),
                 )
                 .into_any_element(),
         )
     }
 
     fn details(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let look = *cx.look();
+        let quiet = look.quiet;
         let middle = || {
             v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
-                .gap_3()
-                .p_6()
+                .gap(size(12.))
+                .p(size(24.))
                 .text_center()
-                .text_color(muted)
+                .body()
+                .text_color(quiet)
         };
         let Some(entry) = self.entry() else {
-            return middle()
-                .child(div().max_w(px(480.)).child(
-                    "Compares the rows of tables with the same names, also of different kinds of \
-                     databases, and makes the first ones like the second. Values are compared by \
-                     what they mean, not by how they are written.",
-                ))
-                .into_any_element();
+            return ui::empty(
+                Scene::Peek,
+                "Which rows are different?",
+                "Compares the rows of tables with the same names, also of different kinds of \
+                 databases, and makes the first ones like the second. Values are compared by what \
+                 they mean, not by how they are written.",
+            )
+            .into_any_element();
         };
-        let columns = ui::button("columns")
-            .label("Columns…")
-            .small()
-            .ghost()
+        let columns = ui::ghost_button("columns", "Columns…")
             .tooltip("Say which columns are the key, and which are compared")
             .on_click(cx.listener(|this, _, window, cx| this.pair(false, window, cx)));
         let diff = match &entry.progress {
             Progress::Done { diff, .. } => diff,
             Progress::Failed(error) => {
                 return middle()
-                    .child(Icon::new(IconName::CircleX).text_color(theme.danger))
+                    .child(
+                        Icon::new(IconName::CircleX)
+                            .size(size(20.))
+                            .text_color(look.danger),
+                    )
                     .child(div().max_w(px(560.)).child(error.clone()))
-                    .child(columns.outline())
+                    .child(columns)
                     .into_any_element();
             }
             Progress::New => {
                 return middle()
                     .child(format!("{} isn't compared yet.", entry.pair.now.name))
-                    .child(columns.outline())
+                    .child(columns)
                     .into_any_element();
             }
             Progress::Waiting => return middle().child("Waiting").into_any_element(),
@@ -1154,103 +1157,96 @@ impl RowsPage {
             }
         };
         let shown = self.grid.read(cx).delegate().state;
-        let chip = |state: Option<RowState>, name: &'static str| {
-            let count = diff.rows.count(state) as usize;
-            ui::button(name)
-                .small()
-                .ghost()
-                .selected(shown == state)
-                .accessibility_label(name)
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .children(state.map(|state| {
-                            let state = as_state(state);
-                            div()
-                                .text_color(state_color(state, cx))
-                                .child(state_sign(state))
-                        }))
-                        .child(name)
-                        .child(div().text_color(muted).child(ui::grouped(count))),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.grid.update(cx, |grid, cx| {
-                        grid.delegate_mut().show(state);
-                        grid.clear_selection(cx);
-                        grid.refresh(cx);
-                        cx.notify();
-                    });
+        let kinds = [
+            (None, "All"),
+            (Some(RowState::Missing), "Only there"),
+            (Some(RowState::Different), "Different"),
+            (Some(RowState::Extra), "Only here"),
+        ];
+        let titles = kinds.map(|(state, name)| {
+            let count = ui::grouped(diff.rows.count(state) as usize);
+            match state.map(as_state) {
+                Some(state) => format!("{} {name} {count}", state_sign(state)),
+                None => format!("{name} {count}"),
+            }
+        });
+        let chosen = kinds.iter().position(|(state, _)| *state == shown);
+        let this = cx.weak_entity();
+        let kinds = ui::segments("kinds", titles, chosen, move |ix, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.grid.update(cx, |grid, cx| {
+                    grid.delegate_mut().show(kinds[ix].0);
+                    grid.clear_selection(cx);
+                    grid.refresh(cx);
                     cx.notify();
-                }))
+                });
+                cx.notify();
+            });
+        });
+        let same = match diff.same {
+            1 => "1 row is the same".to_owned(),
+            same => format!("{} rows are the same", ui::grouped(same as usize)),
         };
-        let same = format!("{} the same", ui::count(diff.same as usize, "row", "rows"));
         let bar = h_flex()
             .flex_shrink_0()
-            .px_2()
-            .py_1()
-            .gap_1()
-            .border_b_1()
-            .border_color(border)
-            .child(chip(None, "All"))
-            .child(chip(Some(RowState::Missing), "Only there"))
-            .child(chip(Some(RowState::Different), "Different"))
-            .child(chip(Some(RowState::Extra), "Only here"))
+            .gap(size(8.))
+            .child(kinds)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .px_2()
                     .text_right()
-                    .text_sm()
-                    .text_color(muted)
+                    .body()
+                    .text_color(quiet)
                     .child(same),
             )
             .child(columns);
-        let notes = diff.notes();
+        let notes: Vec<_> = diff.notes().iter().map(|note| note.to_string()).collect();
         let notes = (!notes.is_empty()).then(|| {
-            v_flex()
+            div()
                 .id("notes")
                 .flex_shrink_0()
-                .max_h(px(84.))
+                .max_h(size(96.))
                 .overflow_y_scroll()
-                .px_3()
-                .py_1p5()
-                .gap_0p5()
-                .text_sm()
-                .text_color(muted)
-                .border_b_1()
-                .border_color(border)
-                .children(notes)
+                .child(ui::note(NoteKind::Info, notes.join("\n"), cx))
         });
         let table = DataTable::new(&self.grid)
-            .small()
             .bordered(false)
             .accessibility_label("Rows that differ");
         let values = self.values(cx).unwrap_or_else(|| {
             middle()
-                .text_sm()
                 .child("Select a row to see all of its values.")
                 .into_any_element()
         });
         v_flex()
             .size_full()
+            .pl(size(8.))
+            .pr(size(12.))
+            .pb(size(10.))
+            .gap(size(8.))
             .child(bar)
-            .children(notes)
             .child(
                 div().flex_1().min_h_0().child(
                     v_resizable("row-panels")
                         .child(
                             resizable_panel().child(
-                                div()
-                                    .size_full()
-                                    .on_key_down(cx.listener(Self::on_grid_key))
-                                    .child(table),
+                                div().size_full().pb(size(8.)).child(
+                                    parts::sheet(cx)
+                                        .size_full()
+                                        .on_key_down(cx.listener(Self::on_grid_key))
+                                        .child(table),
+                                ),
                             ),
                         )
-                        .child(resizable_panel().size(px(190.)).child(values)),
+                        .child(
+                            resizable_panel()
+                                .size(px(250.))
+                                .child(div().size_full().pt(size(8.)).child(values)),
+                        ),
                 ),
             )
+            .children(notes)
             .into_any_element()
     }
 
@@ -1264,6 +1260,11 @@ impl RowsPage {
             .map(|(_, count)| count)
             .sum();
         let is_ready = chosen > 0 && !is_busy;
+        let is_live = self.now.read(cx).connection(cx).is_some_and(|id| {
+            let connections = State::global(cx).connections.read(cx);
+            let profile = connections.profile(id);
+            profile.is_some_and(|profile| profile.environment == Environment::Production)
+        });
         let switches = [
             ("add", "Add", RowState::Missing),
             ("change", "Change", RowState::Different),
@@ -1295,94 +1296,75 @@ impl RowsPage {
         let options = self.options.clone();
         let pauses_triggers = self.pauses_triggers(cx);
         let (page, scheduled) = (cx.weak_entity(), cx.weak_entity());
-        h_flex()
-            .flex_shrink_0()
-            .px_3()
-            .py_2()
-            .gap_4()
-            .border_t_1()
-            .border_color(cx.theme().border)
+        let options = ui::ghost_button("options", "Options")
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
+                type Field = fn(&mut SyncOptions) -> &mut bool;
+                let entry = |title: &'static str, is_on: bool, field: Field| {
+                    let page = page.clone();
+                    let change = move |_: &mut Window, cx: &mut App| {
+                        let _ = page.update(cx, |this, cx| {
+                            *field(&mut this.options) ^= true;
+                            cx.emit(DocumentEvent::Changed);
+                            cx.notify();
+                        });
+                    };
+                    MenuEntry::new(title, "options", change).checked(is_on)
+                };
+                let mut entries = vec![entry(
+                    "Rows that refer to deleted ones may go, too",
+                    options.may_cascade,
+                    |options| &mut options.may_cascade,
+                )];
+                if pauses_triggers {
+                    entries.push(entry(
+                        "Keep triggers from running",
+                        options.without_triggers,
+                        |options| &mut options.without_triggers,
+                    ));
+                }
+                ui::menus::fill(menu, entries, window, cx)
+            });
+        let schedule = ui::ghost_button("schedule", "Schedule…")
+            .icon(IconName::Clock)
+            .disabled(!self.entries.iter().any(|entry| entry.is_on))
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, window, cx| {
+                let entry = |title: &'static str, makes_changes: bool| {
+                    let page = scheduled.clone();
+                    MenuEntry::new(title, "job", move |_, cx| {
+                        let _ = page.update(cx, |this, cx| this.schedule(makes_changes, cx));
+                    })
+                };
+                let entries = vec![
+                    entry("Look for differences", false),
+                    entry("Make what is chosen here", true),
+                ];
+                ui::menus::fill(menu, entries, window, cx)
+            });
+        bottom_bar(cx)
+            .gap(size(16.))
             .children(switches)
-            .child(
-                ui::button("options")
-                    .label("Options")
-                    .small()
-                    .ghost()
-                    .dropdown_caret(true)
-                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                        let (cascade, triggers) = (page.clone(), page.clone());
-                        menu.item(
-                            PopupMenuItem::new("Rows that refer to deleted ones may go, too")
-                                .checked(options.may_cascade)
-                                .on_click(move |_, _, cx| {
-                                    let _ = cascade.update(cx, |this, cx| {
-                                        this.options.may_cascade ^= true;
-                                        cx.emit(DocumentEvent::Changed);
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                        .when(pauses_triggers, |menu| {
-                            menu.item(
-                                PopupMenuItem::new("Keep triggers from running")
-                                    .checked(options.without_triggers)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = triggers.update(cx, |this, cx| {
-                                            this.options.without_triggers ^= true;
-                                            cx.emit(DocumentEvent::Changed);
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                        })
-                    }),
-            )
-            .child(div().flex_1())
+            .child(options)
+            .child(ui::gap())
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(size(8.))
                     .children(self.preparing.is_some().then(|| Spinner::new().small()))
+                    .child(schedule)
                     .child(
-                        ui::button("schedule")
-                            .label("Schedule…")
-                            .small()
-                            .outline()
-                            .disabled(!self.entries.iter().any(|entry| entry.is_on))
-                            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                                let (look, make) = (scheduled.clone(), scheduled.clone());
-                                menu.item(PopupMenuItem::new("Look for differences").on_click(
-                                    move |_, _, cx| {
-                                        let _ =
-                                            look.update(cx, |this, cx| this.schedule(false, cx));
-                                    },
-                                ))
-                                .item(
-                                    PopupMenuItem::new("Make what is chosen here").on_click(
-                                        move |_, _, cx| {
-                                            let _ =
-                                                make.update(cx, |this, cx| this.schedule(true, cx));
-                                        },
-                                    ),
-                                )
-                            }),
-                    )
-                    .child(
-                        ui::button("save-script")
-                            .label("Save script…")
-                            .small()
-                            .outline()
+                        ui::plain_button("save-script", "Save script…")
                             .disabled(!is_ready)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.save_script(window, cx)),
                             ),
                     )
                     .child(
-                        ui::button("run")
-                            .label("Run…")
-                            .small()
-                            .primary()
-                            .disabled(!is_ready)
-                            .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
+                        match is_live {
+                            true => ui::danger_button("run", "Run…"),
+                            false => ui::primary_button("run", "Run…"),
+                        }
+                        .disabled(!is_ready)
+                        .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
                     ),
             )
     }

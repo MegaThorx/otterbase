@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{
-    component::{Sizable as _, h_flex},
+    assets::IconName,
+    component::{button::Button, h_flex, menu::DropdownMenu as _, v_flex},
     prelude::*,
     *,
 };
@@ -16,7 +17,7 @@ use uuid::Uuid;
 use crate::{
     features::transfer::parts::{PathEvent, PathField, Pick},
     state::State,
-    ui::{self, Choice},
+    ui::{self, ActiveLook as _, Choice, Letters as _, menus::Entry, size},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +72,8 @@ pub struct Side {
     connection: Choice<Option<Uuid>>,
     schema: Choice<Option<String>>,
     file: Entity<PathField>,
+    /// Its label stands above it instead of in front.
+    is_tall: bool,
     /// The schema that is meant once the server has said what it has.
     wish: Option<Option<String>>,
     /// For whose schemas the choice is.
@@ -137,6 +140,7 @@ impl Side {
             connection,
             schema,
             file,
+            is_tall: false,
             wish: Some(chosen.schema.clone()),
             schemas_of: None,
             offered: Vec::new(),
@@ -145,6 +149,41 @@ impl Side {
         };
         this.fill(window, cx);
         this
+    }
+
+    /// For a page where the sides stand next to a picture.
+    pub fn tall(mut self) -> Self {
+        self.is_tall = true;
+        self
+    }
+
+    /// Chooses what this side is. Mostly it is a connection, so the choice is
+    /// small.
+    fn kind_button(&self, kind: Kind, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let icon = match kind {
+            Kind::Connection => IconName::Database,
+            Kind::Snapshot => IconName::Camera,
+            Kind::Script => IconName::FileCode,
+        };
+        let name = KINDS.iter().find(|(known, _)| *known == kind);
+        let name = name.map_or("", |(_, name)| name);
+        let side = cx.entity();
+        ui::icon_button("kind", icon, format!("What it is: {name}"), cx).dropdown_menu(
+            move |menu, window, cx| {
+                let entries = KINDS.map(|(other, name)| {
+                    let side = side.clone();
+                    let choose = move |window: &mut Window, cx: &mut App| {
+                        let choice = side.read(cx).kind.state().clone();
+                        choice.update(cx, |choice, cx| {
+                            choice.set_selected_value(&other, window, cx);
+                            cx.notify();
+                        });
+                    };
+                    Entry::new(name, "kind", choose).checked(other == kind)
+                });
+                ui::menus::fill(menu, entries.into(), window, cx)
+            },
+        )
     }
 
     pub fn chosen(&self, cx: &App) -> Chosen {
@@ -357,45 +396,122 @@ pub fn connections(cx: &App) -> Vec<(Option<Uuid>, SharedString)> {
     found
 }
 
+/// Both sides of a page, with what can be done with them. `below` belongs to
+/// them, too.
+pub fn sides_card(
+    [now, wanted]: [&Entity<Side>; 2],
+    swap: Button,
+    action: Button,
+    below: Option<Div>,
+    cx: &App,
+) -> Div {
+    v_flex()
+        .flex_shrink_0()
+        .mt(size(10.))
+        .mx(size(12.))
+        .mb(size(8.))
+        .px(size(14.))
+        .py(size(10.))
+        .gap(size(10.))
+        .rounded(size(16.))
+        .bg(cx.look().window)
+        .child(
+            h_flex()
+                .gap(size(12.))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .flex_wrap()
+                        .gap_x(size(12.))
+                        .gap_y(size(8.))
+                        .child(div().flex_1().min_w(size(330.)).child(now.clone()))
+                        .child(swap)
+                        .child(div().flex_1().min_w(size(330.)).child(wanted.clone())),
+                )
+                .child(action),
+        )
+        .children(below)
+}
+
+/// The bar at the bottom of a page, with what can be done now.
+pub fn bottom_bar(cx: &App) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .w_full()
+        .min_h(size(52.))
+        .px(size(14.))
+        .py(size(8.))
+        .gap(size(10.))
+        .body()
+        .bg(cx.look().raised)
+}
+
+fn grow(mut part: Div, share: f32) -> Div {
+    part.style().flex_grow = Some(share);
+    part
+}
+
 impl Render for Side {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let quiet = cx.look().quiet;
         let chosen = self.chosen(cx);
         let profile = chosen.connection.and_then(|id| {
             let connections = State::global(cx).connections.read(cx);
             connections.profile(id)
         });
-        let environment = profile.and_then(|profile| ui::environment_tag(profile.environment, cx));
         let is_connection = chosen.kind == Kind::Connection;
-        h_flex()
-            .w_full()
-            .gap_2()
-            .child(div().w(px(84.)).flex_shrink_0().text_sm().child(self.label))
-            .when(self.takes == Takes::Definitions, |row| {
-                row.child(
-                    div()
-                        .w(px(120.))
-                        .flex_shrink_0()
-                        .child(self.kind.field("What it is").small()),
-                )
-            })
+        let environment = profile
+            .filter(|_| is_connection)
+            .and_then(|profile| ui::environment_tag(profile.environment, cx));
+        let label = div()
+            .flex_shrink_0()
+            .body()
+            .text_color(quiet)
+            .child(self.label);
+        let kind = (self.takes == Takes::Definitions).then(|| self.kind_button(chosen.kind, cx));
+        let fields = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(size(6.))
+            .children(kind)
             .map(|row| match is_connection {
                 true => row
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(120.))
-                            .max_w(px(300.))
-                            .child(self.connection.field("Connection").small()),
+                            .map(|this| grow(this, 3.))
+                            .flex_basis(px(0.))
+                            .min_w_0()
+                            .child(self.connection.field("Connection")),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(100.))
-                            .max_w(px(220.))
-                            .child(self.schema.field("Schema").small()),
-                    )
-                    .children(environment),
-                false => row.child(div().flex_1().max_w(px(528.)).child(self.file.clone())),
-            })
+                            .map(|this| grow(this, 2.))
+                            .flex_basis(px(0.))
+                            // “All schemas” fits.
+                            .min_w(size(122.))
+                            .child(self.schema.field("Schema")),
+                    ),
+                false => row.child(div().flex_1().min_w_0().child(self.file.clone())),
+            });
+        match self.is_tall {
+            true => v_flex()
+                .w_full()
+                .gap(size(6.))
+                .child(
+                    h_flex()
+                        .min_h(size(22.))
+                        .gap(size(8.))
+                        .child(label)
+                        .children(environment),
+                )
+                .child(h_flex().w_full().child(fields)),
+            false => h_flex()
+                .w_full()
+                .gap(size(8.))
+                .child(label)
+                .children(environment)
+                .child(fields),
+        }
     }
 }

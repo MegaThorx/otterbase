@@ -4,15 +4,19 @@ use gpui_kit::{
     assets::IconName,
     base::dock::DockPlacement,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::ButtonVariants as _,
-        h_flex, list::ListItem, scroll::ScrollableElement as _, spinner::Spinner, v_flex,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, progress::Progress,
+        scroll::ScrollableElement as _, spinner::Spinner, v_flex,
     },
     prelude::*,
     *,
 };
 
 use super::run::{Entry, EntryState, Log, log};
-use crate::{registry::Tool, state::State, ui};
+use crate::{
+    registry::Tool,
+    state::State,
+    ui::{self, ActiveLook as _, Letters as _, Scene, size},
+};
 
 pub struct Transfers {
     log: Entity<Log>,
@@ -29,7 +33,7 @@ impl Tool for Transfers {
     const TITLE: &'static str = "Transfers";
     const PLACEMENT: DockPlacement = DockPlacement::Bottom;
     const OFFERED: bool = true;
-    const SIZE: Pixels = px(240.);
+    const SIZE: Pixels = px(268.);
 
     fn is_busy(cx: &App) -> bool {
         super::run::is_running(cx)
@@ -65,108 +69,111 @@ impl Transfers {
     }
 
     fn entry(&self, entry: &Entry, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let look = *cx.look();
         let id = entry.id;
         let (mark, detail) = match &entry.state {
-            EntryState::Running(detail) => (Spinner::new().xsmall().into_any_element(), detail),
-            EntryState::Done(detail) => (icon(IconName::CircleCheck, theme.success), detail),
-            EntryState::Partial(detail) => (icon(IconName::TriangleAlert, theme.warning), detail),
-            EntryState::Failed(detail) => (icon(IconName::CircleX, theme.danger), detail),
-            EntryState::Cancelled => (
-                icon(IconName::CircleStop, theme.muted_foreground),
-                &"Stopped".into(),
-            ),
+            EntryState::Running(detail) => (Spinner::new().small().into_any_element(), detail),
+            EntryState::Done(detail) => (icon(IconName::CircleCheck, look.success), detail),
+            EntryState::Partial(detail) => (icon(IconName::TriangleAlert, look.warning), detail),
+            EntryState::Failed(detail) => (icon(IconName::CircleX, look.danger), detail),
+            EntryState::Cancelled => (icon(IconName::CircleStop, look.quiet), &"Stopped".into()),
         };
         let detail = detail.lines().next().unwrap_or_default().to_owned();
+        let detail = match entry.connection.is_empty() {
+            true => detail,
+            false => format!("{} · {detail}", entry.connection),
+        };
+        let is_current = self.current(cx).is_some_and(|current| current.id == id);
+        let quiet = if is_current { look.text } else { look.quiet };
         let text = v_flex()
             .flex_1()
             .min_w_0()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(entry.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(ui::clock(entry.started)),
-                    ),
-            )
+            .child(div().title_font().truncate().child(entry.title.clone()))
             .child(
                 div()
-                    .text_xs()
+                    .small_text()
                     .truncate()
-                    .text_color(theme.muted_foreground)
-                    .child(match entry.connection.is_empty() {
-                        true => detail,
-                        false => format!("{} · {detail}", entry.connection),
-                    }),
+                    .text_color(quiet)
+                    .child(detail),
             );
-        let is_current = self.current(cx).is_some_and(|current| current.id == id);
-        ListItem::new(("transfer", id))
-            .selected(is_current)
-            .px_2()
-            .py_1()
-            .child(h_flex().w_full().gap_2().child(mark).child(text))
+        let running = entry.job.filter(|_| entry.is_running());
+        let end = match running {
+            Some(job) => self.running(job, cx).into_any_element(),
+            None => div()
+                .flex_shrink_0()
+                .small_text()
+                .text_color(quiet)
+                .child(ui::clock(entry.started))
+                .into_any_element(),
+        };
+        h_flex()
+            .id(("transfer", id))
+            .test_support()
+            .role(Role::ListItem)
+            .aria_label(entry.title.clone())
+            .aria_selected(is_current)
+            .w_full()
+            .min_h(size(50.))
+            .px(size(12.))
+            .gap(size(12.))
+            .rounded(size(12.))
+            .body()
+            .when(is_current, |this| this.bg(look.chosen))
+            .when(!is_current, |this| {
+                this.hover(move |this| this.bg(look.chosen.opacity(0.35)))
+            })
+            .child(div().w(size(18.)).flex_shrink_0().child(mark))
+            .child(text)
+            .child(end)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected = Some(id);
                 cx.notify();
             }))
     }
 
+    /// How far a job is, and a way to stop it.
+    fn running(&self, job: u64, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let jobs = State::global(cx).jobs.clone();
+        let mut running = jobs.read(cx).running().iter();
+        let share = running
+            .find(|known| known.id == job)
+            .and_then(|known| known.progress);
+        h_flex()
+            .flex_shrink_0()
+            .gap(size(4.))
+            .children(share.map(|share| {
+                Progress::new(("share", job))
+                    .w(size(80.))
+                    .h(size(8.))
+                    .value(share.clamp(0., 1.) * 100.)
+            }))
+            .child(
+                ui::ghost_button(("stop", job), "Stop").on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    jobs.update(cx, |jobs, cx| jobs.cancel(job, cx));
+                }),
+            )
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let current = self.current(cx);
-        let running = current.filter(|entry| entry.is_running());
-        let job = running.and_then(|entry| entry.job);
         let again = current.and_then(Entry::again);
         let has_output = current.is_some_and(|entry| !text_of(entry).is_empty());
         let can_clear = self.log.read(cx).entries.iter().any(|e| !e.is_running());
-        h_flex()
-            .flex_shrink_0()
-            .p_1()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                ui::button("stop")
-                    .icon(IconName::CircleStop)
-                    .label("Stop")
-                    .small()
-                    .ghost()
-                    .disabled(job.is_none())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        let jobs = State::global(cx).jobs.clone();
-                        if let Some(job) = job {
-                            jobs.update(cx, |jobs, cx| jobs.cancel(job, cx));
-                        }
-                    })),
-            )
+        ui::bar()
+            .min_h(size(46.))
+            .child(div().part_title().px(size(4.)).child("Transfers"))
+            .child(ui::gap())
             .when_some(again, |bar, again| {
                 bar.child(
-                    ui::button("again")
+                    ui::ghost_button("again", "Try again…")
                         .icon(IconName::RotateCcw)
-                        .label("Try again…")
-                        .small()
-                        .ghost()
                         .on_click(move |_, window, cx| again(window, cx)),
                 )
             })
-            .child(div().flex_1())
             .child(
-                ui::button("copy")
-                    .icon(IconName::Copy)
-                    .small()
-                    .ghost()
+                ui::icon_button("copy", IconName::Copy, "Copy the log", cx)
                     .disabled(!has_output)
-                    .tooltip("Copy the output")
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(text) = this.current(cx).map(text_of) {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -174,12 +181,8 @@ impl Transfers {
                     })),
             )
             .child(
-                ui::button("clear")
-                    .icon(IconName::Trash)
-                    .small()
-                    .ghost()
+                ui::icon_button("clear", IconName::Trash, "Remove those that are over", cx)
                     .disabled(!can_clear)
-                    .tooltip("Remove what is over from the list")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.log.update(cx, |log, cx| log.clear(cx));
                     })),
@@ -188,7 +191,10 @@ impl Transfers {
 }
 
 fn icon(name: IconName, color: Hsla) -> AnyElement {
-    Icon::new(name).small().text_color(color).into_any_element()
+    Icon::new(name)
+        .size(size(18.))
+        .text_color(color)
+        .into_any_element()
 }
 
 /// The error, if there is one, and everything that was said before.
@@ -208,22 +214,18 @@ impl Focusable for Transfers {
 
 impl Render for Transfers {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, border, mono) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.mono_font_family.clone(),
-        );
+        let look = *cx.look();
+        let mono = cx.theme().mono_font_family.clone();
         let entries = &self.log.read(cx).entries;
         if entries.is_empty() {
             return div()
                 .size_full()
-                .p_4()
                 .track_focus(&self.focus)
-                .text_sm()
-                .text_center()
-                .text_color(muted)
-                .child("Exports, imports, backups, and the like appear here.")
+                .child(ui::empty(
+                    Scene::Sleep,
+                    "Nothing has run yet",
+                    "Exports, imports, backups, and the like appear here.",
+                ))
                 .into_any_element();
         }
         let list: Vec<_> = entries.iter().rev().map(|e| self.entry(e, cx)).collect();
@@ -242,19 +244,19 @@ impl Render for Transfers {
         }
         let output = match lines.is_empty() {
             true => div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
+                .px(size(14.))
+                .body()
+                .text_color(look.quiet)
                 .child("Nothing to report.")
                 .into_any_element(),
             false => uniform_list("output", lines.len(), move |range, _, _| {
                 let line = |ix: usize| {
                     div()
-                        .px_3()
+                        .px(size(14.))
                         .whitespace_nowrap()
                         .font_family(mono.clone())
-                        .text_xs()
-                        .line_height(px(18.))
+                        .small_text()
+                        .line_height(size(19.))
                         .child(lines[ix].clone())
                 };
                 range.map(line).collect::<Vec<_>>()
@@ -272,14 +274,16 @@ impl Render for Transfers {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
+                    .px(size(12.))
+                    .pb(size(12.))
+                    .gap(size(12.))
                     .child(
-                        div()
+                        v_flex()
                             .id("transfer-list")
-                            .w(px(360.))
+                            .role(Role::List)
+                            .w(size(440.))
                             .flex_shrink_0()
                             .overflow_y_scroll()
-                            .border_r_1()
-                            .border_color(border)
                             .children(list),
                     )
                     .child(
@@ -287,7 +291,9 @@ impl Render for Transfers {
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            .py_1()
+                            .py(size(8.))
+                            .rounded(size(12.))
+                            .bg(look.field)
                             .child(output)
                             .vertical_scrollbar(&self.output),
                     ),

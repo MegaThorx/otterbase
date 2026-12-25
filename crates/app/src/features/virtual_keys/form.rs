@@ -1,9 +1,7 @@
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, IndexPath, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
+        Icon, IndexPath, Sizable as _, h_flex,
         select::{SearchableVec, Select, SelectEvent, SelectState},
         spinner::Spinner,
         v_flex,
@@ -18,7 +16,7 @@ use uuid::Uuid;
 use super::{Start, add, count_orphans, result};
 use crate::{
     state::{State, links, notices},
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, NoteKind, size},
 };
 
 type Names = SelectState<SearchableVec<SharedString>>;
@@ -331,15 +329,15 @@ fn value(list: &Entity<Names>, cx: &App) -> Option<String> {
 
 impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let look = *cx.look();
+        let quiet = look.quiet;
         let arrow = || {
             div()
-                .w(px(28.))
+                .w(size(28.))
                 .flex_shrink_0()
                 .flex()
                 .justify_center()
-                .child(Icon::new(IconName::ArrowRight).small().text_color(muted))
+                .child(Icon::new(IconName::ArrowRight).small().text_color(quiet))
         };
         let field = |list: &Entity<Names>, label: &'static str, hint: &'static str| {
             div().flex_1().min_w_0().child(
@@ -349,7 +347,7 @@ impl Render for Form {
                     .accessibility_label(label),
             )
         };
-        let label = |text: &'static str| div().flex_1().text_sm().text_color(muted).child(text);
+        let label = |text: &'static str| div().flex_1().body().text_color(quiet).child(text);
         let is_single = self.pairs.len() == 1;
         let pairs: Vec<_> = self
             .pairs
@@ -362,12 +360,8 @@ impl Render for Form {
                     .child(field(&pair.referenced, "Referenced column", "Column"))
                     .when(!is_single, |row| {
                         row.child(
-                            ui::button(("remove", ix))
-                                .icon(IconName::X)
-                                .small()
-                                .ghost()
-                                .ml_1()
-                                .tooltip("Remove this column")
+                            ui::icon_button(("remove", ix), IconName::X, "Remove this column", cx)
+                                .ml(size(4.))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.pairs.remove(ix);
                                     this.changed(cx);
@@ -385,28 +379,28 @@ impl Render for Form {
             Check::Done(found) => Some(
                 div()
                     .min_w_0()
-                    .text_sm()
-                    .when(!matches!(found, Ok(0)), |this| this.text_color(danger))
+                    .body()
+                    .when(!matches!(found, Ok(0)), |this| this.text_color(look.danger))
                     .child(result(found))
                     .into_any_element(),
             ),
         };
         v_flex()
             .track_focus(&self.focus)
-            .gap_3()
+            .gap(size(12.))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(muted)
+                    .body()
+                    .text_color(quiet)
                     .child("Only Otterbase knows it. Nothing changes in the database."),
             )
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap(size(4.))
                     .child(
                         h_flex()
                             .child(label("Rows of"))
-                            .child(div().w(px(28.)))
+                            .child(div().w(size(28.)))
                             .child(label("refer to")),
                     )
                     .child(
@@ -416,41 +410,32 @@ impl Render for Form {
                             .child(field(&self.references, "Referenced table", "Table")),
                     ),
             )
-            .child(v_flex().gap_2().children(pairs))
+            .child(v_flex().gap(size(8.)).children(pairs))
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(size(8.))
                     .child(
-                        ui::button("another")
-                            .label("Another column")
+                        ui::ghost_button("another", "Another column")
                             .icon(IconName::Plus)
-                            .small()
-                            .ghost()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.add_pair(None, None, window, cx);
                                 this.changed(cx);
                             })),
                     )
                     .child(match is_running {
-                        true => ui::button("stop")
-                            .label("Stop")
-                            .small()
-                            .outline()
+                        true => ui::plain_button("stop", "Stop")
                             .on_click(cx.listener(|this, _, _, cx| this.changed(cx))),
-                        false => ui::button("check")
-                            .label("Check the rows")
-                            .small()
-                            .outline()
+                        false => ui::plain_button("check", "Check the rows")
                             .tooltip("Counts rows that refer to nothing")
                             .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
                     })
                     .children(found),
             )
-            .children(doubt.map(|text| div().text_sm().text_color(muted).child(text)))
+            .children(doubt.map(|text| ui::note(NoteKind::Warning, text, cx)))
             .children(
                 self.problem
                     .clone()
-                    .map(|text| div().text_sm().text_color(danger).child(text)),
+                    .map(|text| ui::note(NoteKind::Danger, text, cx)),
             )
     }
 }

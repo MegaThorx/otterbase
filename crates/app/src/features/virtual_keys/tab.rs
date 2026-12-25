@@ -6,8 +6,8 @@ use std::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::ButtonVariants as _,
-        checkbox::Checkbox, h_flex, scroll::ScrollableElement as _, spinner::Spinner, v_flex,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, checkbox::Checkbox, h_flex,
+        scroll::ScrollableElement as _, spinner::Spinner, v_flex,
     },
     prelude::*,
     *,
@@ -23,8 +23,13 @@ use crate::{
         catalogs::CatalogEvent,
         links::{self, LinksEvent},
     },
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, menus::Entry, size},
 };
+
+/// How tall a line is.
+const LINE: f32 = 44.;
+/// How wide the end of a line is, with what can be done with a key.
+const ENDS: f32 = 420.;
 
 /// So many checks run at once, not to keep the server busy.
 const AT_ONCE: usize = 2;
@@ -51,6 +56,8 @@ enum Check {
 }
 
 enum Row {
+    /// The names of the columns above the keys.
+    Names,
     Title(SharedString),
     Hint(&'static str),
     /// Whether what it needs is still there.
@@ -200,8 +207,9 @@ impl VirtualKeys {
 
     fn fill(&mut self, proposals: Vec<Proposal>, keys: Vec<(VirtualKey, bool)>) {
         self.rows.clear();
-        self.rows.push(Row::Title("Your virtual keys".into()));
-        if keys.is_empty() {
+        if !keys.is_empty() {
+            self.rows.push(Row::Names);
+        } else {
             self.rows.push(Row::Hint(
                 "None yet. Add one here, or draw it in a diagram from column to column.",
             ));
@@ -284,20 +292,37 @@ impl VirtualKeys {
     }
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, danger, success) = (theme.muted_foreground, theme.danger, theme.success);
-        let line = h_flex().h(px(30.)).w_full().px_3().gap_2().text_sm();
+        let look = *cx.look();
+        let line = h_flex().h(size(LINE)).w_full().gap(size(10.)).body();
+        // Each takes as much as the others with the same share.
+        let cell = |share: f32| {
+            let mut cell = div().flex_basis(px(0.)).min_w_0().truncate();
+            cell.style().flex_grow = Some(share);
+            cell
+        };
         let (key, note, is_there, proposal) = match &self.rows[ix] {
+            Row::Names => {
+                return line
+                    .px(size(12.))
+                    .rounded_t(size(14.))
+                    .bg(look.window)
+                    .title_font()
+                    .text_color(look.quiet)
+                    .child(cell(3.).child("Table"))
+                    .child(cell(2.).child("Columns"))
+                    .child(cell(4.).child("Points to"))
+                    .child(div().w(size(ENDS)).flex_shrink_0())
+                    .into_any_element();
+            }
             Row::Title(title) => {
                 return line
                     .items_end()
-                    .pb_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.clone())
+                    .pb(size(8.))
+                    .child(div().part_title().child(title.clone()))
                     .into_any_element();
             }
             Row::Hint(hint) => {
-                return line.text_color(muted).child(*hint).into_any_element();
+                return line.text_color(look.quiet).child(*hint).into_any_element();
             }
             Row::Key(key, true) => (key, None, true, false),
             Row::Key(key, false) => (key, Some("A table or column is gone"), false, false),
@@ -315,20 +340,27 @@ impl VirtualKeys {
         });
         let is_waiting = self.queue.contains(key);
         let state = match self.checks.get(key) {
-            None if is_waiting => Some(div().text_color(muted).child("waiting").into_any_element()),
+            None if is_waiting => Some(
+                div()
+                    .text_color(look.quiet)
+                    .child("waiting")
+                    .into_any_element(),
+            ),
             None => None,
             Some(Check::Running(_)) => Some(Spinner::new().xsmall().into_any_element()),
             Some(Check::Done(found)) => {
                 let color = if matches!(found, Ok(0)) {
-                    success
+                    look.success
                 } else {
-                    danger
+                    look.danger
                 };
                 let text = result(found);
                 Some(
                     div()
                         .id("result")
-                        .max_w(px(320.))
+                        .max_w(size(320.))
+                        .min_w_0()
+                        .small_text()
                         .truncate()
                         .text_color(color)
                         .child(text)
@@ -343,75 +375,106 @@ impl VirtualKeys {
             side(&key.table, &key.columns),
             side(&key.references, &key.referenced_columns)
         );
-        line.id(ix)
-            .map(|this| match proposal {
-                true => this.child(
-                    Checkbox::new("chosen")
-                        .checked(is_chosen)
-                        .accessibility_label(SharedString::from(label))
-                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                            match on {
-                                true => drop(this.chosen.insert(chosen.clone())),
-                                false => drop(this.chosen.remove(&chosen)),
-                            }
-                            cx.notify();
-                        })),
-                ),
-                false => this.child(Icon::new(IconName::Link2).small().text_color(muted)),
-            })
+        let note = note.map(|note| {
+            div()
+                .flex_shrink_0()
+                .small_text()
+                .text_color(if is_there { look.quiet } else { look.danger })
+                .child(note)
+        });
+        let check = ui::ghost_button("check", "Check")
+            .disabled(!is_open || !is_there)
+            .tooltip("Counts rows that refer to nothing")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.check([checked.clone()], cx);
+            }));
+        if !proposal {
+            let is_last = !matches!(self.rows.get(ix + 1), Some(Row::Key(..)));
+            let references = side(&key.references, &key.referenced_columns);
+            return line
+                .id(ix)
+                .role(Role::ListItem)
+                .aria_label(label)
+                .px(size(12.))
+                .bg(look.window)
+                .border_t_1()
+                .border_color(look.row_line)
+                .hover(move |this| this.bg(look.raised))
+                .when(is_last, |this| this.rounded_b(size(14.)))
+                .child(cell(3.).child(key.table.to_string()))
+                .child(cell(2.).child(key.columns.join(", ")))
+                .child(cell(4.).child(references))
+                .child(
+                    h_flex()
+                        .w(size(ENDS))
+                        .flex_shrink_0()
+                        .justify_end()
+                        .gap(size(4.))
+                        .children(note)
+                        .children(state)
+                        .child(check)
+                        .child(ui::ghost_button("remove", "Remove").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if let Some(id) = this.connection {
+                                    remove(id, &own, cx);
+                                }
+                            },
+                        ))),
+                )
+                .into_any_element();
+        }
+        let mono = cx.theme().mono_font_family.clone();
+        let name = move |text: String| {
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(mono.clone())
+                .small_text()
+                .child(text)
+        };
+        let choose = Checkbox::new("chosen")
+            .checked(is_chosen)
+            .accessibility_label(SharedString::from(label))
+            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                match on {
+                    true => drop(this.chosen.insert(chosen.clone())),
+                    false => drop(this.chosen.remove(&chosen)),
+                }
+                cx.notify();
+            }));
+        let card = h_flex()
+            .w_full()
+            .h_full()
+            .px(size(12.))
+            .gap(size(10.))
+            .rounded(size(14.))
+            .bg(look.window)
+            .child(choose)
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(side(&key.table, &key.columns)),
+                Icon::new(IconName::Link2)
+                    .size(size(16.))
+                    .text_color(look.rows),
             )
-            .child(Icon::new(IconName::ArrowRight).xsmall().text_color(muted))
+            .child(name(side(&key.table, &key.columns)))
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(side(&key.references, &key.referenced_columns)),
+                Icon::new(IconName::ArrowRight)
+                    .size(size(14.))
+                    .text_color(look.quiet),
             )
-            .children(note.map(|note| {
-                div()
-                    .flex_shrink_0()
-                    .text_color(if is_there { muted } else { danger })
-                    .child(note)
-            }))
-            .child(div().flex_1())
+            .child(name(side(&key.references, &key.referenced_columns)))
+            .children(note)
             .children(state)
-            .child(
-                ui::button("check")
-                    .label("Check")
-                    .xsmall()
-                    .ghost()
-                    .disabled(!is_open || !is_there)
-                    .tooltip("Counts rows that refer to nothing")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.check([checked.clone()], cx);
-                    })),
-            )
-            .child(match proposal {
-                true => ui::button("add")
-                    .label("Add")
-                    .xsmall()
-                    .outline()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(id) = this.connection {
-                            add(id, vec![own.clone()], cx);
-                        }
-                    })),
-                false => ui::button("remove")
-                    .label("Remove")
-                    .xsmall()
-                    .outline()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(id) = this.connection {
-                            remove(id, &own, cx);
-                        }
-                    })),
-            })
-            .into_any_element()
+            .child(ui::gap())
+            .child(check)
+            .child(ui::plain_button("add", "Use it").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(id) = this.connection {
+                        add(id, vec![own.clone()], cx);
+                    }
+                },
+            )));
+        // The distance between two cards.
+        line.id(ix).pb(size(4.)).child(card).into_any_element()
     }
 }
 
@@ -433,110 +496,101 @@ impl Render for VirtualKeys {
         let is_busy = self.looking.is_some() || self.is_reading(cx);
         let is_checking = self.running() > 0 || !self.queue.is_empty();
         let count = self.chosen.len();
-        let has_proposals = !self.proposals.is_empty();
         let likely = self.proposals.iter().filter(|proposal| proposal.is_likely);
         let likely: Vec<VirtualKey> = likely.map(|proposal| proposal.key.clone()).collect();
-        let theme = cx.theme();
-        v_flex()
-            .size_full()
-            .track_focus(&self.focus)
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .p_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        ui::button("new")
-                            .label("New virtual key")
-                            .icon(IconName::Plus)
-                            .small()
-                            .outline()
-                            .disabled(!is_open)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(id) = this.connection {
-                                    window.defer(cx, move |window, cx| {
-                                        ask(id, Start::default(), window, cx);
-                                    });
-                                }
-                            })),
-                    )
-                    .when(has_proposals, |bar| {
-                        bar.child(
-                            ui::button("likely")
-                                .label("Choose all likely ones")
-                                .small()
-                                .ghost()
-                                .disabled(likely.is_empty())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.chosen = likely.iter().cloned().collect();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            ui::button("check-chosen")
-                                .label("Check chosen")
-                                .small()
-                                .ghost()
-                                .disabled(count == 0 || !is_open)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let order = this.proposals.iter().map(|p| p.key.clone());
-                                    let chosen: Vec<_> =
-                                        order.filter(|key| this.chosen.contains(key)).collect();
-                                    this.check(chosen, cx);
-                                })),
-                        )
-                        .child(
-                            ui::button("add-chosen")
-                                .label(match count {
-                                    0 => "Add chosen".to_owned(),
-                                    count => format!("Add {}", ui::count(count, "key", "keys")),
-                                })
-                                .small()
-                                .primary()
-                                .disabled(count == 0)
-                                .on_click(cx.listener(|this, _, _, cx| this.add_chosen(cx))),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .when(is_busy, |bar| bar.child(Spinner::new().small()))
-                    .when(is_checking, |bar| {
-                        bar.child(
-                            ui::button("stop")
-                                .label("Stop checking")
-                                .small()
-                                .outline()
-                                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                        )
-                    })
-                    .when(!is_open, |bar| {
-                        bar.child(
-                            ui::button("connect")
-                                .label("Connect")
-                                .small()
-                                .primary()
-                                .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
-                        )
-                    }),
-            )
+        let look = *cx.look();
+        let are_all_likely = likely.iter().all(|key| self.chosen.contains(key));
+        let page = cx.weak_entity();
+        let bar = ui::bar()
             .child(
                 div()
                     .flex_shrink_0()
-                    .px_3()
-                    .pt_3()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .part_title()
+                    .text_size(size(16.))
+                    .px(size(4.))
+                    .child("Virtual keys"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .body()
+                    .text_color(look.quiet)
                     .child(
-                        "Relations that only Otterbase knows. They work in tables, in completion, \
-                         and in diagrams, and nothing changes in the database.",
+                        "Only Otterbase knows them. They work in tables, in completion, and in \
+                         diagrams, and nothing changes in the database.",
                     ),
             )
+            .when(is_busy, |bar| bar.child(Spinner::new().small()))
+            .when(is_checking, |bar| {
+                bar.child(
+                    ui::plain_button("stop", "Stop checking")
+                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                )
+            })
+            .when(count > 0, |bar| {
+                bar.child(
+                    ui::plain_button(
+                        "add-chosen",
+                        format!("Use {}", ui::count(count, "key", "keys")),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.add_chosen(cx))),
+                )
+            })
+            .child(match is_open {
+                false => ui::primary_button("connect", "Connect")
+                    .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+                true => ui::primary_button("new", "Add key")
+                    .icon(IconName::Plus)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(id) = this.connection {
+                            window.defer(cx, move |window, cx| {
+                                ask(id, Start::default(), window, cx);
+                            });
+                        }
+                    })),
+            })
+            .when(!are_all_likely || count > 0, |bar| {
+                bar.child(ui::menus::more_button(
+                    "more",
+                    move |_, _| {
+                        let (page, likely) = (page.clone(), likely.clone());
+                        let choose = Entry::new("Choose all likely ones", "keys", {
+                            let page = page.clone();
+                            move |_, cx| {
+                                let _ = page.update(cx, |this, cx| {
+                                    this.chosen = likely.iter().cloned().collect();
+                                    cx.notify();
+                                });
+                            }
+                        });
+                        let check = Entry::new("Check chosen", "keys", move |_, cx| {
+                            let _ = page.update(cx, |this, cx| {
+                                let order = this.proposals.iter().map(|p| p.key.clone());
+                                let chosen: Vec<_> =
+                                    order.filter(|key| this.chosen.contains(key)).collect();
+                                this.check(chosen, cx);
+                            });
+                        });
+                        let choose = (!are_all_likely).then_some(choose);
+                        let check = (count > 0 && is_open).then_some(check);
+                        choose.into_iter().chain(check).collect()
+                    },
+                    cx,
+                ))
+            });
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus)
+            .child(bar)
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .px(size(20.))
+                    .py(size(8.))
                     .child(
                         uniform_list(
                             "keys",

@@ -3,12 +3,11 @@
 use std::path::PathBuf;
 
 use gpui_kit::{
-    assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+        Disableable as _, Sizable as _,
         checkbox::Checkbox,
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         list::ListState,
         spinner::Spinner,
         tooltip::Tooltip,
@@ -39,13 +38,18 @@ use super::{
 use crate::{
     registry::Setting,
     state::State,
-    ui::{self, Choice},
+    ui::{self, ActiveLook as _, Choice, Letters as _, NoteKind, size},
 };
 
 /// So many rows are shown before the import.
 const PREVIEW_ROWS: usize = 40;
 /// And so many looked at to find out what the columns hold.
 const LOOKED_AT: u64 = 10_000;
+
+/// How wide the columns of the list of columns are.
+const FROM: f32 = 180.;
+const TYPE: f32 = 130.;
+const KEY: f32 = 32.;
 
 /// The folder a file was last taken from.
 static FOLDER: Setting<Option<PathBuf>> = Setting::new("transfer.import_folder", None);
@@ -151,18 +155,17 @@ pub fn show(
 
 fn open(form: Entity<ImportForm>, window: &mut Window, cx: &mut App) {
     let start = form.read(cx).file.clone();
-    ui::open_dialog(window, cx, move |dialog, _, _| {
-        let (submitted, scheduled) = (form.clone(), form.clone());
-        dialog
-            .title("Import")
-            .w(px(1080.))
-            .overlay_closable(false)
-            .child(form.clone())
-            .footer(run::footer("Import", move |cx| {
-                scheduled.update(cx, ImportForm::submit)
-            }))
-            .on_ok(move |_, _, cx| submitted.update(cx, ImportForm::submit))
-    });
+    let (submitted, scheduled) = (form.clone(), form.clone());
+    let drawer = ui::Drawer::new("Import", move |_, _| form.clone())
+        .width(960.)
+        .stays()
+        .left(move |_, _| {
+            let form = scheduled.clone();
+            run::schedule_button(move |cx| form.update(cx, ImportForm::submit))
+        })
+        .buttons(|_, _| ui::drawer_buttons("Import"))
+        .on_ok(move |_, cx| submitted.update(cx, ImportForm::submit));
+    ui::open_drawer(drawer, window, cx);
     start.update(cx, |path, cx| {
         path.input().clone().update(cx, |i, cx| i.focus(window, cx))
     });
@@ -1009,19 +1012,16 @@ impl ImportForm {
             )
         };
         let page = v_flex()
-            .gap_1p5()
+            .gap(size(10.))
             .child(parts::heading(format!("{} file", found.format.name())));
         let page = match &found.format {
             InputFormat::Csv(csv) => page
-                .child(parts::row(
-                    "Encoding",
-                    controls.encoding.field("Encoding").small(),
-                ))
+                .child(parts::row("Encoding", controls.encoding.field("Encoding")))
                 .child(parts::row(
                     "Separator",
-                    controls.delimiter.field("Separator").small(),
+                    controls.delimiter.field("Separator"),
                 ))
-                .child(parts::row("Quotes", controls.quote.field("Quotes").small()))
+                .child(parts::row("Quotes", controls.quote.field("Quotes")))
                 .child(parts::input("NULL is", &controls.null))
                 .child(parts::input("Lines to skip", &controls.skip))
                 .child(header(csv.header, cx)),
@@ -1030,7 +1030,7 @@ impl ImportForm {
                     controls
                         .sheet
                         .as_ref()
-                        .map(|sheet| parts::row("Sheet", sheet.field("Sheet").small())),
+                        .map(|sheet| parts::row("Sheet", sheet.field("Sheet"))),
                 )
                 .child(parts::input("Rows to skip", &controls.skip))
                 .child(header(excel.header, cx)),
@@ -1054,23 +1054,20 @@ impl ImportForm {
                 controls
                     .row
                     .as_ref()
-                    .map(|row| parts::row("Row element", row.field("Row element").small())),
+                    .map(|row| parts::row("Row element", row.field("Row element"))),
             ),
         };
         Some(
-            page.child(parts::row(
-                "Numbers",
-                controls.decimal.field("Numbers").small(),
-            ))
-            .child(parts::row("Dates", controls.dates.field("Dates").small()))
-            .child(parts::indented(
-                ui::checkbox("empty", "Empty text is NULL")
-                    .checked(self.values.empty_is_null)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.values.empty_is_null = *checked;
-                        this.show_rows(cx);
-                    })),
-            )),
+            page.child(parts::row("Numbers", controls.decimal.field("Numbers")))
+                .child(parts::row("Dates", controls.dates.field("Dates")))
+                .child(parts::indented(
+                    ui::checkbox("empty", "Empty text is NULL")
+                        .checked(self.values.empty_is_null)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.values.empty_is_null = *checked;
+                            this.show_rows(cx);
+                        })),
+                )),
         )
     }
 
@@ -1078,28 +1075,25 @@ impl ImportForm {
         let mode = self.mode.value(cx).unwrap_or(Mode::Insert);
         let is_known = self.details.is_some();
         v_flex()
-            .gap_1p5()
+            .gap(size(10.))
             .child(parts::heading("Rows"))
             .when(is_known, |page| {
-                page.child(parts::row(
-                    "If it exists",
-                    self.mode.field("If it exists").small(),
-                ))
-                .when(mode == Mode::Update, |page| match &self.key {
-                    Some(key) => page.child(parts::row("Found by", key.field("Found by").small())),
-                    None => page.child(parts::hint(
-                        "This table has no key by which rows could be found.",
-                        cx,
-                    )),
-                })
-                .child(parts::indented(
-                    ui::checkbox("truncate", "Empty the table first")
-                        .checked(self.truncate)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.truncate = *checked;
-                            cx.notify();
-                        })),
-                ))
+                page.child(parts::row("If it exists", self.mode.field("If it exists")))
+                    .when(mode == Mode::Update, |page| match &self.key {
+                        Some(key) => page.child(parts::row("Found by", key.field("Found by"))),
+                        None => page.child(parts::hint(
+                            "This table has no key by which rows could be found.",
+                            cx,
+                        )),
+                    })
+                    .child(parts::indented(
+                        ui::checkbox("truncate", "Empty the table first")
+                            .checked(self.truncate)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.truncate = *checked;
+                                cx.notify();
+                            })),
+                    ))
             })
             .child(parts::indented(
                 ui::checkbox("skip-errors", "Leave out rows that don't fit")
@@ -1122,104 +1116,116 @@ impl ImportForm {
             ))
     }
 
-    fn line(&self, ix: usize, cx: &mut Context<Self>) -> Div {
+    fn line(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let line = &self.lines[ix];
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
-        let is_new = matches!(line.goes, Goes::New { .. });
+        let quiet = cx.look().quiet;
         let from = h_flex()
-            // A new column has more to fill in.
-            .w(px(if is_new { 210. } else { 280. }))
+            .id(("from", ix))
+            .w(size(FROM))
             .flex_shrink_0()
-            .gap_2()
+            .gap(size(8.))
+            .tooltip({
+                let text = format!("{}: {}", line.from, describe(line.kind));
+                move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+            })
+            // The name matters more than the example.
             .child(
                 div()
-                    .id(("from", ix))
-                    .w(px(if is_new { 110. } else { 130. }))
+                    .max_w(relative(0.75))
                     .flex_shrink_0()
-                    .text_sm()
                     .truncate()
-                    .tooltip({
-                        let text = format!("{}: {}", line.from, describe(line.kind));
-                        move |window, cx| Tooltip::new(text.clone()).build(window, cx)
-                    })
                     .child(line.from.clone()),
             )
             .child(
                 div()
                     .min_w_0()
-                    .text_xs()
+                    .small_text()
                     .truncate()
-                    .text_color(muted)
+                    .text_color(quiet)
                     .child(line.example.clone()),
             );
-        let to = match &line.goes {
-            Goes::Known(choice) => div()
-                .flex_1()
-                .min_w_0()
-                .child(choice.field("Column").small()),
+        let row = ui::list_row(("line", ix), false, cx)
+            .min_h(size(40.))
+            .child(from);
+        match &line.goes {
+            Goes::Known(choice) => {
+                row.child(div().flex_1().min_w_0().child(choice.field("Column")))
+            }
             Goes::New {
                 wanted,
                 is_key,
                 name,
                 type_name,
-            } => h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
+            } => row
                 .child(
-                    Checkbox::new(("wanted", ix))
-                        .accessibility_label("Import this column")
-                        .checked(*wanted)
-                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            if let Goes::New { wanted, .. } = &mut this.lines[ix].goes {
-                                *wanted = *checked;
-                            }
-                            this.show_rows(cx);
-                        })),
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(size(8.))
+                        .child(
+                            Checkbox::new(("wanted", ix))
+                                .accessibility_label("Import this column")
+                                .checked(*wanted)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    if let Goes::New { wanted, .. } = &mut this.lines[ix].goes {
+                                        *wanted = *checked;
+                                    }
+                                    this.show_rows(cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(ui::field(name, cx).disabled(!wanted).aria_label("Name")),
+                        ),
                 )
                 .child(
-                    div().flex_1().child(
-                        Input::new(name)
-                            .small()
-                            .disabled(!wanted)
-                            .aria_label("Name"),
-                    ),
-                )
-                .child(
-                    div().w(px(120.)).child(
-                        Input::new(type_name)
-                            .small()
+                    div().w(size(TYPE)).flex_shrink_0().child(
+                        ui::field(type_name, cx)
                             .disabled(!wanted)
                             .aria_label("Type"),
                     ),
                 )
                 .child(
-                    Checkbox::new(("key", ix))
-                        .label("Key")
-                        .checked(*is_key)
-                        .disabled(!wanted)
-                        .on_click(cx.listener(move |this, checked: &bool, window, cx| {
-                            this.set_key(ix, *checked, window, cx);
-                        })),
+                    div().w(size(KEY)).flex_shrink_0().child(
+                        Checkbox::new(("key", ix))
+                            .accessibility_label("Part of the key")
+                            .checked(*is_key)
+                            .disabled(!wanted)
+                            .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                                this.set_key(ix, *checked, window, cx);
+                            })),
+                    ),
                 ),
-        };
-        h_flex()
-            .px_2()
-            .py_1()
-            .gap_3()
-            .border_b_1()
-            .border_color(border)
-            .child(from)
-            .child(Icon::new(IconName::ArrowRight).xsmall().text_color(muted))
-            .child(to)
+        }
+    }
+
+    /// The columns of the file, each with where it goes.
+    fn columns(&self, cx: &mut Context<Self>) -> Div {
+        let is_new = self.details.is_none();
+        let lines: Vec<_> = (0..self.lines.len()).map(|ix| self.line(ix, cx)).collect();
+        let head = ui::list_head(cx)
+            .rounded_t(size(14.))
+            .child(div().w(size(FROM)).flex_shrink_0().child("In the file"))
+            .child(div().flex_1().child("Column"))
+            .when(is_new, |head| {
+                head.child(div().w(size(TYPE)).flex_shrink_0().child("Type"))
+                    .child(div().w(size(KEY)).flex_shrink_0().child("Key"))
+            });
+        parts::sheet(cx).child(head).child(
+            div()
+                .id("columns")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(lines),
+        )
     }
 }
 
 impl Render for ImportForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (border, radius) = (theme.border, theme.radius);
         let table = match (&self.details, self.table_name(cx)) {
             (_, None) => None,
             (Some(details), _) => Some(match details.relation.estimated_rows {
@@ -1229,66 +1235,43 @@ impl Render for ImportForm {
             (None, Some(_)) => Some("This table will be created.".into()),
         };
         let left = v_flex()
-            .id("options")
-            .w(px(390.))
-            .flex_shrink_0()
-            .gap_3()
-            .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .gap_1p5()
-                    .child(parts::row("File", self.file.clone()))
-                    .child(parts::row(
-                        "Table",
-                        Input::new(&self.table)
-                            .small()
-                            .aria_label("Table")
-                            .list(&self.table_names),
-                    ))
-                    .children(table.map(|text| parts::hint(text, cx))),
-            )
+            .child(parts::row("File", self.file.clone()))
+            .child(parts::row(
+                "Table",
+                ui::field(&self.table, cx)
+                    .aria_label("Table")
+                    .list(&self.table_names),
+            ))
+            .children(table.map(|text| parts::hint(text, cx)))
             .children(self.file_options(cx))
             .when(self.found.is_some(), |left| {
                 left.child(self.table_options(cx))
             });
         let right = match &self.found {
-            None => div().flex_1().child(parts::empty(
+            None => v_flex().child(parts::empty(
                 "Choose a file. How it is written is found out by looking at it.",
                 self.reading.is_some(),
                 cx,
             )),
             Some(found) => {
-                let lines: Vec<_> = (0..self.lines.len()).map(|ix| self.line(ix, cx)).collect();
                 let bad = found.sample.bad.first().map(|(line, reason)| {
-                    parts::note(format!("Line {line} can't be read: {reason}"), cx)
+                    let text = format!("Line {line} can't be read: {reason}");
+                    ui::note(NoteKind::Warning, text, cx)
                 });
                 v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1p5()
                     .child(
                         h_flex()
-                            .h(px(20.))
-                            .gap_2()
+                            .h(size(20.))
+                            .gap(size(8.))
                             .child(parts::heading("Columns"))
                             .when(self.reading.is_some(), |this| {
                                 this.child(Spinner::new().xsmall())
                             }),
                     )
-                    .child(
-                        div()
-                            .id("columns")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .rounded(radius)
-                            .border_1()
-                            .border_color(border)
-                            .children(lines),
-                    )
-                    .child(parts::heading("Preview"))
+                    .child(self.columns(cx).flex_shrink(1.).min_h(size(120.)))
+                    .child(parts::heading("Preview").flex_shrink_0().mt(size(4.)))
                     .children(bad)
-                    .child(div().h(px(190.)).flex_shrink_0().child(parts::rows_view(
+                    .child(div().h(size(240.)).flex_shrink_0().child(parts::rows_view(
                         "rows",
                         &self.names,
                         &self.preview,
@@ -1296,17 +1279,7 @@ impl Render for ImportForm {
                     )))
             }
         };
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .h(parts::content_height(window))
-                    .items_stretch()
-                    .gap_5()
-                    .child(left)
-                    .child(right),
-            )
-            .child(parts::problem(self.error.clone(), cx))
+        parts::two_columns(350., left, right, self.error.clone(), window, cx)
     }
 }
 

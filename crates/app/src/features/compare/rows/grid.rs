@@ -9,7 +9,6 @@ use std::{
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _,
         checkbox::Checkbox,
         h_flex,
         table::{Column, TableDelegate, TableState},
@@ -22,7 +21,11 @@ use otterbase_core::{
     compare::{Paired, RowDiff, RowState, Spool, State},
 };
 
-use crate::ui::diff::{state_color, state_sign};
+use crate::ui::{
+    ActiveLook as _,
+    diff::{state_color, state_sign},
+    size,
+};
 
 const PAGE: usize = 200;
 /// How many pages are kept.
@@ -186,7 +189,7 @@ impl TableDelegate for DiffRows {
             columns.get(ix)
         });
         let Some(column) = column else {
-            return Column::new("change", "").width(px(52.)).resizable(false);
+            return Column::new("change", "").width(px(60.)).resizable(false);
         };
         let width = match column.is_key {
             true => 120.,
@@ -219,7 +222,7 @@ impl TableDelegate for DiffRows {
     ) -> impl IntoElement {
         // The table asks for rows only when it scrolls.
         self.want(ix..ix + 1, cx);
-        let theme = cx.theme();
+        let look = *cx.look();
         let Some((id, row)) = self.row(ix) else {
             return div().into_any_element();
         };
@@ -228,7 +231,7 @@ impl TableDelegate for DiffRows {
         let Some(column) = column.checked_sub(1) else {
             return h_flex()
                 .size_full()
-                .gap_2()
+                .gap(size(8.))
                 .child(
                     Checkbox::new(("row", ix))
                         .tab_stop(false)
@@ -248,7 +251,7 @@ impl TableDelegate for DiffRows {
                 .into_any_element();
         };
         let (now, wanted) = (row.now.get(column), row.wanted.get(column));
-        let muted = theme.muted_foreground;
+        let quiet = look.quiet;
         let kinds = row.kinds(column).unwrap_or_default();
         let part = |value: Option<&Option<Stored>>, kind: Option<&str>, color: Hsla| {
             let value = value.and_then(Option::as_ref);
@@ -259,9 +262,9 @@ impl TableDelegate for DiffRows {
                 .when(text.chars().count() <= 6, |part| part.flex_shrink_0())
                 .truncate()
                 .px_1()
-                .rounded(px(3.))
-                .bg(color.opacity(0.18))
-                .when(value.is_none(), |part| part.italic().text_color(muted))
+                .rounded(size(4.))
+                .bg(color)
+                .when(value.is_none(), |part| part.italic())
                 .child(text)
         };
         let cell = h_flex()
@@ -270,9 +273,9 @@ impl TableDelegate for DiffRows {
             .when(is_off, |c| c.opacity(0.5));
         if row.changed.get(column) == Some(&true) {
             return cell
-                .child(part(now, kinds[0], theme.danger))
-                .child(div().flex_shrink_0().text_color(muted).child("→"))
-                .child(part(wanted, kinds[1], theme.success))
+                .child(part(now, kinds[0], look.removed))
+                .child(div().flex_shrink_0().text_color(quiet).child("→"))
+                .child(part(wanted, kinds[1], look.added))
                 .into_any_element();
         }
         let value = now.or(wanted).and_then(Option::as_ref);
@@ -280,8 +283,7 @@ impl TableDelegate for DiffRows {
             div()
                 .min_w_0()
                 .truncate()
-                .when(value.is_none(), |text| text.italic().text_color(muted))
-                .when(state == State::Different, |text| text.text_color(muted))
+                .when(value.is_none(), |text| text.italic().text_color(quiet))
                 .child(short(value)),
         )
         .into_any_element()
@@ -317,9 +319,9 @@ impl TableDelegate for DiffRows {
         };
         div()
             .size_full()
-            .p_4()
+            .p(size(16.))
             .text_center()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(cx.look().quiet)
             .child(text)
     }
 }

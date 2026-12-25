@@ -1,6 +1,8 @@
 //! The page and its dialog in a window without a screen.
 
-use gpui_kit::{TestAppContext, component::WindowExt as _};
+use std::time::Duration;
+
+use gpui_kit::{TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
 use otterbase_core::{
     ConnectionProfile, Environment, parse_url,
     schedule::{Clock, Plan, Step, When},
@@ -159,6 +161,42 @@ fn the_page_knows_the_jobs_and_how_they_went(cx: &mut TestAppContext) {
     app.update(|_, cx| scheduler(cx).update(cx, |s, cx| s.delete(job.id, cx)));
     app.wait(|_, cx| scheduler(cx).read(cx).jobs.is_empty());
     assert!(stored(&app).is_empty());
+}
+
+#[gpui_kit::test]
+fn jobs_are_chosen_and_opened_with_the_keyboard(cx: &mut TestAppContext) {
+    let store = Store::in_memory();
+    let profile = ConnectionProfile::new(parse_url("postgres://a@b/c").unwrap().0);
+    let mut second = schedule(&profile, "select 2");
+    second.plan.name = "Weekly".into();
+    for job in [&schedule(&profile, "select 1"), &second] {
+        store.schedules().save(job).recv_blocking().unwrap();
+    }
+    let mut app = TestApp::start(store, cx);
+    app.update(|window, cx| crate::registry::commands::run("schedule.open", window, cx));
+    app.wait(|_, cx| scheduler(cx).read(cx).jobs.len() == 2);
+    let shown = |app: &mut TestApp, id: Uuid| {
+        app.update(|_, _| ());
+        app.update(|window, _| {
+            let card = window.try_find(("job", id.as_u128() as u64));
+            card.is_some_and(|card| card.selected() == Some(true))
+        })
+    };
+    app.press("up");
+    assert!(!shown(&mut app, second.id));
+    app.press("down");
+    assert!(shown(&mut app, second.id));
+    app.press("enter");
+    app.pass(Duration::from_millis(500));
+    assert!(app.update(|window, cx| window.has_active_dialog(cx)));
+    // A click next to the form doesn't throw away what was typed.
+    let card = ("job", second.id.as_u128() as u64);
+    app.update(|window, cx| window.click(card, cx));
+    app.pass(Duration::from_millis(500));
+    assert!(app.update(|window, cx| window.has_active_dialog(cx)));
+    app.press("escape");
+    app.pass(Duration::from_millis(500));
+    assert!(!app.update(|window, cx| window.has_active_dialog(cx)));
 }
 
 #[test]
