@@ -38,6 +38,7 @@ use super::{
     placeholders::Placeholders,
     prepare::{What, choose, is_password, prepare},
     problems::{self, Problems},
+    toolbar::Clock,
 };
 use crate::{
     guard,
@@ -89,6 +90,8 @@ pub struct QueryEditor {
     pub(super) transaction: TransactionState,
     /// Commits or rolls back.
     pub(super) ending: Option<Task<()>>,
+    /// How long the statement runs that runs now.
+    pub(super) clock: Option<Clock>,
     values: ask::Values,
     pub(super) search_path: Arc<[String]>,
     /// False as long as the path is only what most servers use.
@@ -198,7 +201,10 @@ impl Document for QueryEditor {
                     this.catalog_changed(cx);
                 }
             }),
-            cx.observe(&outcome, |_, _, cx| cx.notify()),
+            cx.observe(&outcome, |this, _, cx| {
+                this.follow_time(cx);
+                cx.notify();
+            }),
             cx.subscribe_in(&outcome, window, Self::on_outcome),
             cx.subscribe(&connections, |this, _, event, cx| match event {
                 ConnectionsEvent::Closed { id, lost } => {
@@ -243,6 +249,7 @@ impl Document for QueryEditor {
             isolation: serde_json::from_value(restored("isolation")).unwrap_or_default(),
             transaction: TransactionState::None,
             ending: None,
+            clock: None,
             values: serde_json::from_value(restored("values")).unwrap_or_default(),
             search_path: Arc::from(["pg_catalog".to_owned(), "public".to_owned()]),
             follow: Vec::new(),

@@ -1,6 +1,8 @@
 //! The bar above the text: running and transactions. The connection is in
 //! the title bar.
 
+use std::time::{Duration, Instant};
+
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -19,8 +21,19 @@ use crate::{
     ui::{self, ActiveLook as _, Letters as _, menus::Entry, size},
 };
 
+/// A run has to last this long before the bar changes for it.
+const SHOWN_AFTER: Duration = Duration::from_millis(200);
+const TICK: Duration = Duration::from_secs(1);
+
+/// There while a statement runs.
+pub(super) struct Clock {
+    since: Instant,
+    _tick: Task<()>,
+}
+
 impl QueryEditor {
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let running = self.running_time(cx);
         ui::bar()
             .flex_wrap()
             // One that waits for somebody to scroll down can be run again.
@@ -45,7 +58,23 @@ impl QueryEditor {
                     ))
                     .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
             })
-            .children(self.transaction_buttons(cx))
+            .map(|bar| match running {
+                // Everything else waits, too.
+                Some(time) => bar.child(
+                    div()
+                        .id("running-time")
+                        .px(size(4.))
+                        .body()
+                        .text_color(cx.look().quiet)
+                        .child(time),
+                ),
+                None => self.tools(bar, cx),
+            })
+    }
+
+    /// What works while nothing runs.
+    fn tools(&self, bar: Div, cx: &mut Context<Self>) -> Div {
+        bar.children(self.transaction_buttons(cx))
             .when(
                 self.can_explain(cx) && self.transaction == TransactionState::None,
                 |bar| {
@@ -64,6 +93,44 @@ impl QueryEditor {
             .child(self.more(cx))
             .child(ui::gap())
             .child(self.commit_picker(cx))
+    }
+
+    /// How long the server has been at it. Not at once, as the bar would only
+    /// flicker with all that is over in no time.
+    pub(super) fn running_time(&self, cx: &App) -> Option<SharedString> {
+        let clock = self.clock.as_ref()?;
+        let passed = cx.background_executor().now().duration_since(clock.since);
+        (passed >= SHOWN_AFTER).then(|| match passed.as_secs() {
+            0 => "running".into(),
+            seconds @ ..60 => format!("running for {seconds} s").into(),
+            _ => format!("running for {}", ui::duration(passed)).into(),
+        })
+    }
+
+    /// Starts or stops the clock. It ticks once a second while a statement
+    /// runs, and not at all otherwise.
+    pub(super) fn follow_time(&mut self, cx: &mut Context<Self>) {
+        if !self.outcome.read(cx).is_busy() {
+            self.clock = None;
+        } else if self.clock.is_none() {
+            let tick = cx.spawn(async move |this, cx| {
+                let mut wait = SHOWN_AFTER;
+                loop {
+                    cx.background_executor().timer(wait).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                    wait = match wait {
+                        SHOWN_AFTER => TICK - SHOWN_AFTER,
+                        _ => TICK,
+                    };
+                }
+            });
+            self.clock = Some(Clock {
+                since: cx.background_executor().now(),
+                _tick: tick,
+            });
+        }
     }
 
     /// Everything that doesn't get a button.

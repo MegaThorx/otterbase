@@ -1,7 +1,10 @@
 //! Query tabs in the whole app. Those that need a server do nothing without
 //! OTTERBASE_TEST_URL.
 
+use std::time::Duration;
+
 use gpui_kit::{Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
+
 use otterbase_core::{ConnectionProfile, Environment, Origin, TransactionState, parse_url};
 use otterbase_store::{HistoryFilter, Snippet, Store};
 use uuid::Uuid;
@@ -593,6 +596,34 @@ fn sent(app: &mut TestApp, connection: Uuid) -> Vec<String> {
         .iter()
         .filter(|entry| entry.profile == Some(connection) && entry.origin == Origin::User);
     entries.map(|entry| entry.sql.clone()).collect()
+}
+
+#[gpui_kit::test]
+fn only_stop_and_the_time_while_it_runs(cx: &mut TestAppContext) {
+    let Some((mut app, _)) = connected(cx) else {
+        return;
+    };
+    let editor = tab(&mut app, "select pg_sleep(60)");
+    let is_there =
+        |app: &mut TestApp, id: &'static str| app.update(|window, _| window.try_find(id).is_some());
+    assert!(is_there(&mut app, "explain") && is_there(&mut app, "query-more"));
+    app.update(|_, cx| editor.update(cx, |editor, cx| editor.run_part(What::All, cx)));
+    app.wait(|_, cx| editor.read(cx).outcome.read(cx).is_busy());
+    let time = |app: &mut TestApp| app.update(|_, cx| editor.read(cx).running_time(cx));
+    // What is over in no time doesn't change the bar.
+    assert_eq!(time(&mut app), None);
+    app.pass(Duration::from_millis(300));
+    assert_eq!(time(&mut app).as_deref(), Some("running"));
+    app.pass(Duration::from_secs(4));
+    assert_eq!(time(&mut app).as_deref(), Some("running for 4 s"));
+    assert!(is_there(&mut app, "cancel"));
+    for id in ["explain", "query-more", "commit-mode", "run"] {
+        assert!(!is_there(&mut app, id), "{id}");
+    }
+    app.update(|_, cx| editor.update(cx, |editor, cx| editor.cancel(cx)));
+    app.wait(|_, cx| !editor.read(cx).is_busy(cx));
+    assert_eq!(time(&mut app), None);
+    assert!(is_there(&mut app, "explain") && is_there(&mut app, "run"));
 }
 
 #[gpui_kit::test]
