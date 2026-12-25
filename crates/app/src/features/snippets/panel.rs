@@ -4,11 +4,9 @@ use gpui_kit::{
     assets::IconName,
     base::dock::DockPlacement,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
-        button::ButtonVariant,
-        h_flex,
+        ActiveTheme as _, Icon, h_flex,
         input::{InputEvent, InputState},
-        menu::{ContextMenuExt as _, PopupMenuItem},
+        menu::ContextMenuExt as _,
         v_flex,
     },
     prelude::*,
@@ -20,7 +18,11 @@ use uuid::Uuid;
 use super::{Loaded, all, delete, edit, insert, new, open};
 use crate::{
     registry::Tool,
-    ui::{self, ActiveLook as _, Letters as _, size},
+    ui::{
+        self, ActiveLook as _, Letters as _,
+        menus::{self, Entry},
+        size,
+    },
 };
 
 pub struct SavedQueries {
@@ -119,8 +121,12 @@ impl SavedQueries {
                     false => IconName::ChevronRight,
                 };
                 line(false)
-                    .child(Icon::new(arrow).xsmall().text_color(muted))
-                    .child(Icon::new(IconName::Folder).xsmall().text_color(muted))
+                    .child(Icon::new(arrow).size(size(14.)).text_color(muted))
+                    .child(
+                        Icon::new(IconName::Folder)
+                            .size(size(15.))
+                            .text_color(look.key),
+                    )
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.closed.remove(&name) {
@@ -134,14 +140,21 @@ impl SavedQueries {
                 let id = snippet.id;
                 let in_folder = !snippet.folder.is_empty();
                 let (clicked, menu_snippet) = (snippet.clone(), snippet.clone());
-                line(self.selected == Some(id))
-                    .when(in_folder, |this| this.pl(px(28.)))
-                    .child(Icon::new(IconName::SquareCode).xsmall().text_color(muted))
+                let is_selected = self.selected == Some(id);
+                // The quieter one can't be read on a chosen row.
+                let muted = if is_selected { look.text } else { muted };
+                line(is_selected)
+                    .when(in_folder, |this| this.pl(size(42.)))
+                    .child(
+                        Icon::new(IconName::Bookmark)
+                            .size(size(14.))
+                            .text_color(muted),
+                    )
                     .child(div().flex_1().min_w_0().truncate().child(snippet.name))
                     .children(snippet.abbreviation.map(|text| {
                         div()
                             .flex_shrink_0()
-                            .text_xs()
+                            .small_text()
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_color(muted)
                             .child(text)
@@ -153,20 +166,8 @@ impl SavedQueries {
                         }
                         cx.notify();
                     }))
-                    .context_menu(move |menu, _, _| {
-                        let item =
-                            |label: &'static str, act: fn(&Snippet, &mut Window, &mut App)| {
-                                let snippet = menu_snippet.clone();
-                                PopupMenuItem::new(label)
-                                    .on_click(move |_, window, cx| act(&snippet, window, cx))
-                            };
-                        menu.item(item("Insert into the editor", insert))
-                            .item(item("Open in a new tab", open))
-                            .separator()
-                            .item(item("Edit…", |snippet, window, cx| {
-                                edit::show(snippet.clone(), window, cx);
-                            }))
-                            .item(item("Delete…", confirm_delete))
+                    .context_menu(move |menu, window, cx| {
+                        menus::fill(menu, entries(&menu_snippet), window, cx)
                     })
                     .into_any_element()
             }
@@ -175,15 +176,30 @@ impl SavedQueries {
     }
 }
 
-fn confirm_delete(snippet: &Snippet, window: &mut Window, cx: &mut App) {
+/// What can be done with a saved query.
+fn entries(snippet: &Snippet) -> Vec<Entry> {
+    let entry = |title: &'static str, group, act: fn(&Snippet, &mut Window, &mut App)| {
+        let snippet = snippet.clone();
+        Entry::new(title, group, move |window, cx| act(&snippet, window, cx))
+    };
+    vec![
+        entry("Insert into the editor", "1 use", insert),
+        entry("Open in a new tab", "1 use", open),
+        entry("Edit…", "2 edit", |snippet, window, cx| {
+            edit::show(snippet.clone(), window, cx);
+        }),
+        entry("Delete…", "3 delete", confirm_delete).danger(),
+    ]
+}
+
+pub(super) fn confirm_delete(snippet: &Snippet, window: &mut Window, cx: &mut App) {
     let (id, name) = (snippet.id, snippet.name.clone());
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        alert
+    ui::open_dialog(window, cx, move |dialog, _, _| {
+        dialog
             .title("Delete the saved query?")
-            .description(format!("“{name}” is deleted for good."))
-            .ok_text("Delete")
-            .ok_variant(ButtonVariant::Danger)
-            .show_cancel(true)
+            .w(px(420.))
+            .child(format!("“{name}” is deleted for good."))
+            .footer(ui::danger_footer("ok", "Delete"))
             .on_ok(move |_, _, cx| {
                 delete(id, cx);
                 true

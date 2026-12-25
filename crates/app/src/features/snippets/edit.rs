@@ -1,11 +1,10 @@
-//! The dialog to add or change a saved query.
-
-use std::cell::Cell;
+//! The drawer to add or change a saved query.
 
 use gpui_kit::{
+    assets::IconName,
     component::{
-        ActiveTheme as _, Sizable as _, h_flex,
-        input::{Editor, EditorState, Input, InputState},
+        WindowExt as _,
+        input::{Editor, EditorState, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
@@ -15,8 +14,11 @@ use gpui_kit::{
 use otterbase_store::Snippet;
 use uuid::Uuid;
 
-use super::{all, save};
-use crate::{state::State, ui};
+use super::{all, panel, save};
+use crate::{
+    state::State,
+    ui::{self, ActiveLook as _, Letters as _, NoteKind},
+};
 
 struct Form {
     id: Uuid,
@@ -33,6 +35,8 @@ pub fn show(snippet: Snippet, window: &mut Window, cx: &mut App) {
         true => "Save query",
         false => "Edit saved query",
     };
+    // Only what is there already can be deleted.
+    let known = all(cx).iter().find(|other| other.id == snippet.id).cloned();
     let form = cx.new(|cx| {
         let mut input = |text: String, placeholder: &'static str| {
             cx.new(|cx| {
@@ -56,20 +60,26 @@ pub fn show(snippet: Snippet, window: &mut Window, cx: &mut App) {
             error: None,
         }
     });
-    let first = Cell::new(true);
-    ui::open_dialog(window, cx, move |dialog, window, cx| {
-        if first.replace(false) {
-            let name = form.read(cx).name.clone();
-            name.update(cx, |name, cx| name.focus(window, cx));
-        }
-        let submitted = form.clone();
-        dialog
-            .title(title)
-            .w(px(560.))
-            .child(form.clone())
-            .footer(ui::dialog_footer("Save"))
-            .on_ok(move |_, _, cx| submitted.update(cx, Form::submit))
-    });
+    let (shown, submitted) = (form.clone(), form.clone());
+    let mut drawer = ui::Drawer::new(title, move |_, _| shown.clone())
+        .width(640.)
+        .buttons(|_, _| ui::drawer_buttons("Save"))
+        .on_ok(move |_, cx| submitted.update(cx, Form::submit));
+    if let Some(known) = known {
+        drawer = drawer.left(move |_, _| {
+            let known = known.clone();
+            ui::ghost_button("delete", "Delete…")
+                .icon(IconName::Trash)
+                .on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    panel::confirm_delete(&known, window, cx);
+                })
+        });
+    }
+    ui::open_drawer(drawer, window, cx);
+    let name = form.read(cx).name.clone();
+    name.update(cx, |name, cx| name.focus(window, cx));
+    ui::hold_focus(window, cx);
 }
 
 impl Form {
@@ -102,10 +112,8 @@ impl Form {
         let profile = self.connection.and_then(|id| connections.profile(id));
         let label = profile.map_or("Any connection".to_owned(), |profile| profile.name.clone());
         let this = cx.weak_entity();
-        ui::button("connection")
-            .label(label)
-            .small()
-            .dropdown_caret(true)
+        ui::select_button("connection", label, cx)
+            .w_full()
             .dropdown_menu(move |mut menu, _, cx| {
                 let current = this.read_with(cx, |this, _| this.connection).ok().flatten();
                 let item = |label: String, id: Option<Uuid>| {
@@ -152,49 +160,50 @@ fn problem(snippet: &Snippet, others: &[Snippet]) -> Option<String> {
 
 impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
+        let look = *cx.look();
         let field = |label: &'static str, input: &Entity<InputState>| {
-            v_flex()
-                .flex_1()
-                .gap_1()
-                .child(div().text_sm().child(label))
-                .child(Input::new(input).aria_label(label))
+            ui::form_row(label, ui::field(input, cx).aria_label(label), cx)
         };
+        let hint = |text: &'static str| div().small_text().text_color(look.quiet).child(text);
+        let abbreviation = div()
+            .w(ui::size(120.))
+            .child(ui::field(&self.abbreviation, cx).aria_label("Abbreviation"));
+        // Under the fields, after their labels.
+        let abbreviation = v_flex()
+            .gap(ui::size(6.))
+            .child(ui::form_row("Abbreviation", abbreviation, cx))
+            .child(hint("Type it in an editor to insert the SQL.").pl(ui::size(144.)));
         v_flex()
-            .gap_3()
-            .child(field("Name", &self.name))
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(field("Folder", &self.folder))
-                    .child(field("Abbreviation", &self.abbreviation)),
-            )
-            .child(
-                v_flex().gap_1().child(div().text_sm().child("SQL")).child(
-                    div()
-                        .border_1()
-                        .border_color(border)
-                        .rounded(cx.theme().radius)
-                        .child(Editor::new(&self.sql).h(px(160.)).bordered(false)),
-                ),
-            )
-            .child(div().text_sm().text_color(muted).child(
-                "Type the abbreviation in an editor to insert the SQL. Tab goes through \
-                 placeholders such as ${name} and ends at ${cursor}.",
-            ))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child("Use with")
-                    .child(self.connection_button(cx)),
-            )
+            // For the ring around the first field.
+            .pt(ui::size(4.))
+            .gap(ui::size(16.))
             .children(
                 self.error
                     .clone()
-                    .map(|error| div().text_sm().text_color(danger).child(error)),
+                    .map(|error| ui::note(NoteKind::Danger, error, cx)),
             )
+            .child(field("Name", &self.name))
+            .child(field("Folder", &self.folder))
+            .child(abbreviation)
+            .child(ui::form_row("Connection", self.connection_button(cx), cx))
+            .child(
+                div()
+                    .py(ui::size(6.))
+                    .rounded(ui::size(14.))
+                    .overflow_hidden()
+                    .bg(look.field)
+                    .child(
+                        Editor::new(&self.sql)
+                            .h(ui::size(230.))
+                            .bordered(false)
+                            .bg(look.field)
+                            .aria_label("SQL"),
+                    ),
+            )
+            .child(hint(
+                "In an editor, Tab goes through placeholders such as ${day} and ends at \
+                 ${cursor}.",
+            ))
     }
 }
 
