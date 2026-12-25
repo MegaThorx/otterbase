@@ -187,7 +187,7 @@ fn show(purpose: Purpose, profile: ConnectionProfile, window: &mut Window, cx: &
     let (left, right) = (form.clone(), form.clone());
     let drawer = ui::Drawer::new(title, move |_, _| form.clone())
         .about(about)
-        .sticky()
+        .stays()
         .above_buttons(move |_, cx| {
             let message = noted.read(cx).message(cx);
             message.unwrap_or_else(|| div().into_any_element())

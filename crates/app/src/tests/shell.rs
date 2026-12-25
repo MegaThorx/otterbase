@@ -539,6 +539,22 @@ fn a_drawer_closes_with_escape_or_when_it_is_done(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_stray_click_only_closes_a_drawer_without_input(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    for stays in [false, true] {
+        app.update(|window, cx| {
+            let drawer = ui::Drawer::new("Import", |_, _| "What to import");
+            let drawer = if stays { drawer.stays() } else { drawer };
+            ui::open_drawer(drawer, window, cx);
+        });
+        app.pass(Duration::from_millis(500));
+        app.click_at(gpui_kit::point(px(20.), px(300.)));
+        app.pass(Duration::from_millis(500));
+        assert_eq!(app.update(|window, cx| window.has_active_dialog(cx)), stays);
+    }
+}
+
+#[gpui_kit::test]
 fn the_start_page_has_no_names_of_panels(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     let has_names = |app: &mut TestApp| {

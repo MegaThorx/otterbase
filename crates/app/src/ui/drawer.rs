@@ -35,7 +35,6 @@ pub struct Drawer {
     left: Option<Part>,
     right: Option<Part>,
     above: Option<Part>,
-    is_sticky: bool,
     ok: Option<Ok>,
     stays: bool,
 }
@@ -53,7 +52,6 @@ impl Drawer {
             left: None,
             right: None,
             above: None,
-            is_sticky: false,
             ok: None,
             stays: false,
         }
@@ -101,12 +99,6 @@ impl Drawer {
         part: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         self.above = Some(Rc::new(part));
-        self
-    }
-
-    /// A stray click next to it doesn't throw away what was typed.
-    pub fn sticky(mut self) -> Self {
-        self.is_sticky = true;
         self
     }
 
@@ -213,7 +205,6 @@ fn draw(drawer: &Drawer, dialog: Dialog, window: &mut Window, cx: &mut App) -> D
         .left((room.width - width) / 2. - MARGIN)
         .p_0()
         .rounded(size(20.))
-        .overlay_closable(!drawer.is_sticky)
         .child(
             v_flex()
                 // Without the line around it, or it would scroll as a whole.

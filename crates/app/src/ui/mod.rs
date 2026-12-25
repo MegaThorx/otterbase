@@ -35,8 +35,8 @@ pub use buttons::{
 pub use chart::{ChartView, chart_theme, series_color};
 pub use choice::Choice;
 pub use dialog::{
-    Footer, ask_text, checkbox, danger_footer, dialog_footer, dialog_footer_with, footer,
-    hold_focus, open_dialog,
+    ask_text, checkbox, danger_footer, dialog_footer, dialog_footer_with, footer, hold_focus,
+    open_dialog,
 };
 pub use dragged::{DragPreview, DraggedObject};
 pub use drawer::{Drawer, drawer_buttons, open_drawer, room};
