@@ -114,7 +114,12 @@ impl TestApp {
             true => keys.replace("ctrl-", "cmd-"),
             false => keys.to_owned(),
         };
-        self.update(|window, cx| window.press(&keys, cx));
+        self.press_exactly(&keys);
+    }
+
+    /// For what isn't a shortcut of the app, and so is the same everywhere.
+    pub fn press_exactly(&mut self, keys: &str) {
+        self.update(|window, cx| window.press(keys, cx));
     }
 
     pub fn resize(&mut self, width: f32, height: f32) {

@@ -183,7 +183,8 @@ fn a_file_that_cannot_be_used_is_reported_and_replaced_by_memory() {
     fs::write(folder.path().join("otterbase.db"), "this is no database").unwrap();
     for path in [
         Some(folder.path().to_owned()),
-        Some("/dev/null/x".into()),
+        // No folder can be made in a file.
+        Some(folder.path().join("otterbase.db").join("x")),
         None,
     ] {
         let (store, opened) = Store::open(path);

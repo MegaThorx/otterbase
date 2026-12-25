@@ -410,8 +410,13 @@ fn commands_work_while_the_palette_closes(cx: &mut TestAppContext) {
         assert_eq!(titles.len(), 1, "{titles:?}");
         app
     };
+    // macOS has the menu at the top of the screen.
+    let ways: &[bool] = match cfg!(target_os = "macos") {
+        true => &[],
+        false => &[true, false],
+    };
     for wait in [0, 100, 1000] {
-        for with_mouse in [true, false] {
+        for &with_mouse in ways {
             let mut app = closing(cx);
             app.pass(Duration::from_millis(wait));
             app.update(|window, cx| window.click("main-menu", cx));
@@ -519,6 +524,8 @@ fn commands_know_where_they_work(cx: &mut TestAppContext) {
     });
 }
 
+/// macOS has the menus at the top of the screen.
+#[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
 fn the_main_menu_is_short(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);

@@ -1080,7 +1080,8 @@ mod tests {
         let (profile, _) = read(&mut app).unwrap();
         assert_eq!(profile.params, parse_url(url).unwrap().0);
         app.update(|window, cx| {
-            form.update(cx, |form, cx| form.attach("OLD", "/z.db", window, cx));
+            let file = if cfg!(windows) { "C:/z.db" } else { "/z.db" };
+            form.update(cx, |form, cx| form.attach("OLD", file, window, cx));
         });
         assert!(read(&mut app).unwrap_err().1.contains("a name of its own"));
         paste(&mut app, ":memory:");

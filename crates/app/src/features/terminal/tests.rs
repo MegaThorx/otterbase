@@ -36,7 +36,10 @@ fn text(app: &mut TestApp) -> String {
 #[track_caller]
 fn wait_for(app: &mut TestApp, wanted: &str) {
     let view = shown(app);
-    app.wait(|_, cx| view.read(cx).session.read(cx).text().contains(wanted));
+    app.wait_or(
+        |_, cx| view.read(cx).session.read(cx).text().contains(wanted),
+        |_, cx| view.read(cx).session.read(cx).text(),
+    );
 }
 
 #[cfg(unix)]
@@ -58,7 +61,7 @@ fn a_shell_runs(cx: &mut TestAppContext) {
     assert_ne!(size, "24 80");
     wait_for(&mut app, &size);
     // Leaving it closes the terminal.
-    app.press("ctrl-d");
+    app.press_exactly("ctrl-d");
     app.wait(|_, cx| {
         let tool = shell::tool::<Terminals>(cx).unwrap();
         tool.read(cx).shown().is_none()
@@ -77,13 +80,23 @@ fn the_shell_gets_its_keys_and_the_app_the_rest(cx: &mut TestAppContext) {
     app.press("enter");
     wait_for(&mut app, "cat -v");
     // The terminal shows them by itself until the line is sent.
-    for keys in ["ctrl-t", "ctrl-p", "ctrl-e", "ctrl-b", "up", "f5"] {
-        app.press(keys);
+    for keys in ["ctrl-p", "ctrl-e", "ctrl-b", "up", "f5"] {
+        app.press_exactly(keys);
+    }
+    // There, the system answers it with what is running.
+    if !cfg!(target_os = "macos") {
+        app.press_exactly("ctrl-t");
     }
     app.press("enter");
-    wait_for(&mut app, "^T^P^E^B^[[A^[[15~");
+    wait_for(
+        &mut app,
+        match cfg!(target_os = "macos") {
+            true => "^P^E^B^[[A^[[15~",
+            false => "^P^E^B^[[A^[[15~^T",
+        },
+    );
     assert_eq!(tabs(&mut app), 1);
-    app.press("ctrl-c");
+    app.press_exactly("ctrl-c");
     // These lead out and back in.
     app.press("ctrl-`");
     let is_focused = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
@@ -294,21 +307,25 @@ fn programs_get_only_what_they_should(cx: &mut TestAppContext) {
     let folder = tempfile::Builder::new().prefix("a b").tempdir().unwrap();
     let program = folder.path().join("cmd.exe");
     std::fs::copy(std::env::var_os("COMSPEC").unwrap(), &program).unwrap();
-    assert!(std::env::var_os("PATHEXT").is_some());
+    assert!(std::env::var_os("OS").is_some());
     let session = app.update(|_, cx| {
         let start = super::session::Start {
             program: Some((
                 program,
-                ["/d", "/c", "echo", "[%PATHEXT%][%OURS%]&pause"]
+                ["/d", "/c", "echo", "[%OS%][%OURS%]&pause"]
                     .map(Into::into)
                     .into(),
             )),
             environment: [("OURS".to_owned(), "yes".to_owned())].into(),
-            without: vec!["PATHEXT".into()],
+            without: vec!["OS".into()],
             keep: None,
         };
         cx.new(|cx| Session::new(async { Ok(start) }, cx))
     });
-    app.wait(|_, cx| session.read(cx).text().contains("[%PATHEXT%][yes]"));
-    assert!(std::env::var_os("PATHEXT").is_some());
+    // Not PATHEXT or the like, which cmd.exe sets by itself if it is missing.
+    app.wait_or(
+        |_, cx| session.read(cx).text().contains("[%OS%][yes]"),
+        |_, cx| session.read(cx).text(),
+    );
+    assert!(std::env::var_os("OS").is_some());
 }

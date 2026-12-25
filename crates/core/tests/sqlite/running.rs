@@ -226,6 +226,8 @@ fn waiting_for_a_lock_ends_when_asked_to() {
     // Without a cancel it goes on as soon as it can.
     let query = session.execute("insert into t values (2)", 10);
     std::thread::sleep(Duration::from_millis(100));
+    // Each time the session tries, it is in the way for a moment.
+    other.busy_timeout(Duration::from_secs(10)).unwrap();
     other.execute_batch("commit").unwrap();
     assert!(matches!(
         events(&query).last(),

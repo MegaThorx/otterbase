@@ -357,9 +357,12 @@ fn full_and_forbidden_places() {
         ];
         setup.run(&args)
     };
-    let output = to("/dev/full");
-    assert_eq!(output.status.code(), Some(5));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("no space left"));
+    // Only Linux has a place that is always full.
+    if cfg!(target_os = "linux") {
+        let output = to("/dev/full");
+        assert_eq!(output.status.code(), Some(5));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("no space left"));
+    }
     let output = to("missing/a.csv");
     assert_eq!(output.status.code(), Some(5));
 }

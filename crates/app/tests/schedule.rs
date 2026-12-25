@@ -223,11 +223,14 @@ fn steps_run_in_order_until_one_fails() {
     let list: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
     assert_eq!(list[0]["last"]["state"], "done");
     assert_eq!(list[0]["next"], serde_json::Value::Null);
-    let sync = setup.command(&["sync"]).output().unwrap();
-    assert_code(&sync, 7);
-    let error = String::from_utf8_lossy(&sync.stderr).into_owned();
-    assert!(error.contains("systemd isn't running"), "{error}");
-    assert!(!setup.path("config").exists());
+    // Elsewhere, this would reach the jobs of whoever runs the tests.
+    if cfg!(target_os = "linux") {
+        let sync = setup.command(&["sync"]).output().unwrap();
+        assert_code(&sync, 7);
+        let error = String::from_utf8_lossy(&sync.stderr).into_owned();
+        assert!(error.contains("systemd isn't running"), "{error}");
+        assert!(!setup.path("config").exists());
+    }
 }
 
 #[test]
@@ -490,7 +493,8 @@ fn says_clearly_what_is_missing() {
     let port = wants_password();
     let url = format!("postgres://otter@127.0.0.1:{port}/a?sslmode=disable");
     let mut test = setup.test.clone();
-    // There is no keychain here, and nobody who could be asked.
+    // There is no keychain here, and nobody who could be asked. Only macOS
+    // always has one, but without this password.
     test.params = parse_url(&url).unwrap().0;
     test.remember = Remember::Keychain;
     setup
@@ -500,8 +504,12 @@ fn says_clearly_what_is_missing() {
         .recv_blocking()
         .unwrap();
     let begun = Instant::now();
-    let run = setup.run(&job, 9);
-    assert!(run.summary.contains("keychain"), "{run:?}");
+    let (code, missing) = match cfg!(target_os = "macos") {
+        true => (3, "password"),
+        false => (9, "keychain"),
+    };
+    let run = setup.run(&job, code);
+    assert!(run.summary.contains(missing), "{run:?}");
     assert!(begun.elapsed() < Duration::from_secs(5));
     setup
         .store
