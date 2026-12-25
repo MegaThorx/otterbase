@@ -654,7 +654,7 @@ impl ListDelegate for Names {
             .gap(size(8.))
             .body()
             .child(
-                Icon::new(icon.clone())
+                Icon::new(icon)
                     .size(size(15.))
                     .text_color(ui::icon_color(&icon, cx)),
             )
@@ -823,7 +823,7 @@ impl<T: 'static> Render for PickList<T> {
                                 })),
                         )
                         .child(
-                            Icon::new(item.icon.clone())
+                            Icon::new(item.icon)
                                 .size(size(15.))
                                 .text_color(ui::icon_color(&item.icon, cx)),
                         )
