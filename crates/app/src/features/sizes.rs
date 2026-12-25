@@ -907,7 +907,15 @@ impl Render for Sizes {
 mod tests {
     use otterbase_core::catalog::{IndexSize, RelationKind, RelationSize};
 
-    use super::{Kept, List, Most, Sized, pebbles, sort};
+    use gpui_kit::{TestAppContext, component::table::TableDelegate as _};
+    use otterbase_core::{ConnectionProfile, parse_url};
+    use otterbase_store::Store;
+
+    use super::{Content, Kept, List, Most, Sized, embedded, pebbles, sort};
+    use crate::{
+        state::State,
+        tests::{self, TestApp},
+    };
 
     fn size(name: &str, table: u64, indexes: &[(&str, u64)]) -> Sized {
         let index = |(name, bytes): &(&str, u64)| IndexSize {
@@ -989,5 +997,35 @@ mod tests {
     fn tabs_of_older_versions_still_open() {
         let kept: Kept = serde_json::from_str(r#"{"schema": "shop", "indexes": true}"#).unwrap();
         assert!(kept.schema == "shop" && kept.indexes && !kept.list);
+    }
+
+    /// Needs no server.
+    #[gpui_kit::test]
+    fn as_a_part_of_another_page_it_shows_all_schemas(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.db");
+        std::fs::write(&path, "").unwrap();
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let params = parse_url(path.to_str().unwrap()).unwrap().0;
+        let id = tests::connect_to(&mut app, ConnectionProfile::new(params));
+        app.update(|_, cx| {
+            let connections = State::global(cx).connections.read(cx);
+            let open = connections.connection(id).unwrap().clone();
+            let session = open.open_session().recv_blocking().unwrap().unwrap();
+            let make = "create table otters (id integer primary key, name text);
+                create index by_name on otters (name)";
+            gpui_kit::block_on(session.fetch(make)).unwrap();
+        });
+        let view = app.update(|window, cx| embedded(id, window, cx));
+        app.wait(|_, cx| matches!(view.read(cx).content, Content::Ready));
+        app.update(|_, cx| {
+            let table = view.read(cx).table.read(cx);
+            assert_eq!(table.delegate().cell_text(0, 0, cx), "main.otters");
+        });
+        app.update(|_, cx| {
+            view.update(cx, |view, cx| view.change(|kept| kept.indexes = true, cx));
+            let table = view.read(cx).table.read(cx);
+            assert_eq!(table.delegate().cell_text(0, 0, cx), "by_name");
+        });
     }
 }

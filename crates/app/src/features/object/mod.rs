@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod mysql_tests;
 mod overview;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 
@@ -562,8 +564,8 @@ impl ObjectTab {
                     .children(cells.collect::<Vec<_>>())
                     .into_any_element()
             }
-            Line::References(from, to) => {
-                let sides = [from, to].into_iter().enumerate();
+            Line::References(both) => {
+                let sides = [&both.0, &both.1].into_iter().enumerate();
                 let sides = sides.map(|(side, reference)| {
                     let place = div().flex_1().flex_basis(px(0.)).min_w_0();
                     let Some(reference) = reference else {

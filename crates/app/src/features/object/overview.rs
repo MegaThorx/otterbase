@@ -26,7 +26,7 @@ pub enum Line {
     /// Two titles next to each other.
     Titles(Option<&'static str>, Option<&'static str>),
     /// A relation from here, and one to here.
-    References(Option<Reference>, Option<Reference>),
+    References(Box<(Option<Reference>, Option<Reference>)>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -530,7 +530,7 @@ fn references(lines: &mut Lines, catalog: &Catalog, relation: &Relation, incomin
     let count = from.len().max(to.len());
     if count > 0 {
         lines.pages.overview.push(Line::Titles(titles.0, titles.1));
-        let pairs = (0..count).map(|_| Line::References(from.next(), to.next()));
+        let pairs = (0..count).map(|_| Line::References(Box::new((from.next(), to.next()))));
         lines.pages.overview.extend(pairs);
     }
 }
@@ -743,7 +743,7 @@ mod tests {
         let facts = Line::Facts(vec![("Owner", "ann".into())]);
         assert_eq!(pages.overview[0], facts);
         let mut references = pages.overview.iter().filter_map(|line| match line {
-            Line::References(from, to) => Some((from.as_ref()?, to.as_ref()?)),
+            Line::References(both) => Some((both.0.as_ref()?, both.1.as_ref()?)),
             _ => None,
         });
         let (from, to) = references.next().unwrap();
