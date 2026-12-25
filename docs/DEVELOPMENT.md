@@ -2,6 +2,29 @@
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains where things go.
 
+## Build
+
+```bash
+cargo run --release
+```
+
+rustup fetches the right version of Rust by itself. What else is needed:
+
+- **Linux**: a C compiler, CMake, and the development files of libxcb and libxkbcommon. On Debian and
+  Ubuntu: `sudo apt install build-essential cmake libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`.
+- **macOS** 11 or newer: the command line tools of Xcode (`xcode-select --install`) and CMake.
+- **Windows** 10 1809 or newer: the Build Tools for Visual Studio with “Desktop development with C++”,
+  which bring the compiler, CMake, and the Windows SDK. Without NASM, set `AWS_LC_SYS_PREBUILT_NASM=1`.
+
+`scripts/package` packs it for the system it runs on into `target/packages`: an `.AppImage` and a
+`.tar.gz` for Linux, a `.dmg` for macOS, and a `.zip` for Windows (from the Git Bash). The AppImage needs
+`squashfs-tools`. None of them is signed. The script says where signing goes.
+
+- `crates/core`: drivers, sessions, and the catalog. Knows nothing about the interface.
+- `crates/store`: what is kept on disk.
+- `crates/app`: the window, built with GPUI and GPUI Kit.
+- `crates/console`: a small program for the console of Windows, which starts the app and waits.
+
 ## Rules
 
 - Use at most 4 CPU cores. Run every build, test, and program through `scripts/limit`,
@@ -120,3 +143,21 @@ themselves. There, `OTTERBASE_TEST_JOBS` lets tests use the real launchd and Tas
 `OTTERBASE_TEST_KEYCHAIN` the real keychain of macOS. Don't set them on a computer that somebody uses.
 
 A feature is ticked in [ROADMAP.md](ROADMAP.md) only when it works in the real app and has tests.
+
+## A quick test
+
+The server tests need a throwaway database:
+
+```bash
+docker run -d --rm --name otterbase-test -p 127.0.0.1:55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.1-bookworm
+```
+
+```bash
+OTTERBASE_TEST_URL=postgres://postgres@127.0.0.1:55432/postgres cargo test
+```
+
+Measure the real window against the speed targets:
+
+```bash
+OTTERBASE_URL=postgres://postgres@127.0.0.1:55432/postgres cargo run --release -- --bench
+```
