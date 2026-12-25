@@ -1,23 +1,60 @@
 //! Everything the catalog knows about an object, as lines of a few tables.
 
 use gpui_kit::SharedString;
-use otterbase_core::catalog::*;
+use otterbase_core::{catalog::*, data::Reference as Incoming};
 
 use crate::ui::{bytes, grouped};
 
-/// All lines have the same height, so thousands of them are no problem.
+/// Everything about an object, for each page of its tab. A page without lines
+/// has nothing to show.
+#[derive(Debug, Default, PartialEq)]
+pub struct Pages {
+    pub overview: Vec<Line>,
+    pub keys: Vec<Line>,
+    pub privileges: Vec<Line>,
+}
+
+/// Lines are drawn as they come into view, so thousands are no problem.
 #[derive(Debug, PartialEq)]
 pub enum Line {
-    Space,
     Title(&'static str),
     /// The names of the columns below, each with its share of the width.
     Head(&'static [(&'static str, f32)]),
     Cells(&'static [(&'static str, f32)], Vec<Cell>),
+    /// What matters most, with its value.
+    Facts(Vec<(&'static str, SharedString)>),
+    /// Two titles next to each other.
+    Titles(Option<&'static str>, Option<&'static str>),
+    /// A relation from here, and one to here.
+    References(Option<Reference>, Option<Reference>),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Reference {
+    pub title: SharedString,
+    pub text: SharedString,
+    /// The table at the other end.
+    pub link: ObjectRef,
+}
+
+/// How a cell is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    #[default]
+    Plain,
+    Quiet,
+    /// As it stands in SQL.
+    Code,
+    /// A check mark instead of the text.
+    Check,
+    /// A key instead of the text.
+    Key,
 }
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Cell {
     pub text: SharedString,
+    pub look: Look,
     /// Another object that a click leads to.
     pub link: Option<ObjectRef>,
 }
@@ -27,12 +64,21 @@ type Columns = &'static [(&'static str, f32)];
 const PROPERTIES: Columns = &[("Property", 1.), ("Value", 4.)];
 
 #[derive(Default)]
-struct Lines(Vec<Line>);
+struct Lines {
+    pages: Pages,
+}
 
 fn cell(text: impl Into<String>) -> Cell {
     Cell {
         text: text.into().into(),
-        link: None,
+        ..Cell::default()
+    }
+}
+
+fn code(text: impl Into<String>) -> Cell {
+    Cell {
+        look: Look::Code,
+        ..cell(text)
     }
 }
 
@@ -41,13 +87,26 @@ fn optional(text: &Option<String>) -> Cell {
 }
 
 fn yes(is: bool) -> Cell {
-    cell(if is { "Yes" } else { "" })
+    Cell {
+        look: Look::Check,
+        ..cell(if is { "Yes" } else { "" })
+    }
 }
 
 fn link(kind: ObjectKind, name: &ObjectName) -> Cell {
     Cell {
         text: name.to_string().into(),
         link: Some(ObjectRef::new(kind, name.clone())),
+        ..Cell::default()
+    }
+}
+
+fn table(lines: &mut Vec<Line>, title: &'static str, columns: Columns, rows: Vec<Vec<Cell>>) {
+    if !rows.is_empty() {
+        lines.push(Line::Title(title));
+        lines.push(Line::Head(columns));
+        let rows = rows.into_iter().map(|cells| Line::Cells(columns, cells));
+        lines.extend(rows);
     }
 }
 
@@ -55,19 +114,22 @@ impl Lines {
     /// Rows without a value are left out.
     fn properties(&mut self, rows: Vec<(&str, Cell)>) {
         let rows = rows.into_iter().filter(|(_, value)| !value.text.is_empty());
-        let rows = rows.map(|(name, value)| vec![cell(name), value]);
-        self.0
-            .extend(rows.map(|cells| Line::Cells(PROPERTIES, cells)));
+        let rows = rows.map(|(name, value)| {
+            let name = Cell {
+                look: Look::Quiet,
+                ..cell(name)
+            };
+            Line::Cells(PROPERTIES, vec![name, value])
+        });
+        self.pages.overview.extend(rows);
     }
 
     fn table(&mut self, title: &'static str, columns: Columns, rows: Vec<Vec<Cell>>) {
-        if !rows.is_empty() {
-            self.0.push(Line::Space);
-            self.0.push(Line::Title(title));
-            self.0.push(Line::Head(columns));
-            let rows = rows.into_iter().map(|cells| Line::Cells(columns, cells));
-            self.0.extend(rows);
-        }
+        table(&mut self.pages.overview, title, columns, rows);
+    }
+
+    fn keys(&mut self, title: &'static str, columns: Columns, rows: Vec<Vec<Cell>>) {
+        table(&mut self.pages.keys, title, columns, rows);
     }
 
     fn privileges(&mut self, privileges: &Privileges) {
@@ -80,22 +142,24 @@ impl Lines {
                 yes(grant.grantable),
             ]
         });
-        self.table("Granted privileges", COLUMNS, granted.collect());
+        let lines = &mut self.pages.privileges;
+        table(lines, "Granted privileges", COLUMNS, granted.collect());
         const REVOKED: Columns = &[("Role", 1.), ("Privilege", 4.)];
         let revoked = privileges
             .revoked
             .iter()
             .map(|grant| vec![everyone(&grant.role), cell(grant.privilege.clone())]);
-        self.table("Revoked privileges", REVOKED, revoked.collect());
+        table(lines, "Revoked privileges", REVOKED, revoked.collect());
     }
 }
 
-/// `None` if the object isn't there any longer.
+/// `incoming` are the foreign keys of other tables. `None` if the object isn't there any longer.
 pub fn lines(
     catalog: &Catalog,
     object: &ObjectRef,
     size: Option<&RelationSize>,
-) -> Option<Vec<Line>> {
+    incoming: &[Incoming],
+) -> Option<Pages> {
     let mut lines = Lines::default();
     let name = &object.name.name;
     if object.kind.is_in_schema() || object.kind == ObjectKind::Schema {
@@ -109,9 +173,16 @@ pub fn lines(
             ObjectKind::Sequence => sequence(&mut lines, schema.sequence(name)?),
             ObjectKind::Event => event(&mut lines, schema.event(name)?),
             ObjectKind::Type(_) => data_type(&mut lines, schema.data_type(name)?),
-            _ => relation(&mut lines, catalog, schema, schema.relation(name)?, size),
+            _ => relation(
+                &mut lines,
+                catalog,
+                schema,
+                schema.relation(name)?,
+                size,
+                incoming,
+            ),
         }
-        return Some(lines.0);
+        return Some(lines.pages);
     }
     let server = catalog.server.as_ref()?;
     match object.kind {
@@ -167,7 +238,7 @@ pub fn lines(
         }
         _ => return None,
     }
-    Some(lines.0)
+    Some(lines.pages)
 }
 
 fn number(value: Option<u32>) -> Cell {
@@ -308,23 +379,38 @@ fn relation(
     schema: &Schema,
     relation: &Relation,
     size: Option<&RelationSize>,
+    incoming: &[Incoming],
 ) {
     let table = ObjectKind::Relation(RelationKind::Table);
-    let bytes_of =
-        |get: fn(&RelationSize) -> u64| cell(size.map_or(String::new(), |s| bytes(get(s))));
+    let bytes_of = |get: fn(&RelationSize) -> u64| size.map(|size| bytes(get(size)));
+    let rows = relation.estimated_rows.map(|rows| grouped(rows as usize));
+    let facts = [
+        ("Rows, about", rows),
+        ("Rows take up", bytes_of(|size| size.table)),
+        ("Indexes take up", bytes_of(|size| size.indexes)),
+        ("Owner", Some(relation.owner.clone())),
+    ];
+    let facts = facts.into_iter().filter_map(|(name, value)| {
+        let value = value.filter(|value| !value.is_empty())?;
+        Some((name, value.into()))
+    });
+    let facts: Vec<_> = facts.collect();
+    if !facts.is_empty() {
+        lines.pages.overview.push(Line::Facts(facts));
+    }
+    columns(lines, relation);
+    references(lines, catalog, relation, incoming);
+    keys(lines, catalog, relation, size);
+    others(lines, schema, relation);
+
     let partition = relation.partition_of.as_ref();
     let mut rows = vec![
         ("Kind", cell(ObjectKind::Relation(relation.kind).label())),
-        ("Owner", cell(&relation.owner)),
         ("Comment", optional(&relation.comment)),
         (
-            "Rows",
-            cell(relation.estimated_rows.map_or(String::new(), |rows| {
-                format!("about {}", grouped(rows as usize))
-            })),
+            "Takes up in all",
+            cell(bytes_of(RelationSize::total).unwrap_or_default()),
         ),
-        ("Size", bytes_of(RelationSize::total)),
-        ("Rows take up", bytes_of(|size| size.table)),
         (
             "Long values take up",
             cell(
@@ -332,7 +418,6 @@ fn relation(
                     .map_or(String::new(), bytes),
             ),
         ),
-        ("Indexes take up", bytes_of(|size| size.indexes)),
         ("Partitioned by", optional(&relation.partition_key)),
         (
             "Partition of",
@@ -359,35 +444,108 @@ fn relation(
             .iter()
             .map(|name| ("Inherits", link(table, name))),
     );
+    lines.pages.overview.push(Line::Title("Details"));
     lines.properties(rows);
+    lines.privileges(&relation.privileges);
+}
 
+fn columns(lines: &mut Lines, relation: &Relation) {
+    let mut key = relation.constraints.iter();
+    let key = key.find(|constraint| constraint.kind == ConstraintKind::PrimaryKey);
+    let is_key = |name: &String| key.is_some_and(|key| key.columns.contains(name));
     const COLUMNS: Columns = &[
-        ("Name", 2.),
+        ("", 0.3),
+        ("Column", 2.),
         ("Type", 2.),
         ("Not null", 0.8),
-        ("Default", 2.),
-        ("Comment", 3.),
+        ("Default", 2.2),
+        ("Comment", 2.4),
     ];
     let columns = relation.columns.iter().map(|column| {
         vec![
+            Cell {
+                look: Look::Key,
+                ..cell(match is_key(&column.name) {
+                    true => "Primary key",
+                    false => "",
+                })
+            },
             cell(&column.name),
-            cell(&column.type_name),
+            code(&column.type_name),
             yes(!column.nullable),
-            cell(default(column)),
+            code(default(column)),
             optional(&column.comment),
         ]
     });
     lines.table("Columns", COLUMNS, columns.collect());
+}
 
+/// Where rows lead to, and what leads here.
+fn references(lines: &mut Lines, catalog: &Catalog, relation: &Relation, incoming: &[Incoming]) {
+    let table = ObjectKind::Relation(RelationKind::Table);
+    let mut from = relation.foreign_keys.iter().map(|key| {
+        let kind = catalog
+            .relation(&key.references)
+            .map_or(table, |target| ObjectKind::Relation(target.kind));
+        let text = match key.on_delete {
+            ForeignKeyAction::NoAction | ForeignKeyAction::Restrict => {
+                "A row there can't be deleted while rows here point to it"
+            }
+            ForeignKeyAction::Cascade => "Deleting a row there deletes the rows here as well",
+            ForeignKeyAction::SetNull => "Deleting a row there leaves this empty",
+            ForeignKeyAction::SetDefault => "Deleting a row there sets this to its default",
+        };
+        Reference {
+            title: format!(
+                "{} to {} ({})",
+                key.columns.join(", "),
+                key.references,
+                key.referenced_columns.join(", ")
+            )
+            .into(),
+            text: text.into(),
+            link: ObjectRef::new(kind, key.references.clone()),
+        }
+    });
+    let mut to = incoming.iter().map(|incoming| {
+        let columns = incoming.key.columns.join(", ");
+        let text = match incoming.key.on_delete {
+            ForeignKeyAction::NoAction | ForeignKeyAction::Restrict => {
+                "its rows keep the ones here from being deleted"
+            }
+            ForeignKeyAction::Cascade => "its rows are deleted together with the ones here",
+            ForeignKeyAction::SetNull => "emptied when the row here is deleted",
+            ForeignKeyAction::SetDefault => "set to its default when the row here is deleted",
+        };
+        Reference {
+            title: incoming.table.to_string().into(),
+            text: format!("By {columns}, {text}").into(),
+            link: ObjectRef::new(table, incoming.table.clone()),
+        }
+    });
+    let titles = (
+        (from.len() > 0).then_some("Points to"),
+        (to.len() > 0).then_some("Is pointed to by"),
+    );
+    let count = from.len().max(to.len());
+    if count > 0 {
+        lines.pages.overview.push(Line::Titles(titles.0, titles.1));
+        let pairs = (0..count).map(|_| Line::References(from.next(), to.next()));
+        lines.pages.overview.extend(pairs);
+    }
+}
+
+fn keys(lines: &mut Lines, catalog: &Catalog, relation: &Relation, size: Option<&RelationSize>) {
+    let table = ObjectKind::Relation(RelationKind::Table);
     const CONSTRAINTS: Columns = &[("Name", 2.), ("Definition", 5.), ("Comment", 2.8)];
     let constraints = relation.constraints.iter().map(|constraint| {
         vec![
             cell(&constraint.name),
-            cell(&constraint.definition),
+            code(&constraint.definition),
             optional(&constraint.comment),
         ]
     });
-    lines.table("Keys and checks", CONSTRAINTS, constraints.collect());
+    lines.keys("Keys and checks", CONSTRAINTS, constraints.collect());
 
     const KEYS: Columns = &[
         ("Name", 2.),
@@ -412,7 +570,7 @@ fn relation(
             optional(&key.comment),
         ]
     });
-    lines.table("Foreign keys", KEYS, keys.collect());
+    lines.keys("Foreign keys", KEYS, keys.collect());
 
     const INDEXES: Columns = &[
         ("Name", 2.),
@@ -438,8 +596,10 @@ fn relation(
             optional(&index.comment),
         ]
     });
-    lines.table("Indexes", INDEXES, indexes.collect());
+    lines.keys("Indexes", INDEXES, indexes.collect());
+}
 
+fn others(lines: &mut Lines, schema: &Schema, relation: &Relation) {
     const TRIGGERS: Columns = &[
         ("Name", 2.),
         ("Function", 2.),
@@ -474,15 +634,15 @@ fn relation(
             cell(&policy.name),
             cell(&policy.command),
             cell(policy.roles.join(", ")),
-            optional(&policy.using),
-            optional(&policy.check),
+            code(policy.using.clone().unwrap_or_default()),
+            code(policy.check.clone().unwrap_or_default()),
         ]
     });
     lines.table("Policies", POLICIES, policies.collect());
 
     const RULES: Columns = &[("Name", 2.), ("Definition", 7.8)];
     let rules = relation.rules.iter();
-    let rules = rules.map(|rule| vec![cell(&rule.name), cell(&rule.definition)]);
+    let rules = rules.map(|rule| vec![cell(&rule.name), code(&rule.definition)]);
     lines.table("Rules", RULES, rules.collect());
 
     const PARTITIONS: Columns = &[("Name", 2.), ("Holds", 5.), ("Rows", 2.8)];
@@ -498,7 +658,6 @@ fn relation(
         ]
     });
     lines.table("Partitions", PARTITIONS, partitions.collect());
-    lines.privileges(&relation.privileges);
 }
 
 fn default(column: &Column) -> String {
@@ -525,6 +684,15 @@ fn action(action: ForeignKeyAction) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn titles(lines: &[Line]) -> Vec<&'static str> {
+        let titles = lines.iter().flat_map(|line| match line {
+            Line::Title(title) => vec![*title],
+            Line::Titles(one, other) => one.iter().chain(other).copied().collect(),
+            _ => Vec::new(),
+        });
+        titles.collect()
+    }
 
     #[test]
     fn a_table_shows_only_what_it_has() {
@@ -557,27 +725,45 @@ mod tests {
         };
         let name = ObjectName::new("shop", "orders");
         let object = ObjectRef::new(ObjectKind::Relation(RelationKind::Table), name.clone());
-        let found = lines(&catalog, &object, None).unwrap();
-        let titles: Vec<_> = found
-            .iter()
-            .filter_map(|line| match line {
-                Line::Title(title) => Some(*title),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(titles, ["Columns", "Foreign keys"]);
+        let incoming = Incoming {
+            table: ObjectName::new("shop", "payments"),
+            key: ForeignKey {
+                columns: vec!["order_id".into()],
+                on_delete: ForeignKeyAction::Cascade,
+                ..ForeignKey::default()
+            },
+        };
+        let pages = lines(&catalog, &object, None, &[incoming]).unwrap();
+        assert_eq!(
+            titles(&pages.overview),
+            ["Columns", "Points to", "Is pointed to by", "Details"]
+        );
+        assert_eq!(titles(&pages.keys), ["Foreign keys"]);
+        assert!(pages.privileges.is_empty());
+        let facts = Line::Facts(vec![("Owner", "ann".into())]);
+        assert_eq!(pages.overview[0], facts);
+        let mut references = pages.overview.iter().filter_map(|line| match line {
+            Line::References(from, to) => Some((from.as_ref()?, to.as_ref()?)),
+            _ => None,
+        });
+        let (from, to) = references.next().unwrap();
+        assert_eq!(from.title, "id to shop.customers (id)");
+        assert_eq!(from.link.name.to_string(), "shop.customers");
+        assert_eq!(to.title, "shop.payments");
+        assert!(to.text.starts_with("By order_id, its rows are deleted"));
+        let found: Vec<_> = pages.overview.iter().chain(&pages.keys).collect();
         let links = found.iter().filter_map(|line| match line {
             Line::Cells(_, cells) => cells.iter().find_map(|cell| cell.link.clone()),
             _ => None,
         });
         let links: Vec<_> = links.map(|link| link.name.to_string()).collect();
         assert_eq!(links, ["shop.customers"]);
-        for line in &found {
+        for line in found {
             if let Line::Cells(columns, cells) = line {
                 assert_eq!(columns.len(), cells.len());
             }
         }
         let gone = ObjectRef::new(ObjectKind::Sequence, name);
-        assert!(lines(&catalog, &gone, None).is_none());
+        assert!(lines(&catalog, &gone, None, &[]).is_none());
     }
 }
