@@ -20,7 +20,10 @@ use gpui_kit::{
 };
 use otterbase_core::transfer::{Control, JobError, Running};
 
-use crate::{state::notices, ui::Letters as _};
+use crate::{
+    state::notices,
+    ui::{ActiveLook as _, Letters as _, size},
+};
 
 const LABEL_WIDTH: Pixels = px(116.);
 pub const ROW_HEIGHT: Pixels = px(26.);
@@ -150,10 +153,8 @@ pub fn text_view(id: &'static str, text: SharedString, cx: &App) -> impl IntoEle
         .size_full()
         .overflow_scroll()
         .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.muted.opacity(0.4))
-        .p_2()
+        .bg(cx.look().field)
+        .p(size(12.))
         .font_family(theme.mono_font_family.clone())
         .text_xs()
         .children(text.lines().map(|line| {

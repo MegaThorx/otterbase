@@ -175,7 +175,8 @@ fn draw(drawer: &Drawer, dialog: Dialog, window: &mut Window, cx: &mut App) -> D
         .rounded(size(20.))
         .child(
             v_flex()
-                .h(height)
+                // Without the line around it, or it would scroll as a whole.
+                .h(height - px(2.))
                 .child(title)
                 .child(body)
                 .when(has_bottom, |this| this.child(bottom)),
