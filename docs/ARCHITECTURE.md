@@ -147,16 +147,21 @@ registry.command(
     Command::new("query.run", "Run", |window, cx| { ... })
         .menu(Menu::Query, "1 run")
         .shortcut("secondary-enter")
-        .enabled(|cx| ...),
+        .place(Place::new("In a query", |cx| ...)),
 );
 ```
 
-The id never changes. `secondary` is Ctrl, or Cmd on macOS. `context` limits the shortcut to
-a key context, for example an editor. There it wins over a command without one. In a menu, entries of one group stand together and
-groups are sorted by name, hence the number. `enabled` runs often, so keep it cheap.
+`place` says where the command works. Say it once there instead of checking inside of `run`:
+the search for commands lists those that work now first and shows the word next to the others, menus
+leave them out, and their shortcuts do nothing. Features with several commands keep a `const` with
+their `Place`. Without one, the command works everywhere. The check runs often, so keep it cheap.
 
-The command also appears in the command palette and in the list of shortcuts, where the user can
-change its keys. Never
+The id never changes. `secondary` is Ctrl, or Cmd on macOS. `context` limits the shortcut to
+a key context, for example an editor. There it wins over a command without one. `menu` is for the menu bar of macOS and for the list of
+shortcuts. There, entries of one group stand together and groups are sorted by name, hence the number.
+The menu behind the otter only has the six entries in `MAIN_MENU`, and nothing is added to it.
+
+The command also appears in Ctrl+P and in the list of shortcuts, where the user can change its keys. Never
 write keys into a text; `commands::with_shortcut(text, id, cx)` adds them to a tooltip.
 
 ### Tab
@@ -182,7 +187,9 @@ the document says otherwise.
 
 Implement `Tool` and call `registry.tool::<MyPanel>()`. The command that shows it, with its
 menu entry, comes for free. Tools stay at the sides and documents in
-the middle, wherever they are dropped. The user may move a tool to another side, so use `shell::show_tool`
+the middle, wherever they are dropped. The names of those at the bottom always stand below the sheet if
+they are in `OFFERED` (`registry/tools.rs`). Any other tool, such as usages, only shows up once something
+asked for it. The user may move a tool to another side, so use `shell::show_tool`
 and `shell::tool` instead of assuming a place.
 
 ### Entry in the object tree's context menu
@@ -193,10 +200,8 @@ registry.tree_action(TreeAction::new("Copy name", "3 copy", applies, run));
 
 `applies` and `run` get a `TreeNode`: a connection, an object of its catalog, or a folder of
 connections, which has no connection. The command palette offers it for the selected object, too.
-`.on_double_click()` also runs it on a double click; the first that applies wins.
-
-`ui/menus.rs` lets every menu be as tall as the window and scroll beyond that, so don't limit one
-yourself.
+`.on_double_click()` also runs it on a double click; the first that applies wins. `.rare()` puts it
+behind “More”, and `.danger()` makes it red and the last one. See [Menus](#menus).
 
 ### Setting
 
@@ -205,14 +210,122 @@ pub static PAGE_ROWS: Setting<u32> = Setting::new("query.page_rows", 10_000);
 registry.setting(SettingRow::new("Queries", |_| number(&PAGE_ROWS, "Rows to load at once", ...)));
 ```
 
-Read it with `PAGE_ROWS.get(cx)`. Any type that serde can handle works; `switch`, `choice`,
-and `number` build the usual rows. Only values that differ from the default are saved. A
+Read it with `PAGE_ROWS.get(cx)`. Any type that serde can handle works; `switch`, `choice`, `segments`,
+`pixels`, and `number` build the usual rows. `.heading("Dark colors")` sets a row apart from
+the others, for what needs more room than a line. Only values that differ from the default are saved. A
 saved value that can't be read counts as the default. To react to changes, observe the
 global `SettingValues`.
 
 ### Status bar
 
-`registry.status(StatusItem { id, side, render })`, where `render` may return `None`.
+`registry.status(StatusItem { id, side, render })`, where `render` may return `None`. It stands in the
+water at the bottom of the window.
+
+## The look
+
+`docs/DESIGN.md` says how everything should look, and `crates/app/src/ui` has the parts. A page is put
+together from them and has no colors, letters, or button shapes of its own. Take
+`features/table_data/document.rs` for a page, `features/transfer/export.rs` for a drawer, and
+`features/history/panel.rs` for a panel as examples.
+
+```rust
+use crate::ui::{self, ActiveLook as _, Letters as _, Scene, size};
+```
+
+- **Colors** are roles: `cx.look().quiet`, `.sheet`, `.danger`. `ui/look.rs` says what each is for. Never
+  write a color, and take one from `cx.theme()` only for what the toolkit draws. `Look::of` derives the
+  roles from any scheme and makes them readable; a test checks 4.5:1 for all schemes. On `chosen`, only
+  `text` can be read.
+- **Letters**: `.page_title()`, `.part_title()`, `.title_font()`, `.body()`, and `.small_text()`.
+- **Sizes**: `size(12.)` is 12 pixels that grow with the interface. `px` doesn't grow.
+
+| For | Use |
+| --- | --- |
+| Buttons | `primary_button`, `plain_button`, `ghost_button`, `danger_button`, `icon_button`, `icon_toggle`. `button` only for a shape that none of them has |
+| One of a few | `segments` if all of them fit, `Choice` in forms, `select_button` for a button with a menu |
+| On or off | `checkbox` in forms, `toggle` for what takes effect at once |
+| Text to fill in | `field`, `search_field`, and `form_row` for the label in front |
+| A word about something | `tag` with a `Tone`, `environment_tag`, `keys_of` for the keys of a command |
+| Something to know | `note` in a page or dialog, `banner` at the top of a page, `notices::error` for what just happened |
+| Rows that aren't a result | `list_head` and `list_row` |
+| SQL to read | `code_block` |
+| Something set apart | `card` |
+
+### A page
+
+```rust
+v_flex()
+    .size_full()
+    .child(
+        ui::bar()
+            .child(ui::primary_button("save", "Save"))
+            .child(ui::ghost_button("check", "Check"))
+            .child(ui::gap())
+            .child(ui::menus::more_button("page-more", entries, cx)),
+    )
+    .child(content)
+```
+
+There is one bar, with one primary button at most. While something runs, “Stop” takes the place of what
+started it. What is needed now and then goes behind the “…”.
+
+A page around a grid turns the bar of the grid off with `has_page_bar` and puts `GridView::note` and
+`GridView::tools` into its own.
+
+While there is nothing on a page, it shows an otter with a sentence and the next step:
+
+```rust
+ui::empty(Scene::Dive, "Nothing found", "No table has this name.")
+    .child(ui::plain_button("all", "Show all"))
+```
+
+`Scene` says which otter is for what. Without otters, which is a setting, the words stay.
+
+### Dialogs and drawers
+
+A question or a single field is a dialog: `ui::open_dialog` with `dialog_footer("Save")`, or with
+`danger_footer(id, "Delete all rows")` for what can't be undone. `ui::ask_text` asks for a name. Don't use
+`window.open_dialog`, which looks different.
+
+A form with more fields is a drawer from the right:
+
+```rust
+let drawer = ui::Drawer::new("Export", move |_, _| form.clone())
+    .about("sales.customers")
+    .buttons(|_, _| ui::drawer_buttons("Export"))
+    .on_ok(move |_, cx| submitted.update(cx, ExportForm::submit));
+ui::open_drawer(drawer, window, cx);
+```
+
+It closes if `on_ok` returns true. Enter does the same as the button on the right, and Escape closes both
+kinds. Focus the first field afterwards and call `ui::hold_focus`.
+
+### Menus
+
+Every menu is a list of `ui::menus::Entry`, which `ui::menus::fill` puts into a `PopupMenu`:
+
+```rust
+let mut entries = vec![Entry::new("Copy name", "copy", move |_, cx| { ... })];
+entries.extend(Entry::command("grid.export", "file", cx));
+entries.push(Entry::new("Drop…", "drop", drop).danger());
+```
+
+`fill` keeps to seven entries, moves `.rare()` ones and what is too much behind “More”, puts lines between
+groups, and red ones last. Leave out what can't work instead of graying it out; `Entry::command` returns
+`None` by itself if the command doesn't work here. `Entry::list` opens a list next to it, such as formats.
+Every menu gets as tall as the window and scrolls beyond that, so don't limit one yourself.
+
+### The window
+
+- `shell/title_bar.rs` draws the bar at the top, and only what the system leaves to the app: no window
+  buttons where the system draws its own.
+- `shell/skin.rs` draws the tabs, the sheet, and the names of the panels around the dock of the toolkit.
+  The dock can't be read while it draws, so `look_up` notes what the skin needs before that.
+- `shell/waterline.rs` draws the water. It moves as long as a `Work` from `state::work::start(cx)` is kept,
+  and draws nothing by itself otherwise. Keep one for whatever the user waits for. Statements, grids,
+  connections, and jobs do that already.
+- Plain `div`s with an id are only found by tests and the driver after `.test_support()`.
+  `list_row` and `segment` have that.
 
 ## Rows
 
@@ -457,8 +570,8 @@ the button in the settings.
   take one to a background thread freely. `want_schema` reads a schema unless it is there.
 - `jobs`: work the user can watch and stop.
 - `notices`: `notices::error(title, message, cx)` tells the user something. An error goes by
-  itself after 15 seconds, unless the pointer is on it, and “Recent notices” lists the latest
-  ones. `notices::trouble` is for a connection, and goes once that is open again.
+  itself after 15 seconds, unless the pointer is on it, and “Notices” in the history lists the
+  latest ones. `notices::trouble` is for a connection, and goes once that is open again.
 
 ### Long work
 

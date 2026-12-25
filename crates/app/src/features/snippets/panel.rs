@@ -5,9 +5,9 @@ use gpui_kit::{
     base::dock::DockPlacement,
     component::{
         ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
-        button::{ButtonVariant, ButtonVariants as _},
+        button::ButtonVariant,
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenuItem},
         v_flex,
     },
@@ -18,7 +18,10 @@ use otterbase_store::Snippet;
 use uuid::Uuid;
 
 use super::{Loaded, all, delete, edit, insert, new, open};
-use crate::registry::Tool;
+use crate::{
+    registry::Tool,
+    ui::{self, ActiveLook as _, Letters as _, size},
+};
 
 pub struct SavedQueries {
     search: Entity<InputState>,
@@ -93,20 +96,20 @@ impl SavedQueries {
     }
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let look = *cx.look();
+        let muted = look.quiet;
         let line = |selected: bool| {
             h_flex()
                 .id(ix)
                 .w_full()
-                .h(px(28.))
-                .px_2()
-                .gap_1p5()
-                .text_sm()
-                .rounded(theme.radius)
-                .when(selected, |this| this.bg(theme.list_active))
+                .h(size(28.))
+                .px(size(8.))
+                .gap(size(6.))
+                .body()
+                .rounded(size(10.))
+                .when(selected, |this| this.bg(look.chosen))
                 .when(!selected, |this| {
-                    this.hover(|this| this.bg(theme.list_hover))
+                    this.hover(move |this| this.bg(look.chosen.opacity(0.35)))
                 })
         };
         let row = match self.rows.get(ix)?.clone() {
@@ -208,22 +211,14 @@ impl Render for SavedQueries {
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .p_1()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
+                    .px(size(8.))
+                    .pb(size(6.))
+                    .gap(size(4.))
+                    .child(div().flex_1().min_w_0().child(
+                        ui::search_field(&self.search, cx).aria_label("Search saved queries"),
+                    ))
                     .child(
-                        Input::new(&self.search)
-                            .small()
-                            .cleanable(true)
-                            .aria_label("Search saved queries"),
-                    )
-                    .child(
-                        crate::ui::button("new")
-                            .icon(IconName::Plus)
-                            .small()
-                            .ghost()
-                            .tooltip("New saved query")
+                        ui::icon_button("new", IconName::Plus, "New saved query", cx)
                             .on_click(|_, window, cx| edit::show(new(String::new()), window, cx)),
                     ),
             )
@@ -232,17 +227,17 @@ impl Render for SavedQueries {
                     .flex_1()
                     .min_h_0()
                     .when(self.rows.is_empty(), |this| {
-                        this.p_4()
-                            .text_sm()
+                        this.p(size(16.))
+                            .body()
                             .text_center()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(cx.look().quiet)
                             .child(empty)
                     })
                     .when(!self.rows.is_empty(), |this| {
                         let rows = cx.processor(|this, range: Range<usize>, _, cx| {
                             range.filter_map(|ix| this.row(ix, cx)).collect::<Vec<_>>()
                         });
-                        this.p_1()
+                        this.px(size(8.))
                             .child(uniform_list("saved", self.rows.len(), rows).size_full())
                     }),
             )

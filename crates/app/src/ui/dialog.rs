@@ -46,6 +46,7 @@ pub fn footer() -> Footer {
             .rounded(px(16.))
             .h(size(32.))
             .px(size(14.))
+            .border_0()
     });
     // In a box of its own it doesn't grow.
     Footer(vec![div().child(cancel).into_any_element()])
