@@ -567,11 +567,16 @@ const KINDS: &[&str] = &[
     "USER MAPPING",
 ];
 
+const CREATED: &str = "Archive created at";
+
 fn parse_list(text: &str) -> Archive {
     let mut archive = Archive::default();
     for line in text.lines() {
         if let Some(about) = line.strip_prefix(';') {
-            if let Some((name, value)) = about.trim().split_once(": ") {
+            // The only line without a colon behind its name.
+            let created = about.trim().strip_prefix(CREATED);
+            let created = created.map(|time| (CREATED, time));
+            if let Some((name, value)) = created.or(about.trim().split_once(": ")) {
                 archive
                     .about
                     .push((name.to_owned(), value.trim().to_owned()));
@@ -680,7 +685,10 @@ mod tests {
             3400; 0 16385 TABLE DATA shop odd name postgres\n\
             3250; 2606 16389 CONSTRAINT shop users users_pkey postgres\n";
         let archive = parse_list(text);
-        assert_eq!(archive.about.len(), 2);
+        assert_eq!(archive.about.len(), 3);
+        let created = ("Archive created at", "2025-12-24 10:00:00 CET");
+        let created = (created.0.to_owned(), created.1.to_owned());
+        assert_eq!(archive.about[0], created);
         assert_eq!(archive.items.len(), 4);
         assert_eq!(archive.items[0].schema, "");
         let data = &archive.items[2];
