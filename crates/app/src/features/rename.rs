@@ -11,7 +11,7 @@ use gpui_kit::{
         checkbox::Checkbox,
         dialog::DialogId,
         h_flex,
-        input::{InputEvent, InputState, Rope},
+        input::{EditorState, InputEvent, InputState, Rope},
         v_flex,
     },
     prelude::*,
@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     features::{
-        design::{Runner, RunnerEvent, Work},
+        design::{Runner, RunnerEvent, Work, pane::sql_block},
         object::ObjectTab,
         query::{self, QueryEditor},
     },
@@ -186,6 +186,8 @@ pub(super) struct Rename {
     /// Set if a plan has to do it.
     ddl: Option<&'static dyn DdlWriter>,
     runner: Entity<Runner>,
+    /// Shows what will run.
+    sql: Entity<EditorState>,
     /// What is left after a plan stopped halfway.
     rest: Option<String>,
     search: Search,
@@ -248,6 +250,11 @@ impl Rename {
             tabs: Vec::new(),
             ddl,
             runner,
+            sql: cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("sql")
+                    .line_number(false)
+            }),
             rest: None,
             search: Search::Running,
             is_running: false,
@@ -674,7 +681,7 @@ impl Rename {
 }
 
 impl Render for Rename {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let quiet = cx.look().quiet;
         let note = |text: SharedString| div().body().text_color(quiet).child(text);
         let mut groups = Vec::new();
@@ -768,6 +775,12 @@ impl Render for Rename {
                     Some(plan) => plan.unwrap_or_default().to_string().trim_end().to_owned(),
                     None => format!("{};", statements.join(";\n\n")),
                 };
+                let lines = sql.lines().count() as f32;
+                let height = (22. * lines + 30.).clamp(60., 200.);
+                if self.sql.read(cx).value() != sql {
+                    self.sql
+                        .update(cx, |editor, cx| editor.set_value(sql, window, cx));
+                }
                 let together = match (statements.len(), self.ddl) {
                     (1, _) => "This will run:",
                     (_, None) => "This will run in one transaction:",
@@ -777,7 +790,7 @@ impl Render for Rename {
                     }
                 };
                 this.child(note(together.into()))
-                    .child(ui::code_block(sql.into(), cx))
+                    .child(sql_block(&self.sql, cx).h(px(height)))
             })
             .child(ui::note(NoteKind::Info, unseen, cx))
     }
