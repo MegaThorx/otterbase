@@ -1,5 +1,5 @@
 use gpui_kit::{
-    component::{ActiveTheme as _, WindowExt as _, button::ButtonVariant, h_flex, v_flex},
+    component::{h_flex, v_flex},
     prelude::*,
     *,
 };
@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{
     guard,
     state::{State, notices},
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, size},
 };
 
 /// Runs statements on a session of their own, after the guard had a look at
@@ -123,34 +123,27 @@ impl Question {
         let environment = connections.profile(connection);
         let environment = environment.map(|profile| (profile.name.clone(), profile.environment));
         let yes = std::rc::Rc::new(yes);
-        window.open_alert_dialog(cx, move |alert, _, cx| {
+        ui::open_dialog(window, cx, move |dialog, window, cx| {
             let yes = yes.clone();
-            let theme = cx.theme();
             let place = environment.as_ref().map(|(name, environment)| {
                 h_flex()
-                    .gap_2()
-                    .text_sm()
+                    .gap(size(8.))
                     .child(name.clone())
                     .children(ui::environment_tag(*environment, cx))
             });
             let code = self.code.clone().map(|code| ui::code_block(code, cx));
-            alert
+            dialog
                 .title(self.title.clone())
+                .w(size(460.).to_pixels(window.rem_size()))
                 .child(
                     v_flex()
-                        .gap_3()
+                        .gap(size(12.))
+                        .body()
                         .children(place)
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(self.text.clone()),
-                        )
+                        .child(div().text_color(cx.look().quiet).child(self.text.clone()))
                         .children(code),
                 )
-                .ok_text(self.yes)
-                .ok_variant(ButtonVariant::Danger)
-                .show_cancel(true)
+                .footer(ui::danger_footer("ok", self.yes))
                 .on_ok(move |_, window, cx| {
                     yes(window, cx);
                     true

@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, h_flex,
+        h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
@@ -12,7 +12,10 @@ use gpui_kit::{
 use otterbase_core::admin::{DatabaseSetting, SettingChoice};
 
 use super::{actions, poll::Poll, server::Server};
-use crate::{state::notices, ui};
+use crate::{
+    state::notices,
+    ui::{self, ActiveLook as _, Letters as _, NoteKind, size},
+};
 
 pub struct SettingsView {
     server: Entity<Server>,
@@ -43,23 +46,19 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let this = cx.weak_entity();
-        ui::open_dialog(window, cx, move |dialog, _, cx| {
-            let theme = cx.theme();
+        ui::open_dialog(window, cx, move |dialog, window, cx| {
             let (this, changed) = (this.clone(), choice.clone());
             dialog
                 .title(format!("{title}: {}", choice.label))
-                .w(px(520.))
+                .w(size(480.).to_pixels(window.rem_size()))
                 .child(
                     v_flex()
-                        .gap_3()
-                        .children(choice.note.map(|note| {
-                            div()
-                                .p_2()
-                                .rounded(theme.radius)
-                                .bg(theme.warning.opacity(0.12))
-                                .text_sm()
-                                .child(note)
-                        }))
+                        .gap(size(12.))
+                        .children(
+                            choice
+                                .note
+                                .map(|note| ui::note(NoteKind::Warning, note, cx)),
+                        )
                         .child(ui::code_block(choice.sql.clone().into(), cx)),
                 )
                 .footer(ui::dialog_footer("Change"))
@@ -95,49 +94,44 @@ impl SettingsView {
         setting: &DatabaseSetting,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let look = *cx.look();
+        let mono = ui::CODE_FONT;
         let this = cx.weak_entity();
         let (title, choices) = (setting.title, setting.choices.clone());
         h_flex()
-            .items_start()
-            .gap_4()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(theme.border.opacity(0.5))
+            .gap(size(20.))
+            .py(size(12.))
+            .when(ix > 0, |this| this.border_t_1().border_color(look.row_line))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_0p5()
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                    .gap(size(2.))
+                    .body()
+                    .child(div().font_weight(FontWeight::BOLD).child(title))
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .small_text()
+                            .text_color(look.quiet)
                             .child(setting.about.clone()),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.muted_foreground.opacity(0.8))
+                            .small_text()
+                            .font_family(mono)
+                            .text_color(look.quiet)
                             .child(setting.name),
                     ),
             )
             .child(
                 h_flex()
-                    .w(px(220.))
+                    .w(size(220.))
                     .flex_shrink_0()
                     .justify_end()
                     .map(|this_row| match choices.is_empty() {
-                        true => this_row.child(div().text_sm().child(setting.value.clone())),
+                        true => this_row.child(div().body().child(setting.value.clone())),
                         false => this_row.child(
-                            ui::button(("setting", ix))
-                                .label(setting.value.clone())
-                                .small()
-                                .outline()
-                                .dropdown_caret(true)
+                            ui::select_button(("setting", ix), setting.value.clone(), cx)
                                 .accessibility_label(title)
                                 .dropdown_menu(move |mut menu, _, _| {
                                     for choice in &choices {
@@ -189,7 +183,16 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(v_flex().w_full().max_w(px(900.)).children(rows)),
+                    .px(size(16.))
+                    .pb(size(16.))
+                    .child(
+                        ui::card(cx)
+                            .w_full()
+                            .max_w(size(900.))
+                            .py(size(6.))
+                            .gap_0()
+                            .children(rows),
+                    ),
             )
     }
 }

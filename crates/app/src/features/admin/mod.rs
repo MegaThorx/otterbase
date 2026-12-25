@@ -4,6 +4,7 @@
 pub mod actions;
 mod activity;
 mod dashboard;
+mod locks;
 mod maintenance;
 mod poll;
 mod roles;
@@ -55,21 +56,27 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 7] = [
+    /// Those with a tab. The locks are a part of the sessions, and the
+    /// settings are behind “…”.
+    const TABS: [Self; 5] = [
         Self::Dashboard,
         Self::Sessions,
-        Self::Locks,
         Self::Statements,
         Self::Maintenance,
-        Self::Settings,
         Self::Roles,
     ];
+
+    fn tab(self) -> Self {
+        match self {
+            Self::Locks => Self::Sessions,
+            other => other,
+        }
+    }
 
     fn title(self) -> &'static str {
         match self {
             Self::Dashboard => "Dashboard",
-            Self::Sessions => "Sessions",
-            Self::Locks => "Locks",
+            Self::Sessions | Self::Locks => "Sessions",
             Self::Statements => "Slowest queries",
             Self::Maintenance => "Maintenance",
             Self::Settings => "Database settings",
@@ -80,8 +87,7 @@ impl Section {
     fn icon(self) -> IconName {
         match self {
             Self::Dashboard => IconName::Activity,
-            Self::Sessions => IconName::Users,
-            Self::Locks => IconName::Lock,
+            Self::Sessions | Self::Locks => IconName::Users,
             Self::Statements => IconName::Timer,
             Self::Maintenance => IconName::Wrench,
             Self::Settings => IconName::SlidersHorizontal,

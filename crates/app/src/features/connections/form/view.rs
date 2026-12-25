@@ -2,12 +2,12 @@
 
 use gpui_kit::{
     assets::IconName,
+    base::TestSupportExt as _,
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
+        Icon, Sizable as _,
         button::ButtonVariants as _,
         h_flex,
         input::{Input, InputState},
-        tab::TabBar,
         v_flex,
     },
     prelude::*,
@@ -17,7 +17,10 @@ use otterbase_core::{ConnectionColor, Environment, Remember, TlsMode, driver};
 use uuid::Uuid;
 
 use super::{ConnectionForm, Page, Test};
-use crate::{state::connections::Connections, ui};
+use crate::{
+    state::connections::Connections,
+    ui::{self, ActiveLook as _, Letters as _, NoteKind, size},
+};
 
 /// With what each means, from the least to the most safe.
 pub const TLS_MODES: [(TlsMode, &str, &str); 5] = [
@@ -57,8 +60,6 @@ const COLORS: [(ConnectionColor, &str); 7] = [
     (ConnectionColor::Purple, "Purple"),
     (ConnectionColor::Gray, "Gray"),
 ];
-
-const LABEL_WIDTH: Pixels = px(130.);
 
 pub fn driver_choices() -> Vec<(&'static str, SharedString)> {
     let name = |id, name| match id {
@@ -104,37 +105,39 @@ pub fn folder_choices(connections: &Connections) -> Vec<(Option<Uuid>, SharedStr
     choices
 }
 
-fn row(label: &'static str, field: impl IntoElement) -> Div {
-    h_flex()
-        .gap_3()
-        .items_center()
-        .child(div().w(LABEL_WIDTH).flex_shrink_0().text_sm().child(label))
-        .child(div().flex_1().min_w_0().child(field))
+fn row(label: &'static str, field: impl IntoElement, cx: &App) -> Div {
+    ui::form_row(label, field, cx)
 }
 
 /// Text below a field, in line with it.
 fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .pl(LABEL_WIDTH + px(12.))
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
+        .pl(size(144.))
+        .small_text()
+        .text_color(cx.look().quiet)
         .child(text.into())
 }
 
-fn input(label: &'static str, state: &Entity<InputState>) -> Div {
-    row(label, Input::new(state).aria_label(label))
+/// Something without a label, in line with the fields.
+fn indented(part: impl IntoElement) -> Div {
+    div().pl(size(144.)).child(part)
 }
 
-fn secret(label: &'static str, state: &Entity<InputState>) -> Div {
-    row(label, Input::new(state).aria_label(label).mask_toggle())
+fn input(label: &'static str, state: &Entity<InputState>, cx: &App) -> Div {
+    row(label, ui::field(state, cx).aria_label(label), cx)
+}
+
+fn secret(label: &'static str, state: &Entity<InputState>, cx: &App) -> Div {
+    let field = ui::field(state, cx).aria_label(label).mask_toggle();
+    row(label, field, cx)
 }
 
 /// A path, with a button that asks the system for one.
-fn file(label: &'static str, state: &Entity<InputState>) -> Div {
-    row(label, path(label, state))
+fn file(label: &'static str, state: &Entity<InputState>, cx: &App) -> Div {
+    row(label, path(label, state, cx), cx)
 }
 
-fn path(label: &'static str, state: &Entity<InputState>) -> Input {
+fn path(label: &'static str, state: &Entity<InputState>, cx: &App) -> Input {
     let picked = state.clone();
     let choose = ui::button((label, state.entity_id()))
         .icon(IconName::FolderOpen)
@@ -164,10 +167,82 @@ fn path(label: &'static str, state: &Entity<InputState>) -> Input {
                 })
                 .detach();
         });
-    Input::new(state).aria_label(label).suffix(choose)
+    ui::field(state, cx).aria_label(label).suffix(choose)
+}
+
+/// A host and its port.
+fn address(
+    labels: [&'static str; 2],
+    host: &Entity<InputState>,
+    port: &Entity<InputState>,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .gap(size(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(ui::field(host, cx).aria_label(labels[0])),
+        )
+        .child(
+            div()
+                .w(size(76.))
+                .flex_shrink_0()
+                .child(ui::field(port, cx).aria_label(labels[1])),
+        )
+}
+
+fn column() -> Div {
+    v_flex().flex_1().min_w_0().gap(size(12.))
 }
 
 impl ConnectionForm {
+    /// One tile for each kind of server.
+    fn drivers(&self, cx: &mut Context<Self>) -> Div {
+        let look = *cx.look();
+        let chosen = self.driver.value(cx);
+        let tiles = driver_choices().into_iter().map(|(id, name)| {
+            let is_chosen = chosen == Some(id);
+            v_flex()
+                .id(id)
+                .test_support()
+                .flex_1()
+                .h(size(72.))
+                .items_center()
+                .justify_center()
+                .gap(size(6.))
+                .rounded(size(16.))
+                .border_2()
+                .border_color(if is_chosen { look.accent } else { look.line })
+                .when(is_chosen, |this| this.bg(look.chosen))
+                .when(!is_chosen, |this| {
+                    this.hover(move |this| this.bg(look.chosen.opacity(0.35)))
+                })
+                .body()
+                .title_font()
+                .font_weight(FontWeight::BOLD)
+                .role(Role::RadioButton)
+                .aria_label(name.clone())
+                .aria_selected(is_chosen)
+                .tab_index(0)
+                .focus_visible(move |this| this.border_color(look.text))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.driver.select(id, window, cx);
+                    // Those who watch it only hear of a click on the list.
+                    let choice = this.driver.state().clone();
+                    choice.update(cx, |_, cx| cx.notify());
+                }))
+                .child(
+                    Icon::new(IconName::Database)
+                        .size(size(20.))
+                        .text_color(if is_chosen { look.text } else { look.quiet }),
+                )
+                .child(name)
+        });
+        h_flex().gap(size(10.)).children(tiles.collect::<Vec<_>>())
+    }
+
     fn general(&self, cx: &mut Context<Self>) -> Div {
         let environment = self.environment.value(cx).unwrap_or_default();
         let marks = match environment {
@@ -179,51 +254,82 @@ impl ConnectionForm {
             }
             _ => None,
         };
-        let address = h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .child(Input::new(&self.host).aria_label("Host")),
-            )
-            .child(div().text_sm().child("Port"))
-            .child(
-                div()
-                    .w(px(90.))
-                    .child(Input::new(&self.port).aria_label("Port")),
-            );
-        v_flex()
-            .gap_2()
-            .child(row("Type", self.driver.field("Type of database")))
-            .child(input("Name", &self.name))
+        let left = column()
+            .child(input("Name", &self.name, cx))
             .map(|this| match self.is_file() {
                 true => this.children(self.place(cx)),
                 false => this
-                    .child(row("Host", address))
-                    .child(input("Database", &self.database))
-                    .child(input("User", &self.user))
-                    .child(secret("Password", &self.password))
+                    .child(row(
+                        "Host",
+                        address(["Host", "Port"], &self.host, &self.port, cx),
+                        cx,
+                    ))
+                    .child(input("Database", &self.database, cx))
+                    .child(input("User", &self.user, cx))
+                    .child(secret("Password", &self.password, cx))
                     .children(self.leads_elsewhere(cx).then(|| {
                         hint(
                             "This leads to another server or user, so a saved password isn't used.",
                             cx,
                         )
                     }))
-                    .child(row("Keep passwords", self.remember.field("Keep passwords"))),
-            })
-            .child(row("Environment", self.environment.field("Environment")))
-            .children(marks.map(|text| hint(text, cx)))
-            .child(row("Folder", self.folder.field("Folder")))
-            .child(row("Color", self.colors(cx)))
+                    .child(row("Keep it", self.remember.field("Keep passwords"), cx)),
+            });
+        let right = column()
             .child(row(
-                "",
-                ui::checkbox("read-only", "Read-only: refuse every change")
-                    .checked(self.read_only)
-                    .on_click(cx.listener(|this, checked, _, cx| {
-                        this.read_only = *checked;
-                        cx.notify();
-                    })),
+                "Environment",
+                self.environment.field("Environment"),
+                cx,
             ))
+            .children(marks.map(|text| hint(text, cx)))
+            .child(row("Color", self.colors(cx), cx))
+            .child(row("Folder", self.folder.field("Folder"), cx))
+            .when(!self.is_file(), |this| {
+                this.child(self.mode(cx))
+                    .child(indented(self.ssh_toggle(cx)))
+                    .when(self.use_ssh, |this| {
+                        this.child(input("SSH server", &self.ssh_host, cx))
+                    })
+            })
+            .child(indented(ui::toggle(
+                "read-only",
+                "Read-only: refuse every change",
+                self.read_only,
+                self.switch(|this, on| this.read_only = on, cx),
+            )));
+        h_flex()
+            .items_start()
+            .gap(size(20.))
+            .child(left)
+            .child(right)
+    }
+
+    fn mode(&self, cx: &App) -> Div {
+        row("Encryption", self.tls_mode.field("Encryption"), cx)
+    }
+
+    fn ssh_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        ui::toggle(
+            "use-ssh",
+            "Connect through an SSH server",
+            self.use_ssh,
+            self.switch(|this, on| this.use_ssh = on, cx),
+        )
+    }
+
+    /// What a toggle does.
+    fn switch(
+        &self,
+        change: fn(&mut Self, bool),
+        cx: &Context<Self>,
+    ) -> impl Fn(bool, &mut Window, &mut App) + use<> {
+        let this = cx.weak_entity();
+        move |on, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                change(this, on);
+                cx.notify();
+            });
+        }
     }
 
     /// Where the file is.
@@ -237,17 +343,12 @@ impl ConnectionForm {
             }));
         let mut rows = Vec::new();
         if !self.in_memory {
-            let create = ui::button("create-file")
-                .label("New file…")
-                .outline()
+            let create = ui::plain_button("create-file", "New file…")
                 .on_click(cx.listener(|this, _, window, cx| this.create_file(window, cx)));
-            let field = h_flex()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(path("File", &self.file)))
-                .child(create);
-            rows.push(row("File", field));
+            rows.push(file("File", &self.file, cx));
+            rows.push(indented(h_flex().child(create)));
         }
-        rows.push(row("", in_memory));
+        rows.push(indented(in_memory));
         rows
     }
 
@@ -255,42 +356,38 @@ impl ConnectionForm {
         let entries = self.attached.iter().map(|attached| {
             let id = attached.id;
             h_flex()
-                .gap_2()
+                .gap(size(8.))
                 .child(
                     div()
-                        .w(px(150.))
+                        .w(size(150.))
                         .flex_shrink_0()
-                        .child(Input::new(&attached.name).aria_label("Name")),
+                        .child(ui::field(&attached.name, cx).aria_label("Name")),
                 )
-                .child(div().flex_1().min_w_0().child(path("File", &attached.file)))
                 .child(
-                    ui::button(("detach", id))
-                        .icon(IconName::Trash)
-                        .ghost()
-                        .tooltip("Remove")
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(path("File", &attached.file, cx)),
+                )
+                .child(
+                    ui::icon_button(("detach", id), IconName::Trash, "Remove", cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             this.attached.retain(|attached| attached.id != id);
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 )
         });
         let text = "Each file here is a schema of its own, next to main. Queries can use tables \
                     of several files.";
         v_flex()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text),
-            )
+            .gap(size(10.))
+            .child(div().body().text_color(cx.look().quiet).child(text))
             .children(entries.collect::<Vec<_>>())
             .child(
                 h_flex().child(
-                    ui::button("attach")
-                        .label("Attach a database")
+                    ui::plain_button("attach", "Attach a database")
                         .icon(IconName::Plus)
-                        .outline()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.attach("", "", window, cx);
                             if let Some(last) = this.attached.last() {
@@ -303,14 +400,13 @@ impl ConnectionForm {
 
     fn file_options(&self, cx: &mut Context<Self>) -> Div {
         v_flex()
-            .gap_2()
-            .child(input("Busy timeout", &self.busy_timeout))
+            .gap(size(10.))
+            .child(input("Busy timeout", &self.busy_timeout, cx))
             .child(hint(
                 "Seconds to wait while another program has the file locked.",
                 cx,
             ))
-            .child(row(
-                "",
+            .child(indented(
                 ui::checkbox("foreign-keys", "Check foreign keys")
                     .checked(self.checks_keys)
                     .on_click(cx.listener(|this, checked, _, cx| {
@@ -324,8 +420,7 @@ impl ConnectionForm {
                 cx,
             ))
             .when(!self.in_memory, |this| {
-                this.child(row(
-                    "",
+                this.child(indented(
                     ui::checkbox("never-changes", "Read without locks")
                         .checked(self.never_changes)
                         .on_click(cx.listener(|this, checked, _, cx| {
@@ -344,23 +439,28 @@ impl ConnectionForm {
     fn colors(&self, cx: &mut Context<Self>) -> Div {
         let options =
             std::iter::once((None, "None")).chain(COLORS.map(|(color, name)| (Some(color), name)));
-        h_flex().gap_1p5().children(options.map(|(color, name)| {
+        h_flex().children(options.map(|(color, name)| {
             let selected = self.color == color;
-            let theme = cx.theme();
+            let look = *cx.look();
             let edge = match selected {
-                true => theme.foreground,
+                true => look.text,
                 false => gpui_kit::transparent_black(),
             };
-            let dot = div().size_4().rounded_full().map(|this| match color {
-                Some(color) => this.bg(ui::connection_color(color, cx)),
-                None => this.border_1().border_color(theme.muted_foreground),
-            });
+            let dot = div()
+                .size(size(18.))
+                .rounded_full()
+                .map(|this| match color {
+                    Some(color) => this.bg(ui::connection_color(color, cx)),
+                    None => this.border_1().border_color(look.quiet),
+                });
             div()
                 .id(name)
-                .p(px(3.))
+                .p(px(2.))
                 .rounded_full()
                 .border_2()
                 .border_color(edge)
+                .tab_index(0)
+                .focus_visible(move |this| this.border_color(look.accent))
                 .cursor_pointer()
                 .role(Role::RadioButton)
                 .aria_label(name)
@@ -380,8 +480,8 @@ impl ConnectionForm {
         let mode = self.tls_mode.value(cx).unwrap_or_default();
         let meaning = TLS_MODES.iter().find(|(other, ..)| *other == mode);
         let page = v_flex()
-            .gap_2()
-            .child(row("Encryption", self.tls_mode.field("Encryption")))
+            .gap(size(10.))
+            .child(self.mode(cx))
             .children(meaning.map(|(_, _, text)| hint(*text, cx)));
         let may_be_plain = matches!(mode, TlsMode::Disable | TlsMode::Prefer);
         let trust = self.trust_option().filter(|_| may_be_plain).map(|_| {
@@ -393,105 +493,91 @@ impl ConnectionForm {
                 }));
             let text = "Somebody between you and the server could then learn the password. \
                         It isn't needed on this computer or through SSH.";
-            [row("", field), hint(text, cx)]
+            [indented(field), hint(text, cx)]
         });
         let page = page.children(trust.into_iter().flatten());
         if mode == TlsMode::Disable {
             return page;
         }
-        page.child(file("CA file", &self.ca_file))
+        page.child(file("CA file", &self.ca_file, cx))
             .child(hint("Write “system” to trust what your system trusts.", cx))
-            .child(file("Client certificate", &self.certificate_file))
-            .child(file("Client key", &self.key_file))
-            .child(secret("Key passphrase", &self.key_passphrase))
-            .child(file("Revocation list", &self.crl_file))
+            .child(file("Client certificate", &self.certificate_file, cx))
+            .child(file("Client key", &self.key_file, cx))
+            .child(secret("Key passphrase", &self.key_passphrase, cx))
+            .child(file("Revocation list", &self.crl_file, cx))
     }
 
     fn ssh(&self, cx: &mut Context<Self>) -> Div {
-        let page = v_flex().gap_2().child(
-            ui::checkbox("use-ssh", "Connect through an SSH server")
-                .checked(self.use_ssh)
-                .on_click(cx.listener(|this, checked, _, cx| {
-                    this.use_ssh = *checked;
-                    cx.notify();
-                })),
-        );
+        let page = v_flex()
+            .gap(size(10.))
+            .child(h_flex().child(self.ssh_toggle(cx)));
         if !self.use_ssh {
             return page.child(
                 div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .body()
+                    .text_color(cx.look().quiet)
                     .child("For databases that can only be reached from another machine."),
             );
         }
-        let address = h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .child(Input::new(&self.ssh_host).aria_label("SSH server")),
-            )
-            .child(div().text_sm().child("Port"))
-            .child(
-                div()
-                    .w(px(90.))
-                    .child(Input::new(&self.ssh_port).aria_label("SSH port")),
-            );
-        page.child(row("SSH server", address))
-            .child(input("SSH user", &self.ssh_user))
-            .child(file("SSH key", &self.ssh_key_file))
-            .child(input("Jump hosts", &self.jump_hosts))
-            .child(hint("Passed in this order, before the SSH server.", cx))
-            .child(hint(
-                "Your own ssh does the work, so ~/.ssh/config, agents, and security keys \
-                 apply. Otterbase asks when ssh needs a password.",
+        page.child(row(
+            "SSH server",
+            address(
+                ["SSH server", "SSH port"],
+                &self.ssh_host,
+                &self.ssh_port,
                 cx,
-            ))
+            ),
+            cx,
+        ))
+        .child(input("SSH user", &self.ssh_user, cx))
+        .child(file("SSH key", &self.ssh_key_file, cx))
+        .child(input("Jump hosts", &self.jump_hosts, cx))
+        .child(hint("Passed in this order, before the SSH server.", cx))
+        .child(hint(
+            "Your own ssh does the work, so ~/.ssh/config, agents, and security keys apply. \
+             Otterbase asks when ssh needs a password.",
+            cx,
+        ))
     }
 
     fn options(&self, cx: &mut Context<Self>) -> Div {
         v_flex()
-            .gap_2()
-            .child(input("Connect timeout", &self.connect_timeout))
+            .gap(size(10.))
+            .child(input("Connect timeout", &self.connect_timeout, cx))
             .child(hint("Seconds for each host. 0 waits forever.", cx))
-            .child(input("Keepalive", &self.keepalive))
+            .child(input("Keepalive", &self.keepalive, cx))
             .child(hint(
                 "Seconds of silence before the network is checked. 0 turns it off.",
                 cx,
             ))
             .when(self.has_options(), |this| {
-                this.child(input("Other parameters", &self.options))
+                this.child(input("Other parameters", &self.options, cx))
                     .child(hint("As name=value, separated by spaces.", cx))
             })
     }
 
     /// What went wrong, or how the test went.
-    pub(super) fn message(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let theme = cx.theme();
-        let (icon, color, text) = match (&self.error, &self.test) {
-            (Some(error), _) | (None, Some(Test::Failed(error))) => {
-                (IconName::CircleX, theme.danger, error)
-            }
-            (None, Some(Test::Passed(text))) => (IconName::CircleCheck, theme.success, text),
+    pub(super) fn message(&self, cx: &App) -> Option<AnyElement> {
+        let (kind, text) = match (&self.error, &self.test) {
+            (Some(error), _) | (None, Some(Test::Failed(error))) => (NoteKind::Danger, error),
+            (None, Some(Test::Passed(text))) => (NoteKind::Good, text),
             (None, Some(Test::Running(_)) | None) => return None,
         };
-        let message = h_flex()
+        let message = div()
             .id("message")
-            .max_h(px(110.))
+            .flex_shrink_0()
+            .max_h(size(130.))
             .overflow_y_scroll()
-            .gap_2()
-            .items_start()
-            .text_sm()
-            .child(Icon::new(icon).small().mt_0p5().text_color(color))
-            .child(div().flex_1().min_w_0().child(text.clone()));
-        Some(message)
+            .px(size(24.))
+            .pb(size(14.))
+            .child(ui::note(kind, text.clone(), cx));
+        Some(message.into_any_element())
     }
 }
 
 impl Render for ConnectionForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pages = self.pages();
-        let selected = pages.iter().position(|(page, _)| *page == self.page);
         let page = match self.page {
             Page::General => self.general(cx),
             Page::Encryption => self.encryption(cx),
@@ -500,20 +586,26 @@ impl Render for ConnectionForm {
             Page::Options if self.is_file() => self.file_options(cx),
             Page::Options => self.options(cx),
         };
+        let this = cx.weak_entity();
         v_flex()
-            .gap_3()
-            .child(input("Paste a URL", &self.url))
-            .child(
-                TabBar::new("pages")
-                    .underline()
-                    .selected_index(selected.unwrap_or(0))
-                    .children(pages.iter().map(|(_, title)| *title))
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.page = pages[*ix].0;
+            // Room for what is drawn around a field that has the focus.
+            .pt(size(4.))
+            .gap(size(16.))
+            .when(self.shows_url, |this| {
+                this.child(input("Paste a URL", &self.url, cx))
+            })
+            .child(self.drivers(cx))
+            .child(h_flex().child(ui::segments(
+                "pages",
+                pages.iter().map(|(_, title)| *title),
+                pages.iter().position(|(page, _)| *page == self.page),
+                move |ix, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.page = pages[ix].0;
                         cx.notify();
-                    })),
-            )
-            // All pages are as tall as the tallest, so that nothing jumps.
-            .child(page.min_h(px(446.)))
+                    });
+                },
+            )))
+            .child(page)
     }
 }

@@ -2,9 +2,7 @@
 
 use gpui_kit::{
     assets::IconName,
-    component::{
-        ActiveTheme as _, Icon, Sizable as _, button::ButtonVariants as _, h_flex, v_flex,
-    },
+    component::{Icon, Sizable as _, h_flex, v_flex},
     prelude::*,
     *,
 };
@@ -14,7 +12,7 @@ use super::DebuggerTab;
 use crate::{
     features::admin::actions::change,
     state::{State, notices},
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, size},
 };
 
 struct Step {
@@ -110,15 +108,15 @@ impl DebuggerTab {
     pub(super) fn setup(&self, ready: &Readiness, cx: &mut Context<Self>) -> AnyElement {
         let install = ready.install.clone();
         let steps = steps(ready).into_iter().enumerate().map(|(ix, step)| {
-            let theme = cx.theme();
+            let look = *cx.look();
             let (icon, color) = match step.is_done {
-                true => (IconName::CircleCheck, theme.success),
-                false => (IconName::Circle, theme.muted_foreground),
+                true => (IconName::CircleCheck, look.success),
+                false => (IconName::Circle, look.quiet),
             };
             let code = step.code.clone().map(|code| {
                 h_flex()
                     .w_full()
-                    .gap_2()
+                    .gap(size(8.))
                     .child(
                         div()
                             .flex_1()
@@ -129,31 +127,24 @@ impl DebuggerTab {
             });
             let install = install.clone();
             let button = step.has_button.then(|| {
-                ui::button("install")
-                    .label("Create extension")
-                    .small()
-                    .primary()
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                ui::primary_button("install", "Create extension").on_click(cx.listener(
+                    move |this, _, window, cx| {
                         this.install(install.clone(), window, cx);
-                    }))
+                    },
+                ))
             });
             h_flex()
                 .items_start()
-                .gap_3()
-                .child(Icon::new(icon).small().mt_1().text_color(color))
+                .gap(size(12.))
+                .child(Icon::new(icon).small().mt(size(4.)).text_color(color))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_2()
+                        .gap(size(8.))
                         .child(step.title)
                         .when(!step.text.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(step.text),
-                            )
+                            this.child(div().body().text_color(cx.look().quiet).child(step.text))
                         })
                         .children(code)
                         .children(button.map(|button| h_flex().child(button))),
@@ -166,24 +157,16 @@ impl DebuggerTab {
             .overflow_y_scroll()
             .child(
                 v_flex()
-                    .max_w(px(640.))
+                    .max_w(size(640.))
                     .mx_auto()
-                    .p_6()
-                    .gap_5()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("This server can't debug yet"),
-                    )
+                    .p(size(24.))
+                    .gap(size(20.))
+                    .child(div().page_title().child("This server can't debug yet"))
                     .children(steps)
                     .child(
                         h_flex().child(
-                            ui::button("check")
-                                .label("Check again")
+                            ui::plain_button("check", "Check again")
                                 .icon(IconName::RefreshCw)
-                                .small()
-                                .outline()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.load(false, window, cx);
                                 })),

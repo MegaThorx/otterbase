@@ -8,12 +8,10 @@ use std::rc::Rc;
 
 use gpui_kit::{
     assets::IconName,
+    base::TestSupportExt as _,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
-        input::{Input, InputEvent, InputState},
-        tag::Tag,
+        Icon, h_flex,
+        input::{InputEvent, InputState},
         v_flex,
     },
     prelude::*,
@@ -25,7 +23,10 @@ use otterbase_core::admin::{
 
 use self::privileges::Privileges;
 use super::{actions::Question, poll::Poll, server::Server};
-use crate::{state::notices, ui};
+use crate::{
+    state::notices,
+    ui::{self, ActiveLook as _, Letters as _, size},
+};
 
 pub struct RolesView {
     server: Entity<Server>,
@@ -45,7 +46,7 @@ pub struct RolesView {
 
 impl RolesView {
     pub fn new(server: Entity<Server>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter roles"));
         cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.arrange(cx);
@@ -217,7 +218,7 @@ impl RolesView {
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let grantee = self.shown.get(ix)?.clone();
-        let theme = cx.theme();
+        let look = *cx.look();
         let role = match &grantee {
             Grantee::Role(name) => self.roles.roles.iter().find(|role| role.name == *name),
             Grantee::Everyone => None,
@@ -229,42 +230,82 @@ impl RolesView {
         };
         let is_selected = self.selected.as_ref() == Some(&grantee);
         let is_own = role.is_some_and(|role| role.name == self.roles.current);
+        let color = match role {
+            Some(role) if role.superuser => look.danger,
+            Some(role) if role.can_login => look.accent,
+            _ => look.quiet,
+        };
+        let about = match role {
+            None => "Every role".to_owned(),
+            Some(role) if role.superuser => "Superuser".into(),
+            Some(role) if role.can_login => "Can log in".into(),
+            Some(role) => match self.members(&role.name).count() {
+                0 => "Can't log in".into(),
+                members => format!("Group of {}", ui::grouped(members)),
+            },
+        };
+        let about = if is_own {
+            format!("{about}, this is you")
+        } else {
+            about
+        };
         Some(
-            h_flex()
-                .id(ix)
+            div()
                 .w_full()
-                .h(px(28.))
-                .px_3()
-                .gap_2()
-                .text_sm()
-                .role(Role::ListItem)
-                .aria_label(name.clone())
-                .when(is_selected, |this| this.bg(theme.list_active))
-                .when(!is_selected, |this| {
-                    this.hover(|this| this.bg(theme.list_hover))
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select(grantee.clone(), window, cx);
-                }))
-                .child(Icon::new(icon).small().text_color(theme.muted_foreground))
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .when(is_own, |this| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("you"),
-                    )
-                })
-                .when(role.is_some_and(|role| role.superuser), |this| {
-                    this.child(
-                        Icon::new(IconName::Crown)
-                            .xsmall()
-                            .text_color(theme.warning),
-                    )
-                })
+                .h(size(48.))
+                .px(size(8.))
+                .py(size(2.))
+                .child(
+                    h_flex()
+                        .id(ix)
+                        .test_support()
+                        .size_full()
+                        .px(size(12.))
+                        .gap(size(10.))
+                        .rounded(size(12.))
+                        .body()
+                        .role(Role::ListItem)
+                        .aria_label(name.clone())
+                        .when(is_selected, |this| this.bg(look.chosen))
+                        .when(!is_selected, |this| {
+                            this.hover(|this| this.bg(look.chosen.opacity(0.35)))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select(grantee.clone(), window, cx);
+                        }))
+                        .child(Icon::new(icon).size(size(16.)).text_color(color))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .title_font()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .small_text()
+                                        .text_color(match is_selected {
+                                            true => look.text,
+                                            false => look.quiet,
+                                        })
+                                        .child(about),
+                                ),
+                        ),
+                )
                 .into_any_element(),
         )
+    }
+
+    /// Who is directly in this group.
+    fn members(&self, group: &str) -> impl Iterator<Item = &RoleDetails> {
+        let is_in = move |member: &Membership| member.role == group;
+        let roles = self.roles.roles.iter();
+        roles.filter(move |role| role.member_of.iter().any(is_in))
     }
 
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -272,37 +313,30 @@ impl RolesView {
             range.filter_map(|ix| this.row(ix, cx)).collect::<Vec<_>>()
         });
         v_flex()
-            .w(px(270.))
+            .w(size(280.))
             .h_full()
             .flex_shrink_0()
             .border_r_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.look().line)
             .child(
                 h_flex()
-                    .p_2()
-                    .gap_1()
+                    .px(size(12.))
+                    .py(size(8.))
+                    .gap(size(4.))
                     .child(
-                        div().flex_1().child(
-                            Input::new(&self.search)
-                                .small()
-                                .cleanable(true)
-                                .aria_label("Filter roles"),
-                        ),
+                        div()
+                            .flex_1()
+                            .child(ui::search_field(&self.search, cx).aria_label("Filter roles")),
                     )
-                    .child(
-                        ui::button("new")
-                            .icon(IconName::Plus)
-                            .small()
-                            .ghost()
-                            .disabled(!self.roles.can_create)
-                            .tooltip(match self.roles.can_create {
-                                true => "New role…",
-                                false => "You may not create roles",
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.edit(true, window, cx);
-                            })),
-                    ),
+                    .when(self.roles.can_create, |this| {
+                        this.child(
+                            ui::icon_button("new", IconName::Plus, "New role…", cx).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.edit(true, window, cx);
+                                }),
+                            ),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -311,7 +345,7 @@ impl RolesView {
                     .child(uniform_list("roles", self.shown.len(), rows).size_full()),
             )
             .child(
-                div().p_2().child(
+                div().px(size(16.)).py(size(12.)).child(
                     ui::checkbox("system", "Roles of the server")
                         .checked(self.shows_system)
                         .on_click(cx.listener(|this, on: &bool, _, cx| {
@@ -323,7 +357,7 @@ impl RolesView {
     }
 
     fn summary(&self, role: &RoleDetails, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let look = *cx.look();
         let terms = self.server.read(cx).terms().roles;
         // Where users and roles are different things, one can be locked.
         let is_group = role.is_group || !role.can_login && !terms.only_members;
@@ -367,20 +401,17 @@ impl RolesView {
                 false => member.role.clone(),
             }
         });
-        let is_member = |member: &Membership| member.role == role.name;
-        let members = self.roles.roles.iter();
-        let members = members.filter(|other| other.member_of.iter().any(is_member));
-        let members = members.map(|member| member.name.clone());
+        let members = self.members(&role.name).map(|member| member.name.clone());
         let line = |name: &'static str, value: String| {
             h_flex()
-                .gap_2()
+                .gap(size(8.))
                 .items_start()
-                .text_sm()
+                .body()
                 .child(
                     div()
-                        .w(px(90.))
+                        .w(size(90.))
                         .flex_shrink_0()
-                        .text_color(theme.muted_foreground)
+                        .text_color(look.quiet)
                         .child(name),
                 )
                 .child(div().flex_1().min_w_0().child(value))
@@ -390,50 +421,41 @@ impl RolesView {
                 || self.roles.can_create
                 || role.name == self.roles.current);
         let is_own = role.name == self.roles.current;
+        let can_drop = self.roles.can_create && !role.is_system && !is_own;
         v_flex()
             .flex_shrink_0()
-            .p_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
+            .px(size(20.))
+            .pt(size(8.))
+            .pb(size(12.))
+            .gap(size(6.))
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(role.name.clone()),
-                    )
-                    .children(attributes.map(|(_, name)| match name {
-                        "superuser" | "bypasses row security" => {
-                            Tag::warning().outline().small().child(name)
-                        }
-                        _ => Tag::secondary().small().child(name),
+                    .gap(size(8.))
+                    .child(div().page_title().truncate().child(role.name.clone()))
+                    .children(attributes.map(|(_, name)| {
+                        let tone = match name {
+                            "superuser" | "bypasses row security" => ui::Tone::Warning,
+                            _ => ui::Tone::Plain,
+                        };
+                        ui::tag(name, tone, cx).flex_shrink_0()
                     }))
-                    .child(div().flex_1())
-                    .child(
-                        ui::button("edit")
-                            .label("Edit…")
-                            .small()
-                            .outline()
-                            .disabled(!can_edit)
-                            .on_click(cx.listener(|this, _, window, cx| {
+                    .child(ui::gap())
+                    .when(can_edit, |this| {
+                        this.child(ui::plain_button("edit", "Edit…").on_click(cx.listener(
+                            |this, _, window, cx| {
                                 this.edit(false, window, cx);
-                            })),
-                    )
-                    .child(
-                        ui::button("drop")
-                            .label("Drop…")
-                            .small()
-                            .outline()
-                            .danger()
-                            .disabled(!self.roles.can_create || role.is_system || is_own)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.drop_role(window, cx);
-                            })),
-                    ),
+                            },
+                        )))
+                    })
+                    .when(can_drop, |this| {
+                        this.child(
+                            ui::ghost_button("drop", "Drop…")
+                                .icon(IconName::Trash)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.drop_role(window, cx);
+                                })),
+                        )
+                    }),
             )
             .children(role.comment.clone().map(|comment| line("Comment", comment)))
             .child(line(
@@ -472,20 +494,15 @@ impl Render for RolesView {
         let everyone = (self.selected == Some(Grantee::Everyone)).then(|| {
             v_flex()
                 .flex_shrink_0()
-                .p_3()
-                .gap_1()
-                .border_b_1()
-                .border_color(cx.theme().border)
+                .px(size(20.))
+                .pt(size(8.))
+                .pb(size(12.))
+                .gap(size(4.))
+                .child(div().page_title().child("Everyone (public)"))
                 .child(
                     div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Everyone (public)"),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
+                        .body()
+                        .text_color(cx.look().quiet)
                         .child("What every role may do, including those created later."),
                 )
         });

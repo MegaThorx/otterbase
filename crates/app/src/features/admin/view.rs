@@ -3,12 +3,7 @@ use std::time::Duration;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
-        spinner::Spinner,
-        tab::{Tab, TabBar},
         v_flex,
     },
     prelude::*,
@@ -24,8 +19,12 @@ use super::{
     statements::StatementsView,
 };
 use crate::{
-    registry::{Document, DocumentEvent, Saved, commands},
-    state::State,
+    registry::{Document, DocumentEvent, Saved},
+    state::{
+        State,
+        connections::{ConnectionState, ConnectionsEvent},
+    },
+    ui::{self, Scene, menus::Entry},
 };
 
 /// The tab of a server.
@@ -63,6 +62,10 @@ impl Document for Administration {
         let id = saved.connection.unwrap_or_default();
         let server = cx.new(|cx| Server::new(id, cx));
         cx.observe(&server, |_, _, cx| cx.notify()).detach();
+        // The connection can also be opened from elsewhere.
+        let connections = State::global(cx).connections.clone();
+        cx.subscribe(&connections, |_, _, _: &ConnectionsEvent, cx| cx.notify())
+            .detach();
         Self {
             connection: saved.connection,
             section,
@@ -158,65 +161,65 @@ impl Administration {
             let link = server.link();
             link.is_none_or(|link| section.is_supported(link.connection.capabilities()))
         };
-        let sections: Vec<_> = Section::ALL.into_iter().filter(supported).collect();
-        let selected = sections.iter().position(|section| *section == self.section);
+        let tabs: Vec<_> = Section::TABS.into_iter().filter(supported).collect();
+        let shown = self.section.tab();
+        let chosen = tabs.iter().position(|section| *section == shown);
+        let has_settings = supported(&Section::Settings);
+        let is_live = self.section.is_live() && server.link().is_some();
+        let this = cx.weak_entity();
+        let titles: Vec<_> = tabs.iter().map(|section| section.title()).collect();
+        ui::bar()
+            .child(ui::segments("sections", titles, chosen, {
+                let this = this.clone();
+                move |ix, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.show(tabs[ix], cx));
+                }
+            }))
+            .child(ui::gap())
+            .children(
+                (shown == Section::Dashboard && is_live)
+                    .then(|| self.dashboard.read(cx).scope_button(&self.dashboard, cx))
+                    .flatten(),
+            )
+            .when(is_live, |bar| bar.child(Self::interval_button(cx)))
+            .child(ui::menus::more_button(
+                "server-more",
+                move |_, _| {
+                    let entry = |title: &'static str, run: fn(&mut Self, &mut Context<Self>)| {
+                        let this = this.clone();
+                        Entry::new(title, "", move |_, cx| {
+                            let _ = this.update(cx, run);
+                        })
+                    };
+                    let mut entries =
+                        vec![entry("Read again", Self::refresh).keys_of("admin.refresh")];
+                    if has_settings {
+                        entries.push(entry("Database settings", |this, cx| {
+                            this.show(Section::Settings, cx);
+                        }));
+                    }
+                    entries
+                },
+                cx,
+            ))
+    }
+
+    fn interval_button(cx: &App) -> impl IntoElement + use<> {
         let seconds = REFRESH.get(cx);
         let interval = INTERVALS.iter().find(|(value, _)| *value == seconds);
         let interval = interval.map_or("Custom", |(_, name)| *name);
-        let tabs = sections.clone().into_iter().map(|section| {
-            Tab::new()
-                .label(section.title())
-                .aria_label(section.title())
-        });
-        h_flex()
-            .flex_shrink_0()
-            .px_2()
-            .py_1p5()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                TabBar::new("sections")
-                    .segmented()
-                    .small()
-                    .selected_index(selected.unwrap_or(usize::MAX))
-                    .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                        if let Some(section) = sections.get(*ix) {
-                            this.show(*section, cx);
-                        }
-                    }))
-                    .children(tabs),
-            )
-            .child(div().flex_1())
-            .when(self.section.is_live(), |this| {
-                this.child(
-                    crate::ui::button("interval")
-                        .label(interval)
-                        .small()
-                        .ghost()
-                        .dropdown_caret(true)
-                        .tooltip("How often to read this. It stops while you look elsewhere.")
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for (value, name) in INTERVALS {
-                                menu = menu.item(
-                                    PopupMenuItem::new(name)
-                                        .checked(value == seconds)
-                                        .on_click(move |_, _, cx| REFRESH.set(value, cx)),
-                                );
-                            }
-                            menu
-                        }),
-                )
+        ui::select_button("interval", interval, cx)
+            .tooltip("How often to read this. It stops while you look elsewhere.")
+            .dropdown_menu(move |mut menu, _, _| {
+                for (value, name) in INTERVALS {
+                    menu = menu.item(
+                        PopupMenuItem::new(name)
+                            .checked(value == seconds)
+                            .on_click(move |_, _, cx| REFRESH.set(value, cx)),
+                    );
+                }
+                menu
             })
-            .child(
-                crate::ui::button("refresh")
-                    .icon(IconName::RefreshCw)
-                    .small()
-                    .ghost()
-                    .tooltip(commands::with_shortcut("Read again", "admin.refresh", cx))
-                    .accessibility_label("Read again")
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
     }
 
     /// Shown while there is no session.
@@ -225,32 +228,15 @@ impl Administration {
         let connections = State::global(cx).connections.read(cx);
         let name = connections.profile(server.id);
         let name = name.map_or_else(String::new, |profile| profile.name.clone());
-        let is_opening = server.is_opening();
-        let problem = server.problem();
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_6()
-            .text_center()
-            .text_color(cx.theme().muted_foreground)
-            .map(|this| match is_opening {
-                true => this.child(
-                    h_flex()
-                        .gap_2()
-                        .child(Spinner::new().small())
-                        .child(format!("Connecting to {name}…")),
-                ),
-                false => this
-                    .children(problem.map(|problem| div().max_w(px(560.)).child(problem)))
-                    .child(
-                        crate::ui::button("connect")
-                            .label(format!("Connect to {name}"))
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
-                    ),
-            })
+        let is_connecting = connections.state(server.id) == ConnectionState::Connecting;
+        if is_connecting || server.is_opening() {
+            return ui::empty(Scene::Pair, format!("Connecting to {name}…"), "");
+        }
+        let problem = server.problem().unwrap_or_default();
+        ui::empty(Scene::Float, "Not connected", problem).child(
+            ui::primary_button("connect", format!("Connect to {name}"))
+                .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+        )
     }
 }
 

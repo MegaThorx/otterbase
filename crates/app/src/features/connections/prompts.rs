@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use async_channel::{Sender, bounded};
 use gpui_kit::{
     component::{
-        ActiveTheme as _, WindowExt as _,
+        WindowExt as _,
         dialog::{DialogAction, DialogId},
         h_flex,
         input::InputState,
@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     state::{State, connections::ConnectionState},
-    ui::{self, Letters as _, Scene, size},
+    ui::{self, ActiveLook as _, Letters as _, Scene, size},
 };
 
 /// Shows them one after the other.
@@ -152,7 +152,9 @@ fn show(
     let input = view.read(cx).input.clone();
     let dialog = ui::open_dialog(window, cx, move |dialog, _, _| {
         let footer = ui::footer().when(has_answer, |this| {
-            this.child(DialogAction::new().child(ui::primary_button("ok", ok)))
+            let button = ui::primary_button("ok", ok);
+            // Around it, so that it keeps its width.
+            this.child(div().child(DialogAction::new().child(button)))
         });
         let (answered, form) = (prompt.clone(), view.clone());
         let (dropped, closed) = (prompt.clone(), closed.clone());
@@ -216,8 +218,8 @@ fn stop(id: Uuid, cx: &mut App) {
 
 impl Render for PromptView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let look = *cx.look();
+        let (muted, danger) = (look.quiet, look.danger);
         let refused = |text: String| div().text_color(danger).child(text);
         let label = |text: String| div().child(text);
         // Two hold paws while they wait for each other.
@@ -253,7 +255,7 @@ impl Render for PromptView {
             Question::Confirm { text } => body.child(label(text.clone())),
             Question::Notice { text } => body.child(
                 h_flex()
-                    .gap_2()
+                    .gap(size(8.))
                     .child(Spinner::new())
                     .child(text.trim().to_owned()),
             ),

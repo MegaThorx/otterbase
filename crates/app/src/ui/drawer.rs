@@ -34,6 +34,8 @@ pub struct Drawer {
     body: Part,
     left: Option<Part>,
     right: Option<Part>,
+    above: Option<Part>,
+    is_sticky: bool,
     ok: Option<Ok>,
     stays: bool,
 }
@@ -50,6 +52,8 @@ impl Drawer {
             body: Rc::new(move |window, cx| body(window, cx).into_any_element()),
             left: None,
             right: None,
+            above: None,
+            is_sticky: false,
             ok: None,
             stays: false,
         }
@@ -87,6 +91,22 @@ impl Drawer {
         self.right = Some(Rc::new(move |window, cx| {
             part(window, cx).into_any_element()
         }));
+        self
+    }
+
+    /// What stands above the buttons and is always in view, such as what is
+    /// wrong.
+    pub fn above_buttons(
+        mut self,
+        part: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.above = Some(Rc::new(part));
+        self
+    }
+
+    /// A stray click next to it doesn't throw away what was typed.
+    pub fn sticky(mut self) -> Self {
+        self.is_sticky = true;
         self
     }
 
@@ -170,6 +190,7 @@ fn draw(drawer: &Drawer, dialog: Dialog, window: &mut Window, cx: &mut App) -> D
         );
     let left = drawer.left.as_ref().map(|part| part(window, cx));
     let right = drawer.right.as_ref().map(|part| part(window, cx));
+    let above = drawer.above.as_ref().map(|part| part(window, cx));
     let has_bottom = left.is_some() || right.is_some();
     let bottom = h_flex()
         .flex_shrink_0()
@@ -192,12 +213,14 @@ fn draw(drawer: &Drawer, dialog: Dialog, window: &mut Window, cx: &mut App) -> D
         .left((room.width - width) / 2. - MARGIN)
         .p_0()
         .rounded(size(20.))
+        .overlay_closable(!drawer.is_sticky)
         .child(
             v_flex()
                 // Without the line around it, or it would scroll as a whole.
                 .h(height - px(2.))
                 .child(title)
                 .child(body)
+                .children(above)
                 .when(has_bottom, |this| this.child(bottom)),
         )
         .on_ok(move |_, window, cx| ok.as_ref().is_some_and(|ok| ok(window, cx)))

@@ -8,22 +8,21 @@ use alacritty_terminal::{
     selection::SelectionType,
     term::TermMode,
 };
-use gpui_kit::{
-    base::ScrollbarHandle,
-    component::{ActiveTheme as _, scroll::ScrollableElement as _},
-    prelude::*,
-    *,
-};
+use gpui_kit::{base::ScrollbarHandle, component::scroll::ScrollableElement as _, prelude::*, *};
 
 use super::{
     keys::{self, Button, Mouse},
     screen::ScreenElement,
     session::{Screen, Session},
 };
-use crate::{registry::commands, shell};
+use crate::{
+    registry::commands,
+    shell,
+    ui::{self, ActiveLook as _},
+};
 
 pub const CONTEXT: &str = "Terminal";
-const PADDING: Pixels = px(6.);
+const PADDING: Pixels = px(14.);
 
 pub struct TerminalView {
     pub session: Entity<Session>,
@@ -515,7 +514,8 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .size_full()
             .p(PADDING)
-            .bg(cx.theme().background)
+            .rounded(ui::size(14.))
+            .bg(cx.look().field)
             .child(ScreenElement(cx.entity()))
             .vertical_scrollbar(&self.scroll)
     }

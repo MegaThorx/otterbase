@@ -1,15 +1,17 @@
-//! The dialog with everything about one connection.
+//! The drawer with everything about one connection.
 
+#[cfg(test)]
+mod drawer_tests;
 mod view;
 
 use gpui_kit::{
+    assets::IconName,
     component::{
         Disableable as _, WindowExt as _,
         dialog::DialogAction,
         h_flex,
         input::{InputEvent, InputState},
         spinner::Spinner,
-        v_flex,
     },
     prelude::*,
     *,
@@ -24,7 +26,7 @@ use uuid::Uuid;
 use super::status::encryption_text;
 use crate::{
     state::State,
-    ui::{Choice, ENVIRONMENTS},
+    ui::{self, Choice, ENVIRONMENTS, size},
 };
 
 /// What the dialog is for.
@@ -81,6 +83,7 @@ struct ConnectionForm {
     /// By [`Driver::id`](otterbase_core::Driver::id).
     driver: Choice<&'static str>,
     url: Entity<InputState>,
+    shows_url: bool,
     name: Entity<InputState>,
     file: Entity<InputState>,
     in_memory: bool,
@@ -174,58 +177,66 @@ fn show(purpose: Purpose, profile: ConnectionProfile, window: &mut Window, cx: &
         Purpose::Keep => "Save connection",
         Purpose::Edit => "Edit connection",
     };
+    let about = profile.name.clone();
     let form = cx.new(|cx| ConnectionForm::new(purpose, profile, window, cx));
     let start = match purpose {
         Purpose::Add => form.read(cx).url.clone(),
         Purpose::Keep | Purpose::Edit => form.read(cx).name.clone(),
     };
-    crate::ui::open_dialog(window, cx, move |dialog, _, cx| {
-        let submitted = form.clone();
-        dialog
-            .title(title)
-            .w(px(640.))
-            // A stray click must not throw away what was typed.
-            .overlay_closable(false)
-            .child(form.clone())
-            // Not among the fields: in a low window those are scrolled away.
-            .footer(
-                v_flex()
-                    .gap_3()
-                    .children(form.read(cx).message(cx))
-                    .child(footer(&form, cx)),
-            )
-            .on_ok(move |_, _, cx| submitted.update(cx, |form, cx| form.submit(true, cx)))
-    });
+    let (submitted, noted) = (form.clone(), form.clone());
+    let (left, right) = (form.clone(), form.clone());
+    let drawer = ui::Drawer::new(title, move |_, _| form.clone())
+        .about(about)
+        .sticky()
+        .above_buttons(move |_, cx| {
+            let message = noted.read(cx).message(cx);
+            message.unwrap_or_else(|| div().into_any_element())
+        })
+        .left(move |_, cx| paste_button(&left, cx))
+        .buttons(move |_, cx| buttons(&right, cx))
+        .on_ok(move |_, cx| submitted.update(cx, |form, cx| form.submit(true, cx)));
+    ui::open_drawer(drawer, window, cx);
     start.update(cx, |input, cx| input.focus(window, cx));
-    crate::ui::hold_focus(window, cx);
+    ui::hold_focus(window, cx);
 }
 
-fn footer(form: &Entity<ConnectionForm>, cx: &App) -> crate::ui::Footer {
+/// Brings in the field for a URL, where it isn't there from the start.
+fn paste_button(form: &Entity<ConnectionForm>, cx: &App) -> Div {
+    let pasted = form.clone();
+    div().when(!form.read(cx).shows_url, |this| {
+        this.child(
+            ui::ghost_button("paste-url", "Paste a URL")
+                .icon(IconName::Link)
+                .on_click(move |_, window, cx| {
+                    pasted.update(cx, |form, cx| {
+                        form.shows_url = true;
+                        form.url.update(cx, |url, cx| url.focus(window, cx));
+                        cx.notify();
+                    });
+                }),
+        )
+    })
+}
+
+fn buttons(form: &Entity<ConnectionForm>, cx: &App) -> Div {
     let testing = matches!(form.read(cx).test, Some(Test::Running(_)));
     let (tested, saved) = (form.clone(), form.clone());
-    crate::ui::footer()
-        .left(
-            h_flex()
-                .gap_2()
-                .child(
-                    crate::ui::ghost_button("test", "Test connection")
-                        .disabled(testing)
-                        .on_click(move |_, _, cx| tested.update(cx, ConnectionForm::test)),
-                )
-                .when(testing, |this| this.child(Spinner::new())),
+    h_flex()
+        .gap(size(8.))
+        .when(testing, |this| this.child(Spinner::new()))
+        .child(
+            ui::plain_button("test", "Test")
+                .disabled(testing)
+                .on_click(move |_, _, cx| tested.update(cx, ConnectionForm::test)),
         )
         .child(
-            crate::ui::plain_button("save", "Save").on_click(move |_, window, cx| {
+            ui::plain_button("save", "Save").on_click(move |_, window, cx| {
                 if saved.update(cx, |form, cx| form.submit(false, cx)) {
                     window.close_dialog(cx);
                 }
             }),
         )
-        .child(
-            div().child(
-                DialogAction::new().child(crate::ui::primary_button("ok", "Save and connect")),
-            ),
-        )
+        .child(DialogAction::new().child(ui::primary_button("ok", "Save and connect")))
 }
 
 /// Where `libpq` looks for a file.
@@ -296,6 +307,7 @@ impl ConnectionForm {
         };
         let mut this = Self {
             page: Page::General,
+            shows_url: purpose == Purpose::Add,
             name: empty("Same as the server or file", false),
             file: empty("The whole path", false),
             in_memory: false,
@@ -324,7 +336,7 @@ impl ConnectionForm {
             driver: Choice::new(view::driver_choices(), window, cx),
             remember: Choice::new(view::remember_choices(has_keychain), window, cx),
             environment: Choice::new(
-                ENVIRONMENTS.map(|e| (e, crate::ui::environment_name(e).into())),
+                ENVIRONMENTS.map(|e| (e, ui::environment_name(e).into())),
                 window,
                 cx,
             ),
