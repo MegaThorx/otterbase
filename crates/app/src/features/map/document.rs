@@ -892,6 +892,7 @@ impl MapDocument {
             true => self.layer.pictures(),
             false => Vec::new(),
         };
+        let is_colored = self.color.is_some();
         let is_plain = shapes.place == Place::Plain;
         let marked: Vec<_> = self
             .selected
@@ -931,9 +932,11 @@ impl MapDocument {
                     }
                     let mut painting = Painting::default();
                     let look = *cx.look();
-                    // Larger as well, as not everybody can tell the colors.
+                    // One that no value has. Larger as well, as not everybody
+                    // can tell the colors.
+                    let chosen = if is_colored { look.text } else { look.key };
                     let marks = [
-                        (look.key, 0.45, 1., 2.5, CHOSEN_DOT),
+                        (chosen, 0.45, 1., 2.5, CHOSEN_DOT),
                         (look.text, 0.12, 0.6, 1.5, DOT),
                     ];
                     let mut pens = marks.map(|(color, fill, line, width, radius)| {

@@ -194,13 +194,13 @@ impl GridView {
                             div()
                                 .h(px(380.))
                                 .rounded(ui::size(12.))
-                                .bg(cx.look().field)
+                                .border_1()
+                                .border_color(cx.look().line)
                                 .overflow_hidden()
                                 .child(
                                     Editor::new(&editor)
                                         .readonly(true)
                                         .bordered(false)
-                                        .bg(cx.look().field)
                                         .h(relative(1.))
                                         .aria_label("SQL"),
                                 ),

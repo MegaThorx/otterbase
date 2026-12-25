@@ -299,9 +299,9 @@ fn ask(
                             true => "Run and roll back",
                             false => "Measure",
                         };
-                        this.child(
-                            DialogAction::new().child(ui::primary_button("roll-back", label)),
-                        )
+                        let button = ui::primary_button("roll-back", label);
+                        // In a box of its own it doesn't grow.
+                        this.child(div().child(DialogAction::new().child(button)))
                     }),
             )
             .on_ok(move |_, _, _| {
