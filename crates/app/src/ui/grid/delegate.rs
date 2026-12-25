@@ -300,6 +300,53 @@ impl ResultGrid {
         lines.extend(note.locked.clone());
         let view = self.view.clone();
         let is_right = info.category == TypeCategory::Number;
+        let icon = icon.map(|(icon, color)| Icon::new(icon).size_3().text_color(color));
+        let name = div()
+            .min_w_0()
+            .truncate()
+            .text_color(muted)
+            .title_font()
+            .text_size(size(12.5))
+            .child(SharedString::from(preview(&info.name)));
+        let arrow = div()
+            .id(("grid-sort", place))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .rounded(theme.radius / 2.)
+            .text_xs()
+            .hover(|icon| icon.bg(theme.secondary_hover))
+            .map(|icon| match sort {
+                Some(priority) => icon
+                    .child(
+                        Icon::new(match self.sort[priority].1 {
+                            true => IconName::ArrowDown,
+                            false => IconName::ArrowUp,
+                        })
+                        .size_3(),
+                    )
+                    .when(self.sort.len() > 1, |icon| {
+                        icon.child((priority + 1).to_string())
+                    }),
+                None => icon
+                    .invisible()
+                    .group_hover("grid-header", |icon| icon.visible())
+                    .child(
+                        Icon::new(IconName::ChevronsUpDown)
+                            .size_3()
+                            .text_color(muted),
+                    ),
+            })
+            .on_click(cx.listener(move |table, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let extend = event.modifiers().shift;
+                let view = table.delegate().view.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.sort_by(column, None, extend, window, cx);
+                    });
+                });
+            }));
         div()
             .id(("grid-header", place))
             .group("grid-header")
@@ -343,57 +390,11 @@ impl ResultGrid {
                 grid.is_dragging = false;
                 cx.notify();
             }))
-            .children(icon.map(|(icon, color)| Icon::new(icon).size_3().text_color(color)))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(muted)
-                    .title_font()
-                    .text_size(size(12.5))
-                    .child(SharedString::from(preview(&info.name))),
-            )
-            .child(
-                div()
-                    .id(("grid-sort", place))
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .rounded(theme.radius / 2.)
-                    .text_xs()
-                    .hover(|icon| icon.bg(theme.secondary_hover))
-                    .map(|icon| match sort {
-                        Some(priority) => icon
-                            .child(
-                                Icon::new(match self.sort[priority].1 {
-                                    true => IconName::ArrowDown,
-                                    false => IconName::ArrowUp,
-                                })
-                                .size_3(),
-                            )
-                            .when(self.sort.len() > 1, |icon| {
-                                icon.child((priority + 1).to_string())
-                            }),
-                        None => icon
-                            .invisible()
-                            .group_hover("grid-header", |icon| icon.visible())
-                            .child(
-                                Icon::new(IconName::ChevronsUpDown)
-                                    .size_3()
-                                    .text_color(muted),
-                            ),
-                    })
-                    .on_click(cx.listener(move |table, event: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        let extend = event.modifiers().shift;
-                        let view = table.delegate().view.clone();
-                        window.defer(cx, move |window, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                view.sort_by(column, None, extend, window, cx);
-                            });
-                        });
-                    })),
-            )
+            // The name of a number ends where the numbers do.
+            .map(|header| match is_right {
+                true => header.child(arrow).children(icon).child(name),
+                false => header.children(icon).child(name).child(arrow),
+            })
             .context_menu(move |menu, window, cx| match view.upgrade() {
                 Some(view) => super::menus::column(&view, column, menu, window, cx),
                 None => menu,
