@@ -1,20 +1,25 @@
-//! How much space the tables and indexes of a schema take up.
+//! How much space the tables and indexes of a schema take up, or those of a
+//! whole database.
+
+mod pebbles;
+
+use std::sync::Arc;
 
 use gpui_kit::{
     assets::IconName,
+    base::TestSupportExt as _,
     component::{
-        ActiveTheme as _, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
-        spinner::Spinner,
-        tab::{Tab, TabBar},
+        Sizable as _,
         table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState},
+        tooltip::Tooltip,
         v_flex,
     },
     prelude::*,
     *,
 };
-use otterbase_core::catalog::{ObjectKind, ObjectName, ObjectRef, RelationKind, RelationSize};
+use otterbase_core::catalog::{
+    Introspect, ObjectKind, ObjectName, ObjectRef, RelationKind, RelationSize,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,7 +28,7 @@ use crate::{
     registry::{Document, DocumentEvent, Registry, Saved, TreeAction, TreeNode},
     shell,
     state::{State, connections::ConnectionsEvent},
-    ui::{bytes, grouped},
+    ui::{self, ActiveLook as _, Letters as _, Scene, bytes, grouped, menus::Entry, size},
 };
 
 pub fn register(registry: &mut Registry) {
@@ -49,7 +54,7 @@ pub fn open(connection: Uuid, schema: &str, window: &mut Window, cx: &mut App) {
     }
     let kept = Kept {
         schema: schema.to_owned(),
-        indexes: false,
+        ..Kept::default()
     };
     let saved = Saved {
         connection: Some(connection),
@@ -59,12 +64,45 @@ pub fn open(connection: Uuid, schema: &str, window: &mut Window, cx: &mut App) {
     shell::open::<Sizes>(saved, window, cx);
 }
 
+/// The sizes of all schemas, as a part of another page. It has no bar of its
+/// own kind of page around it, but a line with its title and how it is shown.
+/// [`Sizes::refresh`] reads them again.
+#[allow(dead_code, reason = "for the page of the server")]
+pub fn embedded(connection: Uuid, window: &mut Window, cx: &mut App) -> Entity<Sizes> {
+    let saved = Saved {
+        connection: Some(connection),
+        ..Saved::default()
+    };
+    cx.new(|cx| Sizes {
+        is_embedded: true,
+        ..Sizes::open(saved, window, cx)
+    })
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
+    /// Empty for all of them.
     schema: String,
     /// Whether indexes are listed instead of tables.
     indexes: bool,
+    /// Without the pebbles.
+    list: bool,
+}
+
+/// A table with the schema it is in.
+#[derive(Clone, Debug)]
+struct Sized {
+    schema: Arc<str>,
+    size: RelationSize,
+}
+
+impl Sized {
+    /// Partitions are counted with their table as well as on their own, if the
+    /// server lists them.
+    fn is_whole(&self) -> bool {
+        self.size.kind != RelationKind::PartitionedTable || self.size.toast.is_none()
+    }
 }
 
 /// One table or one index.
@@ -73,6 +111,44 @@ struct Row {
     object: ObjectRef,
     /// What the columns show, in their order.
     values: Vec<Value>,
+    bytes: u64,
+    /// Whether it counts, see [`Sized::is_whole`].
+    is_whole: bool,
+    most: Most,
+}
+
+/// What most of the space goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Most {
+    /// With how much that is.
+    Rows(u64),
+    LongValues,
+    Indexes,
+    /// It is an index itself.
+    All,
+}
+
+impl Most {
+    fn of(size: &RelationSize) -> Self {
+        let long = size.toast.unwrap_or_default();
+        if long > size.table && long > size.indexes {
+            Self::LongValues
+        } else if size.indexes > size.table {
+            Self::Indexes
+        } else {
+            Self::Rows(size.table)
+        }
+    }
+
+    fn describe(self, total: u64) -> String {
+        let all = bytes(total);
+        match self {
+            Self::Rows(rows) if rows < total => format!("{all}, of which {} rows", bytes(rows)),
+            Self::LongValues => format!("{all}, mostly long values"),
+            Self::Indexes => format!("{all}, mostly indexes"),
+            Self::Rows(_) | Self::All => all,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, PartialOrd)]
@@ -102,64 +178,81 @@ impl Value {
 }
 
 const TABLES: &[(&str, f32)] = &[
-    ("Table", 260.),
-    ("Rows, about", 130.),
-    ("Total", 110.),
-    ("Rows take up", 120.),
-    ("Long values", 120.),
-    ("Indexes", 110.),
+    ("Table", 28.),
+    ("Total", 14.),
+    ("Rows take up", 14.),
+    ("Indexes", 14.),
+    ("Long values", 15.),
+    ("Rows, about", 15.),
 ];
 /// For servers that keep long values among the rows.
 const TABLES_WITHOUT_LONG: &[(&str, f32)] = &[
-    ("Table", 260.),
-    ("Rows, about", 130.),
-    ("Total", 110.),
-    ("Rows take up", 120.),
-    ("Indexes", 110.),
+    ("Table", 34.),
+    ("Total", 16.),
+    ("Rows take up", 16.),
+    ("Indexes", 16.),
+    ("Rows, about", 18.),
 ];
-const INDEXES: &[(&str, f32)] = &[("Index", 320.), ("Table", 260.), ("Size", 110.)];
+const INDEXES: &[(&str, f32)] = &[("Index", 44.), ("Size", 16.), ("Table", 40.)];
 
-fn table_rows(schema: &str, sizes: &[RelationSize]) -> Vec<Row> {
-    let row = |size: &RelationSize| {
+/// Narrower than this, and the table is scrolled.
+const NARROWEST: f32 = 760.;
+/// The height of the pebbles.
+const PEBBLES: f32 = 330.;
+const GAP: f32 = 6.;
+
+/// With the schema if there are several.
+fn name_of(size: &Sized, all: bool) -> String {
+    match all {
+        true => format!("{}.{}", size.schema, size.size.name),
+        false => size.size.name.clone(),
+    }
+}
+
+fn table_rows(all: bool, sizes: &[Sized]) -> Vec<Row> {
+    let row = |sized: &Sized| {
+        let size = &sized.size;
         let mut values = vec![
-            Value::Text(size.name.clone()),
-            Value::Rows(size.estimated_rows),
+            Value::Text(name_of(sized, all)),
             Value::Bytes(size.total()),
             Value::Bytes(size.table),
+            Value::Bytes(size.indexes),
         ];
         values.extend(size.toast.map(Value::Bytes));
-        values.push(Value::Bytes(size.indexes));
+        values.push(Value::Rows(size.estimated_rows));
         Row {
-            object: relation(schema, size),
+            object: ObjectRef::new(
+                ObjectKind::Relation(size.kind),
+                ObjectName::new(&*sized.schema, size.name.clone()),
+            ),
             values,
+            bytes: size.total(),
+            is_whole: sized.is_whole(),
+            most: Most::of(size),
         }
     };
     sizes.iter().map(row).collect()
 }
 
-fn index_rows(schema: &str, sizes: &[RelationSize]) -> Vec<Row> {
-    let rows = sizes.iter().flat_map(|size| {
-        size.index_sizes.iter().map(|index| Row {
+fn index_rows(all: bool, sizes: &[Sized]) -> Vec<Row> {
+    let rows = sizes.iter().flat_map(|sized| {
+        sized.size.index_sizes.iter().map(move |index| Row {
             object: ObjectRef::new(
                 ObjectKind::Index,
-                ObjectName::new(schema, size.name.clone()),
+                ObjectName::new(&*sized.schema, sized.size.name.clone()),
             )
             .with_detail(&index.name),
             values: vec![
                 Value::Text(index.name.clone()),
-                Value::Text(size.name.clone()),
                 Value::Bytes(index.bytes),
+                Value::Text(name_of(sized, all)),
             ],
+            bytes: index.bytes,
+            is_whole: sized.is_whole(),
+            most: Most::All,
         })
     });
     rows.collect()
-}
-
-fn relation(schema: &str, size: &RelationSize) -> ObjectRef {
-    ObjectRef::new(
-        ObjectKind::Relation(size.kind),
-        ObjectName::new(schema, size.name.clone()),
-    )
 }
 
 /// The largest first, until the user sorts by something else.
@@ -177,27 +270,31 @@ struct List {
     columns: &'static [(&'static str, f32)],
     rows: Vec<Row>,
     sorted: (usize, bool),
+    /// The room there is for the columns.
+    width: f32,
 }
 
 impl List {
-    fn new(kept: &Kept, sizes: &[RelationSize]) -> Self {
+    fn new(kept: &Kept, sizes: &[Sized]) -> Self {
+        let all = kept.schema.is_empty();
         let (columns, mut rows) = match kept.indexes {
-            true => (INDEXES, index_rows(&kept.schema, sizes)),
+            true => (INDEXES, index_rows(all, sizes)),
             false => {
-                let has_long = sizes.iter().all(|size| size.toast.is_some());
+                let has_long = sizes.iter().all(|sized| sized.size.toast.is_some());
                 let columns = if has_long {
                     TABLES
                 } else {
                     TABLES_WITHOUT_LONG
                 };
-                (columns, table_rows(&kept.schema, sizes))
+                (columns, table_rows(all, sizes))
             }
         };
-        sort(&mut rows, 2, true);
+        sort(&mut rows, 1, true);
         Self {
             columns,
             rows,
-            sorted: (2, true),
+            sorted: (1, true),
+            width: NARROWEST,
         }
     }
 }
@@ -212,7 +309,19 @@ impl TableDelegate for List {
     }
 
     fn column(&self, ix: usize, _: &App) -> Column {
-        let (name, width) = self.columns[ix];
+        let (name, share) = self.columns[ix];
+        let all = self.width.max(NARROWEST);
+        let width_of = |share: f32| (all * share / 100.).floor();
+        // The last one takes what is left by the others.
+        let width = match self.columns.split_last() {
+            Some((_, others)) if ix == others.len() => {
+                all - others
+                    .iter()
+                    .map(|(_, share)| width_of(*share))
+                    .sum::<f32>()
+            }
+            _ => width_of(share),
+        };
         let column = Column::new(name, name).width(px(width)).movable(false);
         let column = match self.rows.first().map(|row| &row.values[ix]) {
             Some(Value::Text(_)) | None => column,
@@ -235,7 +344,7 @@ impl TableDelegate for List {
         self.sorted = match order {
             ColumnSort::Ascending => (column, false),
             ColumnSort::Descending => (column, true),
-            ColumnSort::Default => (2, true),
+            ColumnSort::Default => (1, true),
         };
         sort(&mut self.rows, self.sorted.0, self.sorted.1);
     }
@@ -248,13 +357,11 @@ impl TableDelegate for List {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let value = &self.rows[row].values[column];
-        let is_muted = matches!(value, Value::Bytes(0) | Value::Rows(None));
+        let is_quiet = matches!(value, Value::Bytes(0) | Value::Rows(None));
         div()
             .w_full()
             .truncate()
-            .when(is_muted, |this| {
-                this.text_color(cx.theme().muted_foreground)
-            })
+            .when(is_quiet, |this| this.text_color(cx.look().quiet))
             .child(value.text())
     }
 
@@ -265,21 +372,77 @@ impl TableDelegate for List {
     fn render_empty(
         &mut self,
         _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
+        _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         div()
-            .size_full()
-            .p_4()
-            .text_color(cx.theme().muted_foreground)
-            .child("Nothing here takes up space")
+    }
+}
+
+/// Something that is drawn as large as it is.
+struct Pebble {
+    /// `None` for all that are too small.
+    object: Option<ObjectRef>,
+    name: SharedString,
+    about: SharedString,
+    bytes: u64,
+    most: Option<Most>,
+}
+
+fn pebbles(rows: &[Row]) -> Vec<Pebble> {
+    let mut rows: Vec<_> = rows.iter().filter(|row| row.is_whole).collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row.bytes));
+    let sizes: Vec<_> = rows.iter().map(|row| row.bytes).collect();
+    let (large, small) = rows.split_at(pebbles::shown(&sizes));
+    let small: Vec<_> = small.iter().filter(|row| row.bytes > 0).collect();
+    let mut all: Vec<_> = large
+        .iter()
+        .map(|row| Pebble {
+            object: Some(row.object.clone()),
+            name: row.values[0].text().into(),
+            about: row.most.describe(row.bytes).into(),
+            bytes: row.bytes,
+            most: Some(row.most),
+        })
+        .collect();
+    if !small.is_empty() {
+        let total = small.iter().map(|row| row.bytes).sum();
+        let at = all.partition_point(|pebble| pebble.bytes >= total);
+        all.insert(
+            at,
+            Pebble {
+                object: None,
+                name: format!("{} others", grouped(small.len())).into(),
+                about: bytes(total).into(),
+                bytes: total,
+                most: None,
+            },
+        );
+    }
+    all
+}
+
+/// The background, and what can be read on it.
+fn colors_of(most: Option<Most>, look: &ui::Look) -> (Hsla, Hsla) {
+    match most {
+        Some(Most::Rows(_)) => look.row_tag,
+        Some(Most::Indexes | Most::All) => look.key_tag,
+        Some(Most::LongValues) => look.development,
+        None => (look.raised, look.text),
     }
 }
 
 pub struct Sizes {
     connection: Option<Uuid>,
     kept: Kept,
+    /// Whether it is a part of another page.
+    is_embedded: bool,
     content: Content,
-    sizes: Vec<RelationSize>,
+    sizes: Vec<Sized>,
+    /// Schemas that couldn't be read.
+    unread: Option<SharedString>,
+    pebbles: Vec<Pebble>,
+    /// The width of the page, once it was drawn.
+    width: f32,
     table: Entity<TableState<List>>,
     focus_handle: FocusHandle,
     _events: Vec<Subscription>,
@@ -306,7 +469,7 @@ impl Document for Sizes {
         let connections = State::global(cx).connections.clone();
         let events = vec![
             cx.subscribe(&connections, |this, _, event, cx| match event {
-                ConnectionsEvent::Opened(id) if this.connection == Some(*id) => this.read(cx),
+                ConnectionsEvent::Opened(id) if this.connection == Some(*id) => this.refresh(cx),
                 _ => {}
             }),
             cx.subscribe_in(&table, window, |this, _, event, window, cx| {
@@ -314,17 +477,23 @@ impl Document for Sizes {
                     this.open_row(*row, window, cx);
                 }
             }),
+            // The pebble of the selected row has a line around it.
+            cx.observe(&table, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
             connection: saved.connection,
             kept: serde_json::from_value(saved.state).unwrap_or_default(),
+            is_embedded: false,
             content: Content::Offline,
             sizes: Vec::new(),
+            unread: None,
+            pebbles: Vec::new(),
+            width: NARROWEST,
             table,
             focus_handle: cx.focus_handle(),
             _events: events,
         };
-        this.read(cx);
+        this.refresh(cx);
         this
     }
 
@@ -337,7 +506,10 @@ impl Document for Sizes {
     }
 
     fn title(&self, _: &App) -> SharedString {
-        format!("Sizes of {}", self.kept.schema).into()
+        match self.kept.schema.is_empty() {
+            true => "Sizes".into(),
+            false => format!("Sizes of {}", self.kept.schema).into(),
+        }
     }
 
     fn icon(&self) -> IconName {
@@ -350,25 +522,63 @@ impl Document for Sizes {
 }
 
 impl Sizes {
-    fn read(&mut self, cx: &mut Context<Self>) {
+    /// Reads all sizes again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let connections = State::global(cx).connections.read(cx);
         let connection = self.connection.and_then(|id| connections.connection(id));
-        let Some(connection) = connection else {
+        let Some(connection) = connection.cloned() else {
             self.content = Content::Offline;
             return cx.notify();
         };
-        let sizes = connection.sizes(&self.kept.schema, None);
+        let schema = self.kept.schema.clone();
         self.content = Content::Reading(cx.spawn(async move |this, cx| {
-            let sizes = sizes.recv().await;
+            let read = async {
+                let schemas = match schema.is_empty() {
+                    false => vec![schema],
+                    true => {
+                        let list = connection.introspect(Introspect::default());
+                        let list = list.recv().await.map_err(|_| None)?;
+                        let list = list.map_err(|error| Some(error.message))?;
+                        let own = list.schemas.iter().filter(|schema| !schema.system);
+                        own.map(|schema| schema.name.clone()).collect()
+                    }
+                };
+                let (mut all, mut failed) = (Vec::new(), Vec::new());
+                for schema in schemas {
+                    let sizes = connection.sizes(&schema, None).recv().await;
+                    match sizes.map_err(|_| None)? {
+                        Ok(sizes) => {
+                            let schema: Arc<str> = schema.into();
+                            all.extend(sizes.into_iter().map(|size| Sized {
+                                schema: schema.clone(),
+                                size,
+                            }));
+                        }
+                        Err(error) => failed.push((schema, error.message)),
+                    }
+                }
+                match (all.is_empty(), failed.first()) {
+                    (true, Some((_, error))) => Err(Some(error.clone())),
+                    _ => Ok((all, failed)),
+                }
+            };
+            let result = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.content = match sizes {
-                    Ok(Ok(sizes)) => {
+                this.content = match result {
+                    Ok((sizes, failed)) => {
                         this.sizes = sizes;
+                        this.unread = failed.first().map(|(schema, error)| {
+                            let more = match failed.len() {
+                                1 => String::new(),
+                                all => format!(" and {} more", all - 1),
+                            };
+                            format!("Without {schema}{more}, which can't be read: {error}").into()
+                        });
                         this.fill(cx);
                         Content::Ready
                     }
-                    Ok(Err(error)) => Content::Failed(error.message.into()),
-                    Err(_) => Content::Offline,
+                    Err(Some(error)) => Content::Failed(error.into()),
+                    Err(None) => Content::Offline,
                 };
                 cx.notify();
             });
@@ -377,11 +587,43 @@ impl Sizes {
     }
 
     fn fill(&mut self, cx: &mut Context<Self>) {
-        let list = List::new(&self.kept, &self.sizes);
+        let mut list = List::new(&self.kept, &self.sizes);
+        list.width = self.width;
+        self.pebbles = pebbles(&list.rows);
         self.table.update(cx, |table, cx| {
             *table.delegate_mut() = list;
             table.clear_selection(cx);
             table.refresh(cx);
+        });
+    }
+
+    /// The columns share the width that there is.
+    fn fit(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.width = width;
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().width = width;
+            table.refresh(cx);
+        });
+        cx.notify();
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Kept), cx: &mut Context<Self>) {
+        let had_indexes = self.kept.indexes;
+        change(&mut self.kept);
+        if had_indexes != self.kept.indexes {
+            self.fill(cx);
+        }
+        cx.emit(DocumentEvent::Changed);
+        cx.notify();
+    }
+
+    fn select(&mut self, object: &ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| {
+            let mut rows = table.delegate().rows.iter();
+            if let Some(row) = rows.position(|row| row.object == *object) {
+                table.set_selected_row(row, cx);
+                table.focus_handle(cx).focus(window, cx);
+            }
         });
     }
 
@@ -402,51 +644,216 @@ impl Sizes {
         }
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Partitions are counted with their table as well as on their own.
-        let whole = self
-            .sizes
-            .iter()
-            .filter(|size| size.kind != RelationKind::PartitionedTable);
-        let total: u64 = whole.map(RelationSize::total).sum();
-        h_flex()
-            .flex_shrink_0()
-            .h_10()
-            .px_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                TabBar::new("pages")
-                    .segmented()
-                    .small()
-                    .selected_index(usize::from(self.kept.indexes))
-                    .child(Tab::new().label("Tables"))
-                    .child(Tab::new().label("Indexes"))
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.kept.indexes = *ix == 1;
-                        this.fill(cx);
-                        cx.emit(DocumentEvent::Changed);
-                        cx.notify();
-                    })),
-            )
-            .when(matches!(self.content, Content::Ready), |bar| {
+    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_ready = matches!(self.content, Content::Ready);
+        let whole = self.sizes.iter().filter(|sized| sized.is_whole());
+        let total: u64 = match self.kept.indexes {
+            true => whole.map(|sized| sized.size.indexes).sum(),
+            false => whole.map(|sized| sized.size.total()).sum(),
+        };
+        let what = if self.kept.indexes { "index" } else { "table" };
+        let note = match self.kept.list {
+            true => String::new(),
+            false => format!("A pebble for each {what}, as big as its share"),
+        };
+        let segments = |id, titles, at, change: fn(&mut Kept, usize)| {
+            let this = cx.weak_entity();
+            ui::segments(id, titles, at, move |ix, _, cx| {
+                let _ = this.update(cx, |this, cx| this.change(|kept| change(kept, ix), cx));
+            })
+        };
+        let of = ["Tables", "Indexes"];
+        let this = cx.weak_entity();
+        let (is_embedded, indexes) = (self.is_embedded, self.kept.indexes);
+        let more = move |_: &mut Window, _: &mut App| {
+            let entry = |title: &'static str, group, act: fn(&mut Self, &mut Context<Self>)| {
+                let this = this.clone();
+                Entry::new(title, group, move |_, cx| {
+                    let _ = this.update(cx, act);
+                })
+            };
+            let kinds = [
+                entry("Tables", "of", |this, cx| {
+                    this.change(|kept| kept.indexes = false, cx);
+                })
+                .checked(!indexes),
+                entry("Indexes", "of", |this, cx| {
+                    this.change(|kept| kept.indexes = true, cx);
+                })
+                .checked(indexes),
+            ];
+            let kinds = kinds.into_iter().filter(|_| is_embedded);
+            kinds
+                .chain([entry("Read it again", "read", Self::refresh)])
+                .collect()
+        };
+        ui::bar()
+            .px(size(20.))
+            .gap(size(12.))
+            .when(!self.is_embedded, |bar| {
+                bar.child(segments(
+                    "sizes-of",
+                    of,
+                    usize::from(self.kept.indexes),
+                    |kept, ix| kept.indexes = ix == 1,
+                ))
+            })
+            .when(is_ready && total > 0, |bar| {
                 bar.child(
                     div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} in all", bytes(total))),
+                        .flex_shrink_0()
+                        .part_title()
+                        .text_size(size(17.))
+                        .child(format!("Where {} go", bytes(total))),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .body()
+                        .text_color(cx.look().quiet)
+                        .child(note),
                 )
             })
-            .child(div().flex_1())
+            .child(ui::gap())
+            .child(segments(
+                "sizes-as",
+                ["Pebbles", "List"],
+                usize::from(self.kept.list),
+                |kept, ix| kept.list = ix == 1,
+            ))
+            .child(ui::menus::more_button("sizes-more", more, cx))
+    }
+
+    fn pebbles(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = *cx.look();
+        let table = self.table.read(cx);
+        let rows = &table.delegate().rows;
+        let selected = table.selected_row().and_then(|row| rows.get(row));
+        let selected = selected.map(|row| row.object.clone());
+        let sizes: Vec<_> = self.pebbles.iter().map(|pebble| pebble.bytes).collect();
+        // The gap is taken off of each, so there is one more at the end.
+        let places = pebbles::lay_out(&sizes, self.width + GAP, PEBBLES + GAP);
+        let all = self.pebbles.iter().zip(places).enumerate();
+        let all = all.map(|(ix, (pebble, place))| {
+            let (width, height) = ((place.width - GAP).max(2.), (place.height - GAP).max(2.));
+            let is_chosen = pebble.object.is_some() && pebble.object == selected;
+            let has_room = width >= 60. && height >= 48.;
+            let tip = format!("{}: {}", pebble.name, pebble.about);
+            let object = pebble.object.clone();
+            let (background, color) = colors_of(pebble.most, &look);
+            v_flex()
+                .id(("pebble", ix))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(tip.clone())
+                .absolute()
+                .left(px(place.x))
+                .top(px(place.y))
+                .w(px(width))
+                .h(px(height))
+                .overflow_hidden()
+                .rounded(px(16_f32.min(width / 2.).min(height / 2.)))
+                .bg(background)
+                .text_color(color)
+                .border_2()
+                .border_color(if is_chosen {
+                    look.accent
+                } else {
+                    transparent_black()
+                })
+                .when(has_room, |this| {
+                    this.px(px(12.))
+                        .py(px(10.))
+                        .child(
+                            div()
+                                .truncate()
+                                .title_font()
+                                .body()
+                                .child(pebble.name.clone()),
+                        )
+                        .child(div().truncate().small_text().child(pebble.about.clone()))
+                })
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .when_some(object, |this, object| {
+                    this.cursor_pointer()
+                        .hover(|this| this.border_color(look.line))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.select(&object, window, cx);
+                            if event.click_count() == 2
+                                && let Some(row) = this.table.read(cx).selected_row()
+                            {
+                                this.open_row(row, window, cx);
+                            }
+                        }))
+                })
+        });
+        div()
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(PEBBLES))
+            .children(all.collect::<Vec<_>>())
+    }
+
+    fn ready(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.table.read(cx).delegate().rows.is_empty() {
+            return match self.kept.indexes {
+                true => ui::empty(Scene::Dive, "No indexes", "Nothing here has an index."),
+                false => ui::empty(Scene::Dive, "No tables", "Nothing here takes up space."),
+            }
+            .into_any_element();
+        }
+        let this = cx.weak_entity();
+        let has_pebbles = !self.kept.list && !self.pebbles.is_empty();
+        v_flex()
+            .id("sizes")
+            .size_full()
+            .px(size(20.))
+            .pt(size(6.))
+            .gap(size(18.))
             .child(
-                crate::ui::button("refresh")
-                    .icon(IconName::RefreshCw)
-                    .small()
-                    .ghost()
-                    .tooltip("Read it again")
-                    .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
+                // Only to know the width.
+                canvas(
+                    move |bounds, window, cx| {
+                        let width = f32::from(bounds.size.width);
+                        let known = this.read_with(cx, |this, _| this.width);
+                        if known.is_ok_and(|known| (known - width).abs() < 1.) {
+                            return;
+                        }
+                        window.on_next_frame(move |_, cx| {
+                            let _ = this.update(cx, |this, cx| this.fit(width, cx));
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .left(size(20.))
+                .right(size(20.))
+                .h(px(1.)),
             )
+            .when(has_pebbles, |view| view.child(self.pebbles(cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(120.))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        let row = this.table.read(cx).selected_row();
+                        if let ("enter", Some(row)) = (event.keystroke.key.as_str(), row) {
+                            this.open_row(row, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        DataTable::new(&self.table)
+                            .small()
+                            .bordered(false)
+                            .accessibility_label("Sizes"),
+                    )
+                    .child(ui::round_corners(14., cx.look().sheet)),
+            )
+            .into_any_element()
     }
 }
 
@@ -458,35 +865,41 @@ impl Focusable for Sizes {
 
 impl Render for Sizes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let center = || {
-            v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_color(cx.theme().muted_foreground)
-        };
         let content = match &self.content {
-            Content::Offline => center()
-                .child("This tab needs its connection.")
-                .child(
-                    crate::ui::button("connect")
-                        .label("Connect")
-                        .outline()
-                        .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
-                )
-                .into_any_element(),
-            Content::Reading(_) => center().child(Spinner::new()).into_any_element(),
-            Content::Failed(error) => center().child(error.clone()).into_any_element(),
-            Content::Ready => DataTable::new(&self.table)
-                .bordered(false)
-                .into_any_element(),
+            Content::Offline => ui::empty(
+                Scene::Sleep,
+                "Not connected",
+                "This page needs its connection.",
+            )
+            .child(
+                ui::plain_button("connect", "Connect")
+                    .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+            )
+            .into_any_element(),
+            Content::Reading(_) => ui::empty(
+                Scene::Peek,
+                "Adding up sizes…",
+                "The server has to look at every file for this.",
+            )
+            .into_any_element(),
+            Content::Failed(error) => {
+                ui::empty(Scene::Dive, "The sizes can't be read", error.clone())
+                    .child(
+                        ui::plain_button("again", "Try again")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    )
+                    .into_any_element()
+            }
+            Content::Ready => self.ready(cx),
         };
+        let unread = self.unread.clone();
+        let unread = unread.filter(|_| matches!(self.content, Content::Ready));
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
-            .child(self.toolbar(cx))
-            .child(div().flex_1().min_h_0().child(content))
+            .child(self.bar(cx))
+            .children(unread.map(|text| ui::banner(text, true, cx)))
+            .child(div().relative().flex_1().min_h_0().child(content))
     }
 }
 
@@ -494,14 +907,14 @@ impl Render for Sizes {
 mod tests {
     use otterbase_core::catalog::{IndexSize, RelationKind, RelationSize};
 
-    use super::{Kept, List, sort};
+    use super::{Kept, List, Most, Sized, pebbles, sort};
 
-    fn size(name: &str, table: u64, indexes: &[(&str, u64)]) -> RelationSize {
+    fn size(name: &str, table: u64, indexes: &[(&str, u64)]) -> Sized {
         let index = |(name, bytes): &(&str, u64)| IndexSize {
             name: (*name).into(),
             bytes: *bytes,
         };
-        RelationSize {
+        let size = RelationSize {
             name: name.into(),
             kind: RelationKind::Table,
             estimated_rows: None,
@@ -509,6 +922,10 @@ mod tests {
             toast: Some(0),
             indexes: indexes.iter().map(|(_, bytes)| bytes).sum(),
             index_sizes: indexes.iter().map(index).collect(),
+        };
+        Sized {
+            schema: "shop".into(),
+            size,
         }
     }
 
@@ -522,12 +939,55 @@ mod tests {
         let names = |list: &List| -> Vec<String> {
             list.rows.iter().map(|row| row.values[0].text()).collect()
         };
-        let mut kept = Kept::default();
+        let mut kept = Kept {
+            schema: "shop".into(),
+            ..Kept::default()
+        };
         let mut tables = List::new(&kept, &sizes);
         assert_eq!(names(&tables), ["b", "A", "c"]);
         sort(&mut tables.rows, 0, false);
         assert_eq!(names(&tables), ["A", "b", "c"]);
         kept.indexes = true;
         assert_eq!(names(&List::new(&kept, &sizes)), ["b_2", "A_1", "b_1"]);
+        // Of a whole database, names say where they are.
+        let all = List::new(&Kept::default(), &sizes);
+        assert_eq!(names(&all), ["shop.b", "shop.A", "shop.c"]);
+    }
+
+    #[test]
+    fn a_pebble_says_what_takes_the_space() {
+        let mut sizes = vec![
+            size("views", 470, &[("views_url", 310)]),
+            size("tiny", 1, &[]),
+            size("small", 2, &[]),
+            size("log", 100, &[("log_at", 400)]),
+            size("images", 1, &[]),
+        ];
+        sizes[4].size.toast = Some(300);
+        // Its partitions are there on their own.
+        let mut parent = size("all_logs", 100, &[("log_at", 400)]);
+        parent.size.kind = RelationKind::PartitionedTable;
+        sizes.push(parent);
+        let list = List::new(&Kept::default(), &sizes);
+        let found = pebbles(&list.rows);
+        let texts = found.iter().map(|it| format!("{}: {}", it.name, it.about));
+        let texts: Vec<_> = texts.collect();
+        assert_eq!(
+            texts,
+            [
+                "shop.views: 780 bytes, of which 470 bytes rows",
+                "shop.log: 500 bytes, mostly indexes",
+                "shop.images: 301 bytes, mostly long values",
+                "2 others: 3 bytes",
+            ]
+        );
+        assert_eq!(found[3].object, None);
+        assert_eq!(found[1].most, Some(Most::Indexes));
+    }
+
+    #[test]
+    fn tabs_of_older_versions_still_open() {
+        let kept: Kept = serde_json::from_str(r#"{"schema": "shop", "indexes": true}"#).unwrap();
+        assert!(kept.schema == "shop" && kept.indexes && !kept.list);
     }
 }
