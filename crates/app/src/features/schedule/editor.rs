@@ -3,10 +3,8 @@
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
-        button::ButtonVariants as _,
-        h_flex,
-        input::{Editor, EditorState, Input, InputEvent, InputState},
+        Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex,
+        input::{Editor, EditorState, InputEvent, InputState},
         spinner::Spinner,
         v_flex,
     },
@@ -25,11 +23,11 @@ use uuid::Uuid;
 
 use super::{mail, scheduler::scheduler};
 use crate::{
-    features::transfer::parts::{self, PathEvent, PathField, Pick, hint, input, note, row},
+    features::transfer::parts::{self, PathEvent, PathField, Pick, hint, input, row},
     guard,
     schedule::Work,
     state::State,
-    ui::{self, Choice},
+    ui::{self, ActiveLook as _, Choice, Letters as _, NoteKind, size},
 };
 
 /// For tests, which can't click on what has no place on a screen.
@@ -181,20 +179,17 @@ fn open(
 ) -> Entity<JobForm> {
     let form = cx.new(|cx| JobForm::new(schedule, others, window, cx));
     let shown = form.clone();
-    let id = ui::open_dialog(window, cx, move |dialog, _, _| {
-        let submitted = shown.clone();
-        dialog
-            .title(title)
-            .w(px(1040.))
-            .overlay_closable(false)
-            .child(shown.clone())
-            .footer(ui::dialog_footer("Save"))
-            // It closes itself once everything was looked at.
-            .on_ok(move |_, window, cx| {
-                submitted.update(cx, |form, cx| form.submit(window, cx));
-                false
-            })
-    });
+    let submitted = form.clone();
+    let drawer = ui::Drawer::new(title, move |_, _| shown.clone())
+        .width(920.)
+        .stays()
+        .buttons(|_, _| ui::drawer_buttons("Save"))
+        // It closes itself once everything was looked at.
+        .on_ok(move |window, cx| {
+            submitted.update(cx, |form, cx| form.submit(window, cx));
+            false
+        });
+    let id = ui::open_drawer(drawer, window, cx);
     form.update(cx, |form, cx| {
         form.dialog = Some(id);
         form.name.update(cx, |name, cx| {
@@ -661,8 +656,8 @@ impl JobForm {
         let kind = self.kind.value(cx).unwrap_or(Kind::Daily);
         let short = |state: &Entity<InputState>, label: &'static str| {
             div()
-                .w(px(90.))
-                .child(Input::new(state).small().aria_label(label))
+                .w(size(90.))
+                .child(ui::field(state, cx).aria_label(label))
         };
         let words = match self.when(cx) {
             Ok(when) => {
@@ -679,30 +674,48 @@ impl JobForm {
             Err(problem) => problem.to_string(),
         };
         v_flex()
-            .gap_2()
-            .child(row("Runs", self.kind.field("Runs").small()))
+            .gap(size(8.))
+            .child(row("Runs", self.kind.field("Runs")))
             .when(kind == Kind::Minutes, |this| {
                 this.child(row("Minutes", short(&self.minutes, "Minutes")))
             })
             .when(kind == Kind::Weekly, |this| {
                 let days = (0..7).map(|ix| {
-                    ui::button(("day", ix))
-                        .label(&DAYS[ix][..2])
-                        .small()
-                        .outline()
-                        .selected(self.days[ix])
-                        .accessibility_label(DAYS[ix])
+                    let look = *cx.look();
+                    let is_on = self.days[ix];
+                    h_flex()
+                        .id(("day", ix))
+                        .test_support()
+                        .role(Role::CheckBox)
+                        .aria_label(DAYS[ix])
+                        .aria_toggled(is_on.into())
+                        .tab_index(0)
+                        .flex_1()
+                        .h(size(32.))
+                        .justify_center()
+                        .rounded(size(11.))
+                        .title_font()
+                        .text_size(size(12.5))
+                        .map(|day| match is_on {
+                            true => day.bg(look.accent).text_color(look.on_accent),
+                            false => day.bg(look.raised).hover(move |day| day.bg(look.chosen)),
+                        })
+                        .focus_visible(move |day| day.border_2().border_color(look.text))
+                        .child(&DAYS[ix][..2])
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.days[ix] = !this.days[ix];
                             this.error = None;
                             cx.notify();
                         }))
                 });
-                this.child(row("Days", h_flex().gap_1().children(days)))
+                this.child(row("Days", h_flex().gap(size(3.)).children(days)))
             })
             .when(kind == Kind::Monthly, |this| {
-                let hint = note("31 is always the last day", cx);
-                let day = h_flex().gap_2().child(short(&self.day, "Day")).child(hint);
+                let hint = parts::note("31 is always the last day", cx);
+                let day = h_flex()
+                    .gap(size(8.))
+                    .child(short(&self.day, "Day"))
+                    .child(hint);
                 this.child(row("Day", day))
             })
             .when(kind == Kind::Cron, |this| {
@@ -728,8 +741,9 @@ impl JobForm {
         let sends = self.mail.value(cx).flatten().is_some();
         let has_server = mail::is_set_up(cx);
         v_flex()
-            .gap_2()
-            .child(row("Send a mail", self.mail.field("Send a mail").small()))
+            .gap(size(8.))
+            .child(parts::heading("Mail").mt(size(8.)))
+            .child(row("Send", self.mail.field("Send a mail")))
             .when(sends, |this| {
                 this.child(input("To", &self.to)).child(parts::indented(
                     ui::checkbox("attach", "Attach the files")
@@ -743,9 +757,7 @@ impl JobForm {
             .when(sends && !has_server, |this| {
                 this.child(hint("No mail server is set up yet.", cx))
                     .child(parts::indented(
-                        ui::button("set-up-mail")
-                            .label("Set up mail…")
-                            .small()
+                        ui::plain_button("set-up-mail", "Set up mail…")
                             .on_click(|_, window, cx| mail::show(window, cx)),
                     ))
             })
@@ -753,16 +765,10 @@ impl JobForm {
 
     fn step_view(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let form = &self.steps[ix];
-        let theme = cx.theme();
-        let (border, radius) = (theme.border, theme.radius);
+        let look = *cx.look();
         let count = self.steps.len();
         let button = |id: &'static str, icon: IconName, label: &'static str| {
-            ui::button((id, ix))
-                .icon(icon)
-                .xsmall()
-                .ghost()
-                .tooltip(label)
-                .accessibility_label(label)
+            ui::icon_button((id, ix), icon, label, cx)
         };
         let id = form.connection(cx);
         let connections = State::global(cx).connections.read(cx);
@@ -780,20 +786,23 @@ impl JobForm {
             _ => None,
         };
         let tag = profile.and_then(|profile| ui::environment_tag(profile.environment, cx));
-        let title = match &form.sql {
-            Some(_) => "Run SQL".to_owned(),
-            None => format!("{} · {}", form.step.title(), form.step.connection_name),
+        let title = match (&form.sql, form.step.connection_name.as_str()) {
+            (Some(_), _) | (_, "") => form.step.title(),
+            (None, name) => format!("{} on {name}", form.step.title()),
+        };
+        // The order only matters if there are more.
+        let title = match count {
+            1 => title,
+            _ => format!("{}. {title}", ix + 1),
+        };
+        let icon = match form.sql {
+            Some(_) => IconName::SquareTerminal,
+            None => IconName::ArrowLeftRight,
         };
         let header = h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{}. {title}", ix + 1)),
-            )
+            .gap(size(8.))
+            .child(Icon::new(icon).size(size(17.)).text_color(look.rows))
+            .child(div().min_w_0().truncate().part_title().child(title))
             .children(tag)
             .child(div().flex_1())
             .when(count > 1, |this| {
@@ -815,7 +824,7 @@ impl JobForm {
                 )
             })
             .child(
-                button("remove", IconName::X, "Remove").on_click(cx.listener(
+                button("remove", IconName::Trash, "Remove this step").on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.steps.remove(ix);
                         this.error = None;
@@ -826,42 +835,46 @@ impl JobForm {
         v_flex()
             .id(("step", form.step.id.as_u128() as u64))
             .flex_shrink_0()
-            .p_3()
-            .gap_2()
-            .border_1()
-            .border_color(border)
-            .rounded(radius)
+            .p(size(16.))
+            .gap(size(10.))
+            .rounded(size(16.))
+            .bg(look.window)
             .child(header)
-            .children(form.step.details().map(|details| {
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(details)
-            }))
+            .children(
+                form.step
+                    .details()
+                    .map(|details| div().body().text_color(look.quiet).child(details)),
+            )
             .children(form.sql.as_ref().map(|sql| self.sql_fields(sql, cx)))
             .when(form.has_target(cx), |this| {
                 this.child(target_fields(form, ix, cx))
             })
-            .children(warning.map(|warning| note(warning, cx)))
+            .children(
+                warning.map(|warning| ui::note(NoteKind::Warning, warning, cx).bg(look.field)),
+            )
     }
 
     fn sql_fields(&self, sql: &SqlForm, cx: &App) -> Div {
         let is_text = sql.origin.value(cx).unwrap_or(Origin::Text) == Origin::Text;
         v_flex()
-            .gap_2()
-            .child(row(
-                "Connection",
-                sql.connection.field("Connection").small(),
-            ))
-            .child(row("SQL", sql.origin.field("Where the SQL is").small()))
+            .gap(size(8.))
+            .child(row("Connection", sql.connection.field("Connection")))
+            .child(row("SQL", sql.origin.field("Where the SQL is")))
             .child(match is_text {
-                true => Editor::new(&sql.text)
-                    .h(px(130.))
-                    .aria_label("SQL")
+                true => div()
+                    .rounded(size(12.))
+                    .bg(cx.look().field)
+                    .p(size(4.))
+                    .child(
+                        Editor::new(&sql.text)
+                            .bordered(false)
+                            .h(size(130.))
+                            .aria_label("SQL"),
+                    )
                     .into_any_element(),
                 false => row("SQL file", sql.file.clone()).into_any_element(),
             })
-            .child(row("Its rows", sql.result.field("Its rows").small()))
+            .child(row("Its rows", sql.result.field("Its rows")))
     }
 }
 
@@ -885,12 +898,12 @@ fn target_fields(form: &StepForm, ix: usize, cx: &mut Context<JobForm>) -> Div {
         (_, None) => "The name can have {date}, {time}, {weekday}, and more.".into(),
     };
     v_flex()
-        .gap_2()
+        .gap(size(8.))
         .child(row("File", form.target.clone()))
         .child(hint(words, cx))
         .child(parts::indented(
             h_flex()
-                .gap_2()
+                .gap(size(8.))
                 .child(
                     div().id(("keep-row", ix)).child(
                         ui::checkbox("keep", "Delete old files of this job. Keep the last")
@@ -902,9 +915,8 @@ fn target_fields(form: &StepForm, ix: usize, cx: &mut Context<JobForm>) -> Div {
                     ),
                 )
                 .child(
-                    div().w(px(64.)).child(
-                        Input::new(&form.keep)
-                            .small()
+                    div().w(size(64.)).child(
+                        ui::field(&form.keep, cx)
                             .disabled(!form.keeps)
                             .aria_label("How many files to keep"),
                     ),
@@ -987,23 +999,16 @@ async fn look(
 
 impl Render for JobForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = parts::content_height(window);
         let is_new = self.is_new_job(cx);
         let steps: Vec<_> = (0..self.steps.len())
             .map(|ix| self.step_view(ix, cx).into_any_element())
             .collect();
         let is_empty = steps.is_empty();
         let left = v_flex()
-            .id("plan")
-            .w(px(430.))
-            .h_full()
-            .flex_shrink_0()
-            .gap_2()
-            .overflow_y_scroll()
             .children(
                 self.into
                     .as_ref()
-                    .map(|into| row("Add it to", into.field("Add it to").small())),
+                    .map(|into| row("Add it to", into.field("Add it to"))),
             )
             .when(is_new, |left| {
                 left.child(input("Name", &self.name))
@@ -1013,28 +1018,26 @@ impl Render for JobForm {
             .when(!is_new, |left| {
                 left.child(hint("It runs after the steps that are there.", cx))
             });
-        let right = v_flex()
+        let steps = v_flex()
             .id("steps")
             .flex_1()
-            .min_w_0()
-            .h_full()
-            .gap_2()
+            .min_h_0()
+            .gap(size(10.))
             .overflow_y_scroll()
             .children(steps)
             .when(is_empty, |right| {
-                right.child(note(
+                right.child(ui::note(
+                    NoteKind::Info,
                     "What should it do? Add SQL here. Backups, exports, and imports come from \
-                     their own dialogs, with the button “Schedule…”.",
+                     their own forms, with the button “Schedule…”.",
                     cx,
                 ))
             })
             .when(is_new, |right| {
                 right.child(
                     h_flex().flex_shrink_0().child(
-                        ui::button("add-sql")
+                        ui::plain_button("add-sql", "Add SQL")
                             .icon(IconName::Plus)
-                            .label("Add SQL")
-                            .small()
                             .on_click(cx.listener(|this, _, window, cx| this.add_sql(window, cx))),
                     ),
                 )
@@ -1049,25 +1052,19 @@ impl Render for JobForm {
                         })),
                 )
             });
-        let status = match self.checking.is_some() {
-            true => h_flex()
-                .min_h(px(22.))
-                .gap_2()
-                .text_sm()
-                .child(Spinner::new().small())
-                .child("Looking at what it does…"),
-            false => parts::problem(self.error.clone(), cx),
-        };
-        v_flex()
-            .gap_3()
-            .child(
-                h_flex()
-                    .h(height)
-                    .gap_5()
-                    .items_start()
-                    .child(left)
-                    .child(right),
-            )
-            .child(status)
+        let right = v_flex()
+            .child(steps)
+            .when(self.checking.is_some(), |right| {
+                right.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .min_h(size(22.))
+                        .gap(size(8.))
+                        .body()
+                        .child(Spinner::new().small())
+                        .child("Looking at what it does…"),
+                )
+            });
+        parts::two_columns(370., left, right, self.error.clone(), window, cx)
     }
 }

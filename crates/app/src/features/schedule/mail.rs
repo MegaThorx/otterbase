@@ -3,7 +3,7 @@
 use gpui_kit::{
     component::{
         Disableable as _, Sizable as _, WindowExt as _, h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         setting::{NumberFieldOptions, SettingField, SettingItem},
         spinner::Spinner,
         v_flex,
@@ -21,7 +21,7 @@ use crate::{
     registry::{Registry, Setting, SettingRow, number},
     schedule::{MAIL_LIMIT, MAIL_LIMIT_DEFAULT, MAIL_SERVER},
     state::State,
-    ui::{self, Choice},
+    ui::{self, Choice, Letters as _, size},
 };
 
 static SERVER: Setting<Option<MailServer>> = Setting::new(MAIL_SERVER, None);
@@ -32,10 +32,7 @@ pub fn register(registry: &mut Registry) {
         let field = SettingField::render(|_, _, cx| {
             let server = SERVER.get(cx);
             let label = server.map_or("Set up…".to_owned(), |server| format!("{}…", server.host));
-            ui::button("mail-server")
-                .label(label)
-                .small()
-                .on_click(|_, window, cx| show(window, cx))
+            ui::plain_button("mail-server", label).on_click(|_, window, cx| show(window, cx))
         });
         SettingItem::new("Mail server", field).description(
             "Scheduled jobs send their results through it. Without one, nothing is ever sent.",
@@ -308,16 +305,16 @@ impl Render for MailForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_open = self.security.value(cx) == Some(MailSecurity::None);
         let has_user = parts::text(&self.user, cx).is_some();
-        let password = Input::new(&self.password).small().aria_label("Password");
+        let password = ui::field(&self.password, cx).aria_label("Password");
         let status = match (&self.sent, self.working.is_some()) {
-            (_, true) => h_flex().min_h(px(22.)).child(Spinner::new().small()),
-            (Some(sent), _) => h_flex().min_h(px(22.)).text_sm().child(sent.clone()),
+            (_, true) => h_flex().min_h(size(22.)).child(Spinner::new().small()),
+            (Some(sent), _) => h_flex().min_h(size(22.)).body().child(sent.clone()),
             _ => parts::problem(self.error.clone(), cx),
         };
         v_flex()
-            .gap_2()
+            .gap(size(8.))
             .child(input("Server", &self.host))
-            .child(row("Encryption", self.security.field("Encryption").small()))
+            .child(row("Encryption", self.security.field("Encryption")))
             .when(is_open, |this| {
                 this.child(hint("Everybody on the way can read these mails.", cx))
             })
@@ -336,16 +333,14 @@ impl Render for MailForm {
             .child(row(
                 "Test",
                 h_flex()
-                    .gap_2()
+                    .gap(size(8.))
                     .child(
                         div()
                             .flex_1()
-                            .child(Input::new(&self.to).small().aria_label("Test mail to")),
+                            .child(ui::field(&self.to, cx).aria_label("Test mail to")),
                     )
                     .child(
-                        ui::button("test-mail")
-                            .label("Send a test mail")
-                            .small()
+                        ui::plain_button("test-mail", "Send a test mail")
                             .disabled(self.working.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
                     ),
