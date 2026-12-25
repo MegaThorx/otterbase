@@ -7,11 +7,11 @@
 
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Sizable as _, WindowExt as _,
+        ActiveTheme as _, WindowExt as _,
         checkbox::Checkbox,
         dialog::DialogId,
         h_flex,
-        input::{Input, InputEvent, InputState, Rope},
+        input::{InputEvent, InputState, Rope},
         v_flex,
     },
     prelude::*,
@@ -35,7 +35,7 @@ use crate::{
     registry::{Registry, TreeAction, TreeNode},
     shell,
     state::{State, notices},
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, NoteKind, size},
 };
 
 pub fn register(registry: &mut Registry) {
@@ -107,7 +107,11 @@ pub(super) fn start(
         );
         return None;
     };
-    let title = format!("Rename {}", object.short_name());
+    let title = format!(
+        "Rename the {} “{}”",
+        object.kind.label(),
+        object.short_name()
+    );
     let form = cx.new(|cx| Rename::new(open, object, window, cx));
     let name = form.read(cx).name.clone();
     let shown = form.clone();
@@ -115,7 +119,7 @@ pub(super) fn start(
         let form = shown.clone();
         dialog
             .title(title.clone())
-            .w(px(760.))
+            .w(px(680.))
             .child(
                 div()
                     .id("rename-form")
@@ -597,16 +601,16 @@ impl Rename {
         chosen: &[bool],
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (muted, mono) = (theme.muted_foreground, theme.mono_font_family.clone());
-        let mark = theme.selection;
+        let look = *cx.look();
+        let mono = cx.theme().mono_font_family.clone();
         let rows = places.iter().zip(chosen).enumerate();
         let rows = rows.map(|(ix, (place, chosen))| {
             let kind = if in_tab { "tab" } else { "routine" };
             let label = format!("{title}, line {}: {}", place.line, place.text);
             h_flex()
-                .gap_2()
-                .text_xs()
+                .gap(size(8.))
+                .min_h(size(24.))
+                .small_text()
                 .child(
                     Checkbox::new(SharedString::from(format!("{kind}-{group}-{ix}")))
                         .accessibility_label(SharedString::from(label))
@@ -624,9 +628,9 @@ impl Rename {
                 )
                 .child(
                     div()
-                        .w(px(52.))
+                        .w(size(56.))
                         .flex_shrink_0()
-                        .text_color(muted)
+                        .text_color(look.quiet)
                         .child(format!("line {}", place.line)),
                 )
                 .child(
@@ -638,7 +642,8 @@ impl Rename {
                         .child(StyledText::new(place.text.clone()).with_highlights([(
                             place.mark.clone(),
                             HighlightStyle {
-                                background_color: Some(mark),
+                                color: Some(look.text),
+                                background_color: Some(look.changed),
                                 ..Default::default()
                             },
                         )])),
@@ -647,22 +652,31 @@ impl Rename {
                     this.child(
                         div()
                             .flex_shrink_0()
-                            .text_color(muted)
+                            .text_color(look.quiet)
                             .child("may mean something else"),
                     )
                 })
         });
         v_flex()
-            .gap_1()
-            .child(div().text_sm().child(title.clone()))
+            .px(size(12.))
+            .py(size(10.))
+            .gap(size(2.))
+            .rounded(size(12.))
+            .bg(look.window)
+            .child(
+                div()
+                    .body()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.clone()),
+            )
             .children(rows)
     }
 }
 
 impl Render for Rename {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let note = |text: SharedString| div().text_sm().text_color(muted).child(text);
+        let quiet = cx.look().quiet;
+        let note = |text: SharedString| div().body().text_color(quiet).child(text);
         let mut groups = Vec::new();
         for (ix, one) in self.routines.iter().enumerate() {
             let title = title_of(&one.what.object).into();
@@ -686,8 +700,10 @@ impl Render for Rename {
                 };
                 note(none.into()).into_any_element()
             }
-            Search::Done => v_flex().gap_3().children(groups).into_any_element(),
+            Search::Done => v_flex().gap(size(8.)).children(groups).into_any_element(),
         };
+        let runner = self.runner.read(cx);
+        let has_news = runner.is_running() || runner.error().is_some();
         let statements = self.statements(cx);
         let mut unseen = String::from(match self.ddl {
             None => {
@@ -723,24 +739,26 @@ impl Render for Rename {
             ui::banner(text, false, cx)
         });
         v_flex()
-            .gap_3()
-            .child(Input::new(&self.name).aria_label("New name"))
+            .gap(size(14.))
+            // For the ring around the field with the focus.
+            .p(px(4.))
+            .child(ui::form_row(
+                "New name",
+                ui::field(&self.name, cx).aria_label("New name"),
+                cx,
+            ))
             .children(self.problem.clone().map(|why| ui::banner(why, true, cx)))
-            .child(self.runner.clone())
+            .when(has_news, |this| this.child(self.runner.clone()))
             .when(self.rest.is_some(), |this| {
                 this.child(
                     h_flex()
-                        .gap_2()
+                        .gap(size(8.))
                         .child(note("The other steps are still to do.".into()))
-                        .child(
-                            ui::button("rest")
-                                .label("Open them in a tab")
-                                .small()
-                                .outline()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_rest(window, cx);
-                                })),
-                        ),
+                        .child(ui::plain_button("rest", "Open them in a tab").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.open_rest(window, cx);
+                            }),
+                        )),
                 )
             })
             .children(unread)
@@ -761,7 +779,7 @@ impl Render for Rename {
                 this.child(note(together.into()))
                     .child(ui::code_block(sql.into(), cx))
             })
-            .child(note(unseen.into()))
+            .child(ui::note(NoteKind::Info, unseen, cx))
     }
 }
 
