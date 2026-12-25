@@ -89,7 +89,7 @@ fn shapes_and_rows_are_selected_together(cx: &mut TestAppContext) {
     let grid = run(
         &mut app,
         id,
-        "select * from (values
+        "select *, id > 2 as late from (values
             (1, 'a', st_setsrid(st_makepoint(10, 47), 4326)),
             (2, 'b', st_transform(st_setsrid(st_makepoint(14, 48), 4326), 3857)),
             (3, 'a', null),
@@ -136,6 +136,9 @@ fn shapes_and_rows_are_selected_together(cx: &mut TestAppContext) {
             (&[0, 1, 0, 1][..], &["a".into(), "b".into()][..])
         );
     });
+    // As the grid writes them.
+    app.update(|_, cx| map.update(cx, |map, cx| map.color_by("late", cx)));
+    app.wait(|_, cx| map.read(cx).colors().labels == ["false", "true"]);
     filter(&mut app, &grid, "2");
     app.wait(|_, cx| {
         let map = map.read(cx);

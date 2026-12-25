@@ -276,6 +276,11 @@ pub fn color(shapes: &Arc<Shapes>, column: Option<usize>) -> Colors {
     };
     let is_number = shapes.model.category(column) == otterbase_core::TypeCategory::Number;
     let rows = shapes.rows.iter();
-    let values = rows.map(|row| shapes.model.cell(*row, column).text());
+    let is_boolean = shapes.model.category(column) == otterbase_core::TypeCategory::Boolean;
+    let values = rows.map(|row| match shapes.model.cell(*row, column).text() {
+        Some("t") if is_boolean => Some("true"),
+        Some("f") if is_boolean => Some("false"),
+        value => value,
+    });
     colors(values, is_number)
 }
