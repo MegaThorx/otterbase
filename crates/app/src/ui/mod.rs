@@ -47,7 +47,6 @@ pub use frame::{
     bar, card, field, form_row, gap, list_head, list_row, round_corners, search_field,
 };
 pub use grid::ResultGrid;
-#[cfg(test)]
 pub use look::contrast;
 pub use look::{ActiveLook, BASE, CODE_FONT, Letters, Look, TEXT_FONT, load_fonts, size};
 pub use marks::{Tone, icon_color, keys, keys_of, tag};
