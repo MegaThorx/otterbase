@@ -3,10 +3,7 @@
 use std::{path::PathBuf, rc::Rc};
 
 use gpui_kit::{
-    assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::ButtonVariants as _,
         dialog::DialogAction,
         h_flex,
         input::{Editor, EditorState},
@@ -24,7 +21,7 @@ use crate::{
         run,
     },
     state::State,
-    ui,
+    ui::{self, ActiveLook as _, NoteKind, size},
 };
 
 type Save = Rc<dyn Fn(Saving, &mut App)>;
@@ -94,7 +91,9 @@ pub fn ask_file(ask: AskFile, window: &mut Window, cx: &mut App) {
             .overlay_closable(false)
             .child(form.clone())
             .footer(match can_repeat {
-                true => run::footer("Save", move |cx| repeated.update(cx, FileForm::submit)),
+                true => ui::dialog_footer("Save").left(run::schedule_button(move |cx| {
+                    repeated.update(cx, FileForm::submit)
+                })),
                 false => ui::dialog_footer("Save"),
             })
             .on_ok(move |_, _, cx| submitted.update(cx, FileForm::submit))
@@ -149,7 +148,7 @@ impl FileForm {
 impl Render for FileForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
-            .gap_3()
+            .gap(size(12.))
             .child(parts::note(self.ask.note, cx))
             .child(parts::row("File", self.path.clone()))
             .when(self.exists, |form| {
@@ -225,25 +224,18 @@ fn open_review(
         .map(|p| p.environment);
     let yes = Rc::new(yes);
     ui::open_dialog(window, cx, move |dialog, _, cx| {
-        let theme = cx.theme();
+        let look = *cx.look();
         let yes = yes.clone();
-        let button = ui::button("ok")
-            .label(review.ok)
-            .map(|button| match review.is_serious {
-                true => button.danger(),
-                false => button.primary(),
-            });
+        let button = match review.is_serious {
+            true => ui::danger_button("ok", review.ok),
+            false => ui::primary_button("ok", review.ok),
+        };
         let lines = review.lines.iter().map(|(is_warning, text)| {
-            let (icon, color) = match is_warning {
-                true => (IconName::TriangleAlert, theme.warning),
-                false => (IconName::Info, theme.muted_foreground),
+            let kind = match is_warning {
+                true => NoteKind::Warning,
+                false => NoteKind::Info,
             };
-            h_flex()
-                .gap_2()
-                .items_start()
-                .text_sm()
-                .child(Icon::new(icon).small().mt_0p5().text_color(color))
-                .child(div().flex_1().min_w_0().child(text.clone()))
+            ui::note(kind, text.clone(), cx)
         });
         dialog
             .title(review.title.clone())
@@ -251,7 +243,7 @@ fn open_review(
             .overlay_closable(false)
             .child(
                 v_flex()
-                    .gap_3()
+                    .gap(size(12.))
                     .children(
                         environment
                             .and_then(|environment| ui::environment_tag(environment, cx))
@@ -260,17 +252,17 @@ fn open_review(
                     .child(
                         v_flex()
                             .id("lines")
-                            .max_h(px(180.))
+                            .max_h(size(220.))
                             .overflow_y_scroll()
-                            .gap_1()
+                            .gap(size(6.))
                             .children(lines),
                     )
                     .child(
                         div()
-                            .h(px(300.))
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded(theme.radius)
+                            .h(size(300.))
+                            .p(size(6.))
+                            .rounded(size(12.))
+                            .bg(look.field)
                             .overflow_hidden()
                             .child(
                                 Editor::new(&editor)

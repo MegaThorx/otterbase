@@ -188,12 +188,6 @@ struct Scheduled;
 
 impl Global for Scheduled {}
 
-/// The buttons of a dialog whose `submit` ends in [`run`]. One of them puts
-/// the same job on a schedule.
-pub fn footer(ok: &'static str, submit: impl Fn(&mut App) -> bool + 'static) -> ui::Footer {
-    ui::dialog_footer(ok).left(schedule_button(submit))
-}
-
 /// Puts the job of a form on a schedule instead of running it. Goes to the
 /// bottom left.
 pub fn schedule_button(submit: impl Fn(&mut App) -> bool + 'static) -> impl IntoElement {
