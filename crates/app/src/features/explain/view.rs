@@ -111,10 +111,8 @@ impl Document for PlanView {
     }
 
     fn title(&self, _: &App) -> SharedString {
-        let statement = self.explained.as_ref().map(|explained| {
-            let line = query::one_line(&explained.statement);
-            line.chars().take(24).collect::<String>()
-        });
+        let explained = self.explained.as_ref();
+        let statement = explained.map(|explained| query::beginning(&explained.statement));
         match statement {
             Some(statement) => format!("Plan: {statement}").into(),
             None => "Plan".into(),

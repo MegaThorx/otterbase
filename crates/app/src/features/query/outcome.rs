@@ -1036,6 +1036,11 @@ pub fn one_line(text: &str) -> String {
     short(&words.join(" "), 200)
 }
 
+/// The beginning of a statement, for the name of a tab.
+pub fn beginning(text: &str) -> String {
+    short(&one_line(text), 24)
+}
+
 fn short(text: &str, chars: usize) -> String {
     match text.char_indices().nth(chars) {
         Some((end, _)) => format!("{}…", &text[..end]),

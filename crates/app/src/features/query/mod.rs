@@ -28,7 +28,7 @@ use otterbase_core::sql::format::KeywordCase;
 use uuid::Uuid;
 
 pub use editor::QueryEditor;
-pub use outcome::one_line;
+pub use outcome::{beginning, one_line};
 pub use prepare::What;
 
 use crate::{

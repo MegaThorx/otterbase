@@ -91,10 +91,10 @@ impl Document for ChartDocument {
     }
 
     fn title(&self, _: &App) -> SharedString {
-        let line = query::one_line(&self.sql);
-        match line.is_empty() {
+        let statement = query::beginning(&self.sql);
+        match statement.is_empty() {
             true => "Chart".into(),
-            false => format!("Chart: {}", line.chars().take(24).collect::<String>()).into(),
+            false => format!("Chart: {statement}").into(),
         }
     }
 
