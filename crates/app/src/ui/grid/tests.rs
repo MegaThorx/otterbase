@@ -627,6 +627,13 @@ fn the_server_filters_sorts_and_groups(cx: &mut TestAppContext) {
         t.app.update(|_, cx| table.read(cx).count_text(cx).unwrap())
     };
     assert_eq!(count(&mut t), "2 rows meet the filter");
+    // The line about the rows says so already.
+    assert!(t.status().starts_with("2 rows in"), "{}", t.status());
+    let note = t.app.update(|_, cx| {
+        let table = shell::active::<TableData>(cx).unwrap();
+        table.read(cx).count_note(cx)
+    });
+    assert_eq!(note, None);
 
     // Changes are only dropped if the user says so.
     t.set(0, 1, "mine");

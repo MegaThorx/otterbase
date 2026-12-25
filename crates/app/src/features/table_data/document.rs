@@ -58,6 +58,9 @@ pub(super) fn saved(connection: Uuid, table: ObjectName, filter: Filter) -> Save
     }
 }
 
+/// Follows the number of rows that a filter lets through.
+const MEET: &str = " meet the filter";
+
 enum Count {
     Unknown,
     /// Dropping it stops the server as well.
@@ -507,6 +510,9 @@ impl TableData {
         let is_whole = self.place.filter.is_empty();
         let number = |count: u64| ui::count(count as usize, "row", "rows");
         match &self.count {
+            Count::Unknown if is_whole && self.all_rows(cx).is_some() => {
+                self.all_rows(cx).map(|rows| number(rows as u64))
+            }
             Count::Unknown => self
                 .details
                 .as_ref()
@@ -517,9 +523,21 @@ impl TableData {
                 .map(|count| format!("About {}", number(count))),
             Count::Running(_) => Some("Counting…".into()),
             Count::Exact(count) if is_whole => Some(number(*count)),
-            Count::Exact(count) => Some(format!("{} meet the filter", number(*count))),
+            Count::Exact(count) => Some(format!("{}{MEET}", number(*count))),
             Count::Failed(message) => Some(message.to_string()),
         }
+    }
+
+    fn all_rows(&self, cx: &App) -> Option<usize> {
+        self.results.read(cx).all_rows(cx)
+    }
+
+    /// The same, unless the line about the rows says the number already.
+    pub fn count_note(&self, cx: &App) -> Option<String> {
+        let text = self.count_text(cx)?;
+        let rows = text.strip_suffix(MEET).unwrap_or(&text);
+        let status = self.results.read(cx).grid.read(cx).status();
+        (!status.starts_with(rows)).then_some(text)
     }
 
     /// Whether rows are on their way.
@@ -531,7 +549,7 @@ impl TableData {
         let look = *cx.look();
         let is_busy = self.is_busy(cx);
         let grid = self.results.read(cx).grid.clone();
-        let (count, note) = (self.count_text(cx), grid.read(cx).note(cx));
+        let (count, note) = (self.count_note(cx), grid.read(cx).note(cx));
         let this = cx.weak_entity();
         let more = move |cx: &App| {
             let is_counting = this

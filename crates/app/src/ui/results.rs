@@ -30,6 +30,8 @@ pub struct Results {
     sql: String,
     load: Option<TableLoad>,
     is_table: bool,
+    /// The server had no more rows than those that are here.
+    is_complete: bool,
 }
 
 /// The rows of one table, asked for by the app.
@@ -79,6 +81,7 @@ impl Results {
             sql: String::new(),
             load: None,
             is_table: on_server,
+            is_complete: false,
         }
     }
 
@@ -108,6 +111,11 @@ impl Results {
     }
 
     #[allow(dead_code, reason = "for views with a single result")]
+    /// How many rows there are, if all of them are here.
+    pub fn all_rows(&self, cx: &App) -> Option<usize> {
+        self.is_complete.then(|| self.grid.read(cx).loaded(cx))
+    }
+
     pub fn is_running(&self) -> bool {
         self.query.is_some()
     }
@@ -305,6 +313,7 @@ impl Results {
                     ),
                     None => count(done.rows as usize, "row", "rows"),
                 };
+                self.is_complete = done.cut_off.is_none();
                 self.set_status(status, cx);
                 self.table
                     .update(cx, |table, _| table.delegate_mut().set_more(None));
