@@ -146,7 +146,9 @@ jobs:
           log=$RUNNER_TEMP/tests.log
           [ -f "$log" ] || exit 0
           tr -d '\r' <"$log" | awk '
-            / Running / { name = $2 == "unittests" ? $4 : $2 }
+            { gsub(/\033\[[0-9;]*m/, "") }
+            / Running / { name = $2 == "unittests" ? $4 : $2
+              sub(/.*[\\\/]/, "", name); sub(/\)$/, "", name) }
             / Doc-tests / { name = $0 }
             /finished in [0-9.]+s$/ { time = $NF; sub("s", "", time)
               if (time + 0 > 20) print int(time) " s: " name }' |
