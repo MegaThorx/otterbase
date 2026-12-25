@@ -67,7 +67,6 @@ pub fn open(connection: Uuid, schema: &str, window: &mut Window, cx: &mut App) {
 /// The sizes of all schemas, as a part of another page. It has no bar of its
 /// own kind of page around it, but a line with its title and how it is shown.
 /// [`Sizes::refresh`] reads them again.
-#[allow(dead_code, reason = "for the page of the server")]
 pub fn embedded(connection: Uuid, window: &mut Window, cx: &mut App) -> Entity<Sizes> {
     let saved = Saved {
         connection: Some(connection),

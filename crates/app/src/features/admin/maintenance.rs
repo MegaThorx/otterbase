@@ -22,12 +22,15 @@ use uuid::Uuid;
 
 use super::{Administration, actions::age, poll::Poll, server::Server};
 use crate::{
-    features::{query, sizes},
+    features::{
+        query,
+        sizes::{self, Sizes},
+    },
     guard, shell,
     state::{State, jobs, notices},
     ui::{
         self, ActiveLook as _, Letters as _, NoteKind, Record, RecordColumn, RecordTable,
-        RecordTableExt as _, Scene, menus::Entry, record_table, record_view, size,
+        RecordTableExt as _, menus::Entry, record_table, record_view, size,
     },
 };
 
@@ -43,7 +46,8 @@ pub struct Maintenance {
     is_standby: bool,
     /// Every table that this user may look after.
     all: Rc<Vec<ObjectName>>,
-    schemas: Vec<String>,
+    /// There once somebody looked at them.
+    sizes: Option<Entity<Sizes>>,
     health: Vec<TableHealth>,
     /// The tables with a check, by their keys.
     picked: HashSet<u64>,
@@ -274,7 +278,7 @@ impl Maintenance {
             counts_uses: true,
             is_standby: false,
             all: Rc::default(),
-            schemas: Vec::new(),
+            sizes: None,
             health: Vec::new(),
             picked: HashSet::new(),
             tables,
@@ -285,6 +289,9 @@ impl Maintenance {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.poll.restart();
+        if let Some(sizes) = &self.sizes {
+            sizes.update(cx, |sizes, cx| sizes.refresh(cx));
+        }
         cx.notify();
     }
 
@@ -308,10 +315,6 @@ impl Maintenance {
             hidden.push("Wasted, about");
         }
         self.tables.hide(&hidden, cx);
-        let schemas = tables.iter().map(|table| table.name.schema.clone());
-        self.schemas = schemas.collect();
-        self.schemas.sort_unstable();
-        self.schemas.dedup();
         self.health = tables;
         self.fill(cx);
         let mut hidden = Vec::new();
@@ -416,9 +419,12 @@ impl Maintenance {
             "maintenance-view",
             Kind::ALL.map(Kind::title),
             Kind::ALL.iter().position(|other| *other == kind),
-            move |ix, _, cx| {
+            move |ix, window, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.kind = Kind::ALL[ix];
+                    if this.kind == Kind::Sizes && this.sizes.is_none() {
+                        this.sizes = Some(sizes::embedded(id, window, cx));
+                    }
                     cx.notify();
                 });
             },
@@ -484,27 +490,6 @@ impl Maintenance {
             },
             cx,
         ))
-    }
-
-    /// The place of the sizes. Once `features/sizes.rs` can be put into
-    /// another page, its view belongs here instead of the buttons that open
-    /// its own tab.
-    fn sizes(&self, cx: &App) -> AnyElement {
-        let id = self.server.read(cx).id;
-        let schemas = self.schemas.iter().take(12).cloned().enumerate();
-        ui::empty(
-            Scene::Float,
-            "Where the space goes",
-            match self.schemas.is_empty() {
-                true => "This database has no tables.",
-                false => "See how large the tables and indexes of a schema are.",
-            },
-        )
-        .children(schemas.map(|(ix, schema)| {
-            ui::plain_button(("schema", ix), schema.clone())
-                .on_click(move |_, window, cx| sizes::open(id, &schema, window, cx))
-        }))
-        .into_any_element()
     }
 }
 
@@ -1038,7 +1023,7 @@ impl Render for Maintenance {
                     .when(has_read, |this| match self.kind {
                         Kind::Tables => this.child(record_view(&self.tables, "Tables")),
                         Kind::Indexes => this.child(record_view(&self.indexes, "Indexes")),
-                        Kind::Sizes => this.child(self.sizes(cx)),
+                        Kind::Sizes => this.children(self.sizes.clone()),
                     }),
             )
             .when(self.kind != Kind::Sizes, |this| {

@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{Entity, TestAppContext, component::WindowExt as _, test::TestWindowExt as _};
 use otterbase_core::{
     ConnectionProfile, Environment, LogEntry, Origin, Session, TransactionState,
@@ -853,6 +854,35 @@ fn the_waiting_are_a_view_of_the_sessions(cx: &mut TestAppContext) {
     assert_eq!(section(&mut setup), Section::Sessions);
     let tabs = setup.app.update(|_, cx| shell::contents(cx).len());
     assert_eq!(tabs, 1);
+}
+
+#[gpui_kit::test]
+fn sizes_are_a_part_of_maintenance(cx: &mut TestAppContext) {
+    let Some(mut setup) = Setup::start(cx) else {
+        return;
+    };
+    let tab = setup.open(Section::Maintenance);
+    setup.wait_for_more_reads(0);
+    assert!(
+        setup
+            .app
+            .update(|window, _| window.try_find_by_label("Pebbles").is_none())
+    );
+    setup.app.click_label_in("maintenance-view", "Sizes");
+    setup
+        .app
+        .wait(|window, _| window.try_find_by_label("Pebbles").is_some());
+    // It is still the same page, and comes back as it was.
+    let tabs = setup.app.update(|_, cx| shell::contents(cx).len());
+    assert_eq!(tabs, 1);
+    assert_eq!(
+        setup.app.update(|_, cx| tab.read(cx).section),
+        Section::Maintenance
+    );
+    setup.app.click_label_in("maintenance-view", "Tables");
+    setup
+        .app
+        .wait(|window, _| window.try_find_by_label("Pebbles").is_none());
 }
 
 #[gpui_kit::test]
