@@ -5,7 +5,7 @@ use gpui_kit::{
     base::TestSupportExt as _,
     component::{
         h_flex,
-        scroll::{ScrollableElement as _, ScrollbarAxis},
+        scroll::{Scrollbar, ScrollbarMode},
         v_flex,
     },
     prelude::*,
@@ -165,7 +165,13 @@ impl ActivityView {
             .relative()
             .size_full()
             .child(drawing)
-            .scrollbar(&self.scroll, ScrollbarAxis::Both)
+            // Stays in view, as a cut-off card alone is easy to overlook.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(Scrollbar::new(&self.scroll).mode(ScrollbarMode::Always)),
+            )
             .into_any_element()
     }
 
