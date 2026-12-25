@@ -396,7 +396,7 @@ fn add_button(node: &TreeNode, cx: &App) -> Option<AnyElement> {
     let mut makes = actions.filter(|it| it.group == MAKES && (it.applies)(node, cx));
     let first = *makes.next()?;
     let button = |title: SharedString| {
-        ui::icon_button("add", IconName::Plus, title, cx)
+        ui::icon_button("add-to-group", IconName::Plus, title, cx)
             .xsmall()
             .size(size(22.))
     };
