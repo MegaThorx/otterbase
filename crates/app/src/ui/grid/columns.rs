@@ -3,17 +3,13 @@
 use std::cell::Cell;
 
 use gpui_kit::{
-    component::{
-        ActiveTheme as _,
-        input::{Input, InputState},
-        v_flex,
-    },
+    component::{input::InputState, v_flex},
     prelude::*,
     *,
 };
 
 use super::{GridEvent, GridView};
-use crate::ui;
+use crate::ui::{self, ActiveLook as _, Letters as _};
 
 /// Measuring text takes time, and few people see more columns at first.
 const FITTED_COLUMNS: usize = 40;
@@ -128,14 +124,9 @@ impl GridView {
                 .w(px(360.))
                 .child(
                     v_flex()
-                        .gap_2()
-                        .child(Input::new(&number).aria_label("Row number"))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(hint),
-                        ),
+                        .gap(ui::size(8.))
+                        .child(ui::field(&number, cx).aria_label("Row number"))
+                        .child(div().small_text().text_color(cx.look().quiet).child(hint)),
                 )
                 .footer(ui::dialog_footer("Go"))
                 .on_ok(move |_, window, cx| {
