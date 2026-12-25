@@ -83,7 +83,7 @@ struct TableRow {
 }
 
 fn stored(bytes: Option<f64>) -> String {
-    bytes.map_or_else(|| "locked".into(), |bytes| Unit::Bytes.exact(bytes))
+    bytes.map_or_else(|| "locked".into(), |bytes| ui::bytes(bytes.max(0.) as u64))
 }
 
 fn ago(seconds: Option<f64>) -> String {
@@ -214,7 +214,7 @@ impl Record for IndexHealth {
             RecordColumn::new("Size", 90., |index: &Self| {
                 index
                     .bytes
-                    .map_or_else(|| "unknown".into(), |bytes| Unit::Bytes.exact(bytes))
+                    .map_or_else(|| "unknown".into(), |bytes| ui::bytes(bytes.max(0.) as u64))
             })
             .number(|index| index.bytes),
             RecordColumn::new("Uses", 100., |index: &Self| {
