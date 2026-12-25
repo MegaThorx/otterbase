@@ -97,7 +97,7 @@ jobs:
         env:
           AWS_LC_SYS_PREBUILT_NASM: 1
 
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
         env:
           AWS_LC_SYS_PREBUILT_NASM: 1
           # The real launchd and Task Scheduler, on a computer that is thrown away.
