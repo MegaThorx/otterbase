@@ -179,7 +179,10 @@ pub fn paint(
         camera,
         middle: bounds.center(),
     };
-    paint_dots(bounds, brush.at(diagram::Point::default()), window, cx);
+    // Hundreds of tables on top of them would take half as long again.
+    if camera.scale > 0.25 {
+        paint_dots(bounds, brush.at(diagram::Point::default()), window, cx);
+    }
     let heads = Heads::new(cx);
     let is_marked = |ix: usize| {
         let link = &drawing.graph.links[ix];
