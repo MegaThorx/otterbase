@@ -7,6 +7,8 @@ use gpui_kit::{
     *,
 };
 
+use super::{ActiveLook as _, size};
+
 /// One of a few values, picked from a list.
 pub struct Choice<T: Clone + PartialEq + 'static>(Entity<SelectState<Vec<Item<T>>>>);
 
@@ -76,7 +78,41 @@ impl<T: Clone + PartialEq + 'static> Choice<T> {
         });
     }
 
-    pub fn field(&self, label: &'static str) -> Select<Vec<Item<T>>> {
-        Select::new(&self.0).accessibility_label(label)
+    pub fn field(&self, label: &'static str) -> ChoiceField<T> {
+        ChoiceField(Select::new(&self.0).accessibility_label(label))
+    }
+}
+
+/// The toolkit's field, which doesn't show that the mouse is over it.
+#[derive(IntoElement)]
+pub struct ChoiceField<T: Clone + PartialEq + 'static>(Select<Vec<Item<T>>>);
+
+impl<T: Clone + PartialEq + 'static> Styled for ChoiceField<T> {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.0.style()
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> RenderOnce for ChoiceField<T> {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        const GROUP: &str = "choice";
+        let line = cx.look().accent;
+        let mut edge = div().w_full();
+        edge.style().refine(self.0.style());
+        div()
+            .group(GROUP)
+            .relative()
+            .size_full()
+            .child(self.0)
+            .child(
+                edge.absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .rounded(size(10.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .group_hover(GROUP, |this| this.border_color(line.opacity(0.6))),
+            )
     }
 }

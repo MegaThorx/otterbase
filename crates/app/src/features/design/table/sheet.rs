@@ -75,6 +75,18 @@ impl Sheet {
         }
     }
 
+    /// Adds something, and shows it.
+    pub fn add(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.form.update(cx, |form, cx| {
+            form.model.page = page;
+            form.refresh(window, cx);
+            add(form, page, window, cx);
+            form.model.selected
+        });
+        self.scroll_to(at);
+        cx.notify();
+    }
+
     pub fn scroll_to(&self, row: usize) {
         self.scroll.scroll_to_item(row, ScrollStrategy::Center);
     }
@@ -138,12 +150,7 @@ impl Sheet {
             .child(
                 button("add", IconName::Plus, format!("Add {}", page.one())).on_click(
                     move |_, window, cx| {
-                        added.update(cx, |form, cx| {
-                            // Each one is a change of its own.
-                            let id = format!("add {}", form.model.rows(page).len());
-                            form.change(id, window, cx, |model| model.add(page));
-                            focus_name(form, window, cx);
-                        });
+                        added.update(cx, |form, cx| add(form, page, window, cx));
                     },
                 ),
             )
@@ -427,7 +434,10 @@ impl Sheet {
             Page::Table => view.child(details.w(size(640.)).max_w_full()),
             _ => view.child(self.list(cx)).child(
                 details
-                    .w(size(DETAILS))
+                    // The list needs the room more in a small window.
+                    .w(relative(0.34))
+                    .min_w(size(DETAILS * 0.7))
+                    .max_w(size(DETAILS))
                     .flex_shrink_0()
                     .border_l_1()
                     .border_color(cx.look().line),
@@ -452,6 +462,13 @@ fn short_type(name: &str) -> String {
         .replace("time with time zone", "timetz")
         .replace("time without time zone", "time")
         .replace("character varying", "varchar")
+}
+
+fn add(form: &mut Form<Model>, page: Page, window: &mut Window, cx: &mut Context<Form<Model>>) {
+    // Each one is a change of its own.
+    let id = format!("add {}", form.model.rows(page).len());
+    form.change(id, window, cx, |model| model.add(page));
+    focus_name(form, window, cx);
 }
 
 /// So that one can go on typing after something was added.

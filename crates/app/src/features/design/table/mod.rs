@@ -65,6 +65,26 @@ pub fn open_part(connection: Uuid, part: &ObjectRef, window: &mut Window, cx: &m
     });
 }
 
+/// The same with one more column, index, or whatever is on this page.
+pub fn add_part(
+    connection: Uuid,
+    table: &ObjectName,
+    page: Page,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let tab = open(connection, table.clone(), window, cx);
+    // After the menu it came from has given the focus back.
+    window.defer(cx, move |window, cx| {
+        window.defer(cx, move |window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.adding = Some(page);
+                tab.add_wanted(window, cx);
+            });
+        });
+    });
+}
+
 /// A designer for a new table.
 pub fn create(
     connection: Uuid,
@@ -134,6 +154,8 @@ pub struct TableDesigner {
     save_next: bool,
     /// The part to select once the table is there.
     go_to: Option<ObjectRef>,
+    /// What to add as soon as the table has been read.
+    adding: Option<Page>,
     focus_handle: FocusHandle,
     _events: Vec<Subscription>,
 }
@@ -191,6 +213,7 @@ impl Document for TableDesigner {
             planning: None,
             save_next: false,
             go_to: None,
+            adding: None,
             focus_handle: cx.focus_handle(),
             _events: events,
         };
@@ -317,7 +340,18 @@ impl TableDesigner {
         self.learn(window, cx);
         self.find_part(window, cx);
         self.write(cx);
+        self.add_wanted(window, cx);
         cx.notify();
+    }
+
+    fn add_wanted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = &self.sheet else {
+            return;
+        };
+        let Some(page) = self.adding.take() else {
+            return;
+        };
+        sheet.update(cx, |sheet, cx| sheet.add(page, window, cx));
     }
 
     fn find_part(&mut self, window: &mut Window, cx: &mut Context<Self>) {

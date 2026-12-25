@@ -126,6 +126,11 @@ impl Administration {
             .update(cx, |roles, cx| roles.select(role, window, cx));
     }
 
+    pub fn new_role(&mut self, cx: &mut Context<Self>) {
+        self.show(Section::Roles, cx);
+        self.roles.update(cx, RolesView::ask_for_new);
+    }
+
     /// Lets the user go through the roles and change what they may do with
     /// this object.
     pub fn show_object(
@@ -192,7 +197,7 @@ impl Administration {
                         })
                     };
                     let mut entries =
-                        vec![entry("Read again", Self::refresh).keys_of("admin.refresh")];
+                        vec![entry("Refresh", Self::refresh).keys_of("admin.refresh")];
                     if has_settings {
                         entries.push(entry("Database settings", |this, cx| {
                             this.show(Section::Settings, cx);

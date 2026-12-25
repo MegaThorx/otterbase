@@ -5,7 +5,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
-        resizable::{resizable_panel, v_resizable},
+        resizable::resizable_panel,
         spinner::Spinner,
         v_flex,
     },
@@ -1171,7 +1171,7 @@ impl Render for ModelDocument {
         view.children(strip).child(
             div().flex_1().min_h_0().child(match fields {
                 None => diagram.into_any_element(),
-                Some(fields) => v_resizable("model-panels")
+                Some(fields) => ui::v_resizable("model-panels")
                     .child(resizable_panel().child(diagram))
                     .child(resizable_panel().size(px(300.)).child(fields))
                     .into_any_element(),

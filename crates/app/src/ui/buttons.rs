@@ -190,7 +190,7 @@ pub fn segment(id: impl Into<ElementId>, title: SharedString, chosen: bool, cx: 
         .text_color(if chosen { look.text } else { look.quiet })
         .when(chosen, |this| this.bg(look.raised))
         .when(!chosen, |this| {
-            this.hover(move |this| this.text_color(look.text))
+            this.hover(move |this| this.text_color(look.text).bg(look.raised.opacity(0.5)))
         })
         .child(title)
 }

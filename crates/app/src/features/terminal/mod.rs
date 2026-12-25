@@ -42,7 +42,7 @@ pub fn register(registry: &mut Registry) {
                 }
             },
         )
-        .menu(Menu::Connection, "6 terminal")
+        .menu(Menu::Connection, "1 open")
         .place(Place::new(
             "With a database that has a command line",
             |cx| active(cx).is_some_and(|id| client(id, cx).is_some()),
@@ -70,15 +70,12 @@ pub fn register(registry: &mut Registry) {
             shell::tool::<Terminals>(cx).is_some()
         })));
     }
-    registry.tree_action(
-        TreeAction::new(
-            "Command line",
-            "6 terminal",
-            |node, cx| matches!(node, TreeNode::Connection(id) if client(*id, cx).is_some()),
-            |node, window, cx| open(Some(node.connection()), window, cx),
-        )
-        .rare(),
-    );
+    registry.tree_action(TreeAction::new(
+        "Command line",
+        "1 open",
+        |node, cx| matches!(node, TreeNode::Connection(id) if client(*id, cx).is_some()),
+        |node, window, cx| open(Some(node.connection()), window, cx),
+    ));
     registry.setting(SettingRow::new("Terminal", |_| {
         text(&PROGRAMS, "Folder of psql", USUAL)
     }));

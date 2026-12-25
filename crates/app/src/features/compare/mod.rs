@@ -27,7 +27,7 @@ use self::{
 };
 use crate::{
     features::{object, object_tree, transfer::run},
-    registry::{Command, Menu, Place, Registry, TreeAction, TreeNode},
+    registry::{Command, Document, Menu, Place, Registry, TreeAction, TreeNode},
     shell,
     state::State,
     ui,
@@ -43,7 +43,10 @@ pub fn register(registry: &mut Registry) {
             "Compare schemas",
             |window, cx| match current(cx).filter(is_whole) {
                 Some(node) => compare_schemas(&node, window, cx),
-                None => shell::show_single::<schemas::SchemasPage>(window, cx),
+                None => match unused::<schemas::SchemasPage>(cx) {
+                    Some(node) => compare_schemas(&node, window, cx),
+                    None => shell::show_single::<schemas::SchemasPage>(window, cx),
+                },
             },
         )
         .menu(Menu::Data, "3 compare"),
@@ -54,7 +57,10 @@ pub fn register(registry: &mut Registry) {
             "Compare rows of tables",
             |window, cx| match current(cx).filter(has_tables) {
                 Some(node) => compare_rows(&node, window, cx),
-                None => shell::show_single::<rows::RowsPage>(window, cx),
+                None => match unused::<rows::RowsPage>(cx) {
+                    Some(node) => compare_rows(&node, window, cx),
+                    None => shell::show_single::<rows::RowsPage>(window, cx),
+                },
             },
         )
         .menu(Menu::Data, "3 compare"),
@@ -65,7 +71,10 @@ pub fn register(registry: &mut Registry) {
             "Copy tables to another database",
             |window, cx| match current(cx).filter(has_tables) {
                 Some(node) => copy_tables(&node, window, cx),
-                None => shell::show_single::<copy::CopyPage>(window, cx),
+                None => match unused::<copy::CopyPage>(cx) {
+                    Some(node) => copy_tables(&node, window, cx),
+                    None => shell::show_single::<copy::CopyPage>(window, cx),
+                },
             },
         )
         .menu(Menu::Data, "3 compare"),
@@ -87,47 +96,41 @@ pub fn register(registry: &mut Registry) {
             active(cx).is_some() || current(cx).as_ref().is_some_and(is_whole)
         })),
     );
-    let group = "5b compare";
-    registry.tree_action(
-        TreeAction::new(
-            "Compare definitions with…",
-            group,
-            |node, _| is_whole(node),
-            compare_schemas,
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Compare rows with…",
-            group,
-            |node, _| has_tables(node),
-            compare_rows,
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Copy to another database…",
-            group,
-            |node, _| has_tables(node),
-            copy_tables,
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Save a snapshot of the definitions…",
-            group,
-            |node, _| is_whole(node),
-            take_snapshot,
-        )
-        .rare(),
-    );
+    let group = "6 compare";
+    registry.tree_action(TreeAction::new(
+        "Compare definitions with…",
+        group,
+        |node, _| is_whole(node),
+        compare_schemas,
+    ));
+    registry.tree_action(TreeAction::new(
+        "Compare rows with…",
+        group,
+        |node, _| has_tables(node),
+        compare_rows,
+    ));
+    registry.tree_action(TreeAction::new(
+        "Copy to another database…",
+        group,
+        |node, _| has_tables(node),
+        copy_tables,
+    ));
+    registry.tree_action(TreeAction::new(
+        "Save a snapshot of the definitions…",
+        group,
+        |node, _| is_whole(node),
+        take_snapshot,
+    ));
 }
 
 fn active(cx: &App) -> Option<Uuid> {
     State::global(cx).connections.read(cx).active()
+}
+
+/// The connection in use, to start with, unless the page is open already.
+fn unused<T: Document>(cx: &App) -> Option<TreeNode> {
+    let is_open = shell::find::<T>(cx, |_| true).is_some();
+    active(cx).filter(|_| !is_open).map(TreeNode::Connection)
 }
 
 fn current(cx: &App) -> Option<TreeNode> {
@@ -141,7 +144,7 @@ fn is_whole(node: &TreeNode) -> bool {
         TreeNode::Object { object, .. } => {
             matches!(object.kind, ObjectKind::Schema | ObjectKind::Database)
         }
-        TreeNode::Folder(_) => false,
+        TreeNode::Folder(_) | TreeNode::Group { .. } => false,
     }
 }
 
@@ -173,7 +176,7 @@ fn chosen(node: &TreeNode, cx: &mut App) -> Option<Chosen> {
             Some(Chosen::on(*connection, Some(object.name.schema.clone())))
         }
         TreeNode::Connection(connection) => Some(Chosen::on(*connection, None)),
-        TreeNode::Folder(_) => None,
+        TreeNode::Folder(_) | TreeNode::Group { .. } => None,
     }
 }
 

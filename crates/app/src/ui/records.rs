@@ -307,6 +307,8 @@ impl<T: Record> TableDelegate for Records<T> {
                 true => result.descending(),
                 false => result.ascending(),
             },
+            // The boxes to tick.
+            _ if column.title.is_empty() => result,
             _ => result.sortable(),
         }
     }

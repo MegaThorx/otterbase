@@ -35,9 +35,12 @@ use crate::{
 
 pub fn register(registry: &mut Registry) {
     registry.tool::<Usages>();
-    registry.tree_action(
-        TreeAction::new("Find usages", "2 view", |node, _| can_find(node), find).rare(),
-    );
+    registry.tree_action(TreeAction::new(
+        "Find usages",
+        "3 show",
+        |node, _| can_find(node),
+        find,
+    ));
     registry.command(
         Command::new(
             "object.usages",

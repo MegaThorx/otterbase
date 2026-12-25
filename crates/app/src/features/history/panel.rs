@@ -288,13 +288,6 @@ impl History {
                 .on_click(cx.listener(move |this, _, window, cx| this.act(act, window, cx)))
         };
         ui::bar()
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(size(2.))
-                    .part_title()
-                    .child("History"),
-            )
             .child(ui::segments(
                 "history-view",
                 View::ALL.map(View::title),

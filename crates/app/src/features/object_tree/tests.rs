@@ -541,8 +541,13 @@ fn only_long_names_have_a_tooltip(cx: &mut TestAppContext) {
     }));
 }
 
+/// The outline of the menu of a row.
+fn menu(app: &mut TestApp, node: &TreeNode) -> Vec<String> {
+    app.update(|_, cx| outline(super::view::entries(node, cx)))
+}
+
 #[gpui_kit::test]
-fn the_menu_of_a_table_is_short(cx: &mut TestAppContext) {
+fn a_long_menu_has_lists_that_say_what_is_in_them(cx: &mut TestAppContext) {
     let mut app = TestApp::start(Store::in_memory(), cx);
     let Some(connection) = connect(&mut app) else {
         return;
@@ -551,21 +556,55 @@ fn the_menu_of_a_table_is_short(cx: &mut TestAppContext) {
         connection,
         object: relation("orders"),
     };
-    let titles = app.update(|_, cx| outline(super::view::entries(&node, cx)));
+    let titles = menu(&mut app, &node);
     let top = titles.iter().filter(|title| !title.starts_with(' '));
     assert_eq!(
         top.collect::<Vec<_>>(),
         [
             "Open data",
             "Design table",
-            "Overview",
-            "Export…",
-            "More",
+            "New",
+            "Show",
+            "Data",
+            "Maintenance",
+            "Compare and back up",
+            "Change",
+            "Copy name",
             "Drop…"
         ],
         "{titles:#?}"
     );
-    for title in ["Show DDL", "Delete all rows…"] {
+    for title in ["Overview", "DDL", "Trigger", "Delete all rows…"] {
         assert!(titles.contains(&format!("  {title}")), "{titles:#?}");
+    }
+    // What was once “More”, “Edit”, “Edit…”.
+    let titles = menu(&mut app, &TreeNode::Connection(connection));
+    assert!(titles.contains(&"Edit connection…".into()), "{titles:#?}");
+    assert!(titles.contains(&"  Database…".into()), "{titles:#?}");
+}
+
+#[gpui_kit::test]
+fn a_group_offers_one_more_of_its_kind(cx: &mut TestAppContext) {
+    let mut app = TestApp::start(Store::in_memory(), cx);
+    let Some(connection) = connect(&mut app) else {
+        return;
+    };
+    let group = |title, schema: &str, table: &str| TreeNode::Group {
+        connection,
+        title,
+        of: ObjectName::new(schema, table),
+    };
+    for (node, first) in [
+        (group("Databases", "", ""), "New database…"),
+        (group("Roles", "", ""), "New role…"),
+        (group("Tables", "public", ""), "New table"),
+        (group("Functions", "public", ""), "New function"),
+        (group("Triggers", "public", "orders"), "New trigger"),
+        // Nothing can be made here.
+        (group("Publications", "", ""), "Refresh"),
+    ] {
+        let titles = menu(&mut app, &node);
+        assert_eq!(titles[0], first, "{titles:#?}");
+        assert_eq!(titles.last().unwrap(), "Refresh");
     }
 }

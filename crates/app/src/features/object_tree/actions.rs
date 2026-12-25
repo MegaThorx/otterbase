@@ -5,7 +5,7 @@ use otterbase_core::catalog::{Introspect, ObjectKind};
 
 use super::ObjectTree;
 use crate::{
-    features::query,
+    features::{catalog, query},
     registry::{Command, Menu, Place, Registry, TreeAction, TreeNode},
     shell,
     state::State,
@@ -23,28 +23,21 @@ pub fn register(registry: &mut Registry) {
             }
         },
     ));
-    registry.tree_action(
-        TreeAction::new(
-            "Refresh",
-            "2 view",
-            |node, _| {
-                is_kind(node, |kind| {
-                    kind == ObjectKind::Schema || kind.is_in_schema()
-                })
-            },
-            refresh,
-        )
-        .rare_on_tables(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Copy name",
-            "3 copy",
-            |node, _| matches!(node, TreeNode::Object { .. }),
-            |node, _, cx| copy_name(node, cx),
-        )
-        .rare_on_tables(),
-    );
+    registry.tree_action(TreeAction::new(
+        "Refresh",
+        "8 again",
+        |node, _| {
+            is_kind(node, |kind| kind == ObjectKind::Schema)
+                || matches!(node, TreeNode::Group { .. })
+        },
+        refresh,
+    ));
+    registry.tree_action(TreeAction::new(
+        "Copy name",
+        "8 again",
+        |node, _| matches!(node, TreeNode::Object { .. }),
+        |node, _, cx| copy_name(node, cx),
+    ));
     registry.command(
         Command::new(
             "object.copy_name",
@@ -83,7 +76,7 @@ pub fn selected(cx: &App) -> Option<TreeNode> {
 fn is_kind(node: &TreeNode, matches: fn(ObjectKind) -> bool) -> bool {
     match node {
         TreeNode::Object { object, .. } => matches(object.kind),
-        TreeNode::Connection(_) | TreeNode::Folder(_) => false,
+        TreeNode::Connection(_) | TreeNode::Folder(_) | TreeNode::Group { .. } => false,
     }
 }
 
@@ -105,8 +98,15 @@ pub fn database(node: &TreeNode, cx: &mut App) -> Option<uuid::Uuid> {
 }
 
 fn refresh(node: &TreeNode, _: &mut Window, cx: &mut App) {
-    if let TreeNode::Object { connection, object } = node {
-        let what = Introspect::schema(object.name.schema.clone());
+    let (connection, schema) = match node {
+        TreeNode::Object { connection, object } => (connection, &object.name.schema),
+        TreeNode::Group { connection, of, .. } => (connection, &of.schema),
+        TreeNode::Connection(_) | TreeNode::Folder(_) => return,
+    };
+    if schema.is_empty() {
+        catalog::refresh(*connection, cx);
+    } else {
+        let what = Introspect::schema(schema.clone());
         let catalogs = State::global(cx).catalogs.clone();
         catalogs.update(cx, |catalogs, cx| catalogs.read(*connection, what, cx));
     }

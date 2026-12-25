@@ -35,14 +35,14 @@ pub fn register(registry: &mut Registry) {
     registry.document::<Sizes>();
     registry.tree_action(TreeAction::new(
         "Table and index sizes",
-        "2 view",
+        "3 show",
         |node, _| matches!(node, TreeNode::Object { object, .. } if object.kind == ObjectKind::Schema),
         |node, window, cx| {
             if let TreeNode::Object { connection, object } = node {
                 open(*connection, &object.name.schema, window, cx);
             }
         },
-    ).rare());
+    ));
 }
 
 pub fn open(connection: Uuid, schema: &str, window: &mut Window, cx: &mut App) {
@@ -683,7 +683,7 @@ impl Sizes {
             ];
             let kinds = kinds.into_iter().filter(|_| is_embedded);
             kinds
-                .chain([entry("Read it again", "read", Self::refresh)])
+                .chain([entry("Refresh", "read", Self::refresh)])
                 .collect()
         };
         ui::bar()
@@ -721,7 +721,12 @@ impl Sizes {
                 usize::from(self.kept.list),
                 |kept, ix| kept.list = ix == 1,
             ))
-            .child(ui::menus::more_button("sizes-more", more, cx))
+            .child(match self.is_embedded {
+                true => ui::menus::more_button("sizes-more", more, cx),
+                false => ui::icon_button("refresh", IconName::RefreshCw, "Refresh", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                    .into_any_element(),
+            })
     }
 
     fn pebbles(&self, cx: &mut Context<Self>) -> impl IntoElement {

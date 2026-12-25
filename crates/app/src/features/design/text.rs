@@ -8,7 +8,7 @@ use gpui_kit::{
         Disableable as _, Icon, Selectable as _, h_flex,
         highlighter::{Diagnostic, DiagnosticSeverity},
         input::{Editor, EditorState, InputEvent, RopeExt as _},
-        resizable::{resizable_panel, v_resizable},
+        resizable::resizable_panel,
         spinner::Spinner,
         v_flex,
     },
@@ -643,7 +643,7 @@ impl DefinitionEditor {
         let debugged = debugged.filter(|(object, id)| debugger::applies(*id, object, cx));
         let can_preview = can_save && !busy;
         let can_read = self.object.is_some() && !self.is_working(cx);
-        let has_more = debugged.is_some() || can_read;
+        let has_more = debugged.is_some();
         let this = cx.weak_entity();
         let more = move |_: &mut Window, _: &mut App| {
             let debugged = debugged.clone().map(|(object, connection)| {
@@ -653,7 +653,7 @@ impl DefinitionEditor {
             });
             let this = this.clone();
             let read = can_read.then(|| {
-                Entry::new("Read it again", "2 read", move |window, cx| {
+                Entry::new("Refresh", "2 read", move |window, cx| {
                     let _ = this.update(cx, |this, cx| this.read(window, cx));
                 })
             });
@@ -710,6 +710,12 @@ impl DefinitionEditor {
             })
             .when(has_more, |bar| {
                 bar.child(ui::menus::more_button("more", more, cx))
+            })
+            .when(!has_more && can_read, |bar| {
+                bar.child(
+                    ui::icon_button("refresh", IconName::RefreshCw, "Refresh", cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.read(window, cx))),
+                )
             })
             .child(
                 ui::primary_button(
@@ -825,7 +831,7 @@ impl Render for DefinitionEditor {
                 match self.preview {
                     true => {
                         body.child(
-                            v_resizable("definition-panels")
+                            ui::v_resizable("definition-panels")
                                 .child(resizable_panel().child(editor))
                                 .child(resizable_panel().size(px(260.)).child(
                                     div().size_full().p(size(12.)).child(self.pane.clone()),

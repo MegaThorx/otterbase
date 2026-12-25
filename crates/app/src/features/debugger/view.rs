@@ -12,7 +12,7 @@ use gpui_kit::{
         input::{
             Editor, EditorState, InputHitArea, Position, TextDecoration, TextDecorationCollection,
         },
-        resizable::{h_resizable, resizable_panel, v_resizable},
+        resizable::resizable_panel,
         spinner::Spinner,
         v_flex,
     },
@@ -1053,10 +1053,10 @@ impl DebuggerTab {
                     .aria_label("Code"),
             );
         let output = resizable_panel().size(px(190.)).child(self.output.clone());
-        h_resizable("debugger-panels")
+        ui::h_resizable("debugger-panels")
             .child(
                 resizable_panel().child(
-                    v_resizable("debugger-code")
+                    ui::v_resizable("debugger-code")
                         .child(resizable_panel().child(code))
                         .child(output),
                 ),

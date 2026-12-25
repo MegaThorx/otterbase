@@ -44,19 +44,16 @@ pub fn register(registry: &mut Registry) {
     registry.document::<ObjectTab>();
     registry.tree_action(TreeAction::new(
         "Overview",
-        "1 open",
+        "3 show",
         |node, _| has_overview(node),
         |node, window, cx| open_node(node, Page::Overview, window, cx),
     ));
-    registry.tree_action(
-        TreeAction::new(
-            "Show DDL",
-            "1 open",
-            |node, _| matches!(node, TreeNode::Object { .. }),
-            |node, window, cx| open_node(node, Page::Ddl, window, cx),
-        )
-        .rare_on_tables(),
-    );
+    registry.tree_action(TreeAction::new(
+        "Show DDL",
+        "3 show",
+        |node, _| matches!(node, TreeNode::Object { .. }),
+        |node, window, cx| open_node(node, Page::Ddl, window, cx),
+    ));
     // Whatever has no better action of its own.
     registry.default_tree_action(TreeAction::new(
         "Open details",
@@ -65,7 +62,7 @@ pub fn register(registry: &mut Registry) {
             TreeNode::Object { object, .. } => {
                 !matches!(object.kind, ObjectKind::Schema | ObjectKind::Database)
             }
-            TreeNode::Connection(_) | TreeNode::Folder(_) => false,
+            TreeNode::Connection(_) | TreeNode::Folder(_) | TreeNode::Group { .. } => false,
         },
         open_details,
     ));
@@ -744,7 +741,7 @@ impl ObjectTab {
                 })
             }));
             let again = this.clone();
-            entries.push(Entry::new("Read it again", "2 read", move |window, cx| {
+            entries.push(Entry::new("Refresh", "2 read", move |window, cx| {
                 let _ = again.update(cx, |this, cx| this.read(window, cx));
             }));
             if tab.page() == Page::Ddl {

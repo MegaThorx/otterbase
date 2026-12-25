@@ -39,14 +39,25 @@ pub struct Scheme {
     cyan: &'static str,
     blue: &'static str,
     purple: &'static str,
-    /// Keywords, texts, numbers, functions, and comments in SQL. Without it,
-    /// they take the colors from above.
-    sql: Option<[&'static str; 5]>,
+    /// Keywords, texts, numbers, functions, comments, and tables in SQL. Without
+    /// it, they take the colors from above.
+    sql: Option<[&'static str; 6]>,
     /// Parts of the theme that differ from what follows from the colors.
     own: &'static [(&'static str, &'static [&'static str])],
 }
 
 impl Scheme {
+    fn sql_colors(&self) -> [&'static str; 6] {
+        self.sql.unwrap_or([
+            self.purple,
+            self.green,
+            self.orange,
+            self.blue,
+            self.muted,
+            self.cyan,
+        ])
+    }
+
     /// What a picture of it shows: around, page, and the two colors that stand
     /// out most.
     pub fn colors(&self) -> [Hsla; 4] {
@@ -76,12 +87,14 @@ pub const OTTER_RIVER: Scheme = Scheme {
     cyan: "#74dbd3",
     blue: "#9ccbf5",
     purple: "#d5b8f2",
-    sql: Some(["#74dbd3", "#eebc91", "#f3d083", "#9ccbf5", "#8fb0b0"]),
+    sql: Some([
+        "#74dbd3", "#eebc91", "#f3d083", "#9ccbf5", "#8fb0b0", "#d5b8f2",
+    ]),
     own: &[
-        (
-            CHOSEN,
-            &["button.active.background", "button.hover.background"],
-        ),
+        (CHOSEN, &["button.active.background"]),
+        // Menus and buttons are as raised as what is under the mouse elsewhere,
+        // so there it has to be brighter still.
+        (HOVERED, &["accent.background", "button.hover.background"]),
         (
             CHOSEN,
             &["list.active.background", "table.active.background"],
@@ -115,6 +128,7 @@ pub const OTTER_RIVER: Scheme = Scheme {
 };
 
 const CHOSEN: &str = "#1f5a62";
+const HOVERED: &str = "#2c6873";
 const ROW_LINE: &str = "#1f4650";
 
 /// The roles in [`OTTER_RIVER`] that a theme of the toolkit doesn't have.
@@ -175,7 +189,9 @@ pub const OTTER_SHORE: Scheme = Scheme {
     cyan: "#0e6d77",
     blue: "#1b5f9c",
     purple: "#694a9c",
-    sql: Some(["#0e6d77", "#8f4f20", "#7d5700", "#1b5f9c", "#587178"]),
+    sql: Some([
+        "#0e6d77", "#8f4f20", "#7d5700", "#1b5f9c", "#587178", "#694a9c",
+    ]),
     own: &[
         (
             "#ffffff",
@@ -537,8 +553,7 @@ impl Scheme {
                 .map(move |part| (part.to_string(), color.clone()))
         });
         let colors: Map<String, Value> = colors.chain(own).collect();
-        let usual = [self.purple, self.green, self.orange, self.blue, self.muted];
-        let [keyword, text, number, function, comment] = self.sql.unwrap_or(usual);
+        let [keyword, text, number, function, comment, table] = self.sql_colors();
         let syntax = json!({
                 "attribute": style(self.yellow), "boolean": style(number),
                 "comment": { "color": comment, "font_style": "italic" },
@@ -550,7 +565,7 @@ impl Scheme {
                 "string": style(text), "string.escape": style(self.cyan),
                 "string.regex": style(self.cyan), "string.special": style(self.cyan),
                 "string.special.symbol": style(self.cyan), "tag": style(self.blue),
-                "title": style(self.blue), "type": style(self.cyan),
+                "title": style(self.blue), "type": style(table),
                 "variable": style(self.text), "variable.special": style(self.red),
                 "emphasis": { "font_style": "italic" }, "emphasis.strong": { "font_weight": 700 },
                 "link_text": style(self.accent), "link_uri": style(self.accent),
@@ -601,6 +616,28 @@ mod tests {
     }
 
     #[test]
+    fn colors_that_mean_something_differ() {
+        for scheme in LIGHT.iter().chain(DARK) {
+            let id = scheme.id;
+            // The first ones and the last: comments may be like something else.
+            let [keyword, text, number, function, _, table] = scheme.sql_colors();
+            for other in [keyword, text, number, function] {
+                assert_ne!(table, other, "tables in {id}");
+            }
+            assert_ne!(keyword, text, "{id}");
+            let config = scheme.config();
+            let of = |color: &Option<gpui_kit::SharedString>| color.clone().unwrap();
+            let (menu, hovered) = (of(&config.colors.popover), of(&config.colors.accent));
+            let contrast = contrast(&hovered, &menu);
+            assert!(
+                contrast > 1.08,
+                "menus of {id} {}: {contrast:.2}",
+                scheme.dark
+            );
+        }
+    }
+
+    #[test]
     fn all_text_can_be_read() {
         let mut poor = Vec::new();
         for (dark, schemes) in [(false, LIGHT), (true, DARK)] {
@@ -619,6 +656,9 @@ mod tests {
                     background, bar, ..
                 } = scheme;
                 check("text", scheme.text, scheme.raised);
+                let of = |colors: Option<&str>| colors.unwrap().to_owned();
+                let hovered = of(config.colors.accent.as_deref());
+                check("text under the mouse", scheme.text, &hovered);
                 check("muted on bar", scheme.muted, bar);
                 check("the line of the caret", scheme.text, scheme.active_line());
                 check("on accent", scheme.on_accent, scheme.accent);

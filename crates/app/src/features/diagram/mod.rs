@@ -34,7 +34,7 @@ pub fn register(registry: &mut Registry) {
     }
     registry.tree_action(TreeAction::new(
         "Diagram of all tables",
-        "2 view",
+        "3 show",
         |node, _| schema_of(node).is_some(),
         |node, window, cx| {
             if let Some((connection, schema)) = schema_of(node) {
@@ -42,19 +42,16 @@ pub fn register(registry: &mut Registry) {
             }
         },
     ));
-    registry.tree_action(
-        TreeAction::new(
-            "Diagram with its neighbors",
-            "2 view",
-            |node, _| table_of(node).is_some(),
-            |node, window, cx| {
-                if let Some((connection, table)) = table_of(node) {
-                    open(connection, Contents::around(table), window, cx);
-                }
-            },
-        )
-        .rare_on_tables(),
-    );
+    registry.tree_action(TreeAction::new(
+        "Diagram with its neighbors",
+        "3 show",
+        |node, _| table_of(node).is_some(),
+        |node, window, cx| {
+            if let Some((connection, table)) = table_of(node) {
+                open(connection, Contents::around(table), window, cx);
+            }
+        },
+    ));
     registry.command(
         Command::new("diagram.new", "New diagram", new)
             .menu(Menu::View, "3 diagram")

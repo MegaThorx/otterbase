@@ -59,7 +59,7 @@ fn is_local(connection: &Connection) -> bool {
 pub fn render(_: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let connections = State::global(cx).connections.read(cx);
     let Some(profile) = connections.active().and_then(|id| connections.profile(id)) else {
-        return Some("No connection".into_any_element());
+        return Some("Not connected".into_any_element());
     };
     let open = connections.connection(profile.id);
     let state = match connections.state(profile.id) {

@@ -1,39 +1,27 @@
 //! What the object tree offers for changing objects.
 
-use gpui_kit::{
-    App, SharedString, Window,
-    component::{WindowExt as _, h_flex, v_flex},
-    prelude::*,
-    px,
-};
+use gpui_kit::{App, Window};
 use otterbase_core::{
     catalog::{DataTypeKind, ObjectKind, ObjectName, ObjectRef, RelationKind},
     ddl::{DdlWriter, Features},
 };
 use uuid::Uuid;
 
-use super::{execute, objects, table, templates::Template, text};
+use super::{
+    execute, objects,
+    table::{self, Page},
+    templates::Template,
+    text,
+};
 use crate::{
     registry::{Registry, TreeAction, TreeNode},
     state::State,
-    ui::{self, size},
 };
-
-/// Besides everything that changes how an object is called or described.
-const RARE: &[&str] = &[
-    "Install extension…",
-    "New trigger",
-    "New rule",
-    "New partition…",
-    "Attach a partition…",
-];
 
 pub fn register(registry: &mut Registry) {
     let mut add = |title: &'static str, group: &'static str, applies, run| {
         let mut action = TreeAction::new(title, group, applies, run);
-        action.danger = group == "9 remove";
-        // Next to “Drop…” it would be too easy to hit.
-        action.rare = group == "8 edit" || title == "Delete all rows…" || RARE.contains(&title);
+        action.danger = group == "9 remove" || title == "Delete all rows…";
         registry.tree_action(action);
     };
     add(
@@ -94,35 +82,44 @@ pub fn register(registry: &mut Registry) {
         },
     );
 
-    let is_schema = |node: &TreeNode, cx: &App| is(node, cx, |kind| kind == ObjectKind::Schema);
-    add("New table", "4 new", is_schema, |node, window, cx| {
-        with(node, |id, object| {
-            table::create(id, &object.name.schema, window, cx);
-        });
-    });
-    add("New…", "4 new", is_schema, |node, window, cx| {
-        with(node, |id, object| {
-            choose(id, object.name.schema.clone(), window, cx)
-        });
-    });
+    // In the order of the groups in the tree.
+    add("New table", "2 new", can_make::<0>, make::<0>);
+    add("New view", "2 new", can_make::<1>, make::<1>);
+    add("New materialized view", "2 new", can_make::<2>, make::<2>);
+    add("New function", "2 new", can_make::<3>, make::<3>);
+    add("New procedure", "2 new", can_make::<4>, make::<4>);
+    add("New trigger function", "2 new", can_make::<5>, make::<5>);
+    add("New event", "2 new", can_make::<6>, make::<6>);
+    add("New sequence…", "2 new", can_make::<7>, make::<7>);
+    add("New enum…", "2 new", can_make::<8>, make::<8>);
+    add("New domain…", "2 new", can_make::<9>, make::<9>);
+    add("New composite type…", "2 new", can_make::<10>, make::<10>);
+    add("New column", "2 new", can_add::<0>, add_part::<0>);
+    add("New key", "2 new", can_add::<1>, add_part::<1>);
+    add("New check", "2 new", can_add::<2>, add_part::<2>);
+    add("New foreign key", "2 new", can_add::<3>, add_part::<3>);
+    add("New index", "2 new", can_add::<4>, add_part::<4>);
+    add("New policy", "2 new", can_add::<5>, add_part::<5>);
     let has_databases = |node: &TreeNode, cx: &App| {
-        matches!(node, TreeNode::Connection(id)
-            if objects::is_open(*id, cx) && super::has(*id, cx, |has| has.databases))
+        (matches!(node, TreeNode::Connection(_)) || is_group(node, "Databases"))
+            && objects::is_open(node.connection(), cx)
+            && super::has(node.connection(), cx, |has| has.databases)
     };
     let has_extensions = |node: &TreeNode, cx: &App| {
-        matches!(node, TreeNode::Connection(id)
-            if objects::is_open(*id, cx) && super::has(*id, cx, |has| has.extensions))
+        (matches!(node, TreeNode::Connection(_)) || is_group(node, "Extensions"))
+            && objects::is_open(node.connection(), cx)
+            && super::has(node.connection(), cx, |has| has.extensions)
     };
     let has_schemas = |node: &TreeNode, cx: &App| {
         matches!(node, TreeNode::Connection(id)
             if objects::is_open(*id, cx) && super::has(*id, cx, |has| has.schemas))
     };
-    add("New schema…", "4 new", has_schemas, |node, window, cx| {
+    add("New schema…", "2 new", has_schemas, |node, window, cx| {
         objects::new_schema(node.connection(), window, cx);
     });
     add(
         "New database…",
-        "4 new",
+        "2 new",
         has_databases,
         |node, window, cx| {
             objects::new_database(node.connection(), window, cx);
@@ -130,7 +127,7 @@ pub fn register(registry: &mut Registry) {
     );
     add(
         "Install extension…",
-        "4 new",
+        "2 new",
         has_extensions,
         |node, window, cx| {
             objects::install_extension(node.connection(), window, cx);
@@ -143,37 +140,39 @@ pub fn register(registry: &mut Registry) {
         });
         // SQLite has some that run instead of a change of the view.
         let on_views = super::has(node.connection(), cx, |has| has.rules || !has.routines);
-        is(node, cx, is_table) || is_view && on_views
+        is(node, cx, is_table) || is_view && on_views || is_group(node, "Triggers")
     };
-    add("New trigger", "4 new", has_triggers, |node, window, cx| {
+    add("New trigger", "2 new", has_triggers, |node, window, cx| {
         from_template(node, Template::Trigger, window, cx);
     });
-    add("New rule", "4 new", takes_rules, |node, window, cx| {
+    let has_rules = |node: &TreeNode, cx: &App| takes_rules(node, cx) || is_group(node, "Rules");
+    add("New rule", "2 new", has_rules, |node, window, cx| {
         from_template(node, Template::Rule, window, cx);
     });
     let is_divided = |node: &TreeNode, cx: &App| {
         is(node, cx, |kind| {
             kind == ObjectKind::Relation(RelationKind::PartitionedTable)
         }) && super::has(node.connection(), cx, |has| has.partition_tables)
+            || is_group(node, "Partitions")
     };
     add(
         "New partition…",
-        "4 new",
+        "2 new",
         is_divided,
         |node, window, cx| {
-            with(node, |id, object| {
-                objects::add_partition(id, object.name.clone(), false, window, cx);
-            });
+            if let Some(table) = table_of(node) {
+                objects::add_partition(node.connection(), table.clone(), false, window, cx);
+            }
         },
     );
     add(
         "Attach a partition…",
-        "4 new",
+        "2 new",
         is_divided,
         |node, window, cx| {
-            with(node, |id, object| {
-                objects::add_partition(id, object.name.clone(), true, window, cx);
-            });
+            if let Some(table) = table_of(node) {
+                objects::add_partition(node.connection(), table.clone(), true, window, cx);
+            }
         },
     );
 
@@ -182,14 +181,19 @@ pub fn register(registry: &mut Registry) {
             && !matches!(node, TreeNode::Object { connection, object }
                 if crate::features::rename::can_rename(*connection, object, cx))
     };
-    add("Rename…", "8 edit", is_left_to_us, |node, window, cx| {
-        with(node, |id, object| {
-            objects::describe(id, object.clone(), "name", window, cx)
-        });
-    });
+    add(
+        "Rename…",
+        "7 change",
+        is_left_to_us,
+        |node, window, cx| {
+            with(node, |id, object| {
+                objects::describe(id, object.clone(), "name", window, cx)
+            });
+        },
+    );
     add(
         "Comment…",
-        "8 edit",
+        "7 change",
         |node, cx| can_comment(node, cx) && !has_owners(node, cx),
         |node, window, cx| {
             with(node, |id, object| {
@@ -199,7 +203,7 @@ pub fn register(registry: &mut Registry) {
     );
     add(
         "Comment and owner…",
-        "8 edit",
+        "7 change",
         |node, cx| can_comment(node, cx) && has_owners(node, cx),
         |node, window, cx| {
             with(node, |id, object| {
@@ -209,7 +213,7 @@ pub fn register(registry: &mut Registry) {
     );
     add(
         "Duplicate…",
-        "8 edit",
+        "7 change",
         |node, cx| is(node, cx, is_own_table),
         |node, window, cx| {
             with(node, |id, object| {
@@ -217,14 +221,14 @@ pub fn register(registry: &mut Registry) {
             });
         },
     );
-    add("Detach…", "8 edit", is_partition, |node, window, cx| {
+    add("Detach…", "7 change", is_partition, |node, window, cx| {
         with(node, |id, object| {
             objects::detach_partition(id, object.name.clone(), window, cx);
         });
     });
     add(
         "Update…",
-        "8 edit",
+        "7 change",
         |node, cx| is(node, cx, |kind| kind == ObjectKind::Extension),
         |node, window, cx| {
             with(node, |id, object| {
@@ -234,7 +238,7 @@ pub fn register(registry: &mut Registry) {
     );
     add(
         "Delete all rows…",
-        "9 remove",
+        "4 data",
         |node, cx| is(node, cx, is_own_table),
         |node, window, cx| {
             with(node, |id, object| {
@@ -317,16 +321,53 @@ fn is_partition(node: &TreeNode, cx: &App) -> bool {
 }
 
 fn from_template(node: &TreeNode, template: Template, window: &mut Window, cx: &mut App) {
-    with(node, |id, object| {
-        text::create(
-            id,
-            template,
-            &object.name.schema,
-            Some(&object.name),
-            window,
-            cx,
-        );
-    });
+    if let Some(table) = table_of(node) {
+        let id = node.connection();
+        text::create(id, template, &table.schema, Some(table), window, cx);
+    }
+}
+
+/// The table of a row, or of a group such as its columns.
+fn table_of(node: &TreeNode) -> Option<&ObjectName> {
+    match node {
+        TreeNode::Object { object, .. } => Some(&object.name),
+        TreeNode::Group { of, .. } => (!of.name.is_empty()).then_some(of),
+        TreeNode::Connection(_) | TreeNode::Folder(_) => None,
+    }
+}
+
+fn is_group(node: &TreeNode, title: &str) -> bool {
+    matches!(node, TreeNode::Group { title: other, .. } if *other == title)
+}
+
+/// What can be added to a table, with the group it is in.
+const PARTS: [(&str, Page); 6] = [
+    ("Columns", Page::Columns),
+    ("Keys and checks", Page::Keys),
+    ("Keys and checks", Page::Checks),
+    ("Foreign keys", Page::ForeignKeys),
+    ("Indexes", Page::Indexes),
+    ("Policies", Page::Policies),
+];
+
+fn can_add<const IX: usize>(node: &TreeNode, cx: &App) -> bool {
+    let (group, page) = PARTS[IX];
+    let (true, Some(name)) = (is_group(node, group), table_of(node)) else {
+        return false;
+    };
+    let catalog = State::global(cx).catalogs.read(cx);
+    let catalog = catalog.catalog(node.connection());
+    // Views have columns, too.
+    let kind = catalog.and_then(|catalog| Some(catalog.relation(name)?.kind));
+    kind.is_some_and(|kind| is_table(ObjectKind::Relation(kind)))
+        && super::writer(node.connection(), cx)
+            .is_some_and(|ddl| Page::all(&ddl.features()).contains(&page))
+}
+
+fn add_part<const IX: usize>(node: &TreeNode, window: &mut Window, cx: &mut App) {
+    if let Some(name) = table_of(node) {
+        table::add_part(node.connection(), name, PARTS[IX].1, window, cx);
+    }
 }
 
 /// What there is to make in a schema.
@@ -349,52 +390,37 @@ impl New {
     }
 }
 
+/// With the group in the tree that they end up in.
 const NEW: [(&str, New); 11] = [
-    ("Table", New::Table),
-    ("View", New::Text(Template::View)),
-    ("Materialized view", New::Text(Template::MaterializedView)),
-    ("Function", New::Text(Template::Function)),
-    ("Procedure", New::Text(Template::Procedure)),
-    ("Trigger function", New::Text(Template::TriggerFunction)),
-    ("Event", New::Text(Template::Event)),
-    ("Sequence", New::Sequence),
-    ("Enum", New::Type(DataTypeKind::Enum)),
-    ("Domain", New::Type(DataTypeKind::Domain)),
-    ("Composite type", New::Type(DataTypeKind::Composite)),
+    ("Tables", New::Table),
+    ("Views", New::Text(Template::View)),
+    ("Materialized views", New::Text(Template::MaterializedView)),
+    ("Functions", New::Text(Template::Function)),
+    ("Procedures", New::Text(Template::Procedure)),
+    ("Functions", New::Text(Template::TriggerFunction)),
+    ("Events", New::Text(Template::Event)),
+    ("Sequences", New::Sequence),
+    ("Types", New::Type(DataTypeKind::Enum)),
+    ("Types", New::Type(DataTypeKind::Domain)),
+    ("Types", New::Type(DataTypeKind::Composite)),
 ];
 
-fn choose(connection: Uuid, schema: String, window: &mut Window, cx: &mut App) {
-    let Some(ddl) = super::writer(connection, cx) else {
-        return;
+/// The schema itself, or its group for such objects.
+fn can_make<const IX: usize>(node: &TreeNode, cx: &App) -> bool {
+    let (group, new) = NEW[IX];
+    let is_place = is_group(node, group)
+        || matches!(node, TreeNode::Object { object, .. } if object.kind == ObjectKind::Schema);
+    let ddl = super::writer(node.connection(), cx).filter(|_| is_place);
+    ddl.is_some_and(|ddl| new.is_there(&ddl.features()))
+}
+
+fn make<const IX: usize>(node: &TreeNode, window: &mut Window, cx: &mut App) {
+    let schema = match node {
+        TreeNode::Object { object, .. } => &object.name.schema,
+        TreeNode::Group { of, .. } => &of.schema,
+        TreeNode::Connection(_) | TreeNode::Folder(_) => return,
     };
-    let has = ddl.features();
-    let all = NEW.into_iter().filter(|(_, new)| new.is_there(&has));
-    let all: Vec<_> = all.collect();
-    let title = SharedString::from(format!("New in {schema}"));
-    ui::open_dialog(window, cx, move |dialog, _, _| {
-        let button = |(name, new): (&'static str, New)| {
-            let schema = schema.clone();
-            ui::plain_button(name, name)
-                .flex_1()
-                .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    let schema = schema.clone();
-                    window.defer(cx, move |window, cx| {
-                        create(new, connection, &schema, window, cx);
-                    });
-                })
-        };
-        let lines = all.chunks(2).map(|pair| {
-            h_flex()
-                .w_full()
-                .gap(size(8.))
-                .children(pair.iter().map(|one| button(*one)))
-        });
-        dialog
-            .title(title.clone())
-            .w(px(420.))
-            .child(v_flex().gap(size(8.)).children(lines.collect::<Vec<_>>()))
-    });
+    create(NEW[IX].1, node.connection(), schema, window, cx);
 }
 
 fn create(new: New, connection: Uuid, schema: &str, window: &mut Window, cx: &mut App) {

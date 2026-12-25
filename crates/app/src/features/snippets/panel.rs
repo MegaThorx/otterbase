@@ -31,6 +31,7 @@ pub struct SavedQueries {
     selected: Option<Uuid>,
     rows: Vec<Row>,
     focus: FocusHandle,
+    scroll: UniformListScrollHandle,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +62,7 @@ impl Tool for SavedQueries {
             selected: None,
             rows: Vec::new(),
             focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
         };
         this.build(cx);
         this
@@ -95,6 +97,44 @@ impl SavedQueries {
         let text = self.search.read(cx).value().trim().to_lowercase();
         self.rows = rows(&all(cx), &self.closed, &text);
         cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.rows.iter().find_map(|row| match row {
+            Row::Snippet(snippet) if Some(snippet.id) == self.selected => Some(snippet.clone()),
+            _ => None,
+        });
+        match (event.keystroke.key.as_str(), selected) {
+            ("up", _) => self.step(false, cx),
+            ("down", _) => self.step(true, cx),
+            ("enter", Some(snippet)) => insert(&snippet, window, cx),
+            ("f2", Some(snippet)) => edit::show(snippet, window, cx),
+            ("delete", Some(snippet)) => confirm_delete(&snippet, false, window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// Selects the next saved query, or the one before.
+    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+        let all = self.rows.iter().enumerate();
+        let all: Vec<_> = all
+            .filter_map(|(ix, row)| match row {
+                Row::Snippet(snippet) => Some((ix, snippet.id)),
+                Row::Folder { .. } => None,
+            })
+            .collect();
+        let now = all.iter().position(|(_, id)| Some(*id) == self.selected);
+        let next = match (now, down) {
+            (None, _) => 0,
+            (Some(now), true) => (now + 1).min(all.len().saturating_sub(1)),
+            (Some(now), false) => now.saturating_sub(1),
+        };
+        if let Some((ix, id)) = all.get(next) {
+            self.selected = Some(*id);
+            self.scroll.scroll_to_item(*ix, ScrollStrategy::Nearest);
+            cx.notify();
+        }
     }
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -238,7 +278,6 @@ impl Render for SavedQueries {
         };
         v_flex()
             .size_full()
-            .track_focus(&self.focus)
             .child(
                 h_flex()
                     .flex_shrink_0()
@@ -257,6 +296,8 @@ impl Render for SavedQueries {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
                     .when(self.rows.is_empty(), |this| {
                         this.p(size(16.))
                             .body()
@@ -268,8 +309,11 @@ impl Render for SavedQueries {
                         let rows = cx.processor(|this, range: Range<usize>, _, cx| {
                             range.filter_map(|ix| this.row(ix, cx)).collect::<Vec<_>>()
                         });
-                        this.px(size(8.))
-                            .child(uniform_list("saved", self.rows.len(), rows).size_full())
+                        this.px(size(8.)).child(
+                            uniform_list("saved", self.rows.len(), rows)
+                                .track_scroll(&self.scroll)
+                                .size_full(),
+                        )
                     }),
             )
     }
@@ -308,5 +352,47 @@ mod tests {
         let closed = HashSet::from(["Orders".to_owned()]);
         assert_eq!(rows(&snippets, &closed, ""), [item(0), folder(false)]);
         assert_eq!(rows(&snippets, &closed, "yest"), [folder(true), item(2)]);
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_is_enough(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{component::WindowExt as _, test::TestWindowExt as _};
+
+        use super::SavedQueries;
+        use crate::{shell, tests::TestApp};
+
+        let store = otterbase_store::Store::in_memory();
+        for name in ["a", "b"] {
+            let snippet = Snippet {
+                name: name.into(),
+                ..crate::features::snippets::new("select 1".into())
+            };
+            store.snippets().save(&snippet).recv_blocking().unwrap();
+        }
+        let mut app = TestApp::start(store, cx);
+        app.update(|window, cx| {
+            shell::show_tool::<SavedQueries>(window, cx);
+            shell::focus_tool::<SavedQueries>(window, cx);
+        });
+        let names = |cx: &gpui_kit::App| {
+            let all = super::all(cx);
+            all.iter().map(|one| one.name.clone()).collect::<Vec<_>>()
+        };
+        app.wait(move |_, cx| names(cx) == ["a", "b"]);
+        app.press("down");
+        app.press("down");
+        app.press("delete");
+        app.wait(|window, _| window.try_find("ok").is_some());
+        // Enter would press “Cancel”.
+        app.update(|window, cx| window.click("ok", cx));
+        app.wait(move |_, cx| names(cx) == ["a"]);
+        // The list gets the focus back after the question has faded out.
+        app.wait(|window, cx| {
+            let tool = shell::tool::<SavedQueries>(cx).unwrap();
+            tool.read(cx).focus.is_focused(window)
+        });
+        app.press("down");
+        app.press("f2");
+        app.wait(|window, cx| window.has_active_dialog(cx));
     }
 }

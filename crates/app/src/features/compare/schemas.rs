@@ -6,11 +6,8 @@ use std::{collections::HashSet, rc::Rc, sync::Arc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        Disableable as _, Sizable as _, h_flex,
-        menu::DropdownMenu as _,
-        resizable::{h_resizable, resizable_panel},
-        spinner::Spinner,
-        v_flex,
+        Disableable as _, Sizable as _, h_flex, menu::DropdownMenu as _,
+        resizable::resizable_panel, spinner::Spinner, v_flex,
     },
     prelude::*,
     *,
@@ -639,6 +636,7 @@ impl SchemasPage {
             .text_color(cx.look().text)
             .disabled(is_busy || is_running)
             .on_click(cx.listener(|this, _, window, cx| this.swap(window, cx)));
+        let problem = self.ask(cx).problem();
         let action = match (is_busy, self.compared.is_some()) {
             (true, _) => {
                 ui::plain_button("stop", "Stop").on_click(cx.listener(|this, _, _, cx| {
@@ -650,7 +648,8 @@ impl SchemasPage {
                 true => ui::plain_button("compare", "Compare again").icon(IconName::RefreshCw),
                 false => ui::primary_button("compare", "Compare"),
             }
-            .disabled(is_running)
+            .disabled(is_running || problem.is_some())
+            .when_some(problem, |button, problem| button.tooltip(problem))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.runner.update(cx, Runner::clear);
                 this.compare(cx);
@@ -995,7 +994,7 @@ impl Render for SchemasPage {
             .children(self.comparing.is_some().then(step))
             .child(
                 div().flex_1().min_h_0().child(
-                    h_resizable("compare-panels")
+                    ui::h_resizable("compare-panels")
                         .child(
                             resizable_panel().size(px(340.)).child(
                                 v_flex()

@@ -42,6 +42,8 @@ pub struct RolesView {
     privileges_changed: bool,
     /// Reads what keeps a role from being dropped.
     dropping: Option<Task<()>>,
+    /// A new role was asked for before it was known who may make one.
+    wants_new: bool,
 }
 
 impl RolesView {
@@ -70,12 +72,19 @@ impl RolesView {
             privileges,
             privileges_changed: false,
             dropping: None,
+            wants_new: false,
         }
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.poll.restart();
         self.privileges.update(cx, Privileges::refresh);
+        cx.notify();
+    }
+
+    /// Asks for a new role as soon as the roles have been read.
+    pub fn ask_for_new(&mut self, cx: &mut Context<Self>) {
+        self.wants_new = true;
         cx.notify();
     }
 
@@ -431,15 +440,14 @@ impl RolesView {
             .child(
                 h_flex()
                     .gap(size(8.))
-                    .child(div().page_title().truncate().child(role.name.clone()))
-                    .children(attributes.map(|(_, name)| {
-                        let tone = match name {
-                            "superuser" | "bypasses row security" => ui::Tone::Warning,
-                            _ => ui::Tone::Plain,
-                        };
-                        ui::tag(name, tone, cx).flex_shrink_0()
-                    }))
-                    .child(ui::gap())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .page_title()
+                            .truncate()
+                            .child(role.name.clone()),
+                    )
                     .when(can_edit, |this| {
                         this.child(ui::plain_button("edit", "Edit…").on_click(cx.listener(
                             |this, _, window, cx| {
@@ -456,6 +464,18 @@ impl RolesView {
                                 })),
                         )
                     }),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(size(6.))
+                    .children(attributes.map(|(_, name)| {
+                        let tone = match name {
+                            "superuser" | "bypasses row security" => ui::Tone::Warning,
+                            _ => ui::Tone::Plain,
+                        };
+                        ui::tag(name, tone, cx).flex_shrink_0()
+                    })),
             )
             .children(role.comment.clone().map(|comment| line("Comment", comment)))
             .child(line(
@@ -479,7 +499,13 @@ impl RolesView {
 }
 
 impl Render for RolesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.wants_new && !self.roles.roles.is_empty() {
+            self.wants_new = false;
+            if self.roles.can_create {
+                cx.defer_in(window, |this, window, cx| this.edit(true, window, cx));
+            }
+        }
         let server = self.server.clone();
         self.poll.look(
             &server,

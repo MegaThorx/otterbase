@@ -9,7 +9,7 @@ use gpui_kit::{
         Icon, Sizable as _, WindowExt as _, h_flex,
         input::{Editor, EditorState, InputEvent},
         list::ListItem,
-        resizable::{resizable_panel, v_resizable},
+        resizable::resizable_panel,
         scroll::ScrollableElement as _,
         v_flex,
     },
@@ -359,7 +359,7 @@ impl DebuggerTab {
             .border_color(cx.look().line)
             .when(self.is_stale, |this| this.opacity(0.5))
             .child(
-                v_resizable("debugger-side")
+                ui::v_resizable("debugger-side")
                     .child(resizable_panel().child(variables))
                     .child(resizable_panel().size(px(170.)).child(self.callers(cx))),
             )

@@ -34,19 +34,16 @@ pub struct Start {
 
 pub fn register(registry: &mut Registry) {
     registry.document::<VirtualKeys>();
-    registry.tree_action(
-        TreeAction::new(
-            "New virtual key",
-            "1 virtual",
-            |node, _| start_of(node).is_some(),
-            |node, window, cx| {
-                if let Some((connection, start)) = start_of(node) {
-                    ask(connection, start, window, cx);
-                }
-            },
-        )
-        .rare(),
-    );
+    registry.tree_action(TreeAction::new(
+        "New virtual key",
+        "2 new",
+        |node, _| start_of(node).is_some(),
+        |node, window, cx| {
+            if let Some((connection, start)) = start_of(node) {
+                ask(connection, start, window, cx);
+            }
+        },
+    ));
     registry.command(
         Command::new("keys.virtual", "Virtual keys", |window, cx| {
             if let Some(id) = State::global(cx).connections.read(cx).active() {

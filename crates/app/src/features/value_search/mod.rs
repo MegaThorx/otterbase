@@ -36,29 +36,25 @@ pub fn register(registry: &mut Registry) {
             connections.active().is_some_and(|id| can_search(id, cx))
         })),
     );
-    registry.tree_action(
-        TreeAction::new(
-            "Search in tables",
-            "2 view",
-            |node, cx| match node {
-                TreeNode::Connection(id) => can_search(*id, cx),
-                TreeNode::Object { connection, object } => {
-                    let is_place =
-                        matches!(object.kind, ObjectKind::Schema | ObjectKind::Relation(_));
-                    is_place && can_search(*connection, cx)
-                }
-                TreeNode::Folder(_) => false,
-            },
-            |node, window, cx| {
-                let place = match node {
-                    TreeNode::Object { object, .. } => Some(object.name.clone()),
-                    _ => None,
-                };
-                open(node.connection(), place, window, cx);
-            },
-        )
-        .rare(),
-    );
+    registry.tree_action(TreeAction::new(
+        "Search in tables",
+        "4 data",
+        |node, cx| match node {
+            TreeNode::Connection(id) => can_search(*id, cx),
+            TreeNode::Object { connection, object } => {
+                let is_place = matches!(object.kind, ObjectKind::Schema | ObjectKind::Relation(_));
+                is_place && can_search(*connection, cx)
+            }
+            TreeNode::Folder(_) | TreeNode::Group { .. } => false,
+        },
+        |node, window, cx| {
+            let place = match node {
+                TreeNode::Object { object, .. } => Some(object.name.clone()),
+                _ => None,
+            };
+            open(node.connection(), place, window, cx);
+        },
+    ));
     registry.setting(SettingRow::new("Search in tables", |_| {
         number(
             &TIME,

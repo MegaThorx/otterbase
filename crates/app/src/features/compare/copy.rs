@@ -9,7 +9,7 @@ use gpui_kit::{
         checkbox::Checkbox,
         h_flex,
         input::{InputEvent, InputState},
-        resizable::{resizable_panel, v_resizable},
+        resizable::resizable_panel,
         spinner::Spinner,
         v_flex,
     },
@@ -725,10 +725,16 @@ impl CopyPage {
         let (first, second, third) = (size(200.), size(150.), size(180.));
         let head = ui::list_head(cx)
             .rounded_t(size(14.))
-            .child(div().w(first).flex_shrink_0().child("Column"))
-            .child(div().w(second).flex_shrink_0().child("Type here"))
-            .child(div().w(third).flex_shrink_0().child("Type there"))
-            .child(div().flex_1().child("What will be different"));
+            .child(div().w(first).min_w_0().child("Column"))
+            .child(div().w(second).min_w_0().truncate().child("Type here"))
+            .child(div().w(third).min_w_0().child("Type there"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child("What will be different"),
+            );
         let lines = self.lines.iter().enumerate().map(|(ix, line)| {
             let is_copied = !chosen.without.contains(&line.column);
             let column = planned.and_then(|planned| {
@@ -746,7 +752,7 @@ impl CopyPage {
                 .child(
                     h_flex()
                         .w(first)
-                        .flex_shrink_0()
+                        .min_w_0()
                         .gap(size(8.))
                         .child(
                             Checkbox::new(("column", ix))
@@ -767,22 +773,21 @@ impl CopyPage {
                 .child(
                     div()
                         .w(second)
-                        .flex_shrink_0()
+                        .min_w_0()
                         .truncate()
                         .text_color(quiet)
                         .child(line.from_type.clone()),
                 )
                 .child(
-                    div().w(third).flex_shrink_0().child(
+                    div().w(third).min_w_0().child(
                         ui::field(&line.to_type, cx)
                             .disabled(!is_copied || keeps_table)
                             .aria_label(format!("Type of {} there", line.column)),
                     ),
                 )
-                .children(warning.map(|warning| {
+                // Also without a warning, so that all rows have the same widths.
+                .child(div().flex_1().min_w_0().children(warning.map(|warning| {
                     h_flex()
-                        .flex_1()
-                        .min_w_0()
                         .gap(size(6.))
                         .small_text()
                         .child(
@@ -791,7 +796,7 @@ impl CopyPage {
                                 .text_color(look.warning),
                         )
                         .child(div().min_w_0().truncate().child(warning))
-                }))
+                })))
         });
         let lines: Vec<_> = lines.collect();
         let notes = planned.map(|planned| planned.notes.clone());
@@ -1084,7 +1089,7 @@ impl Render for CopyPage {
                     .gap(size(16.))
                     .child(
                         div().flex_1().min_w_0().child(
-                            v_resizable("copy-panels")
+                            ui::v_resizable("copy-panels")
                                 .child(resizable_panel().child(tables))
                                 .child(
                                     resizable_panel().child(

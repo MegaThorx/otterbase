@@ -16,7 +16,7 @@ use gpui_kit::{
         checkbox::Checkbox,
         h_flex,
         menu::DropdownMenu as _,
-        resizable::{h_resizable, resizable_panel, v_resizable},
+        resizable::resizable_panel,
         spinner::Spinner,
         table::{DataTable, TableEvent, TableState},
         v_flex,
@@ -1228,7 +1228,7 @@ impl RowsPage {
             .child(bar)
             .child(
                 div().flex_1().min_h_0().child(
-                    v_resizable("row-panels")
+                    ui::v_resizable("row-panels")
                         .child(
                             resizable_panel().child(
                                 div().size_full().pb(size(8.)).child(
@@ -1389,7 +1389,7 @@ impl Render for RowsPage {
             .children(self.error.clone().map(|e| ui::banner(e, true, cx)))
             .child(
                 div().flex_1().min_h_0().child(
-                    h_resizable("rows-panels")
+                    ui::h_resizable("rows-panels")
                         .child(resizable_panel().size(px(320.)).child(self.table_list(cx)))
                         .child(resizable_panel().child(self.details(cx))),
                 ),

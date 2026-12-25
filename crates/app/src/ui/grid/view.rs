@@ -1,5 +1,5 @@
 use gpui_kit::{
-    component::resizable::{h_resizable, resizable_panel},
+    component::resizable::resizable_panel,
     component::table::{DataTable, TableEvent, TableState},
     component::{
         ActiveTheme as _, FocusableExt as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -736,7 +736,7 @@ impl Render for GridView {
                 .child(message),
         };
         let rows = match self.has_panel && has_rows {
-            true => h_resizable("grid-panels")
+            true => crate::ui::h_resizable("grid-panels")
                 .child(resizable_panel().child(table))
                 .child(
                     resizable_panel()

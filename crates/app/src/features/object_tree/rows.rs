@@ -6,7 +6,7 @@ use std::{collections::HashSet, ops::Range, sync::Arc};
 use gpui_kit::{SharedString, assets::IconName};
 use otterbase_core::{
     ConnectionColor, Environment,
-    catalog::{Catalog, ObjectKind, ObjectRef, Schema},
+    catalog::{Catalog, ObjectKind, ObjectName, ObjectRef, Schema},
 };
 use uuid::Uuid;
 
@@ -59,6 +59,8 @@ pub struct Row {
     pub detail: SharedString,
     /// `None` for rows that only group others or say something.
     pub node: Option<TreeNode>,
+    /// What a row like “Tables” is about.
+    pub group: Option<TreeNode>,
     pub icon: Option<IconName>,
     /// Whether it is expanded, if it can be.
     pub expanded: Option<bool>,
@@ -129,6 +131,7 @@ impl Row {
             label: label.into(),
             detail: SharedString::default(),
             node: None,
+            group: None,
             icon: None,
             expanded: None,
             busy: false,
@@ -180,6 +183,15 @@ impl Builder<'_> {
         Some(TreeNode::Object {
             connection: self.connection,
             object,
+        })
+    }
+
+    /// A row like “Tables” in a schema or a table.
+    pub fn group_node(&self, title: &'static str, of: ObjectName) -> Option<TreeNode> {
+        Some(TreeNode::Group {
+            connection: self.connection,
+            title,
+            of,
         })
     }
 
@@ -339,7 +351,9 @@ impl Builder<'_> {
             }
             return;
         };
-        let (id, expanded) = self.group(parent, 1, "Databases", server.databases.len(), false);
+        self.connection = source.id;
+        let count = server.databases.len();
+        let (id, expanded) = self.group(parent, 1, "Databases", "", count, false);
         if expanded {
             for database in &server.databases {
                 let is_current = database.name == server.current_database;
@@ -399,6 +413,7 @@ impl Builder<'_> {
         parent: u64,
         depth: usize,
         title: &'static str,
+        schema: &str,
         count: usize,
         open_at_first: bool,
     ) -> (u64, bool) {
@@ -406,9 +421,30 @@ impl Builder<'_> {
         if count == 0 {
             return (id, false);
         }
+        self.group_row(id, depth, title, schema, count, open_at_first)
+    }
+
+    /// The same for a group with nothing in it.
+    pub fn empty_group(&mut self, parent: u64, depth: usize, title: &'static str, schema: &str) {
+        let id = child_id(parent, "group", title);
+        if self.group_row(id, depth, title, schema, 0, false).1 {
+            self.note(id, depth + 1, "Empty");
+        }
+    }
+
+    fn group_row(
+        &mut self,
+        id: u64,
+        depth: usize,
+        title: &'static str,
+        schema: &str,
+        count: usize,
+        open_at_first: bool,
+    ) -> (u64, bool) {
         let expanded = self.view.is_expanded(id, open_at_first) || self.view.is_filtering();
         self.push(Row {
             detail: ui::grouped(count).into(),
+            group: self.group_node(title, ObjectName::new(schema, "")),
             expanded: Some(expanded),
             ..Row::new(id, depth, title)
         });

@@ -642,6 +642,29 @@ fn a_function_is_run_with_a_form(cx: &mut TestAppContext) {
     setup.finish();
 }
 
+/// From the “+” in the object tree.
+#[gpui_kit::test]
+fn a_part_is_added_as_soon_as_the_table_was_read(cx: &mut TestAppContext) {
+    let sql = "create table $s.t (id int primary key)";
+    let Some(mut setup) = Setup::start("adds", sql, cx) else {
+        return;
+    };
+    let (id, name) = (setup.id, setup.name("t"));
+    // The primary key has an index, too.
+    for (page, columns, indexes) in [(table::Page::Columns, 2, 1), (table::Page::Indexes, 2, 2)] {
+        setup
+            .app
+            .update(|window, cx| table::add_part(id, &name, page, window, cx));
+        setup.app.wait(|_, cx| {
+            let tab = shell::active::<TableDesigner>(cx);
+            let tab = tab.as_ref().and_then(|tab| tab.read(cx).design(cx));
+            tab.is_some_and(|design| {
+                design.names.len() == columns && design.table.indexes.len() == indexes
+            })
+        });
+    }
+}
+
 #[gpui_kit::test]
 fn partitions_enums_and_policies(cx: &mut TestAppContext) {
     let sql = "create table $s.log (at date, n int) partition by range (at); \
@@ -867,7 +890,7 @@ fn a_save_can_take_a_while(cx: &mut TestAppContext) {
     setup.app.pass(Duration::from_secs(1));
     setup.app.wait(|_, _| true);
     setup.click("more");
-    setup.app.click_label("Read it again");
+    setup.app.click_label("Refresh");
     setup.app.wait(|_, cx| !tab.read(cx).is_locked(cx));
     setup.app.update(|_, cx| {
         let tab = tab.read(cx);

@@ -9,6 +9,7 @@ mod dialog;
 pub mod diff;
 mod dragged;
 mod drawer;
+mod edges;
 mod empty;
 mod environment;
 mod frame;
@@ -40,6 +41,7 @@ pub use dialog::{
 };
 pub use dragged::{DragPreview, DraggedObject};
 pub use drawer::{Drawer, drawer_buttons, open_drawer, room};
+pub use edges::{edge, h_resizable, side_edge, v_resizable};
 pub use empty::{SHOW_OTTERS, Scene, empty, otter, welcome};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
 #[allow(unused_imports, reason = "for the pages")]

@@ -641,17 +641,16 @@ pub(super) fn target_entries(
         Target::Tables(table, all) => {
             let mut entries = Vec::new();
             if let (Some(connection), [_]) = (connection, all.as_slice()) {
-                // The same as in the tree, but what the diagram does comes first.
                 let catalog = document.read(cx).catalog(cx);
                 let node = node_of(connection, table, catalog.as_deref());
-                let own = object_tree::menu_entries(&node, cx).into_iter().enumerate();
-                entries.extend(own.map(|(ix, mut entry)| {
-                    entry.rare = ix > 0;
-                    if ix == 0 {
-                        entry.group = "0 open";
-                    }
-                    entry
-                }));
+                // What opens it, and then the whole menu it has in the tree.
+                let opens = object_tree::menu_entries(&node, cx).into_iter();
+                entries.extend(opens.filter(|entry| entry.group == "1 open"));
+                entries.push(Entry::list(
+                    format!("The table “{}”", table.name),
+                    "1 open",
+                    move |menu, window, cx| object_tree::fill_menu(&node, menu, window, cx),
+                ));
                 let table = table.clone();
                 entries.push(self::entry(
                     this,

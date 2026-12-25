@@ -8,7 +8,7 @@ use gpui_kit::{
             Editor, EditorState, Enter, GutterDecoration, GutterDecorationCollection, IndentInline,
             InputEvent, RangeDecoration, RangeDecorationCollection, RopeExt as _,
         },
-        resizable::{resizable_panel, v_resizable},
+        resizable::resizable_panel,
         v_flex,
     },
     prelude::*,
@@ -1348,7 +1348,7 @@ impl Render for QueryEditor {
             .child(self.toolbar(cx))
             .child(
                 div().flex_1().min_h_0().child(
-                    v_resizable("panels")
+                    ui::v_resizable("panels")
                         .child(resizable_panel().size(px(280.)).child(editor))
                         .child(resizable_panel().child(self.outcome.clone())),
                 ),

@@ -295,13 +295,12 @@ fn hit_menu(connection: Uuid, hit: &SearchHit) -> Vec<Entry> {
     let open = Entry::new("Open row", "open", move |window, cx| {
         open_row(connection, &opened, window, cx);
     });
-    let copy = hit.matches.iter().enumerate().map(|(ix, (name, value))| {
+    let copy = hit.matches.iter().map(|(name, value)| {
         let value = value.clone();
         let entry = Entry::new(format!("Copy {name}"), "copy", move |_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
         });
-        // The menu stays short.
-        if ix < 5 { entry } else { entry.rare() }
+        entry.in_list("Copy")
     });
     std::iter::once(open).chain(copy).collect()
 }
@@ -846,14 +845,12 @@ impl SearchView {
                 h_flex()
                     .gap(size(8.))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            ui::search_field(&self.text, cx)
-                                .h(size(42.))
-                                .rounded(size(14.))
-                                .aria_label("Value"),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(ui::search_field(&self.text, cx).aria_label("Value")),
                     )
-                    .child(run.h(size(42.)).px(size(22.)).rounded(px(100.))),
+                    .child(run),
             )
             .child(
                 h_flex()

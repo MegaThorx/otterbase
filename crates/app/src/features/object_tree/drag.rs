@@ -78,7 +78,7 @@ fn drop_on(dragged: &TreeNode, target: &TreeNode, cx: &mut App) {
             let before = matches!(dragged, TreeNode::Connection(_)).then_some(id);
             move_to(dragged, folder, before, cx);
         }
-        TreeNode::Object { .. } => {}
+        TreeNode::Object { .. } | TreeNode::Group { .. } => {}
     }
 }
 
@@ -87,6 +87,6 @@ fn move_to(dragged: &TreeNode, folder: Option<Uuid>, before: Option<Uuid>, cx: &
     connections.update(cx, |connections, cx| match *dragged {
         TreeNode::Folder(id) => connections.move_folder(id, folder, before, cx),
         TreeNode::Connection(id) => connections.move_connection(id, folder, before, cx),
-        TreeNode::Object { .. } => {}
+        TreeNode::Object { .. } | TreeNode::Group { .. } => {}
     });
 }

@@ -17,8 +17,6 @@ use gpui_kit::{
     *,
 };
 
-use otterbase_core::catalog::ObjectKind;
-
 use super::{
     ObjectTree, SYSTEM, drag,
     hint::{Drawn, Hint},
@@ -213,7 +211,8 @@ impl ObjectTree {
             )
             .child(detail)
             .children(ui::environment_tag(row.environment, cx))
-            .children(row.color.map(|color| ui::color_dot(color, cx)));
+            .children(row.color.map(|color| ui::color_dot(color, cx)))
+            .children(row.group.as_ref().and_then(|group| add_button(group, cx)));
         let id = row.id;
         let item = div()
             .id(ix)
@@ -347,43 +346,88 @@ fn dragged(row: &Row, cx: &App) -> Option<DraggedObject> {
 }
 
 /// What the user can do with an object, wherever it is shown.
-pub fn actions(node: &TreeNode, menu: PopupMenu, window: &mut Window, cx: &mut App) -> PopupMenu {
+pub fn fill(node: &TreeNode, menu: PopupMenu, window: &mut Window, cx: &mut App) -> PopupMenu {
     menus::fill(menu, entries(node, cx), window, cx)
 }
 
-/// Where an entry goes if “More” gets too long.
-fn section(group: &str) -> Option<&'static str> {
+/// The list that a group of entries becomes if the menu gets too long. What
+/// one opens, and what is needed often, is never in one.
+fn list_of(group: &str) -> Option<&'static str> {
     Some(match group {
-        "2 view" => "View",
-        "1 virtual" | "4 new" => "New",
-        "3 copy" | "8 edit" => "Edit",
-        "5 transfer" | "5b compare" | "6 backup" => "Data",
-        "5 admin" | "6 privileges" => "Maintenance",
+        MAKES => "New",
+        "3 show" => "Show",
+        "4 data" => "Data",
+        "5 admin" => "Maintenance",
+        "6 compare" => "Compare and back up",
+        "7 change" => "Change",
         _ => return None,
     })
 }
 
+/// The group of the entries that make something.
+const MAKES: &str = "2 new";
+
 /// The same for a menu that has entries of its own.
 pub fn entries(node: &TreeNode, cx: &App) -> Vec<Entry> {
-    let is_table = matches!(node, TreeNode::Object { object, .. }
-        if matches!(object.kind, ObjectKind::Relation(_)));
     let actions = Registry::global(cx).tree_actions.iter();
     let mut actions: Vec<_> = actions
         .filter(|action| (action.applies)(node, cx))
         .collect();
     // What a double click does comes first.
     actions.sort_by_key(|action| (action.group, !action.on_double_click));
-    let entries = actions.into_iter().map(|action| {
-        let (run, node) = (action.run, node.clone());
-        let mut entry = Entry::new(action.title, action.group, move |window, cx| {
-            run(&node, window, cx)
-        });
-        entry.rare = action.rare || (is_table && action.rare_on_tables);
-        entry.section = section(action.group);
-        entry.danger = action.danger;
-        entry
-    });
+    let entries = actions.into_iter().map(|action| entry(action, node));
     entries.collect()
+}
+
+fn entry(action: &TreeAction, node: &TreeNode) -> Entry {
+    let (run, node) = (action.run, node.clone());
+    let mut entry = Entry::new(action.title, action.group, move |window, cx| {
+        run(&node, window, cx)
+    });
+    entry.list = list_of(action.group);
+    entry.danger = action.danger;
+    entry
+}
+
+/// The “+” behind the name of a group, if something can be added to it. It
+/// asks what, if there is a choice.
+fn add_button(node: &TreeNode, cx: &App) -> Option<AnyElement> {
+    let actions = Registry::global(cx).tree_actions.iter();
+    let mut makes = actions.filter(|it| it.group == MAKES && (it.applies)(node, cx));
+    let first = *makes.next()?;
+    let button = |title: SharedString| {
+        ui::icon_button("add", IconName::Plus, title, cx)
+            .xsmall()
+            .size(size(22.))
+    };
+    let button = match makes.next() {
+        None => {
+            let node = node.clone();
+            button(first.title.into())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    (first.run)(&node, window, cx);
+                })
+                .into_any_element()
+        }
+        Some(_) => {
+            let node = node.clone();
+            button("New".into())
+                .dropdown_menu(move |menu, window, cx| {
+                    let mut entries = entries(&node, cx);
+                    entries.retain(|entry| entry.group == MAKES);
+                    menus::fill(menu, entries, window, cx)
+                })
+                .into_any_element()
+        }
+    };
+    // Otherwise it would also open or close the group.
+    let place = div()
+        .id("add-place")
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation());
+    Some(place.child(button).into_any_element())
 }
 
 /// Fills the place of the rows.
@@ -448,10 +492,11 @@ impl Render for ObjectTree {
                         let node = this.update(cx, |this, _| {
                             this.menu = Some(own);
                             let row = this.context.take().or(this.selected)?;
-                            this.rows[this.index_of(row)?].node.clone()
+                            let row = &this.rows[this.index_of(row)?];
+                            row.node.clone().or_else(|| row.group.clone())
                         });
                         match node.ok().flatten() {
-                            Some(node) => actions(&node, menu, window, cx),
+                            Some(node) => fill(&node, menu, window, cx),
                             None => menu,
                         }
                     }),

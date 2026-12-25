@@ -17,8 +17,8 @@ use gpui_kit::{
 
 use crate::registry::{RunCommand, commands};
 
-/// A menu has no more entries than this. The others are behind “More”.
-pub const MOST: usize = 7;
+/// Beyond this many lines, a menu puts what belongs together into lists.
+pub const MOST: usize = 10;
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 type Below = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
@@ -29,12 +29,11 @@ pub struct Entry {
     pub title: SharedString,
     /// Entries with the same group stand together, in the order they come.
     pub group: &'static str,
-    /// Belongs behind “More”, however short the menu is.
-    pub rare: bool,
     /// Can't be undone. It is red, and always the last one.
     pub danger: bool,
-    /// The name of the list it goes to if “More” would get too long.
-    pub section: Option<&'static str>,
+    /// The name of the list it goes to if the menu would get too long. It has
+    /// to say what is in it, so never “More” or “Other”.
+    pub list: Option<&'static str>,
     /// `None` if it can't be checked at all.
     pub checked: Option<bool>,
     disabled: bool,
@@ -52,9 +51,8 @@ impl Entry {
         Self {
             title: title.into(),
             group,
-            rare: false,
             danger: false,
-            section: None,
+            list: None,
             checked: None,
             disabled: false,
             command: None,
@@ -99,8 +97,9 @@ impl Entry {
         self
     }
 
-    pub fn rare(mut self) -> Self {
-        self.rare = true;
+    /// Where it goes if the menu would get too long.
+    pub fn in_list(mut self, title: &'static str) -> Self {
+        self.list = Some(title);
         self
     }
 
@@ -142,165 +141,135 @@ impl Entry {
     }
 }
 
-/// Which entries a menu shows, and which are behind “More”.
-pub fn arrange(entries: Vec<Entry>) -> (Vec<Entry>, Vec<Entry>) {
-    let is_last = |entry: &Entry| entry.danger && !entry.rare;
-    let (last, others): (Vec<_>, Vec<_>) = entries.into_iter().partition(is_last);
-    let (mut more, mut shown): (Vec<_>, Vec<_>) = others.into_iter().partition(|entry| entry.rare);
-    more.sort_by_key(|entry| entry.danger);
-    // Nothing is gained by hiding a single entry.
-    if more.len() == 1 && shown.len() + last.len() < MOST {
-        shown.append(&mut more);
-    }
-    let is_long = shown.len() + last.len() + usize::from(!more.is_empty()) > MOST;
-    if is_long {
-        let rest = shown.split_off(MOST.saturating_sub(last.len() + 1));
-        more.splice(0..0, rest);
-    }
-    shown.extend(last);
-    (shown, more)
-}
-
-/// Puts the entries into a menu.
-pub fn fill(
-    mut menu: PopupMenu,
-    entries: Vec<Entry>,
-    window: &mut Window,
-    cx: &mut App,
-) -> PopupMenu {
-    let (shown, more) = arrange(entries);
-    let mut more = (!more.is_empty()).then_some(more);
-    let mut before: Option<&'static str> = None;
-    for entry in shown {
-        if entry.danger
-            && let Some(more) = more.take()
-        {
-            menu = menu.item(more_item(more, window, cx));
-        }
-        let group = if entry.danger { "danger" } else { entry.group };
-        if before.replace(group).is_some_and(|before| before != group) {
-            menu = menu.separator();
-        }
-        menu = menu.item(entry.item(window, cx));
-    }
-    match more {
-        Some(more) => menu.item(more_item(more, window, cx)),
-        None => menu,
-    }
-}
-
-/// A line of “More”: an entry, or a list of more of them.
+/// A line of a menu: an entry, or a list of some that belong together.
 enum Line {
     One(Entry),
-    List(&'static str, Vec<Line>),
+    List(&'static str, Vec<Entry>),
 }
 
 impl Line {
-    fn group(&self) -> &'static str {
-        match self {
+    /// Whether a line has to be drawn between the two.
+    fn is_apart(&self, before: &Self) -> bool {
+        let group = |line: &Self| match line {
             Self::One(entry) if entry.danger => "danger",
             Self::One(entry) => entry.group,
-            Self::List(..) => "lists",
+            Self::List(_, entries) => entries[0].group,
+        };
+        let is_list = |line: &Self| match line {
+            Self::One(entry) => entry.list.is_some() && !entry.danger,
+            Self::List(..) => true,
+        };
+        group(self) != group(before) && !(is_list(self) && is_list(before))
+    }
+}
+
+/// What a menu shows. If it is too long, the longer lists are folded first,
+/// and then those of two. No list has lists itself, and none is there for a
+/// single entry.
+fn arrange(entries: Vec<Entry>) -> Vec<Line> {
+    let count = |title| {
+        let of = entries
+            .iter()
+            .filter(move |entry| entry.list == Some(title));
+        of.count()
+    };
+    let mut titles: Vec<&'static str> = Vec::new();
+    for title in entries.iter().filter_map(|entry| entry.list) {
+        if !titles.contains(&title) {
+            titles.push(title);
         }
     }
-}
-
-/// Lets no list get longer than [`MOST`]: first the sections get lists of
-/// their own, then whatever is still too much.
-fn nest(entries: Vec<Entry>) -> Vec<Line> {
-    if entries.len() <= MOST {
-        return entries.into_iter().map(Line::One).collect();
-    }
-    let mut sections: Vec<(&'static str, Vec<Entry>)> = Vec::new();
-    let (mut lines, mut last) = (Vec::new(), Vec::new());
-    for entry in entries {
-        match entry.section {
-            _ if entry.danger => last.push(Line::One(entry)),
-            None => lines.push(Line::One(entry)),
-            Some(title) => match sections.iter_mut().find(|(other, _)| *other == title) {
-                Some((_, entries)) => entries.push(entry),
-                None => sections.push((title, vec![entry])),
-            },
+    let mut folded = Vec::new();
+    let mut lines = entries.len();
+    for least in [3, 2] {
+        if lines <= MOST {
+            break;
         }
-    }
-    lines.extend(
-        sections
-            .into_iter()
-            .map(|(title, mut entries)| match entries.len() {
-                1 => Line::One(entries.remove(0)),
-                _ => {
-                    for entry in &mut entries {
-                        entry.section = None;
-                    }
-                    Line::List(title, nest(entries))
-                }
-            }),
-    );
-    lines.extend(last);
-    shorten(lines)
-}
-
-fn shorten(mut lines: Vec<Line>) -> Vec<Line> {
-    if lines.len() > MOST {
-        let rest = lines.split_off(MOST - 1);
-        lines.push(Line::List("More", shorten(rest)));
-    }
-    lines
-}
-
-fn more_item(entries: Vec<Entry>, window: &mut Window, cx: &mut App) -> PopupMenuItem {
-    list_item("More", nest(entries), window, cx)
-}
-
-fn list_item(
-    title: &'static str,
-    lines: Vec<Line>,
-    window: &mut Window,
-    cx: &mut App,
-) -> PopupMenuItem {
-    let menu = PopupMenu::build(window, cx, |mut menu, window, cx| {
-        let mut before = None;
-        for line in lines {
-            let group = line.group();
-            if before.replace(group).is_some_and(|before| before != group) {
-                menu = menu.separator();
+        titles.retain(|title| {
+            let count = count(*title);
+            if count >= least {
+                lines -= count - 1;
+                folded.push(*title);
             }
-            menu = menu.item(match line {
-                Line::One(entry) => entry.item(window, cx),
-                Line::List(title, lines) => list_item(title, lines, window, cx),
-            });
+            count < least
+        });
+    }
+    let (mut all, mut last): (Vec<Line>, Vec<Line>) = Default::default();
+    for mut entry in entries {
+        let Some(title) = entry.list.filter(|title| folded.contains(title)) else {
+            let place = if entry.danger { &mut last } else { &mut all };
+            place.push(Line::One(entry));
+            continue;
+        };
+        entry.title = within(title, entry.title);
+        let known = all.iter_mut().find_map(|line| match line {
+            Line::List(other, entries) if *other == title => Some(entries),
+            _ => None,
+        });
+        match known {
+            Some(entries) => entries.push(entry),
+            None => all.push(Line::List(title, vec![entry])),
         }
-        menu
-    });
-    PopupMenuItem::submenu(title, menu)
+    }
+    for line in &mut all {
+        if let Line::List(_, entries) = line {
+            entries.sort_by_key(|entry| entry.danger);
+        }
+    }
+    all.append(&mut last);
+    all
+}
+
+/// “New” has “Table…” and not “New table…”.
+fn within(list: &str, title: SharedString) -> SharedString {
+    let rest = title.strip_prefix(list);
+    let Some(rest) = rest.and_then(|rest| rest.strip_prefix(' ')) else {
+        return title;
+    };
+    let mut rest = rest.chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(rest).collect::<String>().into()
+}
+
+/// Puts the entries into a menu.
+pub fn fill(menu: PopupMenu, entries: Vec<Entry>, window: &mut Window, cx: &mut App) -> PopupMenu {
+    add(menu, arrange(entries), window, cx)
+}
+
+fn add(mut menu: PopupMenu, lines: Vec<Line>, window: &mut Window, cx: &mut App) -> PopupMenu {
+    for ix in 0..lines.len() {
+        if ix > 0 && lines[ix].is_apart(&lines[ix - 1]) {
+            menu = menu.separator();
+        }
+        menu = menu.item(match &lines[ix] {
+            Line::One(entry) => entry.clone().item(window, cx),
+            Line::List(title, entries) => {
+                let entries = entries.iter().cloned().map(Line::One).collect();
+                let below = PopupMenu::build(window, cx, |menu, window, cx| {
+                    add(menu, entries, window, cx)
+                });
+                PopupMenuItem::submenu(*title, below)
+            }
+        });
+    }
+    menu
 }
 
 /// The titles of a menu as the user finds them, with those of each list after
 /// its own, one step further in.
 #[cfg(test)]
 pub fn outline(entries: Vec<Entry>) -> Vec<String> {
-    fn add(lines: Vec<Line>, depth: usize, all: &mut Vec<String>) {
-        assert!(lines.len() <= MOST);
-        for line in lines {
-            let indent = "  ".repeat(depth);
-            match line {
-                Line::One(entry) => all.push(format!("{indent}{}", entry.title)),
-                Line::List(title, lines) => {
-                    all.push(format!("{indent}{title}"));
-                    add(lines, depth + 1, all);
-                }
+    let mut all = Vec::new();
+    for line in arrange(entries) {
+        match line {
+            Line::One(entry) => all.push(entry.title.to_string()),
+            Line::List(title, entries) => {
+                assert!(entries.len() > 1, "{title} has only one entry");
+                all.push(title.to_owned());
+                all.extend(entries.iter().map(|entry| format!("  {}", entry.title)));
             }
         }
     }
-    let (shown, more) = arrange(entries);
-    let (last, mut lines): (Vec<_>, Vec<_>) = shown.into_iter().partition(|entry| entry.danger);
-    let mut all = Vec::new();
-    let mut lines: Vec<_> = lines.drain(..).map(Line::One).collect();
-    if !more.is_empty() {
-        lines.push(Line::List("More", nest(more)));
-    }
-    lines.extend(last.into_iter().map(Line::One));
-    add(lines, 0, &mut all);
     all
 }
 
@@ -382,65 +351,63 @@ fn set_mode(mode: ScrollbarMode, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, MOST, arrange, outline};
+    use super::{Entry, MOST, outline};
 
     fn entry(title: &'static str) -> Entry {
         Entry::new(title, "", |_, _| {})
     }
 
-    fn titles(entries: &[Entry]) -> Vec<&str> {
-        entries.iter().map(|entry| entry.title.as_ref()).collect()
+    fn listed(title: &'static str, list: &'static str) -> Entry {
+        entry(title).in_list(list)
     }
 
     #[test]
-    fn a_menu_is_never_longer_than_seven() {
-        for (common, rare, danger) in
-            (0..12).flat_map(|c| (0..12).flat_map(move |r| (0..3).map(move |d| (c, r, d))))
-        {
-            let mut all = vec![entry("danger").danger(); danger];
-            all.extend(vec![entry("common"); common]);
-            all.extend(vec![entry("rare").rare(); rare]);
-            // It also looks at each list below.
-            assert!(outline(all.clone()).len() >= common + rare + danger);
-            let (shown, more) = arrange(all);
-            assert!(shown.len() + usize::from(!more.is_empty()) <= MOST);
-            assert_eq!(shown.len() + more.len(), common + rare + danger);
-            // What can't be undone is at the end, and never hidden.
-            let last = &shown[shown.len() - danger..];
-            assert!(last.iter().all(|entry| entry.danger));
-            assert_ne!(more.len(), 1, "{common} {rare} {danger}");
-        }
+    fn a_short_menu_has_no_lists() {
+        let mut all = vec![entry("Drop…").danger()];
+        all.extend(vec![listed("New table", "New"); MOST - 1]);
+        let mut titles = vec!["New table"; MOST - 1];
+        titles.push("Drop…");
+        assert_eq!(outline(all), titles);
     }
 
     #[test]
-    fn rare_entries_come_after_the_ones_without_room() {
-        let mut all: Vec<_> = ["a", "b", "c", "d", "e", "f", "g"].map(entry).into();
-        all.insert(0, entry("rare").rare());
-        all.insert(0, entry("drop").danger());
-        let (shown, more) = arrange(all);
-        assert_eq!(titles(&shown), ["a", "b", "c", "d", "e", "drop"]);
-        assert_eq!(titles(&more), ["f", "g", "rare"]);
-    }
-
-    #[test]
-    fn what_is_too_much_for_more_goes_into_its_sections() {
-        let rare = |title, section| Entry {
-            section,
-            ..entry(title).rare()
-        };
-        let mut all = vec![entry("open"), entry("drop").danger()];
-        all.extend(["a", "b", "c", "d"].map(|title| rare(title, Some("View"))));
-        all.push(rare("only", Some("New")));
-        all.push(rare("alone", None));
-        assert_eq!(outline(all.clone())[1..3], ["More", "  a"]);
-        all.extend(["e", "f"].map(|title| rare(title, Some("Edit"))));
-        all.push(rare("empty", None).danger());
+    fn a_long_menu_folds_the_longer_lists_first() {
+        let mut all = vec![entry("Open"), entry("Drop…").danger()];
+        all.extend(["New table", "New view…", "Attach…"].map(|title| listed(title, "New")));
+        all.extend(["Rename…", "Comment…"].map(|title| listed(title, "Change")));
+        all.push(listed("Search", "Data"));
+        all.extend(vec![entry("Other"); 3]);
+        let folded = [
+            "Open",
+            "New",
+            "  Table",
+            "  View…",
+            "  Attach…",
+            "Rename…",
+            "Comment…",
+            "Search",
+            "Other",
+            "Other",
+            "Other",
+            "Drop…",
+        ];
+        assert_eq!(outline(all.clone()), folded);
+        all.extend(vec![entry("Other"); 2]);
         assert_eq!(
-            outline(all),
-            [
-                "open", "More", "  alone", "  View", "    a", "    b", "    c", "    d", "  only",
-                "  Edit", "    e", "    f", "  empty", "drop"
-            ]
+            outline(all)[5..9],
+            ["Change", "  Rename…", "  Comment…", "Search"]
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_undone_is_the_last_of_its_list() {
+        let mut all = vec![listed("Delete all rows…", "Data").danger()];
+        all.extend(["Import…", "Export…"].map(|title| listed(title, "Data")));
+        all.extend(vec![entry("Other"); MOST]);
+        let titles = outline(all);
+        assert_eq!(
+            titles[..4],
+            ["Data", "  Import…", "  Export…", "  Delete all rows…"]
         );
     }
 }

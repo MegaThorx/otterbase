@@ -200,11 +200,11 @@ registry.tree_action(TreeAction::new("Copy name", "3 copy", applies, run));
 ```
 
 `applies` and `run` get a `TreeNode`: a connection, an object of its catalog, or a folder of
-connections, which has no connection. The command palette offers it for the selected object, too.
-`.on_double_click()` also runs it on a double click; the first that applies wins. `.rare()` puts it
-behind “More”, `.rare_on_tables()` does so only for tables and views, and `.danger()` makes it red and the
-last one. If “More” gets too long, its entries go into lists by their group, see `section` in
-`object_tree/view.rs`. See [Menus](#menus).
+connections, which has no connection, or a group such as "Tables". The command palette offers it for the
+selected object, too. `.on_double_click()` also runs it on a double click; the first that applies wins.
+`.danger()` makes it red and the last one. The group decides which list it goes to if the menu gets too
+long, see `list_of` in `object_tree/view.rs`. What is in the group `2 new` and applies to a
+`TreeNode::Group` is also behind the "+" of that group. See [Menus](#menus).
 
 ### Setting
 
@@ -313,9 +313,9 @@ entries.extend(Entry::command("grid.export", "file", cx));
 entries.push(Entry::new("Drop…", "drop", drop).danger());
 ```
 
-`fill` keeps to seven entries, moves `.rare()` ones and what is too much behind “More”, puts lines between
-groups, and red ones last. “More” isn't longer either: entries with the same `section` get a list of their
-own then. One that is both rare and dangerous is red at the end of “More”. Leave out what can't work instead of graying it out; `Entry::command` returns
+`fill` draws lines between groups and puts red entries last. With more than ten entries, those with the same
+`.in_list("Maintenance")` get a list of their own, the longer ones first; "New table" is "Table" in a list
+called "New". Leave out what can't work instead of graying it out; `Entry::command` returns
 `None` by itself if the command doesn't work here. `Entry::list` opens a list next to it, such as formats.
 Every menu gets as tall as the window and scrolls beyond that, so don't limit one yourself.
 

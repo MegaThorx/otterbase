@@ -126,6 +126,10 @@ pub fn schema(builder: &mut Builder, schema: &Schema, parent: u64, depth: usize)
         &[RelationKind::ForeignTable],
     ] {
         let relations = relations(kinds);
+        // So that there is a place to make the first one.
+        if relations.is_empty() && kinds[0] == RelationKind::Table && !filtering && !schema.system {
+            builder.empty_group(parent, depth, "Tables", &schema.name);
+        }
         group(builder, schema, parent, depth, &relations, |relation| {
             Item {
                 kind: ObjectKind::Relation(relation.kind),
@@ -215,7 +219,7 @@ fn group<'a, T>(
         return;
     };
     let start = builder.built.rows.len();
-    let (id, expanded) = builder.group(parent, depth, title, objects.len(), open);
+    let (id, expanded) = builder.group(parent, depth, title, &schema.name, objects.len(), open);
     if !expanded {
         return;
     }
@@ -278,6 +282,7 @@ fn parts(builder: &mut Builder, schema: &Schema, relation: &Relation, parent: u6
         let expanded = builder.view.is_expanded(id, open);
         builder.push(Row {
             detail: crate::ui::grouped(parts.len()).into(),
+            group: builder.group_node(title, name.clone()),
             expanded: Some(expanded),
             ..Row::new(id, depth, title)
         });
@@ -372,7 +377,9 @@ fn partitions(
     }
     let id = child_id(parent, "group", "Partitions");
     let expanded = builder.view.is_expanded(id, false);
+    let of = ObjectName::new(schema.name.clone(), relation.name.clone());
     builder.push(Row {
+        group: builder.group_node("Partitions", of),
         detail: crate::ui::grouped(partitions.len()).into(),
         expanded: Some(expanded),
         ..Row::new(id, depth, "Partitions")
@@ -420,7 +427,7 @@ pub fn server(builder: &mut Builder, server: &ServerObjects, parent: u64) {
         let Some((title, open)) = group_of(kind) else {
             return;
         };
-        let (id, expanded) = builder.group(parent, 1, title, items.len(), open);
+        let (id, expanded) = builder.group(parent, 1, title, "", items.len(), open);
         for (name, detail) in items.into_iter().filter(|_| expanded) {
             builder.push(Row {
                 detail,

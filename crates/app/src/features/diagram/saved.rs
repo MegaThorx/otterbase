@@ -128,6 +128,26 @@ fn show(connection: Uuid, diagrams: Vec<StoredDiagram>, window: &mut Window, cx:
 }
 
 impl Chooser {
+    fn confirm_delete(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let mut all = self.diagrams.iter();
+        let Some((_, kept)) = all.find(|(diagram, _)| diagram.id == id) else {
+            return;
+        };
+        let (title, this) = (kept.title(), cx.weak_entity());
+        ui::open_dialog(window, cx, move |dialog, _, _| {
+            let this = this.clone();
+            dialog
+                .title("Delete the diagram?")
+                .w(px(420.))
+                .child(format!("“{title}” is deleted for good. Its tables stay."))
+                .footer(ui::danger_footer("ok", "Delete"))
+                .on_ok(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.delete(id, cx));
+                    true
+                })
+        });
+    }
+
     fn delete(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.diagrams.retain(|(diagram, _)| diagram.id != id);
         let store = State::global(cx).store.clone();
@@ -168,9 +188,9 @@ impl Render for Chooser {
                     this.child(
                         ui::icon_button("delete", IconName::Trash, "Delete this diagram", cx)
                             .size(ui::size(26.))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.delete(id, cx);
+                                this.confirm_delete(id, window, cx);
                             })),
                     )
                 })

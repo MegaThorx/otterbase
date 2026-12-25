@@ -578,7 +578,7 @@ impl StatementsView {
                     .children(steps)
                     .child(
                         h_flex().child(
-                            ui::primary_button("again", "Look again")
+                            ui::primary_button("again", "Check again")
                                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                         ),
                     ),

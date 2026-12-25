@@ -16,7 +16,8 @@ asks the theme for a role.
 | River bed | `#0c222a` | Fields, code blocks, the track of switches between a few choices |
 | Deep | `#102b34` | The window: title bar, sidebar, bars, heads of tables, notes, cards |
 | Water | `#173842` | The sheet where the user works, drawers, dialogs |
-| Shallow | `#214852` | Buttons, menus, whatever is under the mouse |
+| Shallow | `#214852` | Buttons, menus, and rows under the mouse |
+| Ripple | `#2c6873` | What is under the mouse in a menu, and buttons under it |
 | Line | `#2d5a65` | Borders of fields, separators; lines between rows are `#1f4650` |
 | Current | `#1f5a62` | What is chosen |
 | Surface | `#58d0c8`, with `#04252a` on it | The main action, focus, what is switched on |
@@ -30,7 +31,8 @@ asks the theme for a role.
 | Sky | `#9ccbf5` | Notes, functions |
 
 Cells: changed `#5a4425`, new `#1f5647`, to be deleted `#6b352c` with the text struck out.
-SQL: keywords `#74dbd3`, text `#eebc91`, numbers `#f3d083`, functions sky, comments `#8fb0b0`.
+SQL: keywords `#74dbd3`, text `#eebc91`, numbers `#f3d083`, functions sky, tables `#d5b8f2`,
+comments `#8fb0b0`.
 
 A color never says something alone. There is always a word or an icon with it. Text has a
 contrast of at least 4.5 to 1.
@@ -73,7 +75,11 @@ The app has a lot of commands. The user should only see those that make sense wh
 
 - Not possible here? Not shown. Gray entries only stay where one would look for them, such as
   saving when nothing was changed.
-- At most seven entries in a menu. What is needed less goes into one submenu.
+- A menu with more than ten entries puts those that belong together into lists. The name of a list
+  says what is in it: "New", "Maintenance", never "More" or "Other", and never what one of its
+  entries is called. No list has lists of its own, and none has a single entry.
+- An entry says what it is about if the menu doesn't: "Edit connection…", not "Edit…".
+- Where things of one kind are listed, a "+" makes another.
 - A bar shows two or three actions with words, and "…" for the rest.
 - Everything can be found with Ctrl+P, and there with its shortcut. What works right now comes
   first.
@@ -81,6 +87,11 @@ The app has a lot of commands. The user should only see those that make sense wh
   and shortcuts, quit.
 - While a statement runs, "Stop" takes the place of "Run". "Commit" and "Roll back" are only there
   in an open transaction.
+
+## Edges
+
+An edge that can be dragged has a small grip in its middle at all times. Under the mouse, all of it
+lights up. `ui::h_resizable` and `ui::v_resizable` bring both.
 
 ## Forms
 

@@ -85,59 +85,56 @@ pub fn register(registry: &mut Registry) {
     );
     registry.tree_action(TreeAction::new(
         "Connect",
-        "1 connection",
+        "1 again",
         |node, cx| state(node, cx).is_some_and(can_open),
         |node, _, cx| open(node.connection(), cx),
     ));
     registry.tree_action(TreeAction::new(
         "Disconnect",
-        "1 connection",
+        "1 again",
         |node, cx| state(node, cx).is_some_and(|state| !can_open(state)),
         |node, _, cx| close(node.connection(), cx),
     ));
     registry.tree_action(TreeAction::new(
-        "Edit…",
-        "8 edit",
+        "Edit connection…",
+        "8 connection",
         is_saved,
         |node, window, cx| form::edit(node.connection(), window, cx),
     ));
-    registry.tree_action(
-        TreeAction::new("Save…", "8 edit", is_temporary, |node, window, cx| {
-            form::edit(node.connection(), window, cx)
-        })
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Duplicate…",
-            "8 edit",
-            |node, _| matches!(node, TreeNode::Connection(_)),
-            |node, window, cx| form::duplicate(node.connection(), window, cx),
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Forget its passwords",
-            "8 edit",
-            |node, cx| {
-                let connections = State::global(cx).connections.read(cx);
-                let profile = connections.profile(node.connection());
-                matches!(node, TreeNode::Connection(_))
-                    && profile.is_some_and(|profile| profile.remember != Remember::Never)
-            },
-            |node, _, cx| {
-                let connections = State::global(cx).connections.clone();
-                connections.update(cx, |connections, cx| {
-                    connections.forget_passwords(node.connection(), cx);
-                });
-            },
-        )
-        .rare(),
-    );
+    registry.tree_action(TreeAction::new(
+        "Save connection…",
+        "8 connection",
+        is_temporary,
+        |node, window, cx| form::edit(node.connection(), window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Duplicate connection…",
+        "8 connection",
+        |node, _| matches!(node, TreeNode::Connection(_)),
+        |node, window, cx| form::duplicate(node.connection(), window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Forget its passwords",
+        "8 connection",
+        |node, cx| {
+            let connections = State::global(cx).connections.read(cx);
+            let profile = connections.profile(node.connection());
+            matches!(node, TreeNode::Connection(_))
+                && profile.is_some_and(|profile| {
+                    // A file has none.
+                    profile.remember != Remember::Never && profile.params.file.is_empty()
+                })
+        },
+        |node, _, cx| {
+            let connections = State::global(cx).connections.clone();
+            connections.update(cx, |connections, cx| {
+                connections.forget_passwords(node.connection(), cx);
+            });
+        },
+    ));
     registry.tree_action(
         TreeAction::new(
-            "Remove…",
+            "Remove connection…",
             "9 remove",
             |node, _| matches!(node, TreeNode::Connection(_)),
             |node, window, cx| confirm_remove(node.connection(), window, cx),
@@ -151,20 +148,22 @@ pub fn register(registry: &mut Registry) {
         is_folder,
         |node, window, cx| form::add_to(folder(node), window, cx),
     ));
-    registry.tree_action(
-        TreeAction::new("New folder…", "1 add", is_folder, |node, window, cx| {
-            folders::add(folder(node), window, cx)
-        })
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new("Rename…", "8 edit", is_folder, |node, window, cx| {
+    registry.tree_action(TreeAction::new(
+        "New folder…",
+        "1 add",
+        is_folder,
+        |node, window, cx| folders::add(folder(node), window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Rename…",
+        "7 change",
+        is_folder,
+        |node, window, cx| {
             if let Some(id) = folder(node) {
                 folders::rename(id, window, cx);
             }
-        })
-        .rare(),
-    );
+        },
+    ));
     registry.tree_action(
         TreeAction::new(
             "Remove, and keep what is in it",
@@ -211,7 +210,7 @@ fn is_saved(node: &TreeNode, cx: &App) -> bool {
 fn state(node: &TreeNode, cx: &App) -> Option<ConnectionState> {
     match node {
         TreeNode::Connection(id) => Some(State::global(cx).connections.read(cx).state(*id)),
-        TreeNode::Object { .. } | TreeNode::Folder(_) => None,
+        TreeNode::Object { .. } | TreeNode::Folder(_) | TreeNode::Group { .. } => None,
     }
 }
 

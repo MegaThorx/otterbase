@@ -7,10 +7,7 @@ use crate::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        Disableable as _, Icon, h_flex,
-        resizable::{resizable_panel, v_resizable},
-        spinner::Spinner,
-        v_flex,
+        Disableable as _, Icon, h_flex, resizable::resizable_panel, spinner::Spinner, v_flex,
     },
     prelude::*,
     *,
@@ -40,7 +37,7 @@ impl TableDesigner {
             let redo = entry("Redo", "1 step", |this, window, cx| {
                 this.step(false, window, cx);
             });
-            let read = entry("Read it again", "2 read", TableDesigner::read);
+            let read = entry("Refresh", "2 read", TableDesigner::read);
             let drop = entry("Drop all changes", "3 drop", TableDesigner::reset);
             let all = [
                 (can_redo, redo),
@@ -253,7 +250,7 @@ impl Render for TableDesigner {
             .children(self.conflict(cx))
             .child(
                 div().flex_1().min_h_0().child(
-                    v_resizable("design-panels")
+                    ui::v_resizable("design-panels")
                         .child(resizable_panel().children(self.sheet.clone()))
                         .child(
                             resizable_panel().size(px(290.)).child(

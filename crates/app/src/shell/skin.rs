@@ -98,10 +98,10 @@ impl DockAreaRenderer for Skin {
     fn render_split_handle(
         &self,
         handle: &ResizeHandleContext,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        self.0.render_split_handle(handle, window, cx)
+        Some(ui::edge(handle, false, cx))
     }
 
     /// `ui::size` needs the window, which isn't here. The toolkit's own strip
@@ -120,19 +120,14 @@ impl DockAreaRenderer for Skin {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let line = div().absolute().bg(cx.look().window);
-        let line = match dock.placement() {
-            DockPlacement::Left => line.top_0().bottom_0().right_0().w(px(1.)),
-            DockPlacement::Right => line.top_0().bottom_0().left_0().w(px(1.)),
-            _ => line.left_0().right_0().top_0().h(px(1.)),
-        };
-        // The areas are apart, so there is no line between them. The handle
-        // still shows up below the mouse.
+        let edge = ui::side_edge(dock.placement(), cx).into_any_element();
+        // The areas are apart, so there is no line between them until the
+        // mouse is there. A closed one has nothing to drag.
         div()
             .relative()
             .size_full()
             .child(self.0.render_dock(dock, content, window, cx))
-            .child(line)
+            .when(dock.is_open(), |this| this.child(edge))
             .into_any_element()
     }
 

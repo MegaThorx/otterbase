@@ -27,7 +27,7 @@ pub fn register(registry: &mut Registry) {
     registry.tool::<panel::Transfers>();
     registry.tree_action(TreeAction::new(
         "Export…",
-        "5 transfer",
+        "4 data",
         can_export,
         |node, window, cx| {
             if let Some((connection, tables)) = tables_of(node, cx) {
@@ -35,48 +35,42 @@ pub fn register(registry: &mut Registry) {
             }
         },
     ));
-    registry.tree_action(
-        TreeAction::new(
-            "Import…",
-            "5 transfer",
-            |node, _| import_target(node).is_some(),
-            |node, window, cx| {
-                if let Some((connection, schema, table)) = import_target(node) {
-                    import::show(connection, schema, table, window, cx);
-                }
-            },
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Fill with test data…",
-            "5 transfer",
-            |node, _| table_to_fill(node).is_some(),
-            |node, window, cx| {
-                if let Some((connection, table)) = table_to_fill(node) {
-                    generate::show(connection, table, window, cx);
-                }
-            },
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new("Back up…", "6 backup", can_back_up, back_up).rare_on_tables(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Restore…",
-            "6 backup",
-            |node, cx| is_whole(node) && can_back_up(node, cx),
-            |node, window, cx| {
-                if let Some(connection) = database_of(node, cx) {
-                    backup::restore(connection, window, cx);
-                }
-            },
-        )
-        .rare(),
-    );
+    registry.tree_action(TreeAction::new(
+        "Import…",
+        "4 data",
+        |node, _| import_target(node).is_some(),
+        |node, window, cx| {
+            if let Some((connection, schema, table)) = import_target(node) {
+                import::show(connection, schema, table, window, cx);
+            }
+        },
+    ));
+    registry.tree_action(TreeAction::new(
+        "Fill with test data…",
+        "4 data",
+        |node, _| table_to_fill(node).is_some(),
+        |node, window, cx| {
+            if let Some((connection, table)) = table_to_fill(node) {
+                generate::show(connection, table, window, cx);
+            }
+        },
+    ));
+    registry.tree_action(TreeAction::new(
+        "Back up…",
+        "6 compare",
+        can_back_up,
+        back_up,
+    ));
+    registry.tree_action(TreeAction::new(
+        "Restore…",
+        "6 compare",
+        |node, cx| is_whole(node) && can_back_up(node, cx),
+        |node, window, cx| {
+            if let Some(connection) = database_of(node, cx) {
+                backup::restore(connection, window, cx);
+            }
+        },
+    ));
     registry.command(
         Command::new("transfer.export", "Export…", export_current)
             .menu(Menu::Data, "1 transfer")
@@ -236,7 +230,7 @@ fn is_whole(node: &TreeNode) -> bool {
     match node {
         TreeNode::Connection(_) => true,
         TreeNode::Object { object, .. } => object.kind == ObjectKind::Database,
-        TreeNode::Folder(_) => false,
+        TreeNode::Folder(_) | TreeNode::Group { .. } => false,
     }
 }
 
@@ -253,7 +247,7 @@ fn database_of(node: &TreeNode, cx: &mut App) -> Option<Uuid> {
         TreeNode::Object { object, .. } if object.kind == ObjectKind::Database => {
             object_tree::database(node, cx)
         }
-        TreeNode::Folder(_) => None,
+        TreeNode::Folder(_) | TreeNode::Group { .. } => None,
         node => Some(node.connection()),
     }
 }

@@ -39,22 +39,19 @@ use crate::{
 };
 
 pub fn register(registry: &mut Registry) {
-    registry.tree_action(
-        TreeAction::new(
-            "Rename…",
-            "8 edit",
-            |node, cx| match node {
-                TreeNode::Object { connection, object } => can_rename(*connection, object, cx),
-                _ => false,
-            },
-            |node, window, cx| {
-                if let TreeNode::Object { connection, object } = node {
-                    start(*connection, object.clone(), window, cx);
-                }
-            },
-        )
-        .rare(),
-    );
+    registry.tree_action(TreeAction::new(
+        "Rename…",
+        "7 change",
+        |node, cx| match node {
+            TreeNode::Object { connection, object } => can_rename(*connection, object, cx),
+            _ => false,
+        },
+        |node, window, cx| {
+            if let TreeNode::Object { connection, object } = node {
+                start(*connection, object.clone(), window, cx);
+            }
+        },
+    ));
 }
 
 /// Whether the database has a statement for it. Otherwise the dialog for what

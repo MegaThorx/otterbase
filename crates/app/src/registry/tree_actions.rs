@@ -1,5 +1,5 @@
 use gpui_kit::{App, Window};
-use otterbase_core::catalog::ObjectRef;
+use otterbase_core::catalog::{ObjectName, ObjectRef};
 use uuid::Uuid;
 
 /// A row of the object tree.
@@ -12,6 +12,14 @@ pub enum TreeNode {
         connection: Uuid,
         object: ObjectRef,
     },
+    /// Such as “Tables”, where one looks for a way to make another.
+    Group {
+        connection: Uuid,
+        title: &'static str,
+        /// The schema or the table it is in. Empty for what belongs to the
+        /// server.
+        of: ObjectName,
+    },
 }
 
 impl TreeNode {
@@ -19,7 +27,9 @@ impl TreeNode {
     pub fn connection(&self) -> Uuid {
         match self {
             Self::Folder(_) => Uuid::nil(),
-            Self::Connection(connection) | Self::Object { connection, .. } => *connection,
+            Self::Connection(connection)
+            | Self::Object { connection, .. }
+            | Self::Group { connection, .. } => *connection,
         }
     }
 }
@@ -28,14 +38,12 @@ impl TreeNode {
 #[derive(Clone, Copy)]
 pub struct TreeAction {
     pub title: &'static str,
-    /// Entries with the same group stand together. Groups are sorted by name.
+    /// Entries with the same group stand together. Groups are sorted by name,
+    /// and those that `list_of` in `object_tree/view.rs` knows can become a
+    /// list of their own.
     pub group: &'static str,
     /// Also runs on a double click. The first that applies wins.
     pub on_double_click: bool,
-    /// Behind “More”, see [`Entry`](crate::ui::menus::Entry).
-    pub rare: bool,
-    /// The same, but only for tables, which have more entries than all others.
-    pub rare_on_tables: bool,
     /// Can't be undone.
     pub danger: bool,
     /// Whether the entry is there at all for this row.
@@ -54,8 +62,6 @@ impl TreeAction {
             title,
             group,
             on_double_click: false,
-            rare: false,
-            rare_on_tables: false,
             danger: false,
             applies,
             run,
@@ -64,16 +70,6 @@ impl TreeAction {
 
     pub const fn on_double_click(mut self) -> Self {
         self.on_double_click = true;
-        self
-    }
-
-    pub const fn rare(mut self) -> Self {
-        self.rare = true;
-        self
-    }
-
-    pub const fn rare_on_tables(mut self) -> Self {
-        self.rare_on_tables = true;
         self
     }
 

@@ -134,36 +134,42 @@ pub fn cells(
             });
             Some((model.columns[column].info.name.clone(), short))
         });
-    if let Some((name, value)) = value {
-        entries.push(act(
-            format!("Only rows where {name} is {value}"),
-            "copy",
-            |view, window, cx| view.filter_by_value(Operator::Is, window, cx),
-        ));
-        entries.push(
-            act(
-                format!("Without rows where {name} is {value}"),
-                "find",
-                |view, window, cx| view.filter_by_value(Operator::IsNot, window, cx),
-            )
-            .rare(),
-        );
+    let copies = weak.clone();
+    entries.push(Entry::list("Copy as", "copy", move |menu, _, cx| {
+        GridView::copy_menu(copies.clone(), menu, cx)
+    }));
+    if !is_fixed {
+        entries.extend(command("grid.paste", "Paste", "copy"));
     }
-    for (ix, (title, table, filter)) in references.into_iter().enumerate() {
+    if let Some((name, value)) = value {
+        let filter = |title, operator| {
+            let view = weak.clone();
+            let entry = Entry::new(title, "find", move |window, cx| {
+                let _ = view.update(cx, |view, cx| view.filter_by_value(operator, window, cx));
+            });
+            entry.in_list("Filter by this value")
+        };
+        let only = format!("Only rows where {name} is {value}");
+        let without = format!("Without rows where {name} is {value}");
+        entries.push(filter(only, Operator::Is));
+        entries.push(filter(without, Operator::IsNot));
+    }
+    for (title, table, filter) in references {
         let view = weak.clone();
-        let entry = Entry::new(
-            title,
-            if ix == 0 { "copy" } else { "find" },
-            move |_, cx| {
-                let (table, filter) = (table.clone(), filter.clone());
-                let _ = view.update(cx, |_, cx| cx.emit(GridEvent::Follow { table, filter }));
-            },
-        );
-        entries.push(if ix == 0 { entry } else { entry.rare() });
+        let entry = Entry::new(title, "find", move |_, cx| {
+            let (table, filter) = (table.clone(), filter.clone());
+            let _ = view.update(cx, |_, cx| cx.emit(GridEvent::Follow { table, filter }));
+        });
+        entries.push(entry.in_list("Rows in other tables"));
     }
     if !is_fixed {
         entries.extend(command("grid.edit", "Edit", "edit"));
-        entries.extend(command("grid.set_null", "Set to NULL", "edit"));
+        let values = [
+            command("grid.set_null", "Set to NULL", "edit"),
+            command("grid.set_default", "Set to default", "edit"),
+        ];
+        let values = values.into_iter().flatten();
+        entries.extend(values.map(|entry| entry.in_list("Set to")));
         if is_changed {
             entries.push(act(
                 "Take back changes of these rows".into(),
@@ -171,27 +177,11 @@ pub fn cells(
                 |view, _, cx| view.revert_rows(cx),
             ));
         }
-    }
-    let copies = weak.clone();
-    entries
-        .extend(command("grid.copy_with_names", "Copy with column names", "copy").map(Entry::rare));
-    entries.push(
-        Entry::list("Copy as", "copy", move |menu, _, cx| {
-            GridView::copy_menu(copies.clone(), menu, cx)
-        })
-        .rare(),
-    );
-    if !is_fixed {
-        let rare = [
-            command("grid.paste", "Paste", "copy"),
-            command("grid.set_default", "Set to default", "edit"),
-            command("grid.add_row", "Add row", "rows"),
-            command("grid.duplicate_rows", "Duplicate rows", "rows"),
-        ];
-        entries.extend(rare.into_iter().flatten().map(Entry::rare));
+        entries.extend(command("grid.add_row", "Add row", "rows"));
+        entries.extend(command("grid.duplicate_rows", "Duplicate rows", "rows"));
         entries.extend(command("grid.delete_rows", "Delete rows", "rows").map(Entry::danger));
     }
-    entries.extend(command("grid.panel", "Show value and row", "find").map(Entry::rare));
+    entries.extend(command("grid.panel", "Show value and row", "panel"));
     ui::menus::fill(menu.max_w(px(420.)), entries, window, cx)
 }
 
@@ -245,8 +235,8 @@ pub fn column(
         let down: Act = |view, column, window, cx| {
             view.sort_by(column, Some(true), true, window, cx);
         };
-        entries.push(entry("Then sort ascending", "sort", up).rare());
-        entries.push(entry("Then sort descending", "sort", down).rare());
+        entries.push(entry("Then sort ascending", "sort", up).in_list("Then sort"));
+        entries.push(entry("Then sort descending", "sort", down).in_list("Then sort"));
     }
     if !is_group {
         entries.push(entry("Filter…", "rows", |view, column, window, cx| {
@@ -255,31 +245,29 @@ pub fn column(
         let group: Act = |view, column, window, cx| view.group_by(Some(column), window, cx);
         entries.push(entry("Group by this column", "rows", group));
     }
+    let fits: [(&str, Act); 2] = [
+        ("Fit to values", |view, column, window, cx| {
+            view.fit_columns(Some(column), window, cx);
+        }),
+        ("Fit all columns", |view, _, window, cx| {
+            view.fit_columns(None, window, cx);
+        }),
+    ];
+    let fits = fits.map(|(title, act)| entry(title, "column", act).in_list("Width"));
+    entries.extend(fits);
+    let freeze: Act = |view, column, _, cx| view.toggle_frozen(column, cx);
+    entries.push(entry("Keep in place", "column", freeze).checked(is_frozen));
     if !is_last {
         let hide: Act = |view, column, _, cx| view.hide_column(column, cx);
         entries.push(entry("Hide", "column", hide));
     }
-    let rare = [
-        entry("Fit to values", "column", |view, column, window, cx| {
-            view.fit_columns(Some(column), window, cx);
-        }),
-        entry("Fit all columns", "column", |view, _, window, cx| {
-            view.fit_columns(None, window, cx);
-        }),
-        entry("Keep in place", "column", |view, column, _, cx| {
-            view.toggle_frozen(column, cx);
-        })
-        .checked(is_frozen),
-    ];
-    entries.extend(rare.map(Entry::rare));
     if has_hidden {
         let show: Act = |view, _, _, cx| view.show_all_columns(cx);
-        entries.push(entry("Show all columns", "column", show).rare());
+        entries.push(entry("Show all columns", "column", show));
     }
-    let copy = Entry::new("Copy name", "copy", move |_, cx| {
+    entries.push(Entry::new("Copy name", "copy", move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
-    });
-    entries.push(copy.rare());
+    }));
     ui::menus::fill(menu, entries, window, cx)
 }
 
@@ -490,7 +478,6 @@ fn more_entries(view: &WeakEntity<GridView>, is_grouped: bool, cx: &App) -> Vec<
     let (can_undo, can_redo) = (edits.can_undo(), edits.can_redo());
     let command = |id, group| Entry::command(id, group, cx);
     let show = [
-        command("grid.add_row", "add"),
         command("chart.open", "show"),
         command("map.open", "show"),
         Some(Entry::list("Columns", "show", move |menu, _, cx| {
@@ -502,18 +489,23 @@ fn more_entries(view: &WeakEntity<GridView>, is_grouped: bool, cx: &App) -> Vec<
     ];
     let mut entries: Vec<_> = show.into_iter().flatten().collect();
     if !is_grouped {
+        entries.extend(command("grid.go_to_row", "rows"));
         entries.extend(command("grid.group", "rows"));
         if this.read(cx).grid(cx).is_waiting_for_more() {
             entries.extend(command("grid.load_all", "rows"));
         }
-        let rare = [
+        let rows = [
+            command("grid.add_row", "edit"),
             command("grid.duplicate_rows", "edit"),
-            command("grid.delete_rows", "edit"),
+            command("grid.delete_rows", "edit").map(Entry::danger),
+        ];
+        let rows = rows.into_iter().flatten();
+        entries.extend(rows.map(|entry| entry.in_list("Change rows")));
+        let others = [
             command("grid.undo", "undo").filter(|_| can_undo),
             command("grid.redo", "undo").filter(|_| can_redo),
-            command("grid.go_to_row", "find"),
         ];
-        entries.extend(rare.into_iter().flatten().map(Entry::rare));
+        entries.extend(others.into_iter().flatten());
     }
     entries
 }

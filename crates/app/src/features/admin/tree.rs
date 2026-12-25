@@ -16,107 +16,99 @@ use crate::{
 pub fn register(registry: &mut Registry) {
     registry.tree_action(TreeAction::new(
         "Administration",
-        "5 admin",
+        "1 open",
         |node, cx| matches!(node, TreeNode::Connection(id) if can_show(Some(*id), Section::Dashboard, cx)),
         |node, window, cx| {
             open(node.connection(), Section::Dashboard, window, cx);
         },
     ));
-    registry.tree_action(
-        TreeAction::new(
-            "Refresh its rows…",
-            "5 admin",
-            |node, cx| is_maintained(node, |kind| kind == RelationKind::MaterializedView, cx),
-            |node, window, cx| {
-                let task = MaintenanceTask::Refresh {
-                    concurrently: false,
-                };
-                maintain(node, task, window, cx);
-            },
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Vacuum…",
-            "5 admin",
-            |node, cx| fits(node, &maintenance::VACUUM, cx),
-            |node, window, cx| maintain(node, maintenance::VACUUM, window, cx),
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Analyze…",
-            "5 admin",
-            |node, cx| fits(node, &MaintenanceTask::Analyze, cx),
-            |node, window, cx| maintain(node, MaintenanceTask::Analyze, window, cx),
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Optimize…",
-            "5 admin",
-            |node, cx| fits(node, &MaintenanceTask::Optimize, cx),
-            |node, window, cx| maintain(node, MaintenanceTask::Optimize, window, cx),
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Check…",
-            "5 admin",
-            |node, cx| fits(node, &maintenance::CHECK, cx),
-            |node, window, cx| maintain(node, maintenance::CHECK, window, cx),
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Rebuild indexes…",
-            "5 admin",
-            |node, cx| fits(node, &REINDEX, cx),
-            |node, window, cx| maintain(node, REINDEX, window, cx),
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Rebuild…",
-            "5 admin",
-            |node, cx| {
-                can(node, |can| can.maintenance, cx).is_some_and(|it| it.kind == ObjectKind::Index)
-                    && knows(node, &REINDEX, cx)
-            },
-            |node, window, cx| maintain(node, REINDEX, window, cx),
-        )
-        .rare(),
-    );
-    registry.tree_action(
-        TreeAction::new(
-            "Privileges",
-            "6 privileges",
-            |node, cx| {
-                let object = can(node, |can| can.roles, cx);
-                object.is_some_and(|it| {
-                    it.kind == ObjectKind::Role || granted_on(node, it, cx).is_some()
-                })
-            },
-            |node, window, cx| {
-                let TreeNode::Object { connection, object } = node else {
-                    return;
-                };
-                let granted = granted_on(node, object, cx);
-                let tab = open(*connection, Section::Roles, window, cx);
-                tab.update(cx, |tab, cx| match granted {
-                    Some(object) => tab.show_object(object, window, cx),
-                    None => tab.show_role(Grantee::Role(object.name.name.clone()), window, cx),
-                });
-            },
-        )
-        .rare(),
-    );
+    registry.tree_action(TreeAction::new(
+        "Refresh its rows…",
+        "5 admin",
+        |node, cx| is_maintained(node, |kind| kind == RelationKind::MaterializedView, cx),
+        |node, window, cx| {
+            let task = MaintenanceTask::Refresh {
+                concurrently: false,
+            };
+            maintain(node, task, window, cx);
+        },
+    ));
+    registry.tree_action(TreeAction::new(
+        "Vacuum…",
+        "5 admin",
+        |node, cx| fits(node, &maintenance::VACUUM, cx),
+        |node, window, cx| maintain(node, maintenance::VACUUM, window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Analyze…",
+        "5 admin",
+        |node, cx| fits(node, &MaintenanceTask::Analyze, cx),
+        |node, window, cx| maintain(node, MaintenanceTask::Analyze, window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Optimize…",
+        "5 admin",
+        |node, cx| fits(node, &MaintenanceTask::Optimize, cx),
+        |node, window, cx| maintain(node, MaintenanceTask::Optimize, window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Check…",
+        "5 admin",
+        |node, cx| fits(node, &maintenance::CHECK, cx),
+        |node, window, cx| maintain(node, maintenance::CHECK, window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Rebuild indexes…",
+        "5 admin",
+        |node, cx| fits(node, &REINDEX, cx),
+        |node, window, cx| maintain(node, REINDEX, window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Rebuild…",
+        "5 admin",
+        |node, cx| {
+            can(node, |can| can.maintenance, cx).is_some_and(|it| it.kind == ObjectKind::Index)
+                && knows(node, &REINDEX, cx)
+        },
+        |node, window, cx| maintain(node, REINDEX, window, cx),
+    ));
+    registry.tree_action(TreeAction::new(
+        "Privileges",
+        "3 show",
+        |node, cx| {
+            let object = can(node, |can| can.roles, cx);
+            object
+                .is_some_and(|it| it.kind == ObjectKind::Role || granted_on(node, it, cx).is_some())
+        },
+        |node, window, cx| {
+            let TreeNode::Object { connection, object } = node else {
+                return;
+            };
+            let granted = granted_on(node, object, cx);
+            let tab = open(*connection, Section::Roles, window, cx);
+            tab.update(cx, |tab, cx| match granted {
+                Some(object) => tab.show_object(object, window, cx),
+                None => tab.show_role(Grantee::Role(object.name.name.clone()), window, cx),
+            });
+        },
+    ));
+    registry.tree_action(TreeAction::new(
+        "New role…",
+        "2 new",
+        has_roles,
+        |node, window, cx| {
+            let tab = open(node.connection(), Section::Roles, window, cx);
+            tab.update(cx, |tab, cx| tab.new_role(cx));
+        },
+    ));
+}
+
+/// Whether it is the group of the roles, of a server where they can be made.
+fn has_roles(node: &TreeNode, cx: &App) -> bool {
+    let connections = State::global(cx).connections.read(cx);
+    let open = connections.connection(node.connection());
+    matches!(node, TreeNode::Group { title: "Roles", .. })
+        && open.is_some_and(|open| open.capabilities().roles)
 }
 
 const REINDEX: MaintenanceTask = MaintenanceTask::Reindex { concurrently: true };

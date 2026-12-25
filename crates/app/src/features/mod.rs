@@ -36,6 +36,9 @@ pub mod virtual_keys;
 use crate::registry::Registry;
 
 pub const ALL: &[fn(&mut Registry)] = &[
+    // What these offer in a menu comes before the rest.
+    object::register,
+    query::register,
     admin::register,
     appearance::register,
     catalog::register,
@@ -52,9 +55,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     jobs::register,
     model::register,
     map::register,
-    object::register,
     object_tree::register,
-    query::register,
     schedule::register,
     rename::register,
     settings::register,

@@ -18,8 +18,8 @@ pub fn register(registry: &mut Registry) {
             .place(Place::new("With a connection", |cx| active(cx).is_some())),
     );
     registry.tree_action(TreeAction::new(
-        "Refresh objects",
-        "2 view",
+        "Refresh",
+        "8 again",
         |node, cx| matches!(node, TreeNode::Connection(id) if is_open(*id, cx)),
         |node, _, cx| refresh(node.connection(), cx),
     ));
@@ -42,7 +42,7 @@ fn refresh_active(_: &mut Window, cx: &mut App) {
     }
 }
 
-fn refresh(id: Uuid, cx: &mut App) {
+pub fn refresh(id: Uuid, cx: &mut App) {
     let state = State::global(cx);
     let Some(connection) = state.connections.read(cx).connection(id).cloned() else {
         return;

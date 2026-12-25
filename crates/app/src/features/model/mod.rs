@@ -31,19 +31,16 @@ const CONTEXT: &str = "Model";
 
 pub fn register(registry: &mut Registry) {
     registry.document::<ModelDocument>();
-    registry.tree_action(
-        TreeAction::new(
-            "New model of its tables",
-            "2 view",
-            |node, cx| chosen(node).is_some_and(|(id, _)| can_model(id, cx)),
-            |node, window, cx| {
-                if let Some((connection, what)) = chosen(node) {
-                    of_database(connection, what, window, cx);
-                }
-            },
-        )
-        .rare(),
-    );
+    registry.tree_action(TreeAction::new(
+        "New model of its tables",
+        "2 new",
+        |node, cx| chosen(node).is_some_and(|(id, _)| can_model(id, cx)),
+        |node, window, cx| {
+            if let Some((connection, what)) = chosen(node) {
+                of_database(connection, what, window, cx);
+            }
+        },
+    ));
     registry.command(Command::new("model.new", "New model", new).menu(Menu::File, "2 model"));
     registry.command(
         Command::new("model.open", "Open a model", files::choose).menu(Menu::File, "2 model"),

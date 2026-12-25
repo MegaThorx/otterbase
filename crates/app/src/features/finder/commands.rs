@@ -115,6 +115,7 @@ pub fn all(node: Option<&TreeNode>, cx: &App) -> Vec<Entry> {
 fn node_name(node: &TreeNode, cx: &App) -> String {
     match node {
         TreeNode::Object { object, .. } => object.short_name().to_owned(),
+        TreeNode::Group { title, .. } => (*title).to_owned(),
         TreeNode::Folder(id) => {
             let connections = State::global(cx).connections.read(cx);
             let folder = connections.folder(*id);
