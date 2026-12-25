@@ -109,6 +109,7 @@ impl Render for SettingsTab {
             );
         let settings = Settings::new("settings")
             .sidebar_width(size(220.).to_pixels(window.rem_size()))
+            .sidebar_style(&StyleRefinement::default().bg(look.sheet))
             .with_group_variant(GroupBoxVariant::Fill)
             .pages(pages)
             .page(keys);
@@ -164,5 +165,27 @@ fn icon(page: &str) -> IconName {
         "Search in tables" => IconName::Search,
         "Terminal" => IconName::SquareTerminal,
         _ => IconName::Settings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use otterbase_store::Store;
+
+    use crate::{registry::commands, tests::TestApp};
+
+    #[gpui_kit::test]
+    fn the_keys_are_a_page(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        app.update(|window, cx| commands::run("settings.open", window, cx));
+        app.pass(std::time::Duration::from_millis(50));
+        app.click_label_in("settings", "Mail for jobs");
+        app.click_label_in("settings", "Keyboard shortcuts");
+        // Its own search, and the keys of a command.
+        app.click_label("Search commands");
+        app.input("comment");
+        app.pass(std::time::Duration::from_millis(50));
+        app.click_label("Change: Comment or uncomment lines");
     }
 }
