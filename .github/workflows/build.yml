@@ -97,11 +97,28 @@ jobs:
         env:
           AWS_LC_SYS_PREBUILT_NASM: 1
 
-      - run: cargo test --workspace --locked --no-fail-fast
+      - name: Tests
+        run: cargo test --workspace --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/tests.log"
+        timeout-minutes: 60
         env:
           AWS_LC_SYS_PREBUILT_NASM: 1
           # The real launchd and Task Scheduler, on a computer that is thrown away.
           OTTERBASE_TEST_JOBS: yes
+
+      # On the page of the run, which needs no account, unlike the log.
+      - name: What failed
+        if: failure()
+        run: |
+          log=$RUNNER_TEMP/tests.log
+          [ -f "$log" ] || exit 0
+          tr -d '\r' <"$log" | awk '
+            function show() { if (text != "" && count++ < 9) print "::error::" text; text = "" }
+            /^---- .* stdout ----$/ { show(); on = 1; lines = 0 }
+            /^failures:$/ { show(); on = 0 }
+            / has been running for over / { slow = slow $2 " " }
+            / \.\.\. (ok|FAILED|ignored)$/ { sub(" ?" $2 " ", " ", slow) }
+            on && $0 != "" && lines++ < 25 { gsub(/%/, "%25"); text = text $0 "%0A" }
+            END { show(); if (slow ~ /[^ ]/) print "::error::Never ended: " slow }'
 
       - name: Pack
         run: scripts/package
