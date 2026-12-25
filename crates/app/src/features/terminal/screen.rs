@@ -11,6 +11,8 @@ use alacritty_terminal::{
 };
 use gpui_kit::{component::ActiveTheme as _, prelude::*, *};
 
+use crate::ui::ActiveLook as _;
+
 use super::{
     colors,
     session::Extent,
@@ -57,7 +59,7 @@ fn look(cell: &Character, is_selected: bool, changed: &Colors, cx: &App) -> Look
     let is_plain = cell.bg == Color::Named(NamedColor::Background);
     let mut background = (!is_plain).then(|| colors::resolve(cell.bg, changed, cx));
     if flags.contains(Flags::INVERSE) {
-        let under = background.unwrap_or(cx.theme().background);
+        let under = background.unwrap_or(cx.look().field);
         background = Some(text);
         text = under;
     }
@@ -243,7 +245,7 @@ impl Element for ScreenElement {
                     let size = size(cell.width * width as f32, cell.height);
                     cursor = Some((Bounds::new(place(line, column), size), shape));
                     if shape == CursorShape::Block && character.c != ' ' {
-                        look.text = cx.theme().background;
+                        look.text = cx.look().field;
                     }
                 }
                 if character
@@ -404,7 +406,7 @@ impl Element for ScreenElement {
             }
             if let Some((origin, line)) = &picture.composing {
                 let size = size(line.width, height);
-                window.paint_quad(fill(Bounds::new(*origin, size), cx.theme().background));
+                window.paint_quad(fill(Bounds::new(*origin, size), cx.look().field));
                 let _ = line.paint(*origin, height, TextAlign::Left, None, window, cx);
             }
         });

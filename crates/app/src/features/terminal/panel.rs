@@ -6,9 +6,7 @@ use gpui_kit::{
     assets::IconName,
     base::dock::DockPlacement,
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
+        Disableable as _, Icon, Sizable as _, h_flex,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
         v_flex,
     },
@@ -26,7 +24,7 @@ use super::{
 use crate::{
     registry::{RunCommand, Tool},
     state::State,
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, Scene, size},
 };
 
 pub struct Terminals {
@@ -201,7 +199,7 @@ impl Terminals {
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |ix: usize, open: &Terminal, cx: &mut Context<Self>| {
-            let theme = cx.theme();
+            let look = *cx.look();
             let is_shown = ix == self.shown;
             let title = open.view.read(cx).session.read(cx).title.clone();
             // A shell says where it is. What a program is on is known better.
@@ -209,35 +207,24 @@ impl Terminals {
             h_flex()
                 .id(("terminal", open.id))
                 .flex_shrink_0()
-                .max_w(px(260.))
-                .h_6()
-                .pl_2()
-                .pr_0p5()
-                .gap_1()
-                .rounded(theme.radius)
-                .text_sm()
+                .max_w(size(260.))
+                .h(size(26.))
+                .px(size(12.))
+                .gap(size(6.))
+                .rounded(size(10.))
+                .title_font()
+                .body()
                 .map(|this| match is_shown {
-                    true => this.bg(theme.muted),
+                    true => this.bg(look.raised).font_weight(FontWeight::BOLD),
                     false => this
-                        .text_color(theme.muted_foreground)
-                        .hover(|this| this.bg(theme.muted.opacity(0.5))),
+                        .text_color(look.quiet)
+                        .hover(|this| this.bg(look.raised.opacity(0.5))),
                 })
                 .children(
                     ui::environment_tint(open.environment, cx)
-                        .map(|tint| div().flex_shrink_0().size_2().rounded_full().bg(tint)),
+                        .map(|tint| div().flex_shrink_0().size(size(8.)).rounded_full().bg(tint)),
                 )
                 .child(div().truncate().child(title.unwrap_or(open.title.clone())))
-                .child(
-                    ui::button(("close", open.id))
-                        .icon(IconName::X)
-                        .xsmall()
-                        .ghost()
-                        .tooltip("Close this terminal")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close(ix, window, cx);
-                        })),
-                )
                 .on_click(cx.listener(move |this, _, window, cx| this.show(ix, window, cx)))
         };
         let tabs: Vec<_> = self
@@ -246,35 +233,49 @@ impl Terminals {
             .enumerate()
             .map(|(ix, open)| tab(ix, open, cx))
             .collect();
+        let shown = self.open.get(self.shown);
+        let selected = shown.and_then(|open| open.view.read(cx).session.read(cx).selected_text());
         h_flex()
             .flex_shrink_0()
-            .h_8()
-            .px_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .px(size(12.))
+            .py(size(8.))
+            .gap(size(8.))
             .child(
                 h_flex()
                     .id("terminals")
                     .min_w_0()
-                    .gap_1()
+                    .h(size(32.))
+                    .p(size(3.))
+                    .rounded(size(12.))
+                    .bg(cx.look().field)
                     .overflow_x_scroll()
                     .children(tabs),
             )
             .child(
-                ui::button("new")
-                    .icon(IconName::Plus)
-                    .xsmall()
-                    .ghost()
-                    .tooltip("New terminal")
+                ui::icon_button("new", IconName::Plus, "New terminal", cx)
                     .dropdown_menu(|menu, _, cx| choices(menu, cx)),
+            )
+            .child(ui::gap())
+            .child(
+                ui::icon_button("copy-selected", IconName::Copy, "Copy what is selected", cx)
+                    .disabled(selected.is_none())
+                    .on_click(move |_, _, cx| {
+                        if let Some(text) = selected.clone() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                    }),
+            )
+            .child(
+                ui::icon_button("close", IconName::X, "Close this terminal", cx).on_click(
+                    cx.listener(|this, _, window, cx| this.close(this.shown, window, cx)),
+                ),
             )
     }
 
     /// What the user should know about what is typed here.
     fn note(open: &Terminal, cx: &App) -> Option<AnyElement> {
         open.connection?;
-        let theme = cx.theme();
+        let look = *cx.look();
         let color = ui::environment_tint(open.environment, cx);
         let text = match open.is_read_only {
             true => {
@@ -285,15 +286,17 @@ impl Terminals {
         };
         let line = h_flex()
             .flex_shrink_0()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .border_b_1()
-            .border_color(theme.border)
+            .mx(size(12.))
+            .mb(size(8.))
+            .px(size(12.))
+            .py(size(6.))
+            .gap(size(8.))
+            .rounded(size(12.))
+            .bg(look.field)
+            .small_text()
+            .text_color(look.quiet)
             .when_some(color, |this, color| {
-                this.bg(color.opacity(0.12)).text_color(theme.foreground)
+                this.bg(color.opacity(0.12)).text_color(look.text)
             })
             .child(Icon::new(IconName::TriangleAlert).xsmall())
             .child(div().flex_1().min_w_0().child(text))
@@ -313,22 +316,18 @@ impl Terminals {
         let install = open.install.read(cx).clone();
         let origin = open.connection.and_then(|id| client(id, cx));
         let origin = origin.map_or("the database", |(client, _)| client.comes_with());
-        let theme = cx.theme();
-        let again = ui::button("again")
-            .label("Start again")
-            .small()
+        let look = *cx.look();
+        let again = ui::plain_button("again", "Start again")
             .on_click(cx.listener(move |this, _, window, cx| this.restart(ix, window, cx)));
         let line = v_flex()
             .flex_shrink_0()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .text_sm()
-            .border_t_1()
-            .border_color(theme.border)
+            .px(size(16.))
+            .pb(size(12.))
+            .gap(size(8.))
+            .body()
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(size(8.))
                     .child(div().flex_1().min_w_0().child(text))
                     .child(again),
             )
@@ -340,18 +339,18 @@ impl Terminals {
                     ))
                     .into_any_element(),
                 false => v_flex()
-                    .gap_1()
+                    .gap(size(4.))
                     .child("This installs it. If you have it already, choose its folder in the settings.")
                     .child(
                         h_flex()
-                            .gap_1()
+                            .gap(size(4.))
                             .child(
                                 div()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(theme.radius)
-                                    .bg(theme.muted)
-                                    .font_family(theme.mono_font_family.clone())
+                                    .px(size(8.))
+                                    .py(size(4.))
+                                    .rounded(size(8.))
+                                    .bg(look.raised)
+                                    .font_family(ui::CODE_FONT)
                                     .child(install.clone()),
                             )
                             .child(ui::copy_button("copy", install)),
@@ -365,10 +364,7 @@ impl Terminals {
         let connection = active(cx).and_then(|id| Some((id, client(id, cx)?.1)));
         let start =
             |id: &'static str, label: SharedString, of: Option<Uuid>, cx: &mut Context<Self>| {
-                ui::button(id)
-                    .label(label)
-                    .outline()
-                    .small()
+                ui::plain_button(id, label)
                     .on_click(cx.listener(move |this, _, window, cx| this.open(of, window, cx)))
             };
         let client = connection.map(|(id, name)| {
@@ -381,11 +377,7 @@ impl Terminals {
             let label = format!("{name} on {}", on.unwrap_or_default());
             start("client", label.into(), Some(id), cx)
         });
-        h_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_2()
+        ui::empty(Scene::Float, "No terminal is open", "")
             .children(client)
             .child(start("shell", "Shell".into(), None, cx))
             .into_any_element()
@@ -480,6 +472,10 @@ impl Render for Terminals {
             .id("screen")
             .flex_1()
             .min_h_0()
+            .mx(size(12.))
+            .mb(size(12.))
+            .rounded(size(14.))
+            .overflow_hidden()
             .child(view.clone())
             .context_menu(move |menu, _, cx| {
                 let has_selection = view.read(cx).session.read(cx).selected_text().is_some();

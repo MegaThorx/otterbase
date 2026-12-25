@@ -6,10 +6,12 @@ use alacritty_terminal::{
 };
 use gpui_kit::{App, Hsla, Rgba, component::ActiveTheme as _, rgb};
 
+use crate::ui::ActiveLook as _;
+
 /// The theme's colors for text, background, and cursor.
 pub fn palette(cx: &App) -> [Rgb; 3] {
-    let theme = cx.theme();
-    [theme.foreground, theme.background, theme.caret].map(to_rgb)
+    let look = *cx.look();
+    [look.text, look.field, cx.theme().caret].map(to_rgb)
 }
 
 fn to_rgb(color: Hsla) -> Rgb {
@@ -62,7 +64,7 @@ pub fn indexed(index: u8) -> Rgb {
 
 /// How a color looks. Programs can change what the numbered ones mean.
 pub fn resolve(color: Color, changed: &Colors, cx: &App) -> Hsla {
-    let theme = cx.theme();
+    let look = *cx.look();
     let index = match color {
         Color::Spec(color) => return from_rgb(color),
         Color::Indexed(index) => usize::from(index),
@@ -72,19 +74,23 @@ pub fn resolve(color: Color, changed: &Colors, cx: &App) -> Hsla {
         return from_rgb(color);
     }
     let basic = |index: usize| {
-        let colors = if theme.mode.is_dark() { DARK } else { LIGHT };
+        let colors = if cx.theme().mode.is_dark() {
+            DARK
+        } else {
+            LIGHT
+        };
         Hsla::from(rgb(colors[index]))
     };
     match index {
         0..16 => basic(index),
         16..256 => from_rgb(indexed(u8::try_from(index).unwrap_or(u8::MAX))),
-        _ if index == NamedColor::Background as usize => theme.background,
-        _ if index == NamedColor::Cursor as usize => theme.caret,
-        _ if index == NamedColor::DimForeground as usize => theme.foreground.opacity(0.65),
+        _ if index == NamedColor::Background as usize => look.field,
+        _ if index == NamedColor::Cursor as usize => cx.theme().caret,
+        _ if index == NamedColor::DimForeground as usize => look.text.opacity(0.65),
         _ if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&index) => {
             basic(index - NamedColor::DimBlack as usize).opacity(0.65)
         }
-        _ => theme.foreground,
+        _ => look.text,
     }
 }
 
