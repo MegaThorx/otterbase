@@ -119,8 +119,8 @@ pub fn two_columns(
                         .w(size(width))
                         .flex_shrink_0()
                         // Room for the line around the field with the focus.
-                        .p(px(3.))
-                        .m(px(-3.))
+                        .p(px(5.))
+                        .m(px(-5.))
                         .gap(size(10.))
                         .overflow_y_scroll(),
                 )
@@ -129,8 +129,8 @@ pub fn two_columns(
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
-                        .pt(px(3.))
-                        .mt(px(-3.))
+                        .pt(px(5.))
+                        .mt(px(-5.))
                         .gap(size(8.)),
                 ),
         )
@@ -279,9 +279,10 @@ pub fn rows_view(
             let longest = cells(ix).map(|cell| cell.text().chars().take(40).count());
             let chars = longest.max().unwrap_or(4);
             let chars = chars.max(name.chars().count()).clamp(4, 34);
-            size(chars as f32 * 7.6 + 24.)
+            chars as f32 * 7.6 + 24.
         })
         .collect();
+    let whole = size(widths.iter().sum());
     let are_numbers: Vec<_> = (0..columns.len())
         .map(|ix| {
             let mut values = cells(ix).filter(|cell| **cell != Shown::Null).peekable();
@@ -290,13 +291,14 @@ pub fn rows_view(
         .collect();
     let cell = |ix: usize| {
         div()
-            .w(widths[ix])
+            .w(size(widths[ix]))
             .flex_shrink_0()
             .px(size(10.))
             .truncate()
             .when(are_numbers[ix], |cell| cell.text_right())
     };
-    let line = || h_flex().h(size(30.)).flex_shrink_0().min_w_full();
+    // As wide as its cells, or what is cut off couldn't be scrolled to.
+    let line = || h_flex().h(size(30.)).flex_shrink_0().w(whole).min_w_full();
     let head = line()
         .title_font()
         .text_size(size(12.5))
@@ -324,12 +326,14 @@ pub fn rows_view(
             .children(cells)
     });
     sheet(cx).max_h_full().child(
-        div()
-            .id(id)
-            .min_h_0()
-            .overflow_scroll()
-            .body()
-            .child(v_flex().items_start().child(head).children(body)),
+        div().id(id).min_h_0().body().overflow_scrollbar().child(
+            v_flex()
+                .flex_shrink_0()
+                .w(whole)
+                .min_w_full()
+                .child(head)
+                .children(body),
+        ),
     )
 }
 

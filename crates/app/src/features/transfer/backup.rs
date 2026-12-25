@@ -8,7 +8,9 @@ use std::{
 use async_channel::Receiver;
 use gpui_kit::{
     assets::IconName,
-    component::{WindowExt as _, dialog::DialogAction, h_flex, input::InputState, v_flex},
+    component::{
+        WindowExt as _, dialog::DialogAction, h_flex, input::InputState, tooltip::Tooltip, v_flex,
+    },
     prelude::*,
     *,
 };
@@ -1166,14 +1168,7 @@ impl Render for RestoreForm {
                      is lost."
                 );
                 left.child(ui::note(NoteKind::Warning, text, cx))
-            })
-            .children(self.archive.as_ref().map(|archive| {
-                let lines = archive
-                    .about
-                    .iter()
-                    .map(|(name, value)| parts::note(format!("{name}: {value}"), cx));
-                v_flex().pt(size(6.)).gap(size(2.)).children(lines)
-            }));
+            });
         let right = match (&self.archive, self.is_sql) {
             (Some(archive), _) if self.is_copy => {
                 let tables = archive.items.iter().filter(|item| item.kind == "TABLE");
@@ -1214,11 +1209,43 @@ impl Render for RestoreForm {
         };
         let right = v_flex()
             .when(self.archive.is_some() && !self.is_copy, |right| {
-                right.child(parts::heading("Objects").flex_shrink_0())
+                let about = self.archive.as_ref().map_or(&[][..], |it| &it.about);
+                let lines = about.iter().map(|(name, value)| format!("{name}: {value}"));
+                let all = SharedString::from(lines.collect::<Vec<_>>().join("\n"));
+                right.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap(size(8.))
+                        .child(parts::heading("Objects"))
+                        .child(
+                            parts::note(origin(about), cx)
+                                .id("about")
+                                .min_w_0()
+                                .truncate()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(all.clone()).build(window, cx)
+                                }),
+                        ),
+                )
             })
             .child(div().flex_1().min_h_0().child(right));
         parts::two_columns(370., left, right, self.error.clone(), window, cx)
     }
+}
+
+/// When a backup was made and by what, in a line. The rest is in its tooltip.
+fn origin(about: &[(String, String)]) -> String {
+    let find = |start: &str| {
+        let mut about = about.iter();
+        about.find_map(|(name, value)| name.starts_with(start).then_some(value.as_str()))
+    };
+    let first = |text: &'static str| find(text)?.split(' ').next();
+    let date = first("Archive created at").and_then(|day| day.parse::<jiff::civil::Date>().ok());
+    let date = date.map(|date| format!("From {}", date.strftime("%-d %B %Y")));
+    let version = first("Dumped from database version");
+    let version = version.map(|version| format!("PostgreSQL {version}"));
+    let known: Vec<_> = date.into_iter().chain(version).collect();
+    known.join(", ")
 }
 
 #[cfg(test)]
@@ -1235,6 +1262,21 @@ mod tests {
         },
         tests::TestApp,
     };
+
+    #[test]
+    fn says_in_a_line_where_a_backup_is_from() {
+        let line = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let about = [
+            line("Archive created at", "2026-12-24 10:00:00 CET"),
+            line("dbname", "shop"),
+            line("Dumped from database version", "18.1 (Debian 18.1-1)"),
+        ];
+        assert_eq!(
+            super::origin(&about),
+            "From 24 December 2026, PostgreSQL 18.1"
+        );
+        assert_eq!(super::origin(&about[1..2]), "");
+    }
 
     fn choose(app: &mut TestApp, field: &Entity<PathField>, path: &std::path::Path) {
         app.update(|window, cx| {
