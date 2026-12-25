@@ -156,7 +156,7 @@ impl Record for Row {
                     )
                     .into_any_element()
             }),
-            RecordColumn::new("Statement", 440., |row: &Self| {
+            RecordColumn::new("Statement", 428., |row: &Self| {
                 row.stats.sql.clone().unwrap_or_else(|| "hidden".into())
             })
             .code(),
