@@ -208,6 +208,7 @@ pub fn number(
         // A float becomes the nearest number that fits, even if it is NaN.
         move |value, cx| setting.set(value.clamp(min, max) as u32, cx),
     );
-    let field = field.default_value(f64::from(setting.default));
+    // Five figures don't fit into what the toolkit gives them.
+    let field = field.default_value(f64::from(setting.default)).w_40();
     SettingItem::new(title, field).description(description)
 }

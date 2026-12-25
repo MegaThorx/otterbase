@@ -63,7 +63,7 @@ pub fn register(registry: &mut Registry) {
         number(
             &TIME,
             "Seconds for each table",
-            "Tables that take longer are given up on",
+            "Tables that take longer are given up on.",
             NumberFieldOptions {
                 min: 1.,
                 max: 3600.,
