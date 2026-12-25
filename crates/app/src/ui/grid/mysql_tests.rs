@@ -113,7 +113,8 @@ fn files_go_into_cells(mut t: Tester) {
     let panel = t.act(|view, _, _| view.panel.clone());
     t.app
         .wait(|_, cx| panel.read(cx).bytes() == Some(&[0, 0xff]));
-    let name = format!("otterbase-{}-{}.bin", std::process::id(), t.cells().len());
+    // The same runs on MariaDB at the same time.
+    let name = format!("otterbase-{}.bin", uuid::Uuid::new_v4());
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, [b'\\', b'x', 0, 0xfe]).unwrap();
     t.app
