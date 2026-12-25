@@ -2,6 +2,7 @@
 //! What it shows and what its menus do is up to whoever uses it.
 
 mod paint;
+mod zoom;
 
 use std::{
     cell::RefCell,
@@ -11,15 +12,11 @@ use std::{
 };
 
 use gpui_kit::{
-    assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
-        input::{Input, InputEvent, InputState},
+        ActiveTheme as _, Sizable as _, h_flex,
+        input::{InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
         spinner::Spinner,
-        tab::{Tab, TabBar},
     },
     prelude::*,
     *,
@@ -32,8 +29,16 @@ use otterbase_core::{
     },
 };
 
-use crate::{registry::FixedKeys, ui};
+use crate::{
+    registry::FixedKeys,
+    ui::{
+        self, ActiveLook as _, Letters as _,
+        menus::{self, Entry},
+    },
+};
 use paint::Marks;
+pub use paint::paint_dots;
+pub use zoom::{Zoom, zoom_buttons};
 
 const CONTEXT: &str = "Diagram";
 
@@ -62,9 +67,9 @@ const fn keys(title: &'static str, keys: &'static [&'static str]) -> FixedKeys {
     }
 }
 
-/// The names of the colors in [`ui::series_color`].
+/// The names of the colors in [`paint::table_color`].
 const COLOR_NAMES: [&str; COLORS] = [
-    "Blue", "Orange", "Teal", "Yellow", "Pink", "Green", "Purple", "Red",
+    "Blue", "Brown", "Teal", "Yellow", "Pink", "Green", "Purple", "Red",
 ];
 
 /// Movements below this are a click.
@@ -72,7 +77,7 @@ const STILL: f32 = 4.;
 /// So close to the edge of a table a new relation starts.
 const PORT: f32 = 9.;
 const MOST: f32 = 4.;
-const MAP: (f32, f32) = (190., 130.);
+const MAP: (f32, f32) = (180., 112.);
 
 pub enum DiagramEvent {
     /// The look is different, and worth keeping.
@@ -98,7 +103,7 @@ pub enum Target {
     Link(Link),
 }
 
-type Menu = Rc<dyn Fn(&Target, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+type Menu = Rc<dyn Fn(&Target, &mut App) -> Vec<Entry>>;
 
 /// What a pressed button does.
 enum Press {
@@ -178,7 +183,7 @@ impl DiagramView {
             bounds: Rc::default(),
             work: None,
             wanted: None,
-            menu: Rc::new(|_, menu, _, _| menu),
+            menu: Rc::new(|_, _| Vec::new()),
             can_draw: false,
             focus: cx.focus_handle(),
             _search: changes,
@@ -186,10 +191,7 @@ impl DiagramView {
     }
 
     /// What the menus have besides colors and the like.
-    pub fn menu(
-        mut self,
-        menu: impl Fn(&Target, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
-    ) -> Self {
+    pub fn menu(mut self, menu: impl Fn(&Target, &mut App) -> Vec<Entry> + 'static) -> Self {
         self.menu = Rc::new(menu);
         self
     }
@@ -859,9 +861,9 @@ impl DiagramView {
 
     /// What a file of it looks like, with the colors on the screen.
     pub fn file_colors(&self, cx: &App) -> Colors {
-        let theme = cx.theme();
+        let (look, plain) = (cx.look(), paint::Heads::new(cx));
         let hex = |color: Hsla| {
-            let color = Rgba::from(theme.background.blend(color));
+            let color = Rgba::from(look.sheet.blend(color));
             let part = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
             format!(
                 "#{:02x}{:02x}{:02x}",
@@ -872,17 +874,17 @@ impl DiagramView {
         };
         let heads = self.colors().into_iter();
         Colors {
-            background: hex(theme.background),
+            background: hex(look.sheet),
             card: hex(paint::card_color(cx)),
-            head: hex(paint::head_color(None, cx)),
+            head: hex(plain.plain),
             border: hex(paint::border_color(cx)),
-            text: hex(theme.foreground),
-            muted: hex(theme.muted_foreground),
-            key: hex(theme.yellow),
+            text: hex(look.text),
+            muted: hex(look.quiet),
+            key: hex(look.key),
             line: hex(paint::line_color(cx)),
             virtual_line: hex(paint::virtual_color(cx)),
             heads: heads
-                .map(|series| series.map(|_| hex(paint::head_color(series, cx))))
+                .map(|series| series.map(|_| hex(plain.of(series))))
                 .collect(),
         }
     }
@@ -902,8 +904,8 @@ fn middle_table(drawing: &Drawing, camera: Camera) -> Option<usize> {
 fn letters(cx: &App) -> Letters {
     let text_system = cx.text_system();
     let normal = font(cx.theme().font_family.clone());
-    let mut bold = normal.clone();
-    bold.weight = FontWeight::SEMIBOLD;
+    let mut bold = font(ui::look::TITLE_FONT);
+    bold.weight = FontWeight::BOLD;
     let usual = Letters::default();
     let widths = |font: &Font, usual: &[f32]| -> Vec<f32> {
         let font = text_system.resolve_font(font);
@@ -925,8 +927,8 @@ fn letters(cx: &App) -> Letters {
 
 // How it looks.
 impl DiagramView {
-    /// How much is shown, the search, and how large it is. For a toolbar.
-    pub fn controls(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
+    /// How much is shown, and the search. For the bar of a page.
+    pub fn controls(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let details = [
             (Detail::Columns, "Columns"),
             (Detail::Keys, "Keys"),
@@ -935,97 +937,58 @@ impl DiagramView {
         let now = details
             .iter()
             .position(|(detail, _)| *detail == self.look.detail);
-        let detail = TabBar::new("detail")
-            .segmented()
-            .small()
-            .selected_index(now.unwrap_or_default())
-            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                this.set_detail(details[*ix].0, cx);
-            }))
-            .children(details.map(|(_, name)| Tab::new().label(name)));
+        let names = details.map(|(_, name)| name);
+        let this = cx.weak_entity();
+        let detail = ui::segments("detail", names, now, move |ix, _, cx| {
+            let _ = this.update(cx, |this, cx| this.set_detail(details[ix].0, cx));
+        });
         let is_searching = !self.search.read(cx).value().trim().is_empty();
         let count = match self.found.len() {
             0 => "none".to_owned(),
             all => format!("{} of {all}", self.current + 1),
         };
         let search = h_flex()
-            .gap_2()
-            .child(
-                div().w(px(200.)).child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).xsmall()),
-                ),
-            )
+            .gap(ui::size(8.))
             .when(is_searching, |this| {
                 this.child(
                     div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
+                        .flex_shrink_0()
+                        .small_text()
+                        .text_color(cx.look().quiet)
                         .child(count),
                 )
-            });
-        let button = |id: &'static str, icon: IconName, tip: &'static str| {
-            ui::button(id)
-                .icon(icon)
-                .small()
-                .ghost()
-                .tooltip(tip)
-                .accessibility_label(tip)
-        };
-        let percent = format!("{:.0}%", self.camera().scale * 100.);
-        let size = h_flex()
-            .gap_0p5()
-            .when(self.work.is_some(), |this| {
-                this.child(Spinner::new().small()).child(div().w_1())
             })
             .child(
-                button("zoom-out", IconName::ZoomOut, "Zoom out")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom(0.8, None, cx))),
-            )
-            .child(
-                ui::button("full-size")
-                    .label(percent)
-                    .small()
-                    .ghost()
-                    .w(px(52.))
-                    .tooltip("Back to 100%")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let scale = this.camera().scale;
-                        this.zoom(1. / scale, None, cx);
-                    })),
-            )
-            .child(
-                button("zoom-in", IconName::ZoomIn, "Zoom in")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom(1.25, None, cx))),
-            )
-            .child(
-                button("fit", IconName::Maximize, "Show the whole diagram")
-                    .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
-            )
-            .child(
-                button("arrange", IconName::Network, "Arrange all tables again")
-                    .on_click(cx.listener(|this, _, window, cx| this.ask_to_arrange(window, cx))),
+                div()
+                    .w(ui::size(200.))
+                    .child(ui::search_field(&self.search, cx)),
             );
-        [
-            detail.into_any_element(),
-            search.into_any_element(),
-            size.into_any_element(),
-        ]
+        [detail.into_any_element(), search.into_any_element()]
+    }
+
+    fn zoom_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        let scale = self.camera().scale;
+        let run = move |zoom: Zoom, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| match zoom {
+                Zoom::Out => this.zoom(0.8, None, cx),
+                Zoom::Full => this.zoom(1. / this.camera().scale, None, cx),
+                Zoom::In => this.zoom(1.25, None, cx),
+                Zoom::Fit => this.fit(cx),
+            });
+        };
+        zoom::zoom_buttons(scale, run, cx)
     }
 
     /// Where the user has put tables is lost.
     pub fn ask_to_arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::component::WindowExt as _;
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        ui::open_dialog(window, cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
                 .title("Arrange all tables again?")
-                .description("Tables that you moved go somewhere else.")
-                .ok_text("Arrange")
-                .show_cancel(true)
+                .child("Tables that you moved go somewhere else.")
+                .footer(ui::dialog_footer("Arrange"))
                 .on_ok(move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| this.arrange(cx));
                     true
@@ -1043,7 +1006,7 @@ impl DiagramView {
         if sees_all || screen.width < MAP.0 * 2.5 || screen.height < MAP.1 * 2.5 {
             return None;
         }
-        let theme = cx.theme();
+        let look = cx.look();
         let (drawing, camera, marks) = (self.drawing.clone(), self.camera(), marks.clone());
         let place = Rc::new(RefCell::new(Bounds::default()));
         let painted = place.clone();
@@ -1070,15 +1033,13 @@ impl DiagramView {
             div()
                 .id("map")
                 .absolute()
-                .right_3()
-                .bottom_3()
+                .right(ui::size(16.))
+                .bottom(ui::size(16.))
                 .w(px(MAP.0))
                 .h(px(MAP.1))
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover.opacity(0.94))
-                .shadow_sm()
+                .rounded(px(14.))
+                .bg(look.field)
+                .shadow_md()
                 .overflow_hidden()
                 .occlude()
                 .cursor_pointer()
@@ -1111,7 +1072,7 @@ impl DiagramView {
         if self.pressed.is_some() {
             return None;
         }
-        let theme = cx.theme();
+        let look = cx.look();
         let pointer = self.pointer?;
         let graph = &self.drawing.graph;
         let mut lines: Vec<(SharedString, bool)> = Vec::new();
@@ -1161,8 +1122,8 @@ impl DiagramView {
         let is_low = at.y > bounds.size.height / 2.;
         let lines = lines.into_iter().map(|(text, is_title)| {
             div()
-                .when(is_title, |this| this.font_weight(FontWeight::MEDIUM))
-                .when(!is_title, |this| this.text_color(theme.muted_foreground))
+                .when(is_title, |this| this.title_font())
+                .when(!is_title, |this| this.text_color(look.quiet))
                 .child(text)
         });
         Some(
@@ -1177,15 +1138,13 @@ impl DiagramView {
                     false => this.top(at.y + px(14.)),
                 })
                 .max_w(px(360.))
-                .px_2p5()
-                .py_1p5()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
+                .px(ui::size(10.))
+                .py(ui::size(8.))
+                .rounded(ui::size(10.))
+                .bg(look.raised)
                 .shadow_md()
-                .text_xs()
-                .text_color(theme.popover_foreground)
+                .small_text()
+                .text_color(look.text)
                 .children(lines),
         )
     }
@@ -1216,15 +1175,20 @@ impl DiagramView {
 fn color_menu(view: &WeakEntity<DiagramView>, menu: PopupMenu, cx: &App) -> PopupMenu {
     let item = |name: &'static str, color: Option<usize>, cx: &App| {
         let view = view.clone();
-        let shown = color.map(|color| ui::series_color(color, cx));
+        let shown = color.map(|color| paint::table_color(color, cx));
         PopupMenuItem::element(move |_, cx| {
-            let border = cx.theme().border;
+            let border = cx.look().line;
             h_flex()
-                .gap_2()
-                .child(div().size_3().rounded_xs().map(|this| match shown {
-                    Some(color) => this.bg(color),
-                    None => this.border_1().border_color(border),
-                }))
+                .gap(ui::size(8.))
+                .child(
+                    div()
+                        .size(ui::size(12.))
+                        .rounded(px(4.))
+                        .map(|this| match shown {
+                            Some(color) => this.bg(color),
+                            None => this.border_1().border_color(border),
+                        }),
+                )
                 .child(name)
         })
         .on_click(move |_, _, cx| {
@@ -1332,6 +1296,11 @@ impl Render for DiagramView {
             }))
             .child(self.canvas(marks.clone()))
             .children(self.map(&marks, cx))
+            .child(self.zoom_buttons(cx))
+            .when(self.work.is_some(), |this| {
+                let spinner = Spinner::new().small();
+                this.child(div().absolute().top_3().left_3().child(spinner))
+            })
             .children(self.tooltip(cx))
             .context_menu(move |menu, window, cx| {
                 let Ok((target, more)) =
@@ -1339,29 +1308,37 @@ impl Render for DiagramView {
                 else {
                     return menu;
                 };
-                let menu = more(&target, menu, window, cx);
+                let mut entries = more(&target, cx);
                 let view = view.clone();
                 match target {
                     Target::Tables(..) => {
-                        menu.separator()
-                            .submenu("Color", window, cx, move |menu, _, cx| {
+                        let color =
+                            move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
                                 color_menu(&view, menu, cx)
-                            })
+                            };
+                        // Before what takes the table away.
+                        entries.insert(0, Entry::list("Color", "1 look", color));
+                        entries.sort_by_key(|entry| entry.group);
                     }
-                    Target::Link(_) => menu,
-                    Target::Nothing => menu
-                        .item(PopupMenuItem::new("Show the whole diagram").on_click({
-                            let view = view.clone();
-                            move |_, _, cx| {
-                                let _ = view.update(cx, |view, cx| view.fit(cx));
-                            }
-                        }))
-                        .item(PopupMenuItem::new("Arrange all tables again").on_click(
-                            move |_, window, cx| {
-                                let _ = view.update(cx, |view, cx| view.ask_to_arrange(window, cx));
+                    Target::Link(_) => {}
+                    Target::Nothing => {
+                        let other = view.clone();
+                        entries.push(Entry::new(
+                            "Show the whole diagram",
+                            "5 view",
+                            move |_, cx| drop(view.update(cx, |view, cx| view.fit(cx))),
+                        ));
+                        entries.push(Entry::new(
+                            "Arrange all tables again",
+                            "5 view",
+                            move |window, cx| {
+                                let _ =
+                                    other.update(cx, |view, cx| view.ask_to_arrange(window, cx));
                             },
-                        )),
+                        ));
+                    }
                 }
+                menus::fill(menu, entries, window, cx)
             })
     }
 }

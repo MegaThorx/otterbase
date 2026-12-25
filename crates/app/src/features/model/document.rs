@@ -3,11 +3,10 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
+        ActiveTheme as _, Disableable as _, Sizable as _,
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         resizable::{resizable_panel, v_resizable},
+        spinner::Spinner,
         v_flex,
     },
     prelude::*,
@@ -41,8 +40,9 @@ use crate::{
     registry::{Document, DocumentEvent, Saved, commands},
     state::{State, notices},
     ui::{
-        self, DraggedObject,
+        self, DraggedObject, Letters as _, NoteKind, Scene,
         diagram::{DiagramEvent, DiagramView, TAB, Target},
+        menus::{self, Entry},
     },
 };
 
@@ -128,7 +128,7 @@ impl Document for ModelDocument {
         let look = model.look.clone();
         let view = cx.new(|cx| {
             DiagramView::new(look, window, cx)
-                .menu(move |target, menu, _, _| target_menu(&this, target, menu))
+                .menu(move |target, _| target_entries(&this, target))
                 .drawable()
         });
         let changes = vec![
@@ -832,39 +832,34 @@ impl ModelDocument {
     // --- What it looks like ---
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let [detail, search, size] = self.view.update(cx, |view, cx| view.controls(cx));
+        let [detail, search] = self.view.update(cx, |view, cx| view.controls(cx));
+        let is_empty = self.model.tables().next().is_none();
         let this = cx.weak_entity();
         let (own, compared) = (self.connections(cx), this.clone());
-        let theme = cx.theme();
-        let tool = |id: &'static str, icon, command: &'static str, title: &str| {
-            ui::button(id)
-                .icon(icon)
-                .small()
-                .ghost()
+        let tool = |id: &'static str, icon, command: &'static str, title: &'static str| {
+            ui::icon_button(id, icon, title, cx)
                 .tooltip(commands::with_shortcut(title, command, cx))
         };
         let undo = tool("undo", IconName::Undo2, "model.undo", "Undo");
         let redo = tool("redo", IconName::Redo2, "model.redo", "Redo");
-        let has_file = self.file.is_some();
-        h_flex()
-            .flex_shrink_0()
+        ui::bar()
             .flex_wrap()
-            .p_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
+            .py(ui::size(8.))
             .child(
-                ui::button("new-table")
-                    .icon(IconName::Plus)
-                    .label("Table")
-                    .small()
-                    .outline()
-                    .tooltip("Add a table")
-                    .on_click(cx.listener(|this, _, window, cx| this.add_table(window, cx))),
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .part_title()
+                    .child(self.plain_title()),
             )
-            .child(detail)
-            .child(search)
-            .child(div().flex_1())
+            .when(
+                self.is_unsaved || (self.file.is_none() && !is_empty),
+                |bar| bar.child(ui::tag("Not saved", ui::Tone::Key, cx).flex_shrink_0()),
+            )
+            .when(self.reading.is_some(), |bar| {
+                bar.child(Spinner::new().small())
+            })
+            .child(ui::gap())
             .child(
                 undo.disabled(self.undo.is_empty() && self.applying.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx))),
@@ -873,101 +868,109 @@ impl ModelDocument {
                 redo.disabled(self.redo.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx))),
             )
-            .child(size)
+            // There is nothing to look at, or to do something with.
+            .when(!is_empty, |bar| bar.child(detail).child(search))
             .child(
-                ui::button("compare")
-                    .label("Compare")
-                    .icon(IconName::GitCompare)
-                    .small()
-                    .outline()
-                    .tooltip("Compare with a database, and bring either up to date")
-                    .dropdown_menu(move |menu, _, _| {
-                        pick_connection(&compared, &own, menu, Self::compare_with)
-                    }),
+                ui::plain_button("new-table", "New table")
+                    .icon(IconName::Plus)
+                    .on_click(cx.listener(|this, _, window, cx| this.add_table(window, cx))),
             )
-            .child(
-                ui::button("save")
-                    .icon(IconName::Save)
-                    .small()
-                    .ghost()
-                    .disabled(has_file && !self.is_unsaved && self.applying.is_none())
-                    .tooltip(commands::with_shortcut("Save to a file", "model.save", cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.save_file(window, cx))),
-            )
-            .child(
-                ui::button("more")
-                    .icon(IconName::Ellipsis)
-                    .small()
-                    .ghost()
-                    .loading(self.reading.is_some())
-                    .tooltip("More")
-                    .dropdown_menu(self.more(cx)),
-            )
+            .when(!is_empty, |bar| {
+                bar.child(
+                    ui::plain_button("compare", "Compare")
+                        .tooltip("Compare with a database, and bring either up to date")
+                        .dropdown_menu(move |menu, _, _| {
+                            pick_connection(&compared, &own, menu, Self::compare_with)
+                        }),
+                )
+            })
+            .child(menus::more_button(
+                "more",
+                move |_, cx| {
+                    let entries = this.update(cx, |this, cx| this.more(cx));
+                    entries.unwrap_or_default()
+                },
+                cx,
+            ))
+            .when(!is_empty, |bar| {
+                bar.child(
+                    ui::primary_button("create-sql", "Create SQL")
+                        .tooltip("The script that makes all of this in an empty database")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_script(window, cx))),
+                )
+            })
     }
 
-    fn more(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    /// What the “…” of the bar has.
+    pub(super) fn more(&self, cx: &mut Context<Self>) -> Vec<Entry> {
         let (this, own) = (cx.weak_entity(), self.connections(cx));
+        let entry = |title, group, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let this = this.clone();
+            Entry::new(title, group, move |window, cx| {
+                let _ = this.update(cx, |this, cx| act(this, window, cx));
+            })
+        };
         let has_file = self.file.is_some();
         let is_empty = self.model.tables().next().is_none();
-        let kinds: Vec<_> = drivers().map(|d| (d.id(), d.name())).collect();
-        let current = self.model.driver.clone();
-        move |menu, window, cx| {
-            let item =
-                |title: &'static str, act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                    let this = this.clone();
-                    PopupMenuItem::new(title).on_click(move |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| act(this, window, cx));
-                    })
-                };
-            let (from, own) = (this.clone(), own.clone());
-            let menu = menu.submenu(
-                "Add tables from a database",
-                window,
-                cx,
-                move |menu, _, _| pick_connection(&from, &own, menu, Self::choose_tables),
-            );
-            // Types mean something else elsewhere.
-            let menu = match is_empty && kinds.len() > 1 {
-                false => menu,
-                true => {
-                    let (this, kinds, current) = (this.clone(), kinds.clone(), current.clone());
-                    menu.submenu("Kind of database", window, cx, move |menu, _, _| {
-                        kinds.iter().fold(menu, |menu, (id, name)| {
-                            let (this, id) = (this.clone(), *id);
-                            menu.item(PopupMenuItem::new(*name).checked(current == id).on_click(
-                                move |_, window, cx| {
-                                    let _ = this.update(cx, |this, cx| {
-                                        let _ = this.change(
-                                            |model| {
-                                                model.driver = id.to_owned();
-                                                Ok(())
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                },
-                            ))
-                        })
-                    })
-                }
-            };
-            menu.item(item("Add a schema…", Self::add_schema))
-                .item(item("Show the whole script", Self::open_script))
-                .separator()
-                .item(item("Save as…", Self::save_file_as))
-                .when(!has_file, |menu| menu.item(item("Rename…", Self::rename)))
-                .separator()
-                .item(item("Save as SVG…", |this, _, cx| {
-                    this.save_picture(Format::Svg, cx);
-                }))
-                .item(item("Save as PNG…", |this, _, cx| {
-                    this.save_picture(Format::Png, cx);
-                }))
+        let mut entries = Vec::new();
+        if !has_file || self.is_unsaved || self.applying.is_some() {
+            entries.push(entry("Save", "1 file", Self::save_file).keys_of("model.save"));
         }
+        if has_file {
+            entries.push(entry("Save as…", "1 file", Self::save_file_as).keys_of("model.save_as"));
+        } else {
+            entries.push(entry("Rename…", "1 file", Self::rename));
+        }
+        if !own.is_empty() {
+            let from = this.clone();
+            entries.push(Entry::list(
+                "Add tables from a database",
+                "2 tables",
+                move |menu, _, _| pick_connection(&from, &own, menu, Self::choose_tables),
+            ));
+        }
+        entries.push(entry("Add a schema…", "2 tables", Self::add_schema));
+        // Types mean something else elsewhere.
+        let kinds: Vec<_> = drivers().map(|d| (d.id(), d.name())).collect();
+        if is_empty && kinds.len() > 1 {
+            let (this, current) = (this.clone(), self.model.driver.clone());
+            entries.push(Entry::list(
+                "Kind of database",
+                "2 tables",
+                move |menu, _, _| {
+                    kinds.iter().fold(menu, |menu, (id, name)| {
+                        let (this, id) = (this.clone(), *id);
+                        let item = PopupMenuItem::new(*name).checked(current == id);
+                        menu.item(item.on_click(move |_, window, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                let set = |model: &mut Model| {
+                                    model.driver = id.to_owned();
+                                    Ok(())
+                                };
+                                let _ = this.change(set, window, cx);
+                            });
+                        }))
+                    })
+                },
+            ));
+        }
+        if !is_empty {
+            entries.push(entry(
+                "Arrange all tables again",
+                "2 tables",
+                |this, window, cx| {
+                    this.view
+                        .update(cx, |view, cx| view.ask_to_arrange(window, cx));
+                },
+            ));
+            entries.push(entry("Save as SVG…", "3 picture", |this, _, cx| {
+                this.save_picture(Format::Svg, cx);
+            }));
+            entries.push(entry("Save as PNG…", "3 picture", |this, _, cx| {
+                this.save_picture(Format::Png, cx);
+            }));
+        }
+        entries
     }
 
     fn strip(&self, texts: Vec<SharedString>, cx: &App) -> Option<impl IntoElement + use<>> {
@@ -976,42 +979,27 @@ impl ModelDocument {
             1 => String::new(),
             count => format!(" And {} more.", count - 1),
         };
-        let theme = cx.theme();
+        let note = ui::note(NoteKind::Warning, format!("{first}{more}"), cx);
         Some(
-            h_flex()
+            div()
                 .id("problems")
                 .flex_shrink_0()
-                .px_3()
-                .py_1()
-                .gap_2()
-                .text_sm()
-                .bg(theme.warning.opacity(0.12))
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .small()
-                        .text_color(theme.warning),
-                )
-                .child(div().min_w_0().truncate().child(format!("{first}{more}"))),
+                .px(ui::size(12.))
+                .py(ui::size(8.))
+                .child(note),
         )
     }
 
     fn fields(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let editing = self.editing.as_ref()?;
         let tabs = editing.sheet.update(cx, Sheet::tabs);
-        let bar = h_flex()
-            .flex_shrink_0()
-            .h_10()
-            .px_2()
-            .gap_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        let bar = ui::bar()
+            .gap(ui::size(12.))
             .child(
                 div()
                     .max_w(px(260.))
-                    .px_1()
                     .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_sm()
+                    .part_title()
                     .child(editing.table.name.clone()),
             )
             .child(tabs);
@@ -1090,36 +1078,42 @@ fn pick_connection(
     })
 }
 
-fn target_menu(this: &WeakEntity<ModelDocument>, target: &Target, menu: PopupMenu) -> PopupMenu {
+/// What can be done with what is under the pointer.
+pub(super) fn target_entries(this: &WeakEntity<ModelDocument>, target: &Target) -> Vec<Entry> {
     type Act = Box<dyn Fn(&mut ModelDocument, &mut Window, &mut Context<ModelDocument>)>;
-    let item = |title: &'static str, act: Act| {
+    let entry = |title: &'static str, group, act: Act| {
         let this = this.clone();
-        PopupMenuItem::new(title).on_click(move |_, window, cx| {
+        Entry::new(title, group, move |window, cx| {
             let _ = this.update(cx, |this, cx| act(this, window, cx));
         })
     };
-    match target {
-        Target::Nothing => menu
-            .item(item("Add a table", Box::new(ModelDocument::add_table)))
-            .separator(),
+    vec![match target {
+        Target::Nothing => entry(
+            "Add a table",
+            "1 tables",
+            Box::new(ModelDocument::add_table),
+        ),
         Target::Link(link) => {
             let link = link.clone();
-            menu.item(item(
+            entry(
                 "Remove this relation",
+                "2 remove",
                 Box::new(move |this, window, cx| this.remove_link(&link, window, cx)),
-            ))
+            )
         }
         Target::Tables(_, all) => {
-            let (title, all) = match all.len() {
-                1 => ("Remove this table", all.clone()),
-                _ => ("Remove these tables", all.clone()),
+            let all = all.clone();
+            let title = match all.len() {
+                1 => "Remove this table",
+                _ => "Remove these tables",
             };
-            menu.item(item(
+            entry(
                 title,
+                "2 remove",
                 Box::new(move |this, window, cx| this.remove(all.clone(), window, cx)),
-            ))
+            )
         }
-    }
+    }]
 }
 
 impl Focusable for ModelDocument {
@@ -1155,23 +1149,15 @@ impl Render for ModelDocument {
                 .connections(cx)
                 .iter()
                 .any(|(id, _)| can_model(*id, cx));
+            let text = match can_drag {
+                true => "Add tables here, or drag them from the tree.",
+                false => "Add the first one, and relations by drawing lines between columns.",
+            };
             return view.child(
-                v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(IconName::DraftingCompass).large())
-                    .child(match can_drag {
-                        true => "Add tables here, or drag them from the tree.",
-                        false => "There are no tables in this model yet.",
-                    })
-                    .child(
-                        ui::button("add").label("Add a table").primary().on_click(
-                            cx.listener(|this, _, window, cx| this.add_table(window, cx)),
-                        ),
-                    ),
+                ui::empty(Scene::Float, "There are no tables in this model yet", text).child(
+                    ui::primary_button("add", "Add a table")
+                        .on_click(cx.listener(|this, _, window, cx| this.add_table(window, cx))),
+                ),
             );
         }
         if self.focus.is_focused(window) && self.view.read(cx).is_drawn() {

@@ -3,13 +3,17 @@
 
 use std::collections::BTreeSet;
 
-use gpui_kit::{component::ActiveTheme as _, *};
+use gpui_kit::{assets::IconName, *};
 use otterbase_core::diagram::{
-    self, CIRCLE, Camera, Card, Drawing, HEAD, MARK, MARK_SIZE, NAME_SIZE, PADDING, ROW, Rect,
-    Sign, TEXT_SIZE, Table,
+    self, CIRCLE, COLORS, Camera, Card, Drawing, HEAD, MARK, NAME_SIZE, PADDING, ROW, Rect, Sign,
+    TEXT_SIZE, Table,
 };
 
-use crate::ui::series_color;
+use crate::ui::{
+    ActiveLook as _, Look,
+    look::{TITLE_FONT, contrast},
+    series_color,
+};
 
 /// Smaller letters can't be read.
 const READABLE: f32 = 5.;
@@ -52,34 +56,110 @@ impl Brush {
     }
 }
 
-/// The color of the head of a table.
-pub fn head_color(series: Option<usize>, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    let own = theme.background.blend(theme.foreground.opacity(0.09));
-    match series {
-        Some(series) => own.blend(series_color(series, cx).opacity(0.42)),
-        None => own,
+/// What a table was colored with. Saved diagrams know the colors by their
+/// numbers, so those keep their names, whatever comes first in a chart.
+pub fn table_color(color: usize, cx: &App) -> Hsla {
+    const SERIES: [usize; COLORS] = [2, 1, 0, 3, 4, 5, 6, 7];
+    series_color(SERIES[color % COLORS], cx)
+}
+
+/// The heads of tables.
+pub struct Heads {
+    pub plain: Hsla,
+    chosen: Hsla,
+    colors: [Hsla; COLORS],
+}
+
+impl Heads {
+    pub fn new(cx: &App) -> Self {
+        let look = cx.look();
+        let plain = tinted(look, look.accent, 0.13);
+        Self {
+            plain,
+            chosen: tinted(look, look.accent, 0.4),
+            colors: std::array::from_fn(|ix| tinted(look, table_color(ix, cx), 0.45)),
+        }
+    }
+
+    pub fn of(&self, color: Option<usize>) -> Hsla {
+        color.map_or(self.plain, |color| self.colors[color % COLORS])
     }
 }
 
+/// As much of the color as leaves the name of the table easy to read.
+fn tinted(look: &Look, color: Hsla, most: f32) -> Hsla {
+    let shares = (0..=20).map(|step| most * (20 - step) as f32 / 20.);
+    let mut tints = shares.map(|share| look.raised.blend(color.opacity(share)));
+    tints
+        .find(|tint| contrast(look.text, *tint) >= 4.5)
+        .unwrap_or(look.raised)
+}
+
 pub fn card_color(cx: &App) -> Hsla {
-    let theme = cx.theme();
-    theme.background.blend(theme.foreground.opacity(0.025))
+    cx.look().raised
 }
 
 pub fn border_color(cx: &App) -> Hsla {
-    let theme = cx.theme();
-    theme.background.blend(theme.foreground.opacity(0.24))
+    cx.look().line
 }
 
 pub fn line_color(cx: &App) -> Hsla {
-    let theme = cx.theme();
-    theme.background.blend(theme.foreground.opacity(0.42))
+    let look = cx.look();
+    look.sheet.blend(look.quiet.opacity(0.8))
 }
 
 /// Of relations that the database doesn't know.
 pub fn virtual_color(cx: &App) -> Hsla {
-    cx.theme().magenta
+    cx.look().warning
+}
+
+/// So far apart are the dots behind everything.
+const DOTS: usize = 24;
+/// Dots in a row of a tile.
+const TILE: usize = 20;
+
+/// Dots behind a picture that can be moved. One tile of many is drawn once
+/// and used again, as hundreds of single dots in each frame would be slow.
+/// `at` is where the picture begins.
+pub fn paint_dots(bounds: Bounds<Pixels>, at: Point<Pixels>, window: &mut Window, cx: &App) {
+    static PICTURE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let side = DOTS * TILE;
+        let dots = (0..TILE * TILE).map(|ix| {
+            let (x, y) = (ix % TILE * DOTS + 1, ix / TILE * DOTS + 1);
+            format!(r#"<circle cx="{x}" cy="{y}" r="1"/>"#)
+        });
+        let dots: String = dots.collect();
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}">{dots}</svg>"#
+        )
+    });
+    let look = cx.look();
+    let color = look.sheet.blend(look.line.opacity(0.7));
+    let (step, side) = (DOTS as f32, (DOTS * TILE) as f32);
+    let first = |from: Pixels, at: Pixels| {
+        let off = (f32::from(at) - f32::from(from)).round();
+        f32::from(from) + off.rem_euclid(step) - step
+    };
+    let (left, top) = (first(bounds.left(), at.x), first(bounds.top(), at.y));
+    let tiles = |from: f32, to: Pixels| ((f32::from(to) - from) / side).ceil() as usize;
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        for down in 0..tiles(top, bounds.bottom()) {
+            for across in 0..tiles(left, bounds.right()) {
+                let corner = point(
+                    px(left + side * across as f32),
+                    px(top + side * down as f32),
+                );
+                let _ = window.paint_svg(
+                    Bounds::new(corner, size(px(side), px(side))),
+                    "diagram/dots.svg".into(),
+                    Some(PICTURE.as_bytes()),
+                    TransformationMatrix::unit(),
+                    color,
+                    cx,
+                );
+            }
+        }
+    });
 }
 
 pub fn paint(
@@ -99,6 +179,8 @@ pub fn paint(
         camera,
         middle: bounds.center(),
     };
+    paint_dots(bounds, brush.at(diagram::Point::default()), window, cx);
+    let heads = Heads::new(cx);
     let is_marked = |ix: usize| {
         let link = &drawing.graph.links[ix];
         marks.link == Some(ix)
@@ -115,7 +197,7 @@ pub fn paint(
     });
     // What stands out lies on top of the others.
     let (marked, others): (Vec<_>, Vec<_>) = shown.map(|(ix, _)| ix).partition(|ix| is_marked(*ix));
-    let theme = cx.theme();
+    let look = *cx.look();
     let opacity = if is_quiet { 0.45 } else { 1. };
     let of = |links: Vec<usize>, is_virtual: bool| -> Vec<usize> {
         let links = links.into_iter();
@@ -127,13 +209,13 @@ pub fn paint(
         (
             of(others.clone(), false),
             line_color(cx).opacity(opacity),
-            1.,
+            2.,
         ),
-        (of(others, true), virtual_color(cx).opacity(opacity), 1.),
-        (of(marked.clone(), false), theme.primary, 2.),
-        (of(marked, true), virtual_color(cx), 2.),
+        (of(others, true), virtual_color(cx).opacity(opacity), 2.),
+        (of(marked.clone(), false), look.accent, 3.),
+        (of(marked, true), virtual_color(cx), 3.),
     ];
-    let background = theme.background;
+    let background = look.sheet;
     for (ix, (links, color, width)) in groups.into_iter().enumerate() {
         let look = LineLook {
             color,
@@ -178,9 +260,10 @@ pub fn paint(
                 }),
         };
         let table = &drawing.graph.tables[ix];
-        paint_card(table, card, &look, &brush, near, &mut texts, window, cx);
+        paint_card(
+            table, card, &look, &heads, &brush, near, &mut texts, window, cx,
+        );
     }
-    let primary = cx.theme().primary;
     if let Some((from, to)) = marks.draft {
         let (from, to) = (brush.at(from), brush.at(to));
         let mut path = PathBuilder::stroke(px(2.));
@@ -195,9 +278,9 @@ pub fn paint(
         window.paint_quad(quad(
             brush.bounds(frame),
             px(0.),
-            primary.opacity(0.1),
+            look.accent.opacity(0.1),
             px(1.),
-            primary,
+            look.accent,
             BorderStyle::Solid,
         ));
     }
@@ -222,7 +305,7 @@ fn paint_links(
         return;
     }
     let scale = brush.camera.scale;
-    let width = (look.width * scale.max(0.7)).clamp(1., 3.);
+    let width = (look.width * scale).round().clamp(look.width - 1., 4.);
     let has_signs = scale > 0.3;
     let mut signs = PathBuilder::stroke(px(width));
     let mut has_strokes = false;
@@ -338,6 +421,7 @@ fn paint_card(
     table: &Table,
     card: &Card,
     look: &CardLook,
+    heads: &Heads,
     brush: &Brush,
     seen: Rect,
     texts: &mut Texts,
@@ -346,20 +430,23 @@ fn paint_card(
 ) {
     let scale = brush.camera.scale;
     let bounds = brush.bounds(card.rect);
-    let theme = cx.theme();
-    let (text, muted, key) = (theme.foreground, theme.muted_foreground, theme.yellow);
-    let hover = theme.foreground.opacity(0.07);
+    let colors = *cx.look();
+    let (text, muted, accent) = (colors.text, colors.quiet, colors.accent);
+    let hover = text.opacity(0.07);
     let port = virtual_color(cx);
     let (border, width) = match look {
-        _ if look.is_selected => (theme.primary, 2.),
-        _ if look.is_found => (theme.yellow, 2.),
-        _ if look.is_near => (theme.primary.opacity(0.65), 1.),
-        _ if look.is_hovered => (theme.muted_foreground, 1.),
+        _ if look.is_selected => (accent, 2.),
+        _ if look.is_found => (colors.warning, 2.),
+        _ if look.is_near => (accent.opacity(0.65), 1.),
+        _ if look.is_hovered => (muted, 1.),
         _ => (border_color(cx), 1.),
     };
-    let head = head_color(look.color, cx);
-    let marked = theme.primary.opacity(0.18);
-    let radius = px((6. * scale).min(8.));
+    let head = match (look.is_selected, look.color) {
+        (true, None) => heads.chosen,
+        (_, color) => heads.of(color),
+    };
+    let marked = accent.opacity(0.18);
+    let radius = px((14. * scale).min(16.));
     let is_plain = card.rows.is_empty();
     let body = if is_plain { head } else { card_color(cx) };
     window.paint_quad(quad(
@@ -411,8 +498,21 @@ fn paint_card(
         return;
     }
     let middle = top + HEAD / 2. * scale;
-    let x = left + PADDING * scale;
+    let mut x = left + PADDING * scale;
     let name_size = NAME_SIZE * scale;
+    // Tables are only as wide as they have to be.
+    if card.rect.width - card.name.width >= PADDING * 2. + ICON + 7. {
+        icon(
+            IconName::Table2,
+            x,
+            middle,
+            ICON * scale,
+            colors.rows,
+            window,
+            cx,
+        );
+        x += (ICON + 7.) * scale;
+    }
     texts.paint(
         &card.name.text,
         x,
@@ -450,16 +550,14 @@ fn paint_card(
             let color = if is_linked { marked } else { hover };
             window.paint_quad(fill(Bounds::new(corner, size), color));
         }
-        let mark = match (column.is_primary, column.is_reference) {
-            (true, _) => Some(("PK", key)),
-            (false, true) => Some(("FK", muted)),
+        let sign = match (column.is_primary, column.is_reference) {
+            (true, _) => Some((IconName::KeyRound, colors.key)),
+            (false, true) => Some((IconName::Link, colors.rows)),
             _ => None,
         };
-        if let Some((mark, color)) = mark
-            && MARK_SIZE * scale >= READABLE
-        {
-            let x = left + 7. * scale;
-            texts.paint(mark, x, middle, MARK_SIZE * scale, true, color, window, cx);
+        if let Some((sign, color)) = sign {
+            let x = left + 8. * scale;
+            icon(sign, x, middle, SIGN * scale, color, window, cx);
         }
         let color = if column.nullable { muted } else { text };
         let x = left + MARK * scale;
@@ -475,7 +573,32 @@ fn paint_card(
     }
 }
 
-/// Texts of one line in the font of the window.
+/// The icon next to the name of a table, and those next to its columns.
+const ICON: f32 = 14.;
+const SIGN: f32 = 12.;
+
+/// Each size is drawn once and used again, as letters are.
+fn icon(
+    icon: IconName,
+    x: f32,
+    middle: f32,
+    side: f32,
+    color: Hsla,
+    window: &mut Window,
+    cx: &App,
+) {
+    // Below that it is only a smudge.
+    let side = side.round();
+    if side < 6. {
+        return;
+    }
+    let corner = point(px(x.round()), px((middle - side / 2.).round()));
+    let bounds = Bounds::new(corner, size(px(side), px(side)));
+    let still = TransformationMatrix::unit();
+    let _ = window.paint_svg(bounds, icon.path(), None, still, color, cx);
+}
+
+/// Texts of one line in the font of the window, and names in that of titles.
 struct Texts {
     normal: Font,
     bold: Font,
@@ -484,8 +607,8 @@ struct Texts {
 impl Texts {
     fn new(window: &Window) -> Self {
         let normal = window.text_style().font();
-        let mut bold = normal.clone();
-        bold.weight = FontWeight::SEMIBOLD;
+        let mut bold = font(TITLE_FONT);
+        bold.weight = FontWeight::BOLD;
         Self { normal, bold }
     }
 
@@ -572,26 +695,27 @@ pub fn paint_map(
         camera: map_camera(all, small),
         middle: bounds.center(),
     };
-    let theme = cx.theme();
+    let look = cx.look();
     for (ix, card) in drawing.cards.iter().enumerate() {
         let mut rect = brush.bounds(card.rect);
         rect.size.width = rect.size.width.max(px(2.));
         rect.size.height = rect.size.height.max(px(1.));
         let color = match marks.colors.get(ix).copied().flatten() {
-            _ if marks.selected.contains(&ix) => theme.primary,
-            _ if marks.found.contains(&ix) => theme.yellow,
-            Some(series) => series_color(series, cx),
-            None => theme.muted_foreground.opacity(0.6),
+            _ if marks.selected.contains(&ix) => look.accent,
+            _ if marks.found.contains(&ix) => look.warning,
+            Some(series) => table_color(series, cx),
+            None => look.quiet.opacity(0.5),
         };
-        window.paint_quad(fill(rect, color));
+        let radius = (rect.size.height / 4.).min(px(4.));
+        window.paint_quad(fill(rect, color).corner_radii(radius));
     }
     let seen = brush.bounds(camera.seen(screen)).intersect(&bounds);
     window.paint_quad(quad(
         seen,
+        px(8.),
+        look.accent.opacity(0.08),
         px(2.),
-        theme.primary.opacity(0.1),
-        px(1.),
-        theme.primary,
+        look.accent,
         BorderStyle::Solid,
     ));
 }

@@ -2,15 +2,11 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{
-    component::{WindowExt as _, button::ButtonVariant},
-    prelude::*,
-    *,
-};
+use gpui_kit::{prelude::*, *};
 use otterbase_core::model::Model;
 
 use super::document::{Kept, ModelDocument};
-use crate::{features::query::files, registry::Saved, shell, state::notices};
+use crate::{features::query::files, registry::Saved, shell, state::notices, ui};
 
 const EXTENSION: &str = ".model.json";
 
@@ -105,17 +101,15 @@ impl ModelDocument {
 
     fn confirm_overwrite(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        ui::open_dialog(window, cx, move |dialog, _, _| {
             let (this, path) = (this.clone(), path.clone());
-            alert
+            dialog
                 .title("Replace the file?")
-                .description(format!(
+                .child(format!(
                     "{} was changed by another program since you opened it.",
                     path.display()
                 ))
-                .ok_text("Replace")
-                .ok_variant(ButtonVariant::Danger)
-                .show_cancel(true)
+                .footer(ui::danger_footer("ok", "Replace"))
                 .on_ok(move |_, _, cx| {
                     let path = path.clone();
                     let _ = this.update(cx, |this, cx| this.write_file(path, cx));
