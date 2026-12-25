@@ -1,5 +1,7 @@
 //! The drawer with everything about one connection.
 
+#[cfg(test)]
+mod drawer_tests;
 mod view;
 
 use gpui_kit::{

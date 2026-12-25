@@ -152,7 +152,9 @@ fn show(
     let input = view.read(cx).input.clone();
     let dialog = ui::open_dialog(window, cx, move |dialog, _, _| {
         let footer = ui::footer().when(has_answer, |this| {
-            this.child(DialogAction::new().child(ui::primary_button("ok", ok)))
+            let button = ui::primary_button("ok", ok);
+            // Around it, so that it keeps its width.
+            this.child(div().child(DialogAction::new().child(button)))
         });
         let (answered, form) = (prompt.clone(), view.clone());
         let (dropped, closed) = (prompt.clone(), closed.clone());

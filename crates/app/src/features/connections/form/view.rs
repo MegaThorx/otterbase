@@ -299,7 +299,7 @@ impl ConnectionForm {
             )));
         h_flex()
             .items_start()
-            .gap(size(28.))
+            .gap(size(20.))
             .child(left)
             .child(right)
     }
@@ -439,41 +439,41 @@ impl ConnectionForm {
     fn colors(&self, cx: &mut Context<Self>) -> Div {
         let options =
             std::iter::once((None, "None")).chain(COLORS.map(|(color, name)| (Some(color), name)));
-        h_flex()
-            .gap(size(4.))
-            .children(options.map(|(color, name)| {
-                let selected = self.color == color;
-                let look = *cx.look();
-                let edge = match selected {
-                    true => look.text,
-                    false => gpui_kit::transparent_black(),
-                };
-                let dot = div()
-                    .size(size(18.))
-                    .rounded_full()
-                    .map(|this| match color {
-                        Some(color) => this.bg(ui::connection_color(color, cx)),
-                        None => this.border_1().border_color(look.quiet),
-                    });
-                div()
-                    .id(name)
-                    .p(px(3.))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(edge)
-                    .cursor_pointer()
-                    .role(Role::RadioButton)
-                    .aria_label(name)
-                    .aria_selected(selected)
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.color = color;
-                        cx.notify();
-                    }))
-                    .child(dot)
-            }))
+        h_flex().children(options.map(|(color, name)| {
+            let selected = self.color == color;
+            let look = *cx.look();
+            let edge = match selected {
+                true => look.text,
+                false => gpui_kit::transparent_black(),
+            };
+            let dot = div()
+                .size(size(18.))
+                .rounded_full()
+                .map(|this| match color {
+                    Some(color) => this.bg(ui::connection_color(color, cx)),
+                    None => this.border_1().border_color(look.quiet),
+                });
+            div()
+                .id(name)
+                .p(px(2.))
+                .rounded_full()
+                .border_2()
+                .border_color(edge)
+                .tab_index(0)
+                .focus_visible(move |this| this.border_color(look.accent))
+                .cursor_pointer()
+                .role(Role::RadioButton)
+                .aria_label(name)
+                .aria_selected(selected)
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(name).build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.color = color;
+                    cx.notify();
+                }))
+                .child(dot)
+        }))
     }
 
     fn encryption(&self, cx: &mut Context<Self>) -> Div {
@@ -588,6 +588,8 @@ impl Render for ConnectionForm {
         };
         let this = cx.weak_entity();
         v_flex()
+            // Room for what is drawn around a field that has the focus.
+            .pt(size(4.))
             .gap(size(16.))
             .when(self.shows_url, |this| {
                 this.child(input("Paste a URL", &self.url, cx))
