@@ -360,7 +360,8 @@ mod tests {
                         let Some((name, time)) = found.split_once(": ") else {
                             continue;
                         };
-                        if name.contains("Next elapse") || name.contains("Iteration") {
+                        // Before 250 it is "Iter. #2", then "Iteration #2".
+                        if name.contains("Next elapse") || name.contains("Iter") {
                             let words: Vec<_> = time.split_whitespace().collect();
                             theirs.push(format!("{} {}", words[1], words[2]));
                         }
