@@ -17,6 +17,7 @@ use gpui_kit::{
 
 use super::{ActiveLook as _, Letters as _, size};
 
+type Ok = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 type Part = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// How wide a drawer usually is.
@@ -33,7 +34,7 @@ pub struct Drawer {
     body: Part,
     left: Option<Part>,
     right: Option<Part>,
-    ok: Option<Rc<dyn Fn(&mut Window, &mut App) -> bool>>,
+    ok: Option<Ok>,
 }
 
 impl Drawer {
@@ -58,7 +59,7 @@ impl Drawer {
         self
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "for the pages")]
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
         self

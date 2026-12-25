@@ -25,7 +25,8 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [Self; 5] = [Self::Float, Self::Peek, Self::Dive, Self::Pair, Self::Sleep];
+    #[cfg(test)]
+    const ALL: [Self; 5] = [Self::Float, Self::Peek, Self::Dive, Self::Pair, Self::Sleep];
 
     pub fn path(self) -> &'static str {
         match self {
@@ -147,5 +148,21 @@ impl RenderOnce for Empty {
                 )
             })
             .children(self.below)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AssetSource as _;
+
+    use super::Scene;
+    use crate::ui::Assets;
+
+    #[test]
+    fn every_scene_has_a_picture() {
+        for scene in Scene::ALL {
+            let picture = Assets.load(scene.path()).unwrap();
+            assert!(picture.is_some(), "{scene:?}");
+        }
     }
 }

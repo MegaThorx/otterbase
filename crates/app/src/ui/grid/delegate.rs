@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use otterbase_core::{ColumnInfo, Query, RowBatch, TypeCategory};
 
-use crate::ui::{ActiveLook as _, Letters as _, size};
+use crate::ui::{self, ActiveLook as _, Letters as _, Scene, size};
 
 use super::{
     GridView,
@@ -598,15 +598,20 @@ impl TableDelegate for ResultGrid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        let nothing = |why: &'static str| ui::empty(Scene::Dive, "No rows", why);
+        if self.message.is_empty() && self.model.is_filtered() {
+            return nothing("No loaded row meets the filter.").into_any_element();
+        }
+        if self.message.is_empty() && !self.model.shown.is_empty() {
+            return nothing("").into_any_element();
+        }
         div()
             .size_full()
-            .p_4()
-            .text_color(cx.theme().muted_foreground)
-            .child(match self.message.is_empty() {
-                true if self.model.is_filtered() => "No loaded row meets the filter.".into(),
-                true if !self.model.shown.is_empty() => "No rows.".into(),
-                _ => self.message.clone(),
-            })
+            .p(size(16.))
+            .body()
+            .text_color(cx.look().quiet)
+            .child(self.message.clone())
+            .into_any_element()
     }
 
     fn has_more(&self, _: &App) -> bool {

@@ -43,6 +43,7 @@ pub struct Look {
     pub quiet: Hsla,
     /// The main action, and what has the focus.
     pub accent: Hsla,
+    #[allow(dead_code, reason = "for the pages")]
     pub on_accent: Hsla,
     /// Icons of what holds rows.
     pub rows: Hsla,

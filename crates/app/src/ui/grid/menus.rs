@@ -203,88 +203,84 @@ pub fn column(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let _ = window;
+    type Act = fn(&mut GridView, usize, &mut Window, &mut Context<GridView>);
     let this = view.read(cx);
     let model = this.model(cx);
     let place = this.place_of(column, cx).unwrap_or_default();
     let is_frozen = place < model.frozen;
     let has_hidden = !model.hidden().is_empty();
     let is_last = model.shown.len() == 1;
-    let sorted = this
-        .grid(cx)
-        .sort
-        .iter()
-        .find(|(other, _)| *other == column)
-        .map(|(_, descending)| *descending);
-    let has_sort = !this.grid(cx).sort.is_empty();
-    let name = SharedString::from(model.columns[column].info.name.clone());
+    let sort = &this.grid(cx).sort;
+    let sorted = sort.iter().find(|(other, _)| *other == column);
+    let sorted = sorted.map(|(_, descending)| *descending);
+    let by_others = sort.iter().any(|(other, _)| *other != column);
+    let has_sort = !sort.is_empty();
+    let name = model.columns[column].info.name.clone();
     let is_group = this.is_group;
-    let act = |title: &str, act: fn(&mut GridView, usize, &mut Window, &mut Context<GridView>)| {
+    let entry = |title: &'static str, group: &'static str, act: Act| {
         let view = view.downgrade();
-        PopupMenuItem::new(title.to_owned()).on_click(move |_, window, cx| {
+        Entry::new(title, group, move |window, cx| {
             let _ = view.update(cx, |view, cx| act(view, column, window, cx));
         })
     };
-    let mut menu = menu
-        .item(
-            act("Sort ascending", |view, column, window, cx| {
-                view.sort_by(column, Some(false), false, window, cx);
-            })
-            .checked(sorted == Some(false)),
-        )
-        .item(
-            act("Sort descending", |view, column, window, cx| {
-                view.sort_by(column, Some(true), false, window, cx);
-            })
-            .checked(sorted == Some(true)),
-        );
+    let mut entries = vec![
+        entry("Sort ascending", "sort", |view, column, window, cx| {
+            view.sort_by(column, Some(false), false, window, cx);
+        })
+        .checked(sorted == Some(false)),
+        entry("Sort descending", "sort", |view, column, window, cx| {
+            view.sort_by(column, Some(true), false, window, cx);
+        })
+        .checked(sorted == Some(true)),
+    ];
     if has_sort {
-        menu = menu
-            .item(act("Then sort ascending", |view, column, window, cx| {
-                view.sort_by(column, Some(false), true, window, cx);
-            }))
-            .item(act("Then sort descending", |view, column, window, cx| {
-                view.sort_by(column, Some(true), true, window, cx);
-            }))
-            .item(act("Don't sort", |view, _, window, cx| {
-                view.clear_sort(window, cx);
-            }));
-    }
-    if !is_group {
-        menu = menu
-            .separator()
-            .item(act("Filter…", |view, column, window, cx| {
-                view.add_condition(column, window, cx);
-            }))
-            .item(act("Group by this column", |view, column, window, cx| {
-                view.group_by(Some(column), window, cx);
-            }));
-    }
-    menu = menu
-        .separator()
-        .item(act("Fit to values", |view, column, window, cx| {
-            view.fit_columns(Some(column), window, cx);
-        }))
-        .item(act("Fit all columns", |view, _, window, cx| {
-            view.fit_columns(None, window, cx);
-        }))
-        .item(
-            act("Keep in place", |view, column, _, cx| {
-                view.toggle_frozen(column, cx);
-            })
-            .checked(is_frozen),
-        )
-        .item(act("Hide", |view, column, _, cx| view.hide_column(column, cx)).disabled(is_last));
-    if has_hidden {
-        menu = menu.item(act("Show all columns", |view, _, _, cx| {
-            view.show_all_columns(cx);
+        entries.push(entry("Don't sort", "sort", |view, _, window, cx| {
+            view.clear_sort(window, cx);
         }));
     }
-    let copied = name.to_string();
-    menu.separator()
-        .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-        }))
+    if by_others {
+        let up: Act = |view, column, window, cx| {
+            view.sort_by(column, Some(false), true, window, cx);
+        };
+        let down: Act = |view, column, window, cx| {
+            view.sort_by(column, Some(true), true, window, cx);
+        };
+        entries.push(entry("Then sort ascending", "sort", up).rare());
+        entries.push(entry("Then sort descending", "sort", down).rare());
+    }
+    if !is_group {
+        entries.push(entry("Filter…", "rows", |view, column, window, cx| {
+            view.add_condition(column, window, cx);
+        }));
+        let group: Act = |view, column, window, cx| view.group_by(Some(column), window, cx);
+        entries.push(entry("Group by this column", "rows", group));
+    }
+    if !is_last {
+        let hide: Act = |view, column, _, cx| view.hide_column(column, cx);
+        entries.push(entry("Hide", "column", hide));
+    }
+    let rare = [
+        entry("Fit to values", "column", |view, column, window, cx| {
+            view.fit_columns(Some(column), window, cx);
+        }),
+        entry("Fit all columns", "column", |view, _, window, cx| {
+            view.fit_columns(None, window, cx);
+        }),
+        entry("Keep in place", "column", |view, column, _, cx| {
+            view.toggle_frozen(column, cx);
+        })
+        .checked(is_frozen),
+    ];
+    entries.extend(rare.map(Entry::rare));
+    if has_hidden {
+        let show: Act = |view, _, _, cx| view.show_all_columns(cx);
+        entries.push(entry("Show all columns", "column", show).rare());
+    }
+    let copy = Entry::new("Copy name", "copy", move |_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+    });
+    entries.push(copy.rare());
+    ui::menus::fill(menu, entries, window, cx)
 }
 
 impl GridView {

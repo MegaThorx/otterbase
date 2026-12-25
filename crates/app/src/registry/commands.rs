@@ -68,6 +68,7 @@ pub enum Menu {
 }
 
 impl Menu {
+    #[cfg(target_os = "macos")]
     const ALL: [Self; 6] = [
         Self::File,
         Self::View,

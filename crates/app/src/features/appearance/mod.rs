@@ -336,6 +336,7 @@ mod tests {
         is_fixed_width,
     };
     use crate::{
+        registry::commands,
         tests::TestApp,
         ui::{ActiveLook as _, contrast},
     };
@@ -359,6 +360,23 @@ mod tests {
         app.update(|_, cx| {
             assert_eq!(DARK_SCHEME.get(cx), other);
             assert_eq!(cx.look().sheet, chosen);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn colors_are_chosen_from_their_pictures(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        app.update(|window, cx| {
+            APPEARANCE.set(Appearance::Dark, cx);
+            commands::run("settings.open", window, cx);
+        });
+        app.click_label_in("settings", "Appearance");
+        app.click_label("Nord");
+        app.update(|_, cx| assert_eq!(DARK_SCHEME.get(cx), "nord"));
+        app.click_label("Otter river");
+        app.update(|_, cx| {
+            assert_eq!(DARK_SCHEME.get(cx), "");
+            assert_eq!(cx.look().sheet, super::otter_river().sheet);
         });
     }
 

@@ -29,7 +29,7 @@ use super::{
     model::{Cell, Model},
     values,
 };
-use crate::ui::{self, ActiveLook as _, Letters as _, size};
+use crate::ui::{self, Letters as _, size};
 
 /// Longer text would make the editor slow. It can still be saved to a file.
 const MAX_TEXT: usize = 1 << 20;

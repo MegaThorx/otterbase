@@ -32,6 +32,7 @@ pub fn code_block(code: SharedString, cx: &App) -> impl IntoElement + use<> {
 }
 
 /// What a [`note`] is about.
+#[allow(dead_code, reason = "for the pages")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteKind {
     Info,

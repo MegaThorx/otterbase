@@ -6,6 +6,7 @@ use super::{ActiveLook as _, Letters as _, size};
 use crate::registry::commands;
 
 /// What a [`tag`] is about.
+#[allow(dead_code, reason = "for the pages")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Plain,

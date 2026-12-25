@@ -196,6 +196,7 @@ pub fn segment(id: impl Into<ElementId>, title: SharedString, chosen: bool, cx: 
 }
 
 /// Something that is on or off, and takes effect at once.
+#[allow(dead_code, reason = "for the pages")]
 pub fn toggle(
     id: &'static str,
     label: &'static str,

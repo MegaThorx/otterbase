@@ -44,6 +44,7 @@ pub fn search_field(state: &Entity<InputState>, cx: &App) -> Input {
 }
 
 /// A label and its field, below others of the same kind.
+#[allow(dead_code, reason = "for the pages")]
 pub fn form_row(label: impl Into<SharedString>, field: impl IntoElement, cx: &App) -> Div {
     h_flex()
         .w_full()
@@ -60,6 +61,7 @@ pub fn form_row(label: impl Into<SharedString>, field: impl IntoElement, cx: &Ap
 }
 
 /// Something set apart from the page it lies on.
+#[allow(dead_code, reason = "for the pages")]
 pub fn card(cx: &App) -> Div {
     v_flex()
         .p(size(16.))

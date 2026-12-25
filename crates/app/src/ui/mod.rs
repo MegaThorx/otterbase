@@ -27,6 +27,7 @@ use gpui_kit::{component::ActiveTheme as _, prelude::*, *};
 use otterbase_core::ConnectionColor;
 
 pub use assets::Assets;
+#[allow(unused_imports, reason = "for the pages")]
 pub use buttons::{
     Observed, button, danger_button, ghost_button, icon_button, icon_toggle, plain_button,
     primary_button, segment, segments, select_button, toggle,
@@ -41,11 +42,14 @@ pub use dragged::{DragPreview, DraggedObject};
 pub use drawer::{Drawer, drawer_buttons, open_drawer};
 pub use empty::{SHOW_OTTERS, Scene, empty, otter, welcome};
 pub use environment::{ENVIRONMENTS, environment_name, environment_tag, environment_tint};
+#[allow(unused_imports, reason = "for the pages")]
 pub use frame::{
     bar, card, field, form_row, gap, list_head, list_row, round_corners, search_field,
 };
 pub use grid::ResultGrid;
-pub use look::{ActiveLook, BASE, CODE_FONT, Letters, Look, TEXT_FONT, contrast, load_fonts, size};
+#[cfg(test)]
+pub use look::contrast;
+pub use look::{ActiveLook, BASE, CODE_FONT, Letters, Look, TEXT_FONT, load_fonts, size};
 pub use marks::{Tone, icon_color, keys, keys_of, tag};
 pub use names::{ddl, dialect, sql_name};
 pub use note::{NoteKind, banner, banner_with, code_block, copy_button, note};

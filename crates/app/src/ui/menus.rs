@@ -112,7 +112,7 @@ impl Entry {
     }
 
     /// Only where one would look for it, such as saving.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "for the pages")]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self

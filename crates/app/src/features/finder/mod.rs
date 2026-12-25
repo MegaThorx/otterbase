@@ -28,7 +28,7 @@ use crate::{
     features::{object, object_tree, snippets},
     registry::{Command, Menu, Registry, TreeNode, commands::shortcut},
     state::State,
-    ui::{self, ActiveLook as _, Letters as _, size},
+    ui::{self, ActiveLook as _, Letters as _, Scene, size},
 };
 use commands::{Action, Entry};
 use names::Hit;
@@ -369,6 +369,12 @@ impl Finder {
         cx.stop_propagation();
     }
 
+    /// Everything was looked at, for something that was typed.
+    fn finds_nothing(&self, cx: &App) -> bool {
+        let is_reading = self.kind != Kind::Commands && self.names.read(cx).is_reading(cx);
+        !self.query(cx).trim().is_empty() && self.searching.is_none() && !is_reading
+    }
+
     /// Why there is nothing.
     fn message(&self, cx: &App) -> &'static str {
         let names = self.names.read(cx);
@@ -560,12 +566,19 @@ impl Render for Finder {
         // What else is there needs its room, too.
         let room = window.viewport_size().height / window.rem_size() * ui::BASE - 330.;
         let list = match self.lines.is_empty() {
-            true => div()
-                .p(size(14.))
-                .body()
-                .text_color(look.quiet)
-                .child(self.message(cx))
-                .into_any_element(),
+            true => {
+                let is_nothing = self.finds_nothing(cx);
+                let otter = is_nothing.then(|| ui::otter(Scene::Dive, 240., cx));
+                v_flex()
+                    .p(size(14.))
+                    .gap(size(10.))
+                    .body()
+                    .text_color(look.quiet)
+                    .when(is_nothing, |this| this.items_center())
+                    .children(otter.flatten())
+                    .child(self.message(cx))
+                    .into_any_element()
+            }
             false => div()
                 .relative()
                 .h(size(wanted.min(room.clamp(120., 420.))))
