@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    component::{ActiveTheme as _, Sizable as _, checkbox::Checkbox, h_flex, v_flex},
+    component::{checkbox::Checkbox, h_flex, v_flex},
     prelude::*,
     *,
 };
@@ -15,7 +15,7 @@ use otterbase_core::{
 
 use crate::{
     features::transfer::parts,
-    ui::{self, Choice},
+    ui::{self, ActiveLook as _, Choice, Letters as _, size},
 };
 
 struct Line {
@@ -246,31 +246,20 @@ impl PairForm {
 
 impl Render for PairForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let quiet = cx.look().quiet;
         let name = |table: Option<ObjectName>| {
             let name = table.map_or(String::new(), |table| table.name);
-            div().text_sm().child(name).into_any_element()
+            div().body().child(name).into_any_element()
         };
-        let head = h_flex()
-            .px_2()
-            .py_1()
-            .gap_3()
-            .text_xs()
-            .text_color(muted)
-            .border_b_1()
-            .border_color(border)
-            .child(div().w(px(56.)).child("Key"))
+        let head = ui::list_head(cx)
+            .child(div().w(size(40.)).child("Key"))
             .child(div().flex_1().child("Column"))
-            .child(div().w(px(260.)).child("Compared with"));
+            .child(div().w(size(260.)).child("Compared with"));
         let lines = self.lines.iter().enumerate().map(|(ix, line)| {
-            h_flex()
-                .h(px(34.))
-                .px_2()
-                .gap_3()
-                .text_sm()
+            ui::list_row(("line", ix), false, cx)
+                .min_h(size(40.))
                 .child(
-                    div().w(px(56.)).flex_shrink_0().child(
+                    div().w(size(40.)).flex_shrink_0().child(
                         Checkbox::new(("key", ix))
                             .accessibility_label(format!("{} is part of the key", line.column))
                             .checked(line.is_key)
@@ -285,51 +274,43 @@ impl Render for PairForm {
                     h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_2()
+                        .gap(size(8.))
                         .child(div().flex_shrink_0().child(line.column.clone()))
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
-                                .text_color(muted)
+                                .small_text()
+                                .text_color(quiet)
                                 .child(line.type_name.clone()),
                         ),
                 )
                 .child(
                     div()
-                        .w(px(260.))
+                        .w(size(260.))
                         .flex_shrink_0()
-                        .child(line.other.field("Compared with").small()),
+                        .child(line.other.field("Compared with")),
                 )
         });
         let lines: Vec<_> = lines.collect();
         v_flex()
-            .gap_3()
+            .gap(size(12.))
             .child(parts::row(
                 "Change",
                 match self.is_new {
-                    true => self.now.field("Change").small().into_any_element(),
+                    true => self.now.field("Change").into_any_element(),
                     false => name(self.now.value(cx)),
                 },
             ))
-            .child(parts::row(
-                "to be like",
-                self.wanted.field("to be like").small(),
-            ))
+            .child(parts::row("to be like", self.wanted.field("to be like")))
             .child(
-                v_flex()
-                    .border_1()
-                    .border_color(border)
-                    .rounded(theme.radius)
-                    .child(head)
-                    .child(
-                        div()
-                            .id("columns")
-                            .max_h(px(360.))
-                            .overflow_y_scroll()
-                            .children(lines),
-                    ),
+                parts::sheet(cx).child(head).child(
+                    div()
+                        .id("columns")
+                        .max_h(px(360.))
+                        .overflow_y_scroll()
+                        .children(lines),
+                ),
             )
             .child(parts::note(
                 "Two rows belong together if they have the same key.",
