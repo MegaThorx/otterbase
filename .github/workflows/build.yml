@@ -65,6 +65,10 @@ jobs:
           Linux)
             docker run -d --rm -p 127.0.0.1:55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
               postgres:18.1-bookworm
+            # The programs the runners come with are too old for it.
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install --yes --no-install-recommends postgresql-client-18
+            echo /usr/lib/postgresql/18/bin >>"$GITHUB_PATH"
             ;;
           macOS)
             brew install postgresql@18
@@ -88,9 +92,14 @@ jobs:
       - name: A keychain of its own
         if: runner.os == 'macOS'
         run: |
-          security create-keychain -p test "$RUNNER_TEMP/test.keychain-db"
-          security default-keychain -s "$RUNNER_TEMP/test.keychain-db"
-          security unlock-keychain -p test "$RUNNER_TEMP/test.keychain-db"
+          keychain=$RUNNER_TEMP/test.keychain-db
+          security create-keychain -p test "$keychain"
+          # Otherwise it locks itself after five minutes, and then asks for the
+          # password in a window that nobody sees.
+          security set-keychain-settings "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -s "$keychain"
+          security unlock-keychain -p test "$keychain"
           echo "OTTERBASE_TEST_KEYCHAIN=yes" >>"$GITHUB_ENV"
 
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
