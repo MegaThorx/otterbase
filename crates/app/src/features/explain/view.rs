@@ -453,7 +453,11 @@ fn facts(node: &PlanNode, blocks: &str) -> Vec<(String, String)> {
             .collect();
         add(blocks, parts.join(", "));
     }
-    facts.extend(node.details.iter().cloned());
+    // Their sum is there already.
+    let is_removed =
+        |name: &str| node.removed_rows.is_some() && name.starts_with("Rows Removed by");
+    let details = node.details.iter();
+    facts.extend(details.filter(|(name, _)| !is_removed(name)).cloned());
     facts
 }
 
