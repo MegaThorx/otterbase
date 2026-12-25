@@ -3,30 +3,30 @@ use std::{ops::Range, rc::Rc};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Icon, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
-        tab::{Tab, TabBar},
-        v_flex,
+        ActiveTheme as _, Icon, Sizable as _, button::ButtonVariants as _, h_flex, v_flex,
     },
     prelude::*,
     *,
 };
 use otterbase_core::{
-    admin::{Plan, PlanNode, Tip},
+    admin::{Plan, PlanNode, Tip, Weight},
     chart::Unit,
 };
 use uuid::Uuid;
 
 use super::{
     Explained,
-    diagram::{Camera, diagram, misjudged, weight_color},
+    diagram::{Camera, diagram, misjudged},
     steps::steps,
 };
 use crate::{
     features::query,
     registry::{Document, DocumentEvent, Saved},
-    ui,
+    ui::{
+        self, ActiveLook as _, Letters as _, NoteKind, Scene,
+        diagram::{Zoom, zoom_buttons},
+        menus::{self, Entry},
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,11 +37,11 @@ enum Shape {
     Raw,
 }
 
-const SHAPES: [(Shape, &str); 4] = [
+/// What the server sent itself is rarely wanted, so it is behind the “…”.
+const SHAPES: [(Shape, &str); 3] = [
     (Shape::Diagram, "Diagram"),
     (Shape::Table, "Steps"),
     (Shape::Text, "Text"),
-    (Shape::Raw, "Raw"),
 ];
 
 /// A tab with the plan of a statement.
@@ -146,92 +146,87 @@ impl PlanView {
     }
 
     fn bar(&self, explained: &Explained, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let plan = &explained.plan;
-        let mut facts = Vec::new();
-        if let Some(time) = plan.execution_time {
-            facts.push(("Execution", milliseconds(time)));
-        }
-        if let Some(time) = plan.planning_time {
-            facts.push(("Planning", milliseconds(time)));
-        }
-        if let Some(time) = plan.compile_time {
-            facts.push(("Compilation", milliseconds(time)));
-        }
-        if let Some(root) = plan.root().filter(|_| !plan.analyzed && plan.has_numbers()) {
-            facts.push(("Cost", rows(root.total_cost)));
-            facts.push(("Rows expected", rows(root.estimated_rows)));
-        }
-        let theme = cx.theme();
-        let selected = SHAPES.iter().position(|(shape, _)| *shape == self.shape);
-        let (opened, copied) = (explained.statement.clone(), plan.text.clone());
+        let shape = SHAPES.iter().position(|(shape, _)| *shape == self.shape);
+        let this = cx.weak_entity();
+        let pick = this.clone();
+        let statement = explained.statement.clone();
         let connection = explained.connection;
-        h_flex()
-            .flex_shrink_0()
-            .px_2()
-            .py_1()
-            .gap_4()
-            .border_b_1()
-            .border_color(theme.border)
+        ui::bar()
             .child(
-                TabBar::new("shape")
-                    .segmented()
-                    .small()
-                    .selected_index(selected.unwrap_or_default())
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.shape = SHAPES[*ix].0;
-                        cx.notify();
-                    }))
-                    .children(SHAPES.map(|(_, name)| Tab::new().label(name))),
+                div()
+                    .min_w(ui::size(120.))
+                    .truncate()
+                    .part_title()
+                    .child(format!("Plan of “{}”", query::one_line(&statement))),
             )
-            .children(facts.into_iter().map(|(name, value)| {
-                h_flex()
-                    .gap_1p5()
-                    .text_sm()
-                    .child(div().text_color(theme.muted_foreground).child(name))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(value))
-            }))
-            .when(!plan.analyzed, |this| {
-                this.child(div().text_sm().text_color(theme.muted_foreground).child(
-                    match plan.has_numbers() {
-                        true => "Only estimated: it didn't run",
-                        false => "The steps the database would take, from top to bottom",
-                    },
-                ))
-            })
-            .child(div().flex_1())
-            .when(self.shape == Shape::Diagram, |this| {
-                let zoom = |id: &'static str, icon, hint: &'static str, factor: Option<f32>| {
-                    ui::button(id)
-                        .icon(icon)
-                        .small()
-                        .ghost()
-                        .tooltip(hint)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            match factor {
-                                Some(factor) => this.camera.zoom_by(factor),
-                                None => this.camera.fit(),
-                            }
-                            cx.notify();
-                        }))
-                };
-                this.child(
-                    h_flex()
-                        .child(zoom("out", IconName::ZoomOut, "Smaller", Some(0.8)))
-                        .child(zoom("fit", IconName::Maximize, "Fit into the view", None))
-                        .child(zoom("in", IconName::ZoomIn, "Larger", Some(1.25))),
-                )
-            })
             .child(
-                ui::button("open")
-                    .icon(IconName::SquarePen)
-                    .small()
-                    .ghost()
-                    .tooltip("Open the statement in an editor")
+                div()
+                    .flex_shrink_0()
+                    .body()
+                    .text_color(cx.look().quiet)
+                    .child(summary(&explained.plan)),
+            )
+            .child(ui::gap())
+            .child(ui::segments(
+                "shape",
+                SHAPES.map(|(_, name)| name),
+                shape,
+                move |ix, _, cx| {
+                    let _ = pick.update(cx, |this, cx| this.show(SHAPES[ix].0, cx));
+                },
+            ))
+            .child(menus::more_button(
+                "more",
+                move |_, cx| {
+                    let entries = this.update(cx, |this, cx| this.more(cx));
+                    entries.unwrap_or_default()
+                },
+                cx,
+            ))
+            .child(
+                ui::plain_button("open", "Open the statement")
+                    .tooltip("In an editor, where it can be explained again")
                     .on_click(move |_, window, cx| {
-                        query::open(&opened, Some(connection), window, cx);
+                        query::open(&statement, Some(connection), window, cx);
                     }),
             )
-            .child(ui::copy_button("copy", copied).tooltip("Copy the plan as text"))
+    }
+
+    fn show(&mut self, shape: Shape, cx: &mut Context<Self>) {
+        self.shape = shape;
+        cx.notify();
+    }
+
+    fn more(&self, cx: &mut Context<Self>) -> Vec<Entry> {
+        let this = cx.weak_entity();
+        let is_raw = self.shape == Shape::Raw;
+        let raw = Entry::new("Show what the server sent", "1 raw", move |_, cx| {
+            let shape = if is_raw { Shape::Diagram } else { Shape::Raw };
+            let _ = this.update(cx, |this, cx| this.show(shape, cx));
+        });
+        let text = self.plan().map(|plan| plan.text.clone());
+        let copy = text.map(|text| {
+            Entry::new("Copy the plan as text", "2 copy", move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            })
+        });
+        std::iter::once(raw.checked(is_raw)).chain(copy).collect()
+    }
+
+    fn zoom_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        let run = move |zoom: Zoom, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                match zoom {
+                    Zoom::Out => this.camera.zoom_by(0.8),
+                    Zoom::Full => this.camera.full(),
+                    Zoom::In => this.camera.zoom_by(1.25),
+                    Zoom::Fit => this.camera.fit(),
+                }
+                cx.notify();
+            });
+        };
+        zoom_buttons(self.camera.scale(), run, cx)
     }
 
     fn tips(&self, explained: &Explained, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -240,74 +235,107 @@ impl PlanView {
         let tips: Vec<_> = tips
             .map(|(ix, tip)| tip_row(ix, tip, connection, cx))
             .collect();
-        let theme = cx.theme();
         v_flex()
             .id("tips")
             .flex_shrink_0()
             .max_h(px(230.))
             .overflow_y_scroll()
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(cx.look().line)
             .children(tips)
     }
 
     fn details(&self, plan: &Plan, ix: usize, cx: &App) -> Option<impl IntoElement + use<>> {
         let node = plan.nodes.get(ix)?;
-        let theme = cx.theme();
-        let share = plan.share(ix) * 100.;
+        let look = cx.look();
         let of = if plan.analyzed { "time" } else { "cost" };
-        let facts = facts(node, plan.blocks).into_iter().map(|(name, value)| {
-            v_flex()
+        let share = format!("{:.0} % of the {of}", plan.share(ix) * 100.);
+        let is_much = plan.has_numbers() && plan.weight(ix) != Weight::Light;
+        let mono = cx.theme().mono_font_family.clone();
+        let mut facts = facts(node, plan.blocks);
+        if plan.has_numbers() && !is_much {
+            facts.insert(0, ("Takes".to_owned(), share.clone()));
+        }
+        let facts = facts.into_iter().map(|(name, value)| {
+            // These are parts of SQL.
+            let is_code = [FINDS, KEEPS].contains(&name.as_str());
+            h_flex()
+                .items_start()
+                .gap(ui::size(10.))
+                .body()
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
+                        .w(ui::size(124.))
+                        .flex_shrink_0()
+                        .text_color(look.quiet)
                         .child(name),
                 )
-                .child(div().text_sm().child(value))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(is_code, |this| this.font_family(mono.clone()).small_text())
+                        .child(value),
+                )
         });
+        let facts: Vec<_> = facts.collect();
         Some(
             v_flex()
                 .id("details")
-                .w(px(300.))
+                .w(ui::size(320.))
                 .h_full()
                 .flex_shrink_0()
                 .overflow_y_scroll()
                 .border_l_1()
-                .border_color(theme.border)
-                .p_3()
-                .gap_2p5()
+                .border_color(look.line)
+                .p(ui::size(18.))
+                .gap(ui::size(8.))
                 .child(
-                    v_flex()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(node.kind.clone()),
-                        )
-                        .children(node.target.clone().map(|target| {
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(target)
-                        })),
+                    div()
+                        .part_title()
+                        .text_size(ui::size(17.))
+                        .child(node.kind.clone()),
                 )
-                .when(plan.has_numbers(), |this| {
-                    this.child(
-                        div()
-                            .text_sm()
-                            .when_some(weight_color(plan.weight(ix), cx), |this, color| {
-                                this.text_color(color)
-                            })
-                            .child(format!("{share:.0}% of the whole {of}")),
-                    )
-                })
                 .children(
-                    misjudged(node)
-                        .map(|text| div().text_sm().text_color(theme.warning).child(text)),
+                    node.target
+                        .clone()
+                        .map(|target| div().body().text_color(look.quiet).child(target)),
                 )
+                .when(is_much, |this| {
+                    this.child(ui::note(NoteKind::Warning, format!("Takes {share}"), cx))
+                })
+                .children(misjudged(node).map(|text| ui::note(NoteKind::Warning, text, cx)))
                 .children(facts),
         )
     }
+}
+
+/// The numbers of the whole plan.
+fn summary(plan: &Plan) -> String {
+    if !plan.has_numbers() {
+        return "the steps the database would take, from top to bottom".into();
+    }
+    let result = plan.root().map(|root| match root.actual {
+        Some(actual) => ui::count(actual.total_rows().round() as usize, "row", "rows"),
+        None => format!(
+            "cost {}, {} expected",
+            rows(root.total_cost),
+            ui::count(root.estimated_rows.round() as usize, "row", "rows"),
+        ),
+    });
+    let result = result.unwrap_or_default();
+    if !plan.analyzed {
+        return format!("only estimated, it didn’t run: {result}");
+    }
+    let times = [
+        plan.execution_time.map(milliseconds),
+        plan.planning_time
+            .map(|time| format!("{} to plan", milliseconds(time))),
+        plan.compile_time
+            .map(|time| format!("{} to compile", milliseconds(time))),
+    ];
+    let parts: Vec<_> = times.into_iter().flatten().chain([result]).collect();
+    parts.join(", ")
 }
 
 fn tip_row(
@@ -316,41 +344,31 @@ fn tip_row(
     connection: Uuid,
     cx: &mut Context<PlanView>,
 ) -> impl IntoElement + use<> {
-    let theme = cx.theme();
+    let look = *cx.look();
     let node = tip.node;
     h_flex()
         .id(("tip", ix))
-        .px_3()
-        .py_2()
-        .gap_2p5()
+        .px(ui::size(12.))
+        .py(ui::size(10.))
+        .gap(ui::size(10.))
         .items_start()
         .border_b_1()
-        .border_color(theme.border.opacity(0.5))
-        .hover(|this| this.bg(theme.list_hover))
+        .border_color(look.row_line)
+        .hover(move |this| this.bg(look.chosen.opacity(0.35)))
         .on_click(cx.listener(move |this, _, _, cx| this.select(node, cx)))
         .child(
             Icon::new(IconName::Lightbulb)
-                .small()
-                .mt_0p5()
-                .text_color(theme.warning),
+                .size(ui::size(16.))
+                .mt(ui::size(2.))
+                .text_color(look.warning),
         )
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(tip.title.clone()),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(tip.why.clone()),
-                )
+                .child(div().part_title().body().child(tip.title.clone()))
+                .child(div().body().text_color(look.quiet).child(tip.why.clone()))
                 .children(tip.sql.clone().map(|sql| {
                     let opened = sql.clone();
                     h_flex()
@@ -376,6 +394,9 @@ fn tip_row(
                 })),
         )
 }
+
+const FINDS: &str = "Finds rows by";
+const KEEPS: &str = "Keeps rows where";
 
 /// Everything about a step, the most telling first.
 fn facts(node: &PlanNode, blocks: &str) -> Vec<(String, String)> {
@@ -403,10 +424,10 @@ fn facts(node: &PlanNode, blocks: &str) -> Vec<(String, String)> {
         );
     }
     if let Some(condition) = &node.index_condition {
-        add("Finds rows by", condition.clone());
+        add(FINDS, condition.clone());
     }
     if let Some(filter) = &node.filter {
-        add("Keeps rows where", filter.clone());
+        add(KEEPS, filter.clone());
     }
     if let Some(removed) = node.removed_rows.filter(|removed| *removed > 0.) {
         add("Rows thrown away", rows(removed));
@@ -446,11 +467,11 @@ fn text(lines: &[SharedString], cx: &mut Context<PlanView>, is_raw: bool) -> Any
     });
     uniform_list("text", lines.len(), list)
         .size_full()
-        .p_3()
+        .p(ui::size(12.))
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .with_width_from_item((0..lines.len()).max_by_key(|ix| lines[*ix].len()))
         .font_family(cx.theme().mono_font_family.clone())
-        .text_sm()
+        .body()
         .into_any_element()
 }
 
@@ -464,12 +485,11 @@ impl Render for PlanView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = v_flex().size_full().track_focus(&self.focus);
         let Some(explained) = self.explained.clone() else {
-            return view.child(
-                div()
-                    .p_6()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("This plan was too large to keep. Explain the statement again."),
-            );
+            return view.child(ui::empty(
+                Scene::Sleep,
+                "This plan was too large to keep",
+                "Explain the statement again to see it.",
+            ));
         };
         let (plan, explained) = (&explained.plan, &explained);
         let content = match self.shape {
@@ -486,7 +506,17 @@ impl Render for PlanView {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(div().flex_1().min_w_0().h_full().child(content))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(content)
+                            .when(self.shape == Shape::Diagram, |this| {
+                                this.child(self.zoom_buttons(cx))
+                            }),
+                    )
                     .children(selected.and_then(|ix| self.details(plan, ix, cx))),
             )
             .when(!explained.tips.is_empty(), |this| {

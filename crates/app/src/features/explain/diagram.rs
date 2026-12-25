@@ -1,20 +1,26 @@
 //! The steps as boxes. Rows flow to the root, which is at the left or at the
 //! top, and the lines are thicker where there are more of them.
 
-use gpui_kit::{component::ActiveTheme as _, prelude::*, *};
+use gpui_kit::{
+    component::{h_flex, v_flex},
+    prelude::*,
+    *,
+};
 use otterbase_core::admin::{Misjudged, Plan, PlanNode, Weight};
 
 use super::view::{PlanView, milliseconds, rows};
-use crate::ui;
+use crate::ui::{self, ActiveLook as _, Letters as _, diagram::paint_dots};
 
 const CARD: Size<f32> = Size {
-    width: 196.,
-    height: 70.,
+    width: 210.,
+    height: 84.,
 };
 /// Between a step and the next, and between those side by side.
-const AHEAD: f32 = 34.;
-const ASIDE: f32 = 16.;
-const MARGIN: f32 = 16.;
+const AHEAD: f32 = 40.;
+const ASIDE: f32 = 24.;
+const MARGIN: f32 = 24.;
+/// The buttons for the size float there.
+const BELOW: f32 = 48.;
 
 /// Smaller than this, nobody can read it.
 const SMALLEST: f32 = 0.78;
@@ -22,11 +28,12 @@ const SMALLEST: f32 = 0.78;
 /// An estimate is only pointed out if it is this many times off.
 pub const WRONG: f64 = 10.;
 
-pub fn weight_color(weight: Weight, cx: &App) -> Option<Hsla> {
+pub fn weight_color(weight: Weight, cx: &App) -> Hsla {
+    let look = cx.look();
     match weight {
-        Weight::Heavy => Some(cx.theme().danger),
-        Weight::Notable => Some(cx.theme().warning),
-        Weight::Light => None,
+        Weight::Heavy => look.danger,
+        Weight::Notable => look.warning,
+        Weight::Light => look.success,
     }
 }
 
@@ -76,7 +83,10 @@ impl Layout {
         let bottom = cards.iter().map(|at| at.y).fold(0., f32::max);
         Self {
             cards,
-            size: size(right + CARD.width + MARGIN, bottom + CARD.height + MARGIN),
+            size: size(
+                right + CARD.width + MARGIN,
+                bottom + CARD.height + MARGIN + BELOW,
+            ),
             is_upright,
         }
     }
@@ -115,6 +125,16 @@ impl Camera {
     pub fn zoom_by(&mut self, factor: f32) {
         let last = if self.last > 0. { self.last } else { 1. };
         self.zoom = Some((last * factor).clamp(0.3, 2.));
+    }
+
+    /// As it was designed.
+    pub fn full(&mut self) {
+        self.zoom = Some(1.);
+    }
+
+    /// `None` until it was drawn once.
+    pub fn scale(&self) -> Option<f32> {
+        (self.last > 0.).then_some(self.last)
     }
 
     pub fn fit(&mut self) {
@@ -183,34 +203,53 @@ pub fn diagram(
                     to + point(CARD.width, CARD.height / 2.),
                 ),
             };
-            lines.push((from, to, 1.5 + 6. * share as f32));
+            lines.push((from, to, 1. + 5. * share as f32));
         }
     }
-    let color = cx.theme().muted_foreground.opacity(0.35);
+    let look = cx.look();
+    let color = look.sheet.blend(look.quiet.opacity(0.6));
     let is_upright = layout.is_upright;
     let connectors = canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
-            let at =
-                |place: Point<f32>| bounds.origin + point(px(place.x * zoom), px(place.y * zoom));
+            let at = |place: Point<f32>| {
+                let place = bounds.origin + point(px(place.x * zoom), px(place.y * zoom));
+                place.map(|side| side.round())
+            };
             for (from, to, width) in &lines {
+                let width = (width * zoom).round().max(1.);
+                let (from, to) = (at(*from), at(*to));
+                // First ahead, then aside, then ahead again.
                 let (near, far) = match is_upright {
                     true => {
-                        let middle = (from.y + to.y) / 2.;
+                        let middle = ((from.y + to.y) / 2.).round();
                         (point(from.x, middle), point(to.x, middle))
                     }
                     false => {
-                        let middle = (from.x + to.x) / 2.;
+                        let middle = ((from.x + to.x) / 2.).round();
                         (point(middle, from.y), point(middle, to.y))
                     }
                 };
-                let mut path = PathBuilder::stroke(px(*width * zoom));
-                path.move_to(at(*from));
-                path.cubic_bezier_to(at(*to), at(near), at(far));
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
+                let half = px((width / 2.).floor());
+                for (one, other) in [(from, near), (near, far), (far, to)] {
+                    let corner = point(one.x.min(other.x), one.y.min(other.y));
+                    let end = point(one.x.max(other.x), one.y.max(other.y));
+                    let far = px(width) - half;
+                    let bounds =
+                        Bounds::from_corners(corner - point(half, half), end + point(far, far));
+                    window.paint_quad(fill(bounds, color));
                 }
             }
+        },
+    )
+    .absolute()
+    .size_full();
+
+    let scroll = camera.scroll.clone();
+    let dots = canvas(
+        |_, _, _| {},
+        move |bounds, (), window, cx| {
+            paint_dots(bounds, bounds.origin + scroll.offset(), window, cx);
         },
     )
     .absolute()
@@ -222,17 +261,22 @@ pub fn diagram(
         .enumerate()
         .map(|(ix, at)| card(plan, ix, *at, zoom, selected == Some(ix), cx))
         .collect();
-    frame
-        .child(
-            div()
-                .relative()
-                .flex_shrink_0()
-                .ml(px(((space.width - width) / 2.).max(0.)))
-                .w(px(width))
-                .h(px(height))
-                .child(connectors)
-                .children(cards),
-        )
+    let frame = frame.child(
+        div()
+            .relative()
+            .flex_shrink_0()
+            .ml(px(((space.width - width) / 2.).max(0.)))
+            .w(px(width))
+            .h(px(height))
+            .child(connectors)
+            .children(cards),
+    );
+    // The dots move, but aren't cut off where the steps end.
+    div()
+        .relative()
+        .size_full()
+        .child(dots)
+        .child(frame)
         .into_any_element()
 }
 
@@ -244,7 +288,7 @@ fn card(
     is_selected: bool,
     cx: &mut Context<PlanView>,
 ) -> impl IntoElement + use<> {
-    let theme = cx.theme();
+    let look = *cx.look();
     let node = &plan.nodes[ix];
     let share = plan.share(ix);
     let color = weight_color(plan.weight(ix), cx);
@@ -273,60 +317,81 @@ fn card(
         .flex_col()
         .justify_between()
         .overflow_hidden()
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(match (is_selected, color) {
-            (true, _) => theme.primary,
-            (false, Some(color)) => color,
-            (false, None) => theme.border,
+        .px(px(14. * zoom))
+        .py(px(12. * zoom))
+        .rounded(px(16. * zoom))
+        .border_2()
+        .border_color(match is_selected {
+            true => look.accent,
+            false => look.raised,
         })
-        .bg(theme.background)
-        .when(is_selected, |this| this.shadow_md())
+        .bg(look.raised)
         .when(is_skipped, |this| this.opacity(0.55))
         .cursor_pointer()
-        .hover(|this| this.bg(theme.list_hover))
+        .when(!is_selected, |this| {
+            this.hover(move |this| this.border_color(look.quiet))
+        })
         .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
         .role(Role::Button)
         .aria_label(node.title())
         .child(
-            div()
-                .px(px(10. * zoom))
-                .pt(px(5. * zoom))
+            v_flex()
                 .line_height(relative(1.45))
                 .child(
-                    div()
-                        .truncate()
+                    h_flex()
+                        .gap(px(6. * zoom))
                         .text_size(px(13. * zoom))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(node.kind.clone()),
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w_full()
+                                .truncate()
+                                .title_font()
+                                .child(node.kind.clone()),
+                        )
+                        .children(
+                            node.target
+                                .clone()
+                                .map(|target| div().min_w_0().truncate().child(target)),
+                        ),
                 )
-                .children(node.target.clone().map(|target| {
-                    div()
-                        .truncate()
-                        .text_size(px(11. * zoom))
-                        .text_color(theme.muted_foreground)
-                        .child(target)
-                }))
-                .child(div().truncate().text_size(px(11. * zoom)).map(|this| {
+                .child(div().truncate().text_size(px(12. * zoom)).map(|this| {
                     match &wrong {
                         Some(_) => this
-                            .text_color(theme.warning)
+                            .text_color(look.warning)
                             .child(format!("{about} · ⚠ estimate")),
-                        None => this.child(about),
+                        None => this.text_color(look.quiet).child(about),
                     }
                 })),
         )
-        .child(
-            // Its share of the whole.
-            div()
-                .w_full()
-                .h(px(5. * zoom))
-                .when(plan.has_numbers(), |this| this.bg(theme.muted))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(share as f32))
-                        .bg(color.unwrap_or(ui::series_color(0, cx))),
-                ),
-        )
+        .when(plan.has_numbers(), |this| {
+            this.child(
+                // Its share of the whole.
+                h_flex()
+                    .gap(px(8. * zoom))
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(6. * zoom))
+                            .rounded(px(3. * zoom))
+                            .bg(look.field)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .min_w(px(3. * zoom))
+                                    .w(relative(share as f32))
+                                    .rounded(px(3. * zoom))
+                                    .bg(color),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .title_font()
+                            .text_size(px(12. * zoom))
+                            .line_height(relative(1.))
+                            .child(format!("{:.0} %", share * 100.)),
+                    ),
+            )
+        })
 }

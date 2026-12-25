@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use gpui_kit::{
-    component::{ActiveTheme as _, h_flex, v_flex},
+    component::{h_flex, v_flex},
     prelude::*,
     *,
 };
@@ -16,7 +16,7 @@ use super::{
     diagram::{misjudged, weight_color},
     view::{PlanView, milliseconds, rows},
 };
-use crate::ui;
+use crate::ui::{self, ActiveLook as _, Letters as _};
 
 struct Column {
     title: &'static str,
@@ -115,21 +115,13 @@ fn columns(plan: &Plan) -> Vec<&'static Column> {
 }
 
 pub fn steps(plan: &Plan, cx: &mut Context<PlanView>) -> impl IntoElement + use<> {
-    let theme = cx.theme();
     let own = match plan.analyzed {
         true => "Own time",
         false => "Own cost",
     };
-    let header = h_flex()
-        .h(px(30.))
-        .flex_shrink_0()
-        .px_3()
-        .gap_3()
-        .text_sm()
-        .text_color(theme.muted_foreground)
-        .bg(theme.table_head)
-        .border_b_1()
-        .border_color(theme.border)
+    let header = ui::list_head(cx)
+        .px(ui::size(12.))
+        .gap(ui::size(12.))
         .child(div().flex_1().min_w(px(220.)).child("Step"))
         .when(plan.has_numbers(), |this| {
             this.child(div().w(px(OWN)).flex_shrink_0().text_right().child(own))
@@ -157,7 +149,7 @@ pub fn steps(plan: &Plan, cx: &mut Context<PlanView>) -> impl IntoElement + use<
 fn row(this: &PlanView, ix: usize, cx: &mut Context<PlanView>) -> Option<AnyElement> {
     let plan = this.plan()?;
     let node = plan.nodes.get(ix)?;
-    let theme = cx.theme();
+    let look = *cx.look();
     let share = plan.share(ix);
     let color = weight_color(plan.weight(ix), cx);
     let own = match node.actual {
@@ -168,19 +160,9 @@ fn row(this: &PlanView, ix: usize, cx: &mut Context<PlanView>) -> Option<AnyElem
     let is_selected = this.selected == Some(ix);
     let is_skipped = node.actual.is_some_and(|actual| actual.is_skipped());
     Some(
-        h_flex()
-            .id(ix)
-            .w_full()
-            .h(px(30.))
-            .px_3()
-            .gap_3()
-            .text_sm()
-            .border_b_1()
-            .border_color(theme.border.opacity(0.5))
-            .when(is_selected, |this| this.bg(theme.list_active))
-            .when(!is_selected, |this| {
-                this.hover(|this| this.bg(theme.list_hover))
-            })
+        ui::list_row(ix, is_selected, cx)
+            .px(ui::size(12.))
+            .gap(ui::size(12.))
             .when(is_skipped, |this| this.opacity(0.55))
             .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
             .child(
@@ -189,17 +171,12 @@ fn row(this: &PlanView, ix: usize, cx: &mut Context<PlanView>) -> Option<AnyElem
                     .min_w(px(220.))
                     .pl(px(12. * node.depth as f32))
                     .gap_1p5()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(node.kind.clone()),
-                    )
+                    .child(div().flex_shrink_0().title_font().child(node.kind.clone()))
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_color(theme.muted_foreground)
+                            .when(!is_selected, |this| this.text_color(look.quiet))
                             .child(node.target.clone().unwrap_or_default()),
                     ),
             )
@@ -214,8 +191,9 @@ fn row(this: &PlanView, ix: usize, cx: &mut Context<PlanView>) -> Option<AnyElem
                                 div()
                                     .h_full()
                                     .w(relative(share as f32))
-                                    .rounded_r(px(3.))
-                                    .bg(color.unwrap_or(ui::series_color(0, cx))),
+                                    .min_w(px(2.))
+                                    .rounded(px(3.))
+                                    .bg(color),
                             ),
                         )
                         .child(div().w(px(72.)).flex_shrink_0().text_right().child(own)),
@@ -228,7 +206,7 @@ fn row(this: &PlanView, ix: usize, cx: &mut Context<PlanView>) -> Option<AnyElem
                     .flex_shrink_0()
                     .text_right()
                     .truncate()
-                    .when(is_wrong, |this| this.text_color(theme.warning))
+                    .when(is_wrong, |this| this.text_color(look.warning))
                     .child((column.text)(node))
             }))
             .into_any_element(),
