@@ -84,7 +84,7 @@ jobs:
           case "$RUNNER_OS" in
           Linux)
             docker run -d --rm -p 127.0.0.1:55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
-              postgres:18.1-bookworm
+              postgres:18.1-bookworm -c fsync=off
             # The programs the runners come with are too old for it.
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
             sudo apt-get install --yes --no-install-recommends postgresql-client-18
@@ -103,9 +103,9 @@ jobs:
           esac
           if [ "$RUNNER_OS" != Linux ]; then
             data=$RUNNER_TEMP/postgres
-            "$bin/initdb" -D "$data" -U postgres -A trust -E UTF8 --locale=C
+            "$bin/initdb" --no-sync -D "$data" -U postgres -A trust -E UTF8 --locale=C
             "$bin/pg_ctl" -D "$data" -w -l "$RUNNER_TEMP/postgres.log" \
-              -o "-p 55432 -c listen_addresses=127.0.0.1" start
+              -o "-p 55432 -c listen_addresses=127.0.0.1 -c fsync=off" start
           fi
           echo "OTTERBASE_TEST_URL=postgres://postgres@127.0.0.1:55432/postgres" >>"$GITHUB_ENV"
 
@@ -139,7 +139,20 @@ jobs:
           # The real launchd and Task Scheduler, on a computer that is thrown away.
           OTTERBASE_TEST_JOBS: yes
 
-      # On the page of the run, which needs no account, unlike the log.
+      # These are on the page of the run, which needs no account, unlike the log.
+      - name: What took long
+        if: always()
+        run: |
+          log=$RUNNER_TEMP/tests.log
+          [ -f "$log" ] || exit 0
+          tr -d '\r' <"$log" | awk '
+            / Running / { name = $2 == "unittests" ? $4 : $2 }
+            / Doc-tests / { name = $0 }
+            /finished in [0-9.]+s$/ { time = $NF; sub("s", "", time)
+              if (time + 0 > 20) print int(time) " s: " name }' |
+            sort -rn | head -n 8 | awk '{ text = text $0 "%0A" }
+              END { if (text != "") print "::notice title=Slowest tests::" text }'
+
       - name: What failed
         if: failure()
         run: |
