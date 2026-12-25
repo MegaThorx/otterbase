@@ -64,6 +64,9 @@ fn step<T: TableList>(this: &mut T, by: isize, cx: &mut Context<T>) {
     pick(this, ix, cx);
 }
 
+/// What always stays of the name of a table.
+pub const NAME: f32 = 80.;
+
 fn row<T: TableList>(this: &T, ix: usize, cx: &mut Context<T>) -> AnyElement {
     let label = this.label(ix);
     let look = *cx.look();
@@ -94,9 +97,10 @@ fn row<T: TableList>(this: &T, ix: usize, cx: &mut Context<T>) -> AnyElement {
         .child(
             Icon::new(IconName::Table2)
                 .size(size(15.))
+                .flex_shrink_0()
                 .text_color(look.rows),
         )
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(div().flex_1().min_w(size(NAME)).truncate().child(label))
         .child(this.news(ix, cx))
         .on_mouse_down(MouseButton::Left, {
             let this = cx.weak_entity();

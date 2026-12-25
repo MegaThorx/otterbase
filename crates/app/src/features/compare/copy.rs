@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use super::{
     dialogs::{Review, review},
-    list::{ListPlace, TableList, table_list},
+    list::{ListPlace, NAME, TableList, table_list},
     load,
     rows::tables_of,
     side::{Chosen, Side, SideChanged, Takes, bottom_bar, connection_name, short_names},
@@ -581,7 +581,7 @@ impl CopyPage {
         }
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let side = |side: &Entity<Side>| {
             div()
                 .flex_1()
@@ -595,7 +595,10 @@ impl CopyPage {
                 .text_color(cx.look().quiet)
                 .into_any_element()
         };
-        let otters = ui::otter(Scene::Pair, 240., cx).map(IntoElement::into_any_element);
+        // In a small window, the choices need the room.
+        let has_room = window.viewport_size().width >= px(1280.);
+        let otters = has_room.then(|| ui::otter(Scene::Pair, 240., cx)).flatten();
+        let otters = otters.map(IntoElement::into_any_element);
         h_flex()
             .flex_shrink_0()
             .mt(size(10.))
@@ -893,6 +896,11 @@ impl CopyPage {
     }
 }
 
+/// What stands behind the name of a table. It gets narrower with the page.
+fn columns() -> Div {
+    h_flex().min_w_0().gap(size(9.))
+}
+
 impl TableList for CopyPage {
     const VERB: &'static str = "Copy";
     const HEIGHT: f32 = 36.;
@@ -930,21 +938,25 @@ impl TableList for CopyPage {
             true => look.text,
             false => look.quiet,
         };
-        let cell = |width: f32| div().w(size(width)).flex_shrink_0().truncate();
-        h_flex()
-            .flex_shrink_0()
-            .gap(size(9.))
+        columns()
             .text_color(quiet)
-            .child(cell(THERE).child(self.table(table).to.name))
             .child(
-                cell(ROWS)
+                div()
+                    .w(size(THERE))
+                    .truncate()
+                    .child(self.table(table).to.name),
+            )
+            .child(
+                div()
+                    .w(size(ROWS))
+                    .flex_shrink_0()
                     .text_right()
                     .children(rows.map(|rows| ui::grouped(rows as usize))),
             )
             .child(
                 h_flex()
                     .w(size(WHAT))
-                    .flex_shrink_0()
+                    .min_w_0()
                     .pl(size(8.))
                     .gap(size(6.))
                     .when(is_loss, |this| {
@@ -1004,7 +1016,7 @@ impl Focusable for CopyPage {
 }
 
 impl Render for CopyPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tick = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
             ui::ghost_button(id, label)
                 .disabled(self.tables.is_empty())
@@ -1023,15 +1035,24 @@ impl Render for CopyPage {
             .child(ui::gap())
             .child(tick("all", "Tick all", true, cx))
             .child(tick("none", "Tick none", false, cx));
-        let cell = |width: f32| div().w(size(width)).flex_shrink_0();
+        let cell = |width: f32| div().w(size(width)).truncate();
         let head = ui::list_head(cx)
             .rounded_t(size(14.))
             .gap(size(9.))
             // Below it, there is the box, and the icon.
-            .child(div().flex_1().pl(size(50.)).child("Table"))
-            .child(cell(THERE).child("Name there"))
-            .child(cell(ROWS).text_right().child("Rows, about"))
-            .child(cell(WHAT).pl(size(8.)).child("What happens"));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(size(50. + NAME))
+                    .pl(size(50.))
+                    .child("Table"),
+            )
+            .child(
+                columns()
+                    .child(cell(THERE).child("Name there"))
+                    .child(cell(ROWS).flex_shrink_0().text_right().child("Rows, about"))
+                    .child(cell(WHAT).pl(size(8.)).child("What happens")),
+            );
         let tables = v_flex()
             .size_full()
             .gap(size(6.))
@@ -1048,7 +1069,7 @@ impl Render for CopyPage {
             .size_full()
             .key_context("Compare")
             .track_focus(&self.focus)
-            .child(self.header(cx))
+            .child(self.header(window, cx))
             .children(
                 self.trouble
                     .clone()
