@@ -155,7 +155,32 @@ pub fn otter_river() -> Look {
     }
 }
 
+/// The same river by day, the light colors that come with the app.
+pub const OTTER_SHORE: Scheme = Scheme {
+    id: "",
+    name: "Otter shore",
+    dark: false,
+    background: "#fafdfd",
+    bar: "#e4eff0",
+    raised: "#d6e6e8",
+    border: "#b5cfd2",
+    text: "#12313a",
+    muted: "#45626a",
+    accent: "#0e6d77",
+    on_accent: "#ffffff",
+    red: "#b93a24",
+    orange: "#8f4f20",
+    yellow: "#7d5700",
+    green: "#25693c",
+    cyan: "#0e6d77",
+    blue: "#1b5f9c",
+    purple: "#694a9c",
+    sql: Some(["#0e6d77", "#8f4f20", "#7d5700", "#1b5f9c", "#587178"]),
+    own: &[],
+};
+
 pub const LIGHT: &[Scheme] = &[
+    OTTER_SHORE,
     Scheme {
         id: "solarized",
         name: "Solarized",

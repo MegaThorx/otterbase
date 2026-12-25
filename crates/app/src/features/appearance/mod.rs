@@ -26,7 +26,7 @@ use crate::{
 
 mod themes;
 
-use themes::{DARK, LIGHT, OTTER_RIVER, Scheme, otter_river};
+use themes::{DARK, LIGHT, OTTER_RIVER, OTTER_SHORE, Scheme, otter_river};
 
 const PAGE: &str = "Appearance";
 
@@ -39,21 +39,20 @@ enum Appearance {
 }
 
 static APPEARANCE: Setting<Appearance> = Setting::new("appearance.theme", Appearance::System);
-// Empty is what comes with the app: Otter river, and the light colors of the
-// toolkit. The id of a scheme is never shown, so the old dark default has one.
+// Empty is what comes with the app: Otter river and Otter shore. The id of a
+// scheme is never shown, so the old defaults have one.
 static LIGHT_SCHEME: Setting<String> = Setting::new("appearance.light", String::new());
 static DARK_SCHEME: Setting<String> = Setting::new("appearance.dark", String::new());
 static EDITOR_FONT: Setting<String> = Setting::new("appearance.editor_font", String::new());
 static EDITOR_SIZE: Setting<u32> = Setting::new("appearance.editor_size", 13);
 static INTERFACE_SIZE: Setting<u32> = Setting::new("appearance.interface_size", ui::BASE as u32);
 
-const DEFAULT: &str = "Default";
-/// The dark colors of the toolkit, which were the default before.
+/// The colors of the toolkit, which were the default before.
 const PLAIN: (&str, &str) = ("plain", "Plain");
 
 pub fn register(registry: &mut Registry) {
     let dark = |_: &App| schemes_row(&DARK_SCHEME, PLAIN, DARK);
-    let light = |_: &App| schemes_row(&LIGHT_SCHEME, ("", DEFAULT), LIGHT);
+    let light = |_: &App| schemes_row(&LIGHT_SCHEME, PLAIN, LIGHT);
     registry.setting(SettingRow::new(PAGE, dark).heading("Dark colors"));
     registry.setting(SettingRow::new(PAGE, light).heading("Light colors"));
     let rows: [fn(&App) -> SettingItem; 6] = [
@@ -282,14 +281,14 @@ pub fn apply(window: &mut Window, cx: &mut App) {
         Appearance::Light => false,
         Appearance::Dark => true,
     };
-    let (setting, schemes) = match dark {
-        true => (&DARK_SCHEME, DARK),
-        false => (&LIGHT_SCHEME, LIGHT),
+    let (setting, schemes, usual) = match dark {
+        true => (&DARK_SCHEME, DARK, &OTTER_RIVER),
+        false => (&LIGHT_SCHEME, LIGHT, &OTTER_SHORE),
     };
     let id = setting.get(cx);
     let scheme = schemes.iter().find(|scheme| scheme.id == id);
     // One that is gone is the same as none.
-    let scheme = scheme.or((dark && id != PLAIN.0).then_some(&OTTER_RIVER));
+    let scheme = scheme.or((id != PLAIN.0).then_some(usual));
     let config = scheme.map(Scheme::config).unwrap_or_else(|| {
         let known = ThemeRegistry::global(cx);
         match dark {
@@ -383,6 +382,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_light_colors_have_a_scheme_of_their_own(cx: &mut TestAppContext) {
+        let mut app = TestApp::start(Store::in_memory(), cx);
+        let mut window = |id: &str| {
+            app.update(|_, cx| {
+                APPEARANCE.set(Appearance::Light, cx);
+                LIGHT_SCHEME.set(id.to_owned(), cx);
+            });
+            app.update(apply);
+            app.update(|_, cx| cx.look().window)
+        };
+        let usual = window("");
+        assert_ne!(window(PLAIN.0), usual);
+        // One that is gone.
+        assert_eq!(window("nonsense"), usual);
+    }
+
+    #[gpui_kit::test]
     fn the_look_follows_the_driver(cx: &mut TestAppContext) {
         let mut app = TestApp::start(Store::in_memory(), cx);
         app.update(|_, cx| APPEARANCE.set(Appearance::Dark, cx));
@@ -414,7 +430,7 @@ mod tests {
         let mut app = TestApp::start(Store::in_memory(), cx);
         let light = LIGHT.iter().map(|scheme| (Appearance::Light, scheme.id));
         let dark = DARK.iter().map(|scheme| (Appearance::Dark, scheme.id));
-        let others = [(Appearance::Light, ""), (Appearance::Dark, PLAIN.0)];
+        let others = [(Appearance::Light, PLAIN.0), (Appearance::Dark, PLAIN.0)];
         let mut poor = Vec::new();
         for (appearance, id) in light.chain(dark).chain(others) {
             app.update(|_, cx| {

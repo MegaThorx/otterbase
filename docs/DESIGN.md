@@ -6,9 +6,10 @@ river water, text is the cream of its belly, and the one bright teal marks what 
 
 ## Colors
 
-These are the dark colors, "Otter river", the default when the app is dark. The other schemes
-stay, and everything below must also work with them and in the light. So code never names a
-color itself; it asks the theme for a role.
+These are the dark colors, "Otter river", the default when the app is dark. By day it is "Otter
+shore", where the same roles follow from a few colors in `features/appearance/themes.rs`. The other
+schemes stay, and everything below must work with all of them. So code never names a color itself; it
+asks the theme for a role.
 
 | Role | Color | For |
 | --- | --- | --- |
