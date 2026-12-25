@@ -3,8 +3,8 @@
 A fast, native desktop client for SQL databases.
 It knows PostgreSQL, MySQL, MariaDB, and SQLite.
 
-Status: every feature below works on Linux, except for those without a tick. Windows and macOS still
-have to be tried on real computers.
+Status: every feature below works on Linux, except for those without a tick. Windows and macOS pass
+their tests, but nobody has used them yet.
 
 ## Stack
 
@@ -189,7 +189,7 @@ Each phase ends with something usable.
 
 ### Later
 
-- [ ] Windows and macOS builds. All is written, but it hasn't run on a real computer yet, see below
+- [ ] Windows and macOS builds. Both pass their tests, but nobody has used them yet, see below
 - [x] SQLite, with everything of phases 1 to 5 that it has
 - [ ] Other databases, such as SQL Server and Oracle
 
@@ -213,21 +213,17 @@ Each phase ends with something usable.
 
 ## On Windows and macOS
 
-The code, the packages, and a workflow that builds and tests on both are there. All of it was made on
-Linux, so this is what is known:
+Every push to the main branch builds, tests, and packs Otterbase on Windows Server 2025 and on
+macOS 15 with an Apple processor. This is what is known:
 
-- **Windows**: everything compiles and links with the free tools of `scripts/cross`. The tests pass in
-  Wine, with real servers of PostgreSQL, MySQL, and MariaDB, with TLS, the Credential Manager, and
-  named pipes. Those of SSH and of the databases' own programs can't run there.
-  The window opens there too, but only with a changed copy of the toolkit, as Wine lacks some of what it
-  needs for fonts, touchpads, and drawing.
-- **macOS**: everything passes the compiler and clippy, but for the shaders of the toolkit. Linking
-  needs Apple's SDK, so nothing has run. Agents of launchd were tested with a stand-in for `launchctl`.
-- **Not tried at all**: Unix sockets on Windows, which `psql` and `pg_dump` need, and Wine lacks.
-  Backups, terminals, and SSH with the real programs on either. The Task Scheduler beyond what Wine
-  has of it. The keychain of macOS. The packages for macOS, and the workflow itself.
+- **Both**: all tests that can run there pass, with a real server of PostgreSQL. That includes the
+  keychain of macOS, and jobs with launchd and the Task Scheduler. The packed programs start and answer
+  on the command line.
+- **Windows**: the tests with servers of MySQL and MariaDB only ran in Wine, where they pass.
+- **Not tried yet**: the window, with a person in front of it. SSH, and MySQL and MariaDB on macOS.
+  Macs with an Intel processor, for which there is no package.
 
-The box can be ticked once the workflow has passed and somebody has used both.
+The box can be ticked once somebody has used both.
 
 These work differently there:
 
