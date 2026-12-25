@@ -176,7 +176,20 @@ pub const OTTER_SHORE: Scheme = Scheme {
     blue: "#1b5f9c",
     purple: "#694a9c",
     sql: Some(["#0e6d77", "#8f4f20", "#7d5700", "#1b5f9c", "#587178"]),
-    own: &[],
+    own: &[
+        (
+            "#ffffff",
+            &["danger.foreground", "button.danger.foreground"],
+        ),
+        (
+            "#b93a24",
+            &[
+                "button.danger.background",
+                "button.danger.active.background",
+            ],
+        ),
+        ("#a53320", &["button.danger.hover.background"]),
+    ],
 };
 
 pub const LIGHT: &[Scheme] = &[
@@ -345,8 +358,8 @@ impl Scheme {
     /// The line of the caret lies in the sheet, so it must not look like a
     /// field.
     fn active_line(&self) -> &'static str {
-        match self.id {
-            "" => "#1b414c",
+        match (self.id, self.dark) {
+            ("", true) => "#1b414c",
             _ => self.bar,
         }
     }
@@ -607,6 +620,7 @@ mod tests {
                 } = scheme;
                 check("text", scheme.text, scheme.raised);
                 check("muted on bar", scheme.muted, bar);
+                check("the line of the caret", scheme.text, scheme.active_line());
                 check("on accent", scheme.on_accent, scheme.accent);
                 for color in [
                     scheme.muted,
