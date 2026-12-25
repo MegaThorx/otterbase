@@ -5,11 +5,10 @@ use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 use gpui_kit::{
     App, Hsla,
     assets::IconName,
-    component::{
-        ActiveTheme as _,
-        input::{LineDecoration, LineDecorationProvider},
-    },
+    component::input::{LineDecoration, LineDecorationProvider},
 };
+
+use crate::ui::ActiveLook as _;
 
 /// Lines count from 1.
 #[derive(Debug, Default)]
@@ -26,12 +25,12 @@ impl Marked {
     /// The line that matters now, and its color. The editor paints the line of
     /// the cursor over the bands below, so its text is marked as well.
     pub fn standing(&self, cx: &App) -> Option<(usize, Hsla)> {
-        let theme = cx.theme();
-        let error = self.error.map(|line| (line, theme.danger));
-        let current = self.current.map(|line| (line, theme.warning));
-        let caller = self.caller.map(|line| (line, theme.success));
+        let look = *cx.look();
+        let error = self.error.map(|line| (line, look.danger));
+        let current = self.current.map(|line| (line, look.changed));
+        let caller = self.caller.map(|line| (line, look.success));
         let (line, color) = error.or(current).or(caller)?;
-        Some((line, color.opacity(0.22)))
+        Some((line, color.opacity(0.3)))
     }
 }
 
@@ -41,24 +40,24 @@ pub struct Marks(pub Rc<RefCell<Marked>>);
 impl LineDecorationProvider for Marks {
     fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
         let marked = self.0.borrow();
-        let theme = cx.theme();
+        let look = *cx.look();
         let of = |row: usize| {
             let line = Some(row + 1);
             let has_breakpoint = marked.breakpoints.contains(&(row + 1));
             let (icon, color) = if marked.error == line {
-                (IconName::CircleX, theme.danger)
+                (IconName::CircleX, look.danger)
             } else if marked.current == line {
-                (IconName::ArrowRight, theme.warning)
+                (IconName::ArrowRight, look.changed)
             } else if marked.caller == line {
-                (IconName::CornerDownRight, theme.success)
+                (IconName::CornerDownRight, look.success)
             } else if has_breakpoint {
-                (IconName::CircleDot, theme.danger)
+                (IconName::CircleDot, look.danger)
             } else {
                 return None;
             };
             // A breakpoint shows by its color where another mark stands.
-            let dot = if has_breakpoint { theme.danger } else { color };
-            let strength = if marked.current == line { 0.22 } else { 0.12 };
+            let dot = if has_breakpoint { look.danger } else { color };
+            let strength = if marked.current == line { 0.3 } else { 0.12 };
             let line = LineDecoration::new(row).with_background(color.opacity(strength));
             Some(line.with_gutter_icon(icon.path(), dot))
         };

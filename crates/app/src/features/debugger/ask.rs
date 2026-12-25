@@ -3,7 +3,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex},
+    component::{WindowExt as _, h_flex, v_flex},
     prelude::*,
     *,
 };
@@ -13,7 +13,7 @@ use super::DebuggerTab;
 use crate::{
     features::design::execute::{self, Arguments, Call, Loaded},
     state::State,
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, size},
 };
 
 const RUNS: &str = "The routine really runs, as it is saved on the server. At the end you \
@@ -52,17 +52,14 @@ impl DebuggerTab {
 
 fn place(profile: &ConnectionProfile, cx: &App) -> impl IntoElement + use<> {
     h_flex()
-        .gap_2()
-        .text_sm()
+        .gap(size(8.))
+        .body()
         .child(profile.name.clone())
         .children(ui::environment_tag(profile.environment, cx))
 }
 
 fn note(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+    div().body().text_color(cx.look().quiet).child(text.into())
 }
 
 fn flag(
@@ -97,8 +94,7 @@ fn ask_call(
     let held = rest.clone();
     ui::open_dialog(window, cx, move |dialog, _, cx| {
         let waits = (tab.clone(), at_first.clone());
-        let wait = ui::button("wait")
-            .label("Wait for a call")
+        let wait = ui::plain_button("wait", "Wait for a call")
             .tooltip(WAITS)
             .on_click(move |_, window, cx| {
                 window.close_dialog(cx);
@@ -123,7 +119,7 @@ fn ask_call(
             .child(
                 v_flex()
                     .track_focus(&held)
-                    .gap_3()
+                    .gap(size(12.))
                     .child(place(&profile, cx))
                     .child(note(runs, cx))
                     .child(arguments.view(cx))
@@ -174,7 +170,7 @@ fn ask_wait(
             .child(
                 v_flex()
                     .track_focus(&held)
-                    .gap_3()
+                    .gap(size(12.))
                     .child(place(&profile, cx))
                     .child(note(TRIGGER, cx))
                     .child(note(WAITS, cx))

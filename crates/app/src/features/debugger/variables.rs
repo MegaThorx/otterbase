@@ -6,7 +6,7 @@ use gpui_kit::{
     assets::IconName,
     base::actions::{SelectDown, SelectUp},
     component::{
-        ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex,
+        Icon, Sizable as _, WindowExt as _, h_flex,
         input::{Editor, EditorState, InputEvent},
         list::ListItem,
         resizable::{resizable_panel, v_resizable},
@@ -19,9 +19,12 @@ use gpui_kit::{
 use otterbase_core::debug::{Command, Variable};
 
 use super::DebuggerTab;
-use crate::{registry::RunCommand, ui};
+use crate::{
+    registry::RunCommand,
+    ui::{self, ActiveLook as _, Letters as _, size},
+};
 
-const ROW: Pixels = px(24.);
+const ROW: Pixels = px(30.);
 
 /// The variables in the order they are shown, with titles between them.
 pub(super) enum Row {
@@ -30,14 +33,8 @@ pub(super) enum Row {
     Unreadable(SharedString),
 }
 
-fn title(text: &'static str, cx: &App) -> Div {
-    h_flex()
-        .h(ROW)
-        .px_3()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
+fn title(text: &'static str) -> Div {
+    h_flex().h(ROW).px(size(16.)).part_title().child(text)
 }
 
 impl DebuggerTab {
@@ -81,15 +78,15 @@ impl DebuggerTab {
     }
 
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let look = *cx.look();
+        let muted = look.quiet;
         let variable = match &self.rows[ix] {
-            Row::Title(text) => return title(text, cx).into_any_element(),
+            Row::Title(text) => return title(text).into_any_element(),
             Row::Unreadable(name) => {
                 return h_flex()
                     .h(ROW)
-                    .px_3()
-                    .text_sm()
+                    .px(size(12.))
+                    .body()
                     .text_color(muted)
                     .child(name.clone())
                     .into_any_element();
@@ -108,19 +105,19 @@ impl DebuggerTab {
             None => "NULL".into(),
         };
         let color = match (&variable.value, variable.has_changed) {
-            (_, true) => theme.warning,
+            (_, true) => look.changed,
             (None, _) => muted,
-            _ => theme.foreground,
+            _ => look.text,
         };
         let line = h_flex()
             .w_full()
             .min_w_0()
-            .gap_2()
-            .text_sm()
+            .gap(size(8.))
+            .body()
             .child(
                 div()
                     .flex_shrink_0()
-                    .max_w(px(160.))
+                    .max_w(size(160.))
                     .truncate()
                     .child(variable.name.clone()),
             )
@@ -129,24 +126,24 @@ impl DebuggerTab {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_xs()
+                    .font_family(ui::CODE_FONT)
+                    .small_text()
                     .text_color(color)
                     .child(value),
             )
             .child(
                 div()
                     .flex_shrink_0()
-                    .max_w(px(140.))
+                    .max_w(size(140.))
                     .truncate()
-                    .text_xs()
+                    .small_text()
                     .text_color(muted)
                     .child(variable.type_name.clone()),
             );
         ListItem::new(ix)
             .w_full()
             .h(ROW)
-            .px_3()
+            .px(size(12.))
             .selected(self.selected == Some(ix))
             .accessibility_label(SharedString::from(variable.name.clone()))
             .child(line)
@@ -191,9 +188,9 @@ impl DebuggerTab {
     fn variables(&self, cx: &mut Context<Self>) -> AnyElement {
         let hint = |text: &'static str| {
             div()
-                .p_3()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .p(size(12.))
+                .body()
+                .text_color(cx.look().quiet)
                 .child(text)
         };
         let body = match &self.stop {
@@ -233,7 +230,7 @@ impl DebuggerTab {
     }
 
     fn callers(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+        let look = *cx.look();
         let frames = self.stop.iter().flat_map(|stop| {
             let shown = stop.frame;
             stop.frames
@@ -251,22 +248,22 @@ impl DebuggerTab {
             ListItem::new(ix)
                 .w_full()
                 .h(ROW)
-                .px_3()
+                .px(size(12.))
                 .selected(is_selected)
                 .accessibility_label(label)
                 .child(
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .gap_2()
-                        .text_sm()
+                        .gap(size(8.))
+                        .body()
                         .child(
                             Icon::new(match ix {
                                 0 => IconName::ArrowRight,
                                 _ => IconName::CornerDownRight,
                             })
                             .xsmall()
-                            .text_color(theme.muted_foreground),
+                            .text_color(look.quiet),
                         )
                         .child(div().flex_shrink_0().child(frame.name.clone()))
                         .child(
@@ -274,15 +271,15 @@ impl DebuggerTab {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .small_text()
+                                .text_color(look.quiet)
                                 .child(arguments.replace(['\n', '\t'], " ")),
                         )
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .small_text()
+                                .text_color(look.quiet)
                                 .child(format!("line {}", frame.line)),
                         ),
                 )
@@ -293,7 +290,7 @@ impl DebuggerTab {
         let rows: Vec<_> = rows.collect();
         v_flex()
             .size_full()
-            .child(title("Call stack", cx))
+            .child(title("Call stack"))
             .child(
                 div()
                     .id("callers")
@@ -309,9 +306,9 @@ impl DebuggerTab {
         let is_hidden = self.stop.as_ref().zip(self.looked_at).is_some();
         let variables = match is_hidden {
             true => div()
-                .p_3()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .p(size(12.))
+                .body()
+                .text_color(cx.look().quiet)
                 .child(
                     "The variables of this caller can't be read, because the debugger never \
                      stopped in it. Step into a call to see those of its caller.",
@@ -322,7 +319,7 @@ impl DebuggerTab {
         div()
             .size_full()
             .border_l_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.look().line)
             .when(self.is_stale, |this| this.opacity(0.5))
             .child(
                 v_resizable("debugger-side")
@@ -367,7 +364,7 @@ pub(super) fn show_value(
         })
         .detach();
     ui::open_dialog(window, cx, move |dialog, _, cx| {
-        let theme = cx.theme();
+        let look = *cx.look();
         let note = match (variable.is_cut, variable.can_set) {
             (true, _) => Some("This is only the start of the value, so it can't be changed here."),
             (_, false) => Some("This one can't be changed."),
@@ -376,13 +373,13 @@ pub(super) fn show_value(
         let changed = is_null.clone();
         let entered = set.clone();
         let content = v_flex()
-            .gap_3()
+            .gap(size(12.))
             .child(
                 div()
-                    .h(px(160.))
+                    .h(size(160.))
                     .border_1()
-                    .border_color(theme.border)
-                    .rounded(theme.radius)
+                    .border_color(look.line)
+                    .rounded(size(8.))
                     .overflow_hidden()
                     // Enter adds a line, so the keys that run a query set it.
                     .on_action(move |action: &RunCommand, window, cx| {
@@ -400,12 +397,7 @@ pub(super) fn show_value(
                             .aria_label("Value"),
                     ),
             )
-            .children(note.map(|note| {
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(note)
-            }))
+            .children(note.map(|note| div().body().text_color(look.quiet).child(note)))
             .when(can_set, |this| {
                 this.child(
                     ui::checkbox("null", "NULL")

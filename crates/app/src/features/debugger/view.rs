@@ -8,9 +8,7 @@ use std::{
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
-        button::ButtonVariants as _,
-        h_flex,
+        Disableable as _, Sizable as _, h_flex,
         input::{
             Editor, EditorState, InputHitArea, Position, TextDecoration, TextDecorationCollection,
         },
@@ -42,7 +40,7 @@ use crate::{
     guard,
     registry::{Document, DocumentEvent, Saved, commands},
     state::{State, connections::ConnectionsEvent},
-    ui,
+    ui::{self, ActiveLook as _, Letters as _, NoteKind, Scene, menus::Entry, size},
 };
 
 /// Rows of a result that are shown.
@@ -858,32 +856,21 @@ impl DebuggerTab {
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let look = *cx.look();
         let is_ready = matches!(self.stage, Stage::Ready);
-        let mut bar = h_flex()
-            .flex_shrink_0()
-            .h_10()
-            .px_3()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().border);
+        let mut bar = ui::bar();
         if self.run.is_none() {
             bar = bar
                 .child(
-                    ui::button("debug")
-                        .label("Debug…")
+                    ui::primary_button("debug", "Debug…")
                         .icon(IconName::Bug)
-                        .small()
-                        .primary()
                         .disabled(!is_ready)
                         .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx))),
                 )
                 .when(self.last.is_some(), |bar| {
                     bar.child(
-                        ui::button("again")
-                            .label("Again")
+                        ui::ghost_button("again", "Again")
                             .icon(IconName::RotateCcw)
-                            .small()
-                            .ghost()
                             .tooltip("The same call once more")
                             .disabled(!is_ready)
                             .on_click(cx.listener(|this, _, window, cx| this.again(window, cx))),
@@ -922,25 +909,24 @@ impl DebuggerTab {
                 ),
             ];
             for (id, label, icon, enabled, step) in steps {
+                let hint = commands::with_shortcut(label, id, cx);
+                let button = match id {
+                    "debugger.continue" => ui::primary_button(id, "Continue").icon(IconName::Play),
+                    _ => ui::icon_button(id, icon, label, cx),
+                };
                 bar = bar.child(
-                    ui::button(id)
-                        .icon(icon)
-                        .small()
-                        .ghost()
+                    button
                         .disabled(!enabled)
-                        .tooltip(commands::with_shortcut(label, id, cx))
+                        .tooltip(hint)
                         .accessibility_label(label)
                         .on_click(cx.listener(move |this, _, _, cx| this.go(step(), cx))),
                 );
             }
             bar = bar.child(
-                ui::button("debugger.stop")
+                ui::ghost_button("debugger.stop", "Stop")
                     .icon(IconName::Square)
-                    .small()
-                    .ghost()
                     .disabled(!self.is_active())
                     .tooltip(commands::with_shortcut("Stop", "debugger.stop", cx))
-                    .accessibility_label("Stop")
                     .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
             );
         }
@@ -952,100 +938,106 @@ impl DebuggerTab {
         let is_elsewhere = self.shown != self.routine;
         bar.child(
             h_flex()
-                .ml_2()
-                .gap_2()
+                .ml(size(8.))
+                .gap(size(8.))
                 .flex_shrink_0()
-                .text_sm()
+                .body()
                 .when(is_busy, |this| this.child(Spinner::new().xsmall()))
-                .child(self.status()),
+                .child(match self.is_stopped() {
+                    true => div()
+                        .px(size(8.))
+                        .py(size(2.))
+                        .rounded(size(10.))
+                        .bg(look.changed.opacity(0.35))
+                        .small_text()
+                        .title_font()
+                        .font_weight(FontWeight::BOLD)
+                        .child(self.status()),
+                    false => div().text_color(look.quiet).child(self.status()),
+                }),
         )
-        .child(div().flex_1())
+        .child(ui::gap())
         .when(is_elsewhere, |bar| {
             bar.child(
-                ui::button("back")
-                    .label("Back to the first routine")
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(|this, _, window, cx| {
+                ui::ghost_button("back", "Back to the first routine").on_click(cx.listener(
+                    |this, _, window, cx| {
                         this.show_code(this.routine, None, false, window, cx);
-                    })),
+                    },
+                )),
             )
         })
         .children(name.map(|source| {
             div()
                 .min_w_0()
                 .truncate()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .body()
+                .text_color(cx.look().quiet)
                 .child(source.name.clone())
         }))
+        .when(self.has_source(), |bar| {
+            bar.child(ui::menus::more_button(
+                "debugger-more",
+                |_, cx| {
+                    let entries = ["debugger.breakpoint", "debugger.debug"];
+                    let entries = entries.into_iter();
+                    entries
+                        .filter_map(|id| Entry::command(id, "", cx))
+                        .collect()
+                },
+                cx,
+            ))
+        })
     }
 
     fn decision(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.phase() != Some(Phase::Undecided) {
             return None;
         }
-        let theme = cx.theme();
-        let bar = h_flex()
-            .flex_shrink_0()
-            .px_3()
-            .py_1p5()
-            .gap_2()
-            .text_sm()
-            .bg(theme.warning.opacity(0.12))
-            .border_b_1()
-            .border_color(theme.warning.opacity(0.4))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child("Keep what the call did to the database? Until then its locks stay."),
-            )
-            .child(
-                ui::button("keep")
-                    .label("Keep changes")
-                    .xsmall()
-                    .outline()
-                    .on_click(cx.listener(|this, _, _, cx| this.decide(true, cx))),
-            )
-            .child(
-                ui::button("undo")
-                    .label("Undo changes")
-                    .xsmall()
-                    .primary()
-                    .on_click(cx.listener(|this, _, _, cx| this.decide(false, cx))),
-            );
+        let bar = ui::note(
+            NoteKind::Warning,
+            "Keep what the call did to the database? Until then its locks stay.",
+            cx,
+        )
+        .mx(size(12.))
+        .mb(size(8.))
+        .items_center()
+        .child(
+            ui::plain_button("keep", "Keep changes")
+                .on_click(cx.listener(|this, _, _, cx| this.decide(true, cx))),
+        )
+        .child(
+            ui::primary_button("undo", "Undo changes")
+                .on_click(cx.listener(|this, _, _, cx| this.decide(false, cx))),
+        );
         Some(bar.into_any_element())
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let message = |text: SharedString| {
-            v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_color(muted)
-                .child(text)
-        };
         match &self.stage {
             Stage::Offline => {
-                return message("This tab needs its connection.".into())
-                    .child(
-                        ui::button("connect")
-                            .label("Connect")
-                            .outline()
-                            .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
-                    )
-                    .into_any_element();
+                return ui::empty(
+                    Scene::Float,
+                    "Not connected",
+                    "This tab needs its connection.",
+                )
+                .child(
+                    ui::primary_button("connect", "Connect")
+                        .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
+                )
+                .into_any_element();
             }
             Stage::Loading => {
-                return message(SharedString::default())
+                return v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
                     .child(Spinner::new())
                     .into_any_element();
             }
-            Stage::Failed(error) => return message(error.clone()).into_any_element(),
+            Stage::Failed(error) => {
+                return ui::empty(Scene::Dive, "This can't be debugged", error.clone())
+                    .into_any_element();
+            }
             Stage::Setup(ready) => return self.setup(&ready.clone(), cx),
             Stage::Ready => {}
         }
@@ -1067,7 +1059,7 @@ impl DebuggerTab {
                         .child(resizable_panel().child(code))
                         .child(
                             resizable_panel()
-                                .size(px(400.))
+                                .size(px(340.))
                                 .size_range(px(220.)..px(1200.))
                                 .child(self.side(cx)),
                         ),

@@ -2,18 +2,10 @@
 
 use std::time::SystemTime;
 
-use gpui_kit::{
-    component::{
-        ActiveTheme as _, Sizable as _, h_flex,
-        tab::{Tab, TabBar},
-        v_flex,
-    },
-    prelude::*,
-    *,
-};
+use gpui_kit::{component::h_flex, prelude::*, *};
 use otterbase_core::QueryEvent;
 
-use crate::ui::{self, Results};
+use crate::ui::{self, ActiveLook as _, Letters as _, Results, size};
 
 /// Older ones are dropped. A loop can raise any number of them.
 const MAX_MESSAGES: usize = 5_000;
@@ -134,24 +126,24 @@ impl Output {
         let Some(message) = self.messages.get(ix) else {
             return div().into_any_element();
         };
-        let theme = cx.theme();
+        let look = *cx.look();
         let color = match message.kind {
-            Kind::Plain => theme.foreground,
-            Kind::Notice => theme.muted_foreground,
-            Kind::Warning => theme.warning,
-            Kind::Error => theme.danger,
+            Kind::Plain => look.text,
+            Kind::Notice => look.quiet,
+            Kind::Warning => look.warning,
+            Kind::Error => look.danger,
         };
         h_flex()
             .w_full()
             .items_start()
-            .gap_3()
-            .px_3()
-            .py_1()
-            .text_sm()
+            .gap(size(12.))
+            .px(size(12.))
+            .py(size(4.))
+            .body()
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_color(theme.muted_foreground)
+                    .text_color(look.quiet)
                     .child(ui::clock(message.time)),
             )
             .child(
@@ -167,7 +159,7 @@ impl Output {
 
 impl Render for Output {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let look = *cx.look();
         let messages = match self.messages.len() {
             0 => "Messages".to_owned(),
             count => format!("Messages ({})", ui::grouped(count)),
@@ -175,9 +167,10 @@ impl Render for Output {
         let body = match &self.results {
             Some(results) if self.shows_rows => results.clone().into_any_element(),
             _ if self.messages.is_empty() => div()
-                .p_3()
-                .text_sm()
-                .text_color(theme.muted_foreground)
+                .px(size(16.))
+                .py(size(4.))
+                .body()
+                .text_color(look.quiet)
                 .child("What the routine reports and returns is shown here.")
                 .into_any_element(),
             _ => {
@@ -189,29 +182,28 @@ impl Render for Output {
                 .into_any_element()
             }
         };
-        let has_rows = self.has_rows;
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        TabBar::new("output")
-                            .segmented()
-                            .small()
-                            .selected_index(usize::from(self.shows_rows && has_rows))
-                            .child(Tab::new().label(messages))
-                            .when(has_rows, |bar| bar.child(Tab::new().label("Result")))
-                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                                this.shows_rows = *ix == 1;
-                                cx.notify();
-                            })),
-                    ),
-            )
+        let mut titles = vec![SharedString::from(messages)];
+        titles.extend(self.has_rows.then(|| "Result".into()));
+        let this = cx.weak_entity();
+        ui::card(cx)
+            .m(size(12.))
+            .mt(size(4.))
+            .p_0()
+            .gap_0()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(h_flex().flex_shrink_0().p(size(8.)).child(ui::segments(
+                "output",
+                titles,
+                usize::from(self.shows_rows && self.has_rows),
+                move |ix, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.shows_rows = ix == 1;
+                        cx.notify();
+                    });
+                },
+            )))
             .child(div().flex_1().min_h_0().child(body))
     }
 }
