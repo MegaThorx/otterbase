@@ -51,6 +51,29 @@ pub const TLS_MODES: [(TlsMode, &str, &str); 5] = [
     ),
 ];
 
+/// What the hint says about a mode that leaves the way to a far host open.
+/// A little firmer where a mistake would hurt.
+pub fn exposed_text(mode: TlsMode, environment: Environment) -> &'static str {
+    let production = environment == Environment::Production;
+    match (mode, production) {
+        (TlsMode::Disable, false) => {
+            "Anyone between you and this host can read and change what you send."
+        }
+        (TlsMode::Disable, true) => {
+            "Anyone between you and this production host can read and change what you send."
+        }
+        (TlsMode::Prefer, false) => {
+            "Somebody between you and this host could pose as the server, or turn encryption off."
+        }
+        (TlsMode::Prefer, true) => {
+            "Somebody between you and this production host can pose as the server, or turn \
+             encryption off."
+        }
+        (_, false) => "Somebody between you and this host could pose as the server.",
+        (_, true) => "Somebody between you and this production host can pose as the server.",
+    }
+}
+
 const COLORS: [(ConnectionColor, &str); 7] = [
     (ConnectionColor::Red, "Red"),
     (ConnectionColor::Orange, "Orange"),
@@ -286,6 +309,7 @@ impl ConnectionForm {
             .child(row("Folder", self.folder.field("Folder"), cx))
             .when(!self.is_file(), |this| {
                 this.child(self.mode(cx))
+                    .children(self.exposed_hint(cx))
                     .child(indented(self.ssh_toggle(cx)))
                     .when(self.use_ssh, |this| {
                         this.child(input("SSH server", &self.ssh_host, cx))
@@ -306,6 +330,38 @@ impl ConnectionForm {
 
     fn mode(&self, cx: &App) -> Div {
         row("Encryption", self.tls_mode.field("Encryption"), cx)
+    }
+
+    /// Says what the chosen encryption doesn't protect against, and offers the
+    /// one that does. Only for a host on another network.
+    fn exposed_hint(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let mode = self.exposed(cx)?;
+        let look = *cx.look();
+        let environment = self.environment.value(cx).unwrap_or_default();
+        let color = match mode {
+            TlsMode::Disable => look.danger,
+            _ => look.warning,
+        };
+        let icon = Icon::new(IconName::TriangleAlert)
+            .size(size(14.))
+            .mt(size(1.))
+            .flex_shrink_0()
+            .text_color(color);
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .small_text()
+            .text_color(look.quiet)
+            .child(exposed_text(mode, environment));
+        let verify = ui::plain_button("verify-server", "Verify the authority and the host")
+            .on_click(cx.listener(|this, _, window, cx| this.verify_server(window, cx)));
+        let hint = v_flex()
+            .id("encryption-hint")
+            .test_support()
+            .gap(size(8.))
+            .child(h_flex().items_start().gap(size(6.)).child(icon).child(text))
+            .child(h_flex().child(verify));
+        Some(indented(hint))
     }
 
     fn ssh_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -482,7 +538,8 @@ impl ConnectionForm {
         let page = v_flex()
             .gap(size(10.))
             .child(self.mode(cx))
-            .children(meaning.map(|(_, _, text)| hint(*text, cx)));
+            .children(meaning.map(|(_, _, text)| hint(*text, cx)))
+            .children(self.exposed_hint(cx));
         let may_be_plain = matches!(mode, TlsMode::Disable | TlsMode::Prefer);
         let trust = self.trust_option().filter(|_| may_be_plain).map(|_| {
             let field = ui::checkbox("trust-server", "Send password without encryption")

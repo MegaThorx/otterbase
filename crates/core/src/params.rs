@@ -1,7 +1,13 @@
 //! How to reach a server, and how a saved connection looks. Neither ever
 //! holds a password, so both can be stored and logged.
 
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::Path,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -152,6 +158,76 @@ impl ConnectionParams {
                 .iter()
                 .map(|other| (other.host.as_str(), other.port)),
         )
+    }
+}
+
+/// Whether a host is surely neither this machine nor in a private network, so
+/// that the way to it leads through networks of others. Several hosts are
+/// separated by commas, and one of them is enough. Whatever is unclear counts
+/// as near: this is for a hint, which must not cry wolf.
+pub fn is_remote_host(host: &str) -> bool {
+    host.split(',').any(|host| is_far(host.trim()))
+}
+
+fn is_far(host: &str) -> bool {
+    // Nothing means the socket or `localhost`, and a path is a socket.
+    if host.is_empty() || host.starts_with(['/', '@']) || Path::new(host).is_absolute() {
+        return false;
+    }
+    let inner = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'));
+    let host = inner.unwrap_or(host);
+    // Only addresses of the link have a zone behind them.
+    let (address, zone) = match host.split_once('%') {
+        Some((address, zone)) => (address, Some(zone)),
+        None => (host, None),
+    };
+    if let Ok(address) = address.parse::<IpAddr>() {
+        return zone.is_none() && is_far_address(address);
+    }
+    if inner.is_some() || zone.is_some() {
+        return false;
+    }
+    let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let mut labels = name.split('.');
+    let last = labels.next_back().unwrap_or_default();
+    let letter = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let is_name = name
+        .split('.')
+        .all(|label| !label.is_empty() && label.chars().all(letter));
+    // Short ways to write an address, such as 127.1, end in a number.
+    let ends_in_number = last.chars().all(|c| c.is_ascii_digit()) || last.starts_with("0x");
+    // A name without a dot is looked up in the network around this machine.
+    let is_single = labels.next().is_none();
+    let is_near =
+        matches!(last, "localhost" | "local" | "internal" | "lan") || name.ends_with(".home.arpa");
+    is_name && !ends_in_number && !is_single && !is_near
+}
+
+fn is_far_address(address: IpAddr) -> bool {
+    let v4 = |address: Ipv4Addr| {
+        let [first, second, ..] = address.octets();
+        let is_shared = first == 100 && (64..128).contains(&second);
+        let is_near = address.is_unspecified()
+            || address.is_loopback()
+            || address.is_private()
+            || address.is_link_local()
+            || is_shared;
+        !is_near
+    };
+    let v6 = |address: Ipv6Addr| {
+        let first = address.segments()[0];
+        let is_unique_local = first & 0xfe00 == 0xfc00;
+        let is_link_local = first & 0xffc0 == 0xfe80;
+        !(address.is_unspecified() || address.is_loopback() || is_unique_local || is_link_local)
+    };
+    match address {
+        IpAddr::V4(address) => v4(address),
+        IpAddr::V6(address) => match address.to_ipv4_mapped() {
+            Some(address) => v4(address),
+            None => v6(address),
+        },
     }
 }
 
@@ -336,6 +412,127 @@ pub struct Outdated {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_hosts_that_are_surely_far_are_remote() {
+        let near = [
+            // Nothing, sockets, and this machine.
+            "",
+            "  ",
+            "/var/run/postgresql",
+            "/tmp/mysql.sock",
+            "@abstract",
+            "localhost",
+            "LOCALHOST",
+            "localhost.",
+            "db.localhost",
+            "a.b.localhost.",
+            "127.0.0.1",
+            "127.255.255.254",
+            " 127.0.0.1 ",
+            "::1",
+            "[::1]",
+            "0.0.0.0",
+            "::",
+            // Private networks and those of one link.
+            "10.0.0.1",
+            "10.255.255.255",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.0.1",
+            "192.168.255.255",
+            "169.254.1.1",
+            "100.64.0.1",
+            "100.127.255.255",
+            "fc00::1",
+            "fd12:3456:789a::1",
+            "[fd00::1]",
+            "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "fe80::1",
+            "[fe80::1]",
+            "fe80::1%eth0",
+            "[fe80::1%eth0]",
+            "febf::1",
+            "2001:db8::1%eth0",
+            // Addresses of version 4 written as version 6.
+            "::ffff:127.0.0.1",
+            "::ffff:10.1.2.3",
+            "[::ffff:192.168.1.1]",
+            "::ffff:c0a8:101",
+            // Names that the network around this machine answers.
+            "db",
+            "db.",
+            "postgres-1",
+            "db.local",
+            "printer.LOCAL.",
+            "db.internal",
+            "db.eu-west-1.compute.internal",
+            "nas.lan",
+            "nas.home.arpa",
+            // Unclear, so no hint.
+            "127.1",
+            "10.1",
+            "2130706433",
+            "0x7f.0.0.1",
+            "1.2.3.4.5",
+            "db.example.com:5432",
+            "db..example.com",
+            ".example.com",
+            "db example.com",
+            "[db.example.com]",
+            "[not an address]",
+            "user@db.example.com",
+            "C:/data",
+        ];
+        for host in near {
+            assert!(!is_remote_host(host), "{host:?}");
+        }
+        let far = [
+            "db.example.com",
+            "DB.Example.COM.",
+            " db.example.com ",
+            "my_db.example.com",
+            "xn--bcher-kva.example",
+            "localhost.example.com",
+            "local.example.com",
+            "internal.example.com",
+            "lan.example.com",
+            "notlocalhost.com",
+            "db.locals",
+            "db.arpa",
+            "8.8.8.8",
+            "1.1.1.1",
+            "9.255.255.255",
+            "11.0.0.0",
+            "126.255.255.255",
+            "128.0.0.1",
+            "172.15.255.255",
+            "172.32.0.1",
+            "192.167.255.255",
+            "192.169.0.1",
+            "169.253.255.255",
+            "169.255.0.1",
+            "100.63.255.255",
+            "100.128.0.1",
+            "2001:db8::1",
+            "[2001:db8::1]",
+            "2a00:1450:4001:81b::200e",
+            "fbff::1",
+            "fe00::1",
+            "fec0::1",
+            "::2",
+            "::ffff:8.8.8.8",
+            "[::ffff:808:808]",
+        ];
+        for host in far {
+            assert!(is_remote_host(host), "{host:?}");
+        }
+        // One host that is far is enough.
+        assert!(is_remote_host("localhost,db.example.com"));
+        assert!(is_remote_host("db.example.com, 10.0.0.1"));
+        assert!(!is_remote_host("localhost,10.0.0.1,db.internal"));
+        assert!(!is_remote_host(","));
+    }
 
     #[test]
     fn secrets_stay_with_the_server_they_are_for() {

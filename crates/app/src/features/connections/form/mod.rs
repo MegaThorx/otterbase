@@ -19,7 +19,7 @@ use gpui_kit::{
 use otterbase_core::{
     ConnectionColor, ConnectionParams, ConnectionProfile, Credentials, Driver, Environment,
     HostPort, Password, Remember, SshSettings, TlsMode, TlsSettings, driver, file_options,
-    parse_url,
+    is_remote_host, parse_url,
 };
 use uuid::Uuid;
 
@@ -385,6 +385,16 @@ impl ConnectionForm {
         let choice = this.tls_mode.state().clone();
         this._subscriptions
             .push(cx.observe(&choice, |_, _, cx| cx.notify()));
+        // The hint about encryption depends on these as well.
+        let choice = this.environment.state().clone();
+        this._subscriptions
+            .push(cx.observe(&choice, |_, _, cx| cx.notify()));
+        let authority = cx.subscribe(&this.ca_file, |_, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        this._subscriptions.push(authority);
         let choice = this.driver.state().clone();
         this._subscriptions
             .push(cx.observe_in(&choice, window, |this, _, window, cx| {
@@ -450,6 +460,26 @@ impl ConnectionForm {
 
     fn is_file(&self) -> bool {
         driver::by_id(&self.profile.params.driver).is_some_and(|driver| driver.is_file())
+    }
+
+    /// The mode of encryption, if it leaves the way to the server open to
+    /// others. See [`exposed`].
+    fn exposed(&self, cx: &App) -> Option<TlsMode> {
+        if self.is_file() {
+            return None;
+        }
+        exposed(
+            &self.host.read(cx).value(),
+            self.tls_mode.value(cx).unwrap_or_default(),
+            text(&self.ca_file, cx).is_some(),
+            self.use_ssh,
+        )
+    }
+
+    /// What the hint about encryption offers.
+    fn verify_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tls_mode.select(TlsMode::VerifyFull, window, cx);
+        cx.notify();
     }
 
     fn pages(&self) -> &'static [(Page, &'static str)] {
@@ -904,6 +934,21 @@ impl std::fmt::Debug for Page {
     }
 }
 
+/// The mode, if somebody between this machine and the server could read along
+/// or pose as the server: a host that is surely on another network, nobody
+/// checks who answers, and no SSH tunnel carries the connection. A tunnel is
+/// encrypted and checks its own server, and whatever lies behind it is that
+/// server's own network, which nobody can judge from here. With a CA file,
+/// “Required” checks the authority.
+fn exposed(hosts: &str, mode: TlsMode, has_authority: bool, tunnelled: bool) -> Option<TlsMode> {
+    let checked = match mode {
+        TlsMode::Disable | TlsMode::Prefer => false,
+        TlsMode::Require => has_authority,
+        TlsMode::VerifyCa | TlsMode::VerifyFull => true,
+    };
+    (!checked && !tunnelled && is_remote_host(hosts)).then_some(mode)
+}
+
 /// Without spaces at the ends. `None` if nothing is left.
 fn text(input: &Entity<InputState>, cx: &App) -> Option<String> {
     let value = input.read(cx).value();
@@ -988,7 +1033,7 @@ mod tests {
     use otterbase_store::Store;
 
     use super::{
-        ConnectionForm, ConnectionParams, ConnectionProfile, HostPort, Purpose, TlsMode,
+        ConnectionForm, ConnectionParams, ConnectionProfile, HostPort, Purpose, TlsMode, exposed,
         hosts_text, options_text, parse_url, read_hosts, read_options,
     };
     use crate::tests::TestApp;
@@ -1091,6 +1136,29 @@ mod tests {
         paste(&mut app, "mysql://a@b/c");
         let (profile, _) = read(&mut app).unwrap();
         assert!(!profile.params.is_file());
+    }
+
+    #[test]
+    fn only_an_open_way_to_a_far_host_is_exposed() {
+        use TlsMode::{Disable, Prefer, Require, VerifyCa, VerifyFull};
+        let far = "db.example.com";
+        for mode in [Disable, Prefer, Require] {
+            assert_eq!(exposed(far, mode, false, false), Some(mode));
+            assert_eq!(exposed(far, mode, false, true), None);
+            assert_eq!(exposed("localhost", mode, false, false), None);
+            assert_eq!(exposed("", mode, false, false), None);
+            assert_eq!(exposed("/var/run/postgresql", mode, false, false), None);
+            assert_eq!(exposed("10.0.0.5", mode, false, false), None);
+            assert_eq!(exposed("localhost,8.8.8.8", mode, false, false), Some(mode));
+        }
+        for mode in [VerifyCa, VerifyFull] {
+            assert_eq!(exposed(far, mode, false, false), None);
+        }
+        // An authority is checked wherever there is one, but "If possible"
+        // can still end up without encryption.
+        assert_eq!(exposed(far, Require, true, false), None);
+        assert_eq!(exposed(far, Prefer, true, false), Some(Prefer));
+        assert_eq!(exposed(far, Disable, true, false), Some(Disable));
     }
 
     #[test]

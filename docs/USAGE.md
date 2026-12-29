@@ -13,7 +13,8 @@ says. The keychain is the Secret Service on Linux, the login keychain on macOS, 
 Manager on Windows.
 
 A connection is encrypted if the server offers it. For databases outside your own machine or a
-trusted network, choose “Verify the authority and the host” in its settings.
+trusted network, choose “Verify the authority and the host” in its settings, where a hint points
+this out for hosts that seem to be outside your network.
 
 A database of SQLite is a file: `otterbase shop.db`, or drop it on the window.
 

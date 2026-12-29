@@ -51,7 +51,7 @@ pub use error::{ConnectError, ConnectErrorKind, QueryError};
 pub use params::file_options;
 pub use params::{
     ConnectionColor, ConnectionParams, ConnectionProfile, Credentials, Environment, HostPort,
-    Outdated, Password, Remember, SshSettings, TlsMode, TlsSettings,
+    Outdated, Password, Remember, SshSettings, TlsMode, TlsSettings, is_remote_host,
 };
 pub use result::{ColumnInfo, ColumnSource, Notice, QueryEvent, StatementSummary, TypeCategory};
 pub use runtime::{Core, Pending, parse_url};
