@@ -4,6 +4,7 @@
 
 mod bench;
 mod cli;
+mod crash;
 mod features;
 mod guard;
 mod registry;
@@ -30,6 +31,9 @@ use registry::{Registry, commands};
 use shell::Workspace;
 
 fn main() -> ExitCode {
+    crash::install();
+    #[cfg(feature = "driver")]
+    crash::panic_if_asked();
     otterbase_core::transport::askpass::answer_if_asked();
     #[cfg(windows)]
     if std::env::args_os().len() > 1 {
@@ -77,6 +81,9 @@ fn main() -> ExitCode {
                 true => Arc::new(NoSecrets),
                 false => otterbase_store::keychain(),
             };
+            if !bench {
+                features::crash::look_in(crash::folder(), cx);
+            }
             init(core, store, Vault::new(keychain), cx);
             App::on_app_quit(cx, |_| {
                 // They need their connections to stop, so they go first.

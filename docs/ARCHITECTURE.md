@@ -597,6 +597,15 @@ thread: put anything heavy into `cx.background_spawn`.
   value along, or use `cx.defer`.
 - A `Task` or `Subscription` stops when dropped. Keep it in a field, or call `detach`.
 
+### Panics
+
+A panic on any thread leaves a report in the folder `crashes`, see `crash.rs`, and `features/crash`
+tells the user at the next start. The message goes through `crash::redact` first. Arguments and the
+environment are never written. The hook runs while the program dies: what panics in there ends the
+program without a report, so it has no `unwrap` and cuts no text by hand.
+
+Work on another thread that panics closes its channel. Whoever reads it must say so, and not wait.
+
 ## Add something to the store
 
 Add a file `crates/store/migrations/YYYYMMDD_HHMM_<name>.sql`; nothing lists it by hand.

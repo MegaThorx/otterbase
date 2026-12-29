@@ -215,6 +215,15 @@ impl Results {
                     return;
                 }
             }
+            // Whatever ran it is gone without a word, as after a panic there.
+            let _ = this.update(cx, |this, cx| {
+                if this.query.take().is_some() {
+                    this.table
+                        .update(cx, |table, _| table.delegate_mut().set_more(None));
+                    this.fail("The query ended unexpectedly. Run it again.", cx);
+                    this.grid.update(cx, |grid, cx| grid.arrived(cx));
+                }
+            });
         });
     }
 

@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod charts;
 pub mod compare;
 pub mod connections;
+pub mod crash;
 pub mod debugger;
 pub mod design;
 pub mod diagram;
@@ -46,6 +47,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     charts::register,
     compare::register,
     connections::register,
+    crash::register,
     design::register,
     debugger::register,
     diagram::register,

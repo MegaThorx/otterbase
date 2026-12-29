@@ -12,6 +12,12 @@ Passwords are kept in the system keychain, until Otterbase quits, or not at all,
 says. The keychain is the Secret Service on Linux, the login keychain on macOS, and the Credential
 Manager on Windows.
 
+If Otterbase closes unexpectedly, it writes a report into the folder `crashes` there, and says so at
+the next start. “Show crash reports” in Ctrl+P opens the folder. A report holds the version, the
+system, and where in the program it happened; passwords are replaced by `***`. It stays on your
+computer. Read it, and add it to an [issue](https://github.com/MegaThorx/otterbase/issues) if you like.
+Only the ten newest are kept.
+
 A connection is encrypted if the server offers it. For databases outside your own machine or a
 trusted network, choose “Verify the authority and the host” in its settings, where a hint points
 this out for hosts that seem to be outside your network.
