@@ -142,6 +142,28 @@ These builds are only for tests. `.github/workflows/build.yml` builds, tests, an
 themselves. There, `OTTERBASE_TEST_JOBS` lets tests use the real launchd and Task Scheduler, and
 `OTTERBASE_TEST_KEYCHAIN` the real keychain of macOS. Don't set them on a computer that somebody uses.
 
+Each system tests with a PostgreSQL of its own. Linux, the only one with Docker, tests a second time
+with every server of “Before a change is done” and of `scripts/test-servers`, started by the same
+scripts. Every run says in a notice which `OTTERBASE_TEST_*` variables were not set, and so which tests
+were skipped there. `scripts/test-conn` needs an OpenSSL that knows `-x509v1`.
+That of the runners, 3.0, doesn't, so the workflow gives the scripts that of an image.
+
+The job `deny` runs `cargo deny check` with the rules of `deny.toml`. It fails for a dependency with a
+known vulnerability, one that is no longer maintained, one under a license that `deny.toml` doesn't
+allow, and one that isn't from crates.io. To run it yourself:
+
+```bash
+cargo install cargo-deny --locked --root target/tools
+PATH=$PWD/target/tools/bin:$PATH scripts/limit cargo deny check
+```
+
+An advisory that has no fix goes into the `ignore` list of `deny.toml`, with the reason. A new license is
+only added there if it is as permissive as those of the rules above.
+
+Dependabot proposes newer crates and actions once a week, in one pull request each
+(`.github/dependabot.yml`). It leaves out GPUI and what belongs to it, as those are upgraded on purpose,
+one at a time.
+
 For a release, set the version in `Cargo.toml`, write `docs/releases/TAG.md`, and push the tag, such as
 `v0.1.0`. Once everything has passed, the workflow publishes the packages with `scripts/release`.
 

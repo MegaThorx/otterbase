@@ -49,6 +49,10 @@ jobs:
           - os: ubuntu-22.04
           - os: macos-15
           - os: windows-2025
+          # The same tests once more, with every server that scripts/test-* can
+          # start. Only this system has Docker.
+          - os: ubuntu-22.04
+            servers: all
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -82,14 +86,16 @@ jobs:
           restore-keys: ${{ github.job }}-no-sync-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
 
       - run: cargo fmt --all --check
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !matrix.servers
 
       - name: A PostgreSQL to test with
         run: |
           case "$RUNNER_OS" in
           Linux)
-            docker run -d --rm -p 127.0.0.1:55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
-              postgres:18.1-bookworm -c fsync=off
+            # With all servers, scripts/test-db starts this one too, at the same port.
+            [ -n "$SERVERS" ] ||
+              docker run -d --rm -p 127.0.0.1:55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
+                postgres:18.1-bookworm -c fsync=off
             # The programs the runners come with are too old for it.
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
             sudo apt-get install --yes --no-install-recommends postgresql-client-18
@@ -113,6 +119,8 @@ jobs:
               -o "-p 55432 -c listen_addresses=127.0.0.1 -c fsync=off" start
           fi
           echo "OTTERBASE_TEST_URL=postgres://postgres@127.0.0.1:55432/postgres" >>"$GITHUB_ENV"
+        env:
+          SERVERS: ${{ matrix.servers }}
 
       - name: A keychain of its own
         if: runner.os == 'macOS'
@@ -128,14 +136,82 @@ jobs:
           echo "OTTERBASE_TEST_KEYCHAIN=yes" >>"$GITHUB_ENV"
 
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: ${{ !matrix.servers }}
 
       - run: cargo test --workspace --locked --no-run
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && steps.kept.outputs.cache-hit != 'true'
+        # Both of Linux keep the same, and one is enough.
+        if: github.ref == 'refs/heads/main' && steps.kept.outputs.cache-hit != 'true' && !matrix.servers
         with:
           path: ${{ env.KEPT }}
           key: ${{ steps.kept.outputs.cache-primary-key }}
+
+      # What "Before a change is done" in docs/DEVELOPMENT.md starts by hand. After
+      # the compiler, which needs the memory for itself.
+      - name: All other servers to test with
+        if: matrix.servers
+        run: |
+          # The scripts give their servers the cores 0 to 3.
+          [ "$(nproc)" -ge 4 ] || { echo "::error::Four cores are needed, and here are $(nproc)"; exit 1; }
+          # scripts/test-conn makes a certificate of version 1, which the OpenSSL of
+          # the runners can't do. So the scripts get the one of an image, which is
+          # as new as that of the computers the scripts are written on.
+          mkdir "$RUNNER_TEMP/bin"
+          cat >"$RUNNER_TEMP/bin/openssl" <<'END'
+          #!/bin/sh
+          exec docker run --rm --cpuset-cpus 0-3 --user "$(id -u):$(id -g)" \
+            --volume "$PWD:$PWD" --workdir "$PWD" --entrypoint openssl archlinux:latest "$@"
+          END
+          chmod +x "$RUNNER_TEMP/bin/openssl"
+          docker pull --quiet archlinux:latest
+          PATH=$RUNNER_TEMP/bin:$PATH
+          # One at a time, so that a script that fails ends the step, and the log
+          # says how long each took.
+          while read -r name script; do
+            echo "::group::$name"
+            # shellcheck disable=SC2086
+            value=$(time scripts/$script </dev/null)
+            [ -n "$value" ]
+            echo "$name=$value" | tee -a "$GITHUB_ENV"
+            echo "::endgroup::"
+          done <<'END'
+          OTTERBASE_TEST_URL test-db up
+          OTTERBASE_TEST_MYSQL_URL test-db up mysql
+          OTTERBASE_TEST_MARIADB_URL test-db up mariadb
+          OTTERBASE_TEST_CONN test-conn up
+          OTTERBASE_TEST_CONN_MYSQL test-conn up mysql
+          OTTERBASE_TEST_ADMIN test-admin up
+          OTTERBASE_TEST_ADMIN_MYSQL test-admin up mysql
+          OTTERBASE_TEST_MYSQL_TOOLS test-mysql-tools
+          OTTERBASE_TEST_MAIL test-mail up
+          OTTERBASE_TEST_POSTGIS test-postgis up
+          OTTERBASE_TEST_DEBUGGER test-debugger up
+          OTTERBASE_TEST_SERVERS test-servers up
+          END
+          docker ps --format '{{.Names}}: {{.Status}}'
+
+      # Nobody has seen yet whether the Docker of the runners lets a systemd start
+      # without privileges. If not, its tests are skipped, and the notice says so.
+      - name: A systemd to test with
+        if: matrix.servers
+        continue-on-error: true
+        run: |
+          name=$(scripts/test-systemd up)
+          [ -n "$name" ]
+          echo "OTTERBASE_TEST_SYSTEMD=$name" >>"$GITHUB_ENV"
+
+      # A test whose variable is missing says so and passes, which nobody sees.
+      - name: What is skipped
+        run: |
+          missing=
+          for name in URL MYSQL_URL MARIADB_URL CONN CONN_MYSQL ADMIN ADMIN_MYSQL \
+            MYSQL_TOOLS MAIL SYSTEMD POSTGIS DEBUGGER SERVERS; do
+            name=OTTERBASE_TEST_$name
+            [ -n "${!name:-}" ] || missing="$missing $name"
+          done
+          [ -z "$missing" ] ||
+            echo "::notice title=Tests that are skipped here::Not set:$missing"
 
       - name: Tests
         run: cargo test --workspace --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/tests.log"
@@ -258,9 +334,42 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  # Refuses crates with known holes, crates under a license that is not permissive,
+  # and crates from anywhere but crates.io. deny.toml says what is allowed.
+  deny:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Compiled once, and then kept until this changes.
+      CARGO_DENY: 0.22.3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # As rust-toolchain.toml says.
+      - run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: kept
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ env.CARGO_DENY }}-${{ hashFiles('rust-toolchain.toml') }}
+
+      - run: cargo install cargo-deny --locked --version "$CARGO_DENY"
+        if: steps.kept.outputs.cache-hit != 'true'
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.kept.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: ${{ steps.kept.outputs.cache-primary-key }}
+
+      - run: cargo deny --locked check
+
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [test, pack]
+    needs: [test, pack, deny]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
