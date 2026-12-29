@@ -32,7 +32,7 @@ body:
     attributes:
       label: Otterbase version
       description: 'It is in the name of the file you downloaded. `otterbase --version` says it too.'
-      placeholder: "0.1.1"
+      placeholder: "0.1.2"
     validations:
       required: true
   - type: dropdown
