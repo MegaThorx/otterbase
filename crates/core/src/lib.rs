@@ -38,6 +38,7 @@ pub mod sql;
 mod sqlite;
 pub mod transfer;
 pub mod transport;
+pub mod updates;
 
 pub use access::{Access, Prompt, Prompts, Question};
 pub use batch::{Cell, RowBatch, Storage, Stored};

@@ -29,6 +29,7 @@ pub mod snippets;
 pub mod table_data;
 pub mod terminal;
 pub mod transfer;
+pub mod updates;
 pub mod usages;
 pub mod value_search;
 pub mod virtual_keys;
@@ -65,6 +66,7 @@ pub const ALL: &[fn(&mut Registry)] = &[
     transfer::register,
     table_data::register,
     terminal::register,
+    updates::register,
     usages::register,
     value_search::register,
     virtual_keys::register,

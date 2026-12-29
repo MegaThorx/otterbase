@@ -23,6 +23,12 @@ Add a connection with a URL such as `postgres://user@localhost:5432/database`, o
 to open one at start without saving it. Ctrl+Enter runs the selection, or the statement at the cursor.
 Ctrl+F2 stops it. On macOS it is Cmd instead of Ctrl.
 
+## Updates
+
+With "Check for updates" switched on in the settings, Otterbase asks GitHub once a day for the newest
+version and names it at the bottom of the window, with a link to what is new. The command "Check for
+updates" asks right away. Nothing is downloaded or installed.
+
 ## From a script
 
 ```bash

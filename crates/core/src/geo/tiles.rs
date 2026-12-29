@@ -136,18 +136,8 @@ pub struct Tiles {
 impl Tiles {
     /// `cache` is a folder for the tiles of all servers.
     pub fn new(address: &str, cache: &Path) -> Self {
-        let roots = rustls_native_certs::load_native_certs().certs;
-        let roots = roots
-            .iter()
-            .map(|cert| ureq::tls::Certificate::from_der(cert).to_owned());
-        let tls = TlsConfig::builder()
-            .root_certs(RootCerts::new_with_certs(&roots.collect::<Vec<_>>()))
-            .unversioned_rustls_crypto_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .build();
         let agent = Agent::config_builder()
-            .tls_config(tls)
+            .tls_config(tls())
             .user_agent(NAME)
             .timeout_global(Some(TIMEOUT))
             .http_status_as_error(false)
@@ -247,6 +237,19 @@ impl Tiles {
     pub fn tidy(cache: &Path) -> io::Result<()> {
         tidy(cache, MAX_CACHE)
     }
+}
+
+/// Encryption with the authorities that the system trusts. Reads them from
+/// the disk.
+pub(crate) fn tls() -> TlsConfig {
+    let roots = rustls_native_certs::load_native_certs().certs;
+    let roots = roots
+        .iter()
+        .map(|cert| ureq::tls::Certificate::from_der(cert).to_owned());
+    TlsConfig::builder()
+        .root_certs(RootCerts::new_with_certs(&roots.collect::<Vec<_>>()))
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .build()
 }
 
 pub fn is_picture(bytes: &[u8]) -> bool {
