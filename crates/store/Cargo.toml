@@ -10,8 +10,8 @@ rust-version.workspace = true
 [dependencies]
 otterbase-core.workspace = true
 async-channel.workspace = true
-dirs = "6"
-rusqlite = { version = "0.43", features = ["bundled"] }
+dirs = "7"
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
@@ -26,7 +26,7 @@ zbus = { version = "6", default-features = false, features = ["default-rt"] }
 security-framework = "3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 
 [dev-dependencies]
 tempfile = "3"
