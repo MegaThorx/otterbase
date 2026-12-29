@@ -322,6 +322,17 @@ jobs:
             ;;
           esac
 
+      # The program that was just packed, against the limits in
+      # crates/app/src/bench/check.rs. Nobody has seen yet what the runners
+      # measure, so until then a number over its limit fails nothing.
+      - name: Speed check
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          sudo apt-get install --yes --no-install-recommends \
+            xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 dbus
+          scripts/bench-check target/release/otterbase
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
         with:

@@ -58,4 +58,5 @@ pub use runtime::{Core, Pending, parse_url};
 pub use session::{
     CopyChunk, CopyError, CopyIn, CopyOut, CopySink, CopySource, CopyStep, LogEntry, Origin,
     Output, Query, Request, Row, Rows, Session, StatementLog, Status, Step, TransactionState,
+    arrival,
 };

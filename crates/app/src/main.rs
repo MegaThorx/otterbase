@@ -135,7 +135,7 @@ fn main() -> ExitCode {
             })
             .detach();
         });
-    ExitCode::SUCCESS
+    bench::exit_code()
 }
 
 /// Ends the program, as nothing would be left of it to see.

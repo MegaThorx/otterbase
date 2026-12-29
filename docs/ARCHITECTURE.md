@@ -1051,3 +1051,4 @@ colors or overlaps, so look at a screenshot as well. In dark mode too: the drive
 `appearance dark` switches.
 
 Run `otterbase --bench` after changing the shell, the grid, the editor, the tree, or the checks.
+`scripts/bench-check` does it and fails when a number is over its limit.

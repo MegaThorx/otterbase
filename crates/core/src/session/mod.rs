@@ -4,6 +4,7 @@
 //! SQL, from the editor to introspection, goes through [`Session::run`], which
 //! splits the text, enforces read-only mode, and writes the statement log.
 
+pub mod arrival;
 mod copy;
 mod log;
 mod output;
@@ -161,7 +162,7 @@ impl Session {
     /// for. Queries on the same session run one after another, so a new one
     /// waits until the last is told to [finish](Query::finish) or cancelled.
     pub fn run(&self, request: Request) -> Query {
-        let (query, output) = query::channel(request.page);
+        let (query, output) = query::channel(request.page, request.origin);
         let inner = self.inner.clone();
         let mut give_up = self.inner.context.give_up.subscribe();
         let cancel = query.canceller();
@@ -262,7 +263,7 @@ impl Exclusive {
     /// Like [`Session::fetch`].
     pub async fn fetch(&mut self, sql: &str) -> Result<Rows, QueryError> {
         let request = app_request(sql);
-        let (query, output) = query::channel(request.page);
+        let (query, output) = query::channel(request.page, request.origin);
         let run = self.inner.run(&mut **self.connection, request, output);
         // A job on a thread of its own may be the one that waits here.
         let mut both = std::pin::pin!(async { tokio::join!(run, collect(query)) });

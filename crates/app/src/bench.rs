@@ -1,14 +1,21 @@
 //! `otterbase --bench` measures the real window against the speed targets in
 //! docs/ROADMAP.md, prints the results, and quits. It needs OTTERBASE_URL.
+//! With `--check` behind it, it fails if a result is over its limit in
+//! [`check::LIMITS`].
 
-use std::time::{Duration, Instant};
+mod check;
+
+use std::{
+    process::ExitCode,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{component::input::Rope, *};
 use lsp_types::{CompletionContext, CompletionResponse, CompletionTriggerKind};
 use otterbase_core::catalog::{
     Catalog, Column, ForeignKey, KindFilter, NameQuery, ObjectName, Relation, Schema,
 };
-use otterbase_core::{data::Filter, diagram::Contents};
+use otterbase_core::{arrival, data::Filter, diagram::Contents};
 use uuid::Uuid;
 
 use crate::{
@@ -35,12 +42,26 @@ const SQLITE: &str = "with recursive n (i) as (select 1 union all select i + 1 f
                       select i, hex(i * 7919), i * 1.5, datetime(), i % 3 = 0, null, 'row ' || i, i / 7
                       from n";
 const FRAMES: usize = 400;
+/// How often the first rows of a result are timed.
+const FIRST_ROWS: usize = 20;
+/// How long nothing has to happen before the memory is read.
+const IDLE_AFTER: Duration = Duration::from_secs(2);
 const TABLES: usize = 10_000;
 const COLUMNS: usize = 10;
 const SCRIPT_LINES: usize = 10_000;
 
 pub fn mark(started: Instant, name: &str) {
-    println!("{name:<24} {:>8.1} ms", ms(started.elapsed()));
+    let took = ms(started.elapsed());
+    println!("{name:<24} {took:>8.1} ms");
+    check::note(name, took);
+}
+
+/// How the program ends after a bench: with a failure if `--check` found one.
+pub fn exit_code() -> ExitCode {
+    match check::has_failed() {
+        true => ExitCode::FAILURE,
+        false => ExitCode::SUCCESS,
+    }
 }
 
 pub fn start(started: Instant, window: &mut Window, cx: &mut App) {
@@ -48,8 +69,19 @@ pub fn start(started: Instant, window: &mut Window, cx: &mut App) {
         .spawn(cx, async move |cx| {
             next_frame(cx).await;
             mark(started, "window usable after");
-            if let Err(error) = measure(cx).await {
+            let stopped = measure(cx).await.err().map(|error| error.to_string());
+            if let Some(error) = &stopped {
                 println!("bench stopped: {error}");
+            }
+            if check::is_wanted() {
+                let specs = cx.update(|window, _| window.gpu_specs());
+                let in_software = specs.ok().flatten().is_some_and(|specs| {
+                    if specs.is_software_emulated {
+                        println!("drawn without a graphics card, by {}", specs.device_name);
+                    }
+                    specs.is_software_emulated
+                });
+                check::finish(stopped.as_deref(), in_software);
             }
             let _ = cx.update(|_, cx| cx.quit());
         })
@@ -92,14 +124,20 @@ async fn frames(
 ) -> Result<()> {
     next_frame(cx).await;
     let mut times = Vec::with_capacity(FRAMES);
-    let busy = busy_ms();
+    let before = busy_ms();
     for ix in 0..FRAMES {
         let started = Instant::now();
         cx.update(|window, cx| step(ix, window, cx))?;
         next_frame(cx).await;
         times.push(ms(started.elapsed()));
     }
-    let busy = (busy_ms() - busy) / FRAMES as f64;
+    let busy = busy_ms()
+        .zip(before)
+        .map(|(after, before)| (after - before) / FRAMES as f64);
+    if let Some(busy) = busy {
+        check::note(name, busy);
+    }
+    let busy = busy.unwrap_or_default();
     times.sort_by(f64::total_cmp);
     println!(
         "{name:<24} median {:>5.1} ms, 99% {:>5.1} ms, worst {:>5.1} ms, busy {busy:.1} ms per frame",
@@ -111,21 +149,34 @@ async fn frames(
 }
 
 /// Processor time used by the interface thread. Unlike the time between
-/// frames, it isn't rounded up to the display's refresh rate.
-fn busy_ms() -> f64 {
-    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
-    let ns = stat
-        .split_whitespace()
-        .next()
-        .and_then(|ns| ns.parse::<f64>().ok());
-    ns.unwrap_or_default() / 1e6
+/// frames, it isn't rounded up to the display's refresh rate. `None` where
+/// the system doesn't say.
+fn busy_ms() -> Option<f64> {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let ns = stat.split_whitespace().next()?.parse::<f64>().ok()?;
+    Some(ns / 1e6)
 }
 
+/// The memory of the process that is really in use, 0 where the system
+/// doesn't say.
 fn memory_mb() -> f64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let line = status.lines().find(|line| line.starts_with("VmRSS"));
-    let kb = line.and_then(|line| line.split_whitespace().nth(1)?.parse::<f64>().ok());
-    kb.unwrap_or_default() / 1024.
+    status_mb(&status, "VmRSS").unwrap_or_default()
+}
+
+/// The part of it that isn't a file: what the program and the libraries
+/// allocated. The rest is their code, which the system shares and can drop.
+fn own_memory_mb() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status_mb(&status, "RssAnon")
+}
+
+/// Reads a line of `/proc/self/status`, which counts in kB.
+fn status_mb(status: &str, name: &str) -> Option<f64> {
+    let mut lines = status.lines();
+    let line = lines.find(|line| line.split(':').next() == Some(name))?;
+    let kb = line.split_whitespace().nth(1)?.parse::<f64>().ok()?;
+    Some(kb / 1024.)
 }
 
 async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
@@ -136,7 +187,22 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
     let view = view.ok_or_else(|| anyhow::anyhow!("no tab"))?;
     cx.update(|_, cx| view.update(cx, |view, cx| view.connect(None, cx)))?;
     wait(cx, |cx| view.read(cx).is_connected()).await?;
-    println!("memory, connected idle   {:>8.0} MB", memory_mb());
+    // Idle is when the catalog has been read and nothing moves any more.
+    wait(cx, |cx| {
+        let connection = view.read(cx).connection();
+        let catalogs = State::global(cx).catalogs.read(cx);
+        connection.is_some_and(|connection| catalogs.catalog(connection).is_some())
+    })
+    .await?;
+    cx.background_executor().timer(IDLE_AFTER).await;
+    let memory = memory_mb();
+    let own = own_memory_mb().map_or(String::new(), |own| {
+        format!(", {own:.0} MB without the code of the program and of the graphics driver")
+    });
+    println!("memory, connected idle   {memory:>8.0} MB{own}");
+    if memory > 0. {
+        check::note("memory, connected idle", memory);
+    }
 
     let editor = cx.update(|_, cx| view.read(cx).editor.clone())?;
     frames("typing", cx, |ix, window, cx| {
@@ -144,6 +210,7 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
         editor.update(cx, |editor, cx| editor.insert(text, window, cx));
     })
     .await?;
+    first_rows(&view, cx).await?;
 
     let started = Instant::now();
     cx.update(|window, cx| {
@@ -188,6 +255,72 @@ async fn measure(cx: &mut AsyncWindowContext) -> Result<()> {
     names(cx).await?;
     completion(&view, cx).await?;
     script(&view, cx).await
+}
+
+/// From the moment the first row of a result is read from the server until
+/// the frame that shows it has been drawn. The rows come one page at a time,
+/// as large as the settings start with.
+async fn first_rows(view: &Entity<QueryEditor>, cx: &mut AsyncWindowContext) -> Result<()> {
+    let (mut times, mut waits, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..FIRST_ROWS {
+        // The result before this one waits for somebody to scroll down.
+        wait(cx, |cx| !view.read(cx).is_busy(cx)).await?;
+        let before = cx.update(|_, cx| {
+            PAGE_ROWS.set(10_000, cx);
+            arrival::watch();
+            view.update(cx, |view, cx| {
+                let rules = view.dialect(cx).lex_rules();
+                let sql = match (rules.mysql, rules.sqlite) {
+                    (true, _) => MYSQL,
+                    (_, true) => SQLITE,
+                    _ => SQL,
+                };
+                view.run_sql(sql.into(), cx);
+                view.results.entity_id()
+            })
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let frame = loop {
+            let (tx, rx) = async_channel::bounded(1);
+            let view = view.clone();
+            cx.update(|window, _| {
+                window.refresh();
+                // Asked right before a frame is drawn, so that frame has them.
+                window.on_next_frame(move |_, cx| {
+                    let results = &view.read(cx).results;
+                    let rows = results.read(cx).table.read(cx).delegate().rows();
+                    let has_rows = results.entity_id() != before && rows > 0;
+                    let _ = tx.try_send(has_rows.then(Instant::now));
+                });
+            })?;
+            if let Some(frame) = rx.recv().await? {
+                break frame;
+            }
+            if Instant::now() > deadline {
+                return Err(anyhow::anyhow!("no rows arrived"));
+            }
+        };
+        let drawn = Instant::now();
+        let Some(first) = arrival::first_row() else {
+            return Err(anyhow::anyhow!("nobody saw the rows arrive"));
+        };
+        times.push(ms(drawn.saturating_duration_since(first)));
+        waits.push(ms(frame.saturating_duration_since(first)));
+        draws.push(ms(drawn.saturating_duration_since(frame)));
+    }
+    // The next run would be refused while this page is still arriving.
+    wait(cx, |cx| !view.read(cx).is_busy(cx)).await?;
+    for times in [&mut times, &mut waits, &mut draws] {
+        times.sort_by(f64::total_cmp);
+    }
+    let (middle, worst) = (FIRST_ROWS / 2, times[FIRST_ROWS - 1]);
+    println!(
+        "first rows on screen     median {:>5.1} ms, worst {worst:>5.1} ms in {FIRST_ROWS} runs; \
+         typically {:.1} ms until the frame with them begins and {:.1} ms to draw it",
+        times[middle], waits[middle], draws[middle]
+    );
+    check::note("first rows on screen", worst);
+    Ok(())
 }
 
 /// Typing in a script of 10,000 lines that is checked against a large schema.
@@ -265,6 +398,7 @@ async fn completion(view: &Entity<QueryEditor>, cx: &mut AsyncWindowContext) -> 
     }
     let slowest = times.into_iter().fold(0., f64::max);
     println!("completion, slowest      {slowest:>8.1} ms");
+    check::note("completion, slowest", slowest);
     Ok(())
 }
 
@@ -481,6 +615,7 @@ async fn names(cx: &mut AsyncWindowContext) -> Result<()> {
         slowest = slowest.max(ms(started.elapsed()));
     }
     println!("search by name, slowest  {slowest:>8.1} ms");
+    check::note("search by name, slowest", slowest);
     let all = cx.update(|_, cx| names.read(cx).len())?;
     println!("found {found} in {all} names");
     Ok(())
@@ -517,4 +652,21 @@ fn tree(connection: Uuid, cx: &mut App) -> (Duration, Duration) {
         started.elapsed()
     };
     (time(""), time("77"))
+}
+
+#[cfg(test)]
+mod tests {
+    // Not all of it: the toolkit has a `test` of its own.
+    use super::status_mb;
+
+    #[test]
+    fn reads_the_memory_in_use() {
+        let status =
+            "Name:\totterbase\nVmHWM:\t  160000 kB\nVmRSS:\t  153600 kB\nRssAnon:\t 90000 kB\n";
+        assert_eq!(status_mb(status, "VmRSS"), Some(150.));
+        assert_eq!(status_mb(status, "RssAnon"), Some(90000. / 1024.));
+        assert_eq!(status_mb(status, "Rss"), None);
+        assert_eq!(status_mb("Name:\totterbase\n", "VmRSS"), None);
+        assert_eq!(status_mb("VmRSS:\tmuch\n", "VmRSS"), None);
+    }
 }

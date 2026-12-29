@@ -186,3 +186,9 @@ Measure the real window against the speed targets:
 ```bash
 OTTERBASE_URL=postgres://postgres@127.0.0.1:55432/postgres cargo run --release -- --bench
 ```
+
+With `--check` behind `--bench`, it ends with a failure if a number is over its limit, and says
+which. The limits are in `crates/app/src/bench/check.rs`. They are loose, so that a slow machine
+passes, and only catch what got much worse. `scripts/bench-check` runs that check in a display that
+nobody sees: it builds the release program if there is none and starts the test server. Without
+KWin it uses Xvfb and draws without a graphics card, which a machine that only builds can do too.

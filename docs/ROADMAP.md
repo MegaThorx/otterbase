@@ -51,15 +51,29 @@ display on the development machine, 2026-12-23:
 
 | Action | Target | Measured |
 | --- | --- | --- |
-| Start to usable window | under 300 ms | 129 to 176 ms (2026-12-25); 486 ms on the very first launch |
+| Start to usable window | under 300 ms | 135 to 241 ms (2026-12-29), with other builds running; 486 ms on the very first launch |
 | Drawing a frame while typing | under 16 ms | 1.4 ms busy on average |
 | The same in a script of 10,000 lines, checked against 10,000 tables | under 16 ms | 2.1 to 3.0 ms busy on average, with other builds running; the check takes 10 to 25 ms on another thread, 1 to 3 ms after a change |
 | Drawing a frame while scrolling 1 million rows | under 16 ms | 2.0 to 2.2 ms busy on average |
 | A diagram of 500 tables with 625 relations, moving a table, going around, zooming | under 16 ms | 1.4 to 2.0 ms busy on average, with other builds running; it is there after 0.6 s, laid out on another thread |
-| Memory when idle with one connection | under 150 MB | **not always**: 144 to 161 MB (2026-12-25) |
-| First rows on screen after the server sends them | under 50 ms | not measured on its own yet |
+| Memory when idle with one connection | under 150 MB | **no**: 185 to 189 MB (2026-12-29), two seconds after the catalog was read; 141 MB right after connecting, which is what was measured before |
+| First rows on screen after the server sends them | under 50 ms | 17 to 19 ms typically, 25 ms for the slowest of 100 (2026-12-29), with other builds running; a page of 10,000 rows, from the first row read to the frame that shows it |
 | Autocomplete list, with 10,000 tables cached | under 50 ms | 1 to 5 ms; 11 ms with other builds running |
 | Search by name in 10,000 tables with 100,000 columns | under 50 ms | 9 ms for the slowest, with other builds running |
+
+Of about 187 MB, only 34 MB are allocated by the program and its libraries. The rest is code that the
+system reads from files, shares, and can drop: about 94 MB of the program itself, nearly all of its
+121 MB, as the system maps what lies next to each page that is used, and 53 MB of the graphics
+driver, here Mesa for a Radeon. Of those, 15 MB are Mesa's OpenGL, which the toolkit loads next to
+Vulkan and never uses on a machine with a graphics card. How much of the program is mapped changes
+from 57 to 93 MB with the run and the file system, so the 34 MB are the number to compare. The
+fonts are 1.2 MB and the outline of the world 0.2 MB of the program's file, and one allocator arena
+instead of many changes the total by 3 MB. So the target needs a smaller program or a toolkit that
+loads less, not a change to what Otterbase keeps. Without a graphics card it is 267 MB, as the
+driver then compiles its drawing code inside the program.
+
+`scripts/bench-check` fails when a number is far over its target. Its limits are in
+`crates/app/src/bench/check.rs`.
 
 In a schema with 5,000 tables, the table designer opens in 50 ms, or in 550 ms for a table that all
 others refer to (2026-12-24). Comparing two such schemas takes 0.2 to 0.6 s on another thread; the

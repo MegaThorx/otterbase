@@ -7,7 +7,7 @@ use async_channel::Sender;
 use futures_util::{FutureExt as _, Stream, StreamExt as _, future::BoxFuture};
 use tokio::sync::{Semaphore, watch};
 
-use super::query::Wish;
+use super::{arrival, query::Wish};
 use crate::{ColumnInfo, Notice, QueryEvent, RowBatch, Storage};
 
 /// How long rows may wait for a batch to fill before they are sent anyway.
@@ -39,6 +39,8 @@ pub struct Output {
     delivered: u64,
     batch: RowBatch,
     batch_started: Instant,
+    /// The user asked for the rows, so `arrival` hears of them.
+    by_user: bool,
     tx: Sender<QueryEvent>,
 }
 
@@ -62,6 +64,7 @@ pub enum Step<T> {
 impl Output {
     pub(super) fn new(
         page: usize,
+        by_user: bool,
         demand: Arc<Semaphore>,
         wish: watch::Receiver<Wish>,
         tx: Sender<QueryEvent>,
@@ -79,6 +82,7 @@ impl Output {
             delivered: 0,
             batch: RowBatch::new(0),
             batch_started: Instant::now(),
+            by_user,
             tx,
         }
     }
@@ -177,6 +181,9 @@ impl Output {
         self.delivered += 1;
         if self.batch.rows() == 0 {
             self.batch_started = Instant::now();
+            if self.by_user {
+                arrival::row_arrived(self.batch_started);
+            }
         }
         if !push(&mut self.batch) {
             self.flush().await;

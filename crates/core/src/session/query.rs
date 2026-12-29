@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_channel::{Receiver, bounded};
 use tokio::sync::{Semaphore, watch};
 
-use super::Output;
+use super::{Origin, Output};
 use crate::QueryEvent;
 
 /// Batches that may wait for the interface before the server is slowed down.
@@ -26,11 +26,11 @@ pub struct Query {
     wish: watch::Sender<Wish>,
 }
 
-pub(super) fn channel(page: usize) -> (Query, Output) {
+pub(super) fn channel(page: usize, origin: Origin) -> (Query, Output) {
     let (tx, events) = bounded(EVENT_BUFFER);
     let demand = Arc::new(Semaphore::new(0));
     let (wish, wished) = watch::channel(Wish::Run);
-    let output = Output::new(page, demand.clone(), wished, tx);
+    let output = Output::new(page, origin == Origin::User, demand.clone(), wished, tx);
     let query = Query {
         events,
         demand,

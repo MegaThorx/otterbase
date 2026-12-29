@@ -1,0 +1,79 @@
+#!/bin/sh
+# scripts/bench-check [PROGRAM]: runs `otterbase --bench --check` in a display
+# that nobody sees, on CPU cores 0-3, and fails if a number is over its limit
+# in crates/app/src/bench/check.rs. It builds the release program if there is
+# none, and starts the test server of scripts/test-db unless OTTERBASE_URL
+# names another. A server that it started, it stops again.
+#
+# With KWin it uses scripts/hidden. Elsewhere, as on a machine that builds, or
+# with BENCH_DISPLAY=xvfb, it starts Xvfb and lets Mesa draw without a graphics
+# card. On Ubuntu that needs the packages xvfb, libgl1-mesa-dri, libegl1,
+# libxkbcommon-x11-0, and dbus.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+program="${1:-${CARGO_TARGET_DIR:-$here/../target}/release/otterbase}"
+if [ ! -x "$program" ]; then
+    [ $# -eq 0 ] || { echo "bench-check: $program isn't a program" >&2; exit 2; }
+    (cd "$here/.." && "$here/limit" cargo build --release -p otterbase)
+fi
+
+started=
+home=
+display=
+clean_up() {
+    [ -z "$display" ] || kill "$display" 2>/dev/null || true
+    [ -z "$started" ] || "$here/test-db" down >/dev/null 2>&1 || true
+    [ -z "$home" ] || rm -rf "$home"
+}
+trap clean_up EXIT
+trap 'exit 130' INT TERM
+
+if [ -z "${OTTERBASE_URL:-}" ]; then
+    docker inspect otterbase-test >/dev/null 2>&1 || started=yes
+    OTTERBASE_URL=$("$here/test-db" up)
+    export OTTERBASE_URL
+fi
+
+# Longer than the bench takes on a slow machine.
+seconds="${HIDDEN_TIMEOUT:-600}"
+if [ "${BENCH_DISPLAY:-}" != xvfb ] && command -v kwin_wayland >/dev/null 2>&1; then
+    # KWin doesn't pass on how the program ended.
+    home=$(mktemp -d "${TMPDIR:-/tmp}/otterbase-bench.XXXXXX")
+    HIDDEN_TIMEOUT="$seconds" "$here/hidden" "'$program' --bench --check; echo \$? >'$home/code'" || true
+    [ -s "$home/code" ] || { echo "bench-check: the bench didn't end" >&2; exit 1; }
+    exit "$(cat "$home/code")"
+fi
+
+command -v Xvfb >/dev/null 2>&1 || {
+    echo "bench-check: needs kwin_wayland or Xvfb for a display that nobody sees" >&2
+    exit 2
+}
+home=$(mktemp -d "${TMPDIR:-/tmp}/otterbase-bench.XXXXXX")
+mkdir -p "$home/config" "$home/data" "$home/state" "$home/cache"
+export XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_STATE_HOME="$home/state"
+export XDG_CACHE_HOME="$home/cache"
+# Services of the bus would use the real one otherwise.
+mkdir -m 700 "$home/runtime"
+export XDG_RUNTIME_DIR="$home/runtime"
+unset WAYLAND_DISPLAY DISPLAY
+# Xvfb writes the number of the display it found to the file.
+Xvfb -displayfd 3 -screen 0 "${HIDDEN_WIDTH:-1400}x${HIDDEN_HEIGHT:-900}x24" -nolisten tcp \
+    3>"$home/display" 2>"$home/xvfb.log" &
+display=$!
+tries=0
+until [ -s "$home/display" ]; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 100 ] || ! kill -0 "$display" 2>/dev/null; then
+        cat "$home/xvfb.log" >&2
+        echo "bench-check: Xvfb didn't start" >&2
+        exit 2
+    fi
+    sleep 0.1
+done
+DISPLAY=":$(cat "$home/display")"
+# Xvfb can't show what a graphics card draws.
+export DISPLAY LIBGL_ALWAYS_SOFTWARE=1
+bus=
+! command -v dbus-run-session >/dev/null 2>&1 || bus="dbus-run-session --"
+# shellcheck disable=SC2086
+"$here/limit" timeout "$seconds" $bus "$program" --bench --check
