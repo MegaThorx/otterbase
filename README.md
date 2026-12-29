@@ -37,6 +37,7 @@ Or build it yourself with [Rust](https://rustup.rs): `cargo run --release`.
 
 - [Using it](docs/USAGE.md), also from scripts
 - [Working on it](docs/DEVELOPMENT.md), and [how it is built](docs/ARCHITECTURE.md)
+- [Contributing](CONTRIBUTING.md), and what to know before a change
 
 ## License
 

@@ -1,0 +1,88 @@
+name: Something doesn't work
+description: A mistake, a crash, or something that looks wrong.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste a password, or a connection URL that contains one. Check that SQL and data you
+        paste may be shared.
+
+        Nobody has worked with Otterbase on Windows and macOS yet, so reports from there are
+        especially welcome.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What to do, one step after the other, until it goes wrong.
+      placeholder: |
+        1. Open a table with a column of type …
+        2. Click …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Otterbase version
+      description: 'It is in the name of the file you downloaded. `otterbase --version` says it too.'
+      placeholder: "0.1.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Linux
+        - Windows
+        - macOS
+    validations:
+      required: true
+  - type: input
+    id: system-version
+    attributes:
+      label: Version of the system
+      description: On Linux also the distribution, the desktop, and whether it is Wayland or X11.
+      placeholder: "Ubuntu 24.04, GNOME, Wayland"
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - AppImage
+        - tar.gz
+        - zip
+        - dmg
+        - Own build
+    validations:
+      required: true
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database
+      description: Leave it empty if no database is involved.
+      multiple: true
+      options:
+        - PostgreSQL
+        - MySQL
+        - MariaDB
+        - SQLite
+  - type: input
+    id: database-version
+    attributes:
+      label: Version of the database
+      placeholder: "PostgreSQL 18.1"
+  - type: textarea
+    id: shown
+    attributes:
+      label: What the app showed
+      description: The text of an error, a screenshot, or what was printed in the terminal.

@@ -1,0 +1,37 @@
+name: An idea
+description: Something Otterbase should be able to do, or do better.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Look at the [roadmap](https://github.com/MegaThorx/otterbase/blob/main/docs/ROADMAP.md)
+        first. Some things were decided against: the list under
+        [Not selected](https://github.com/MegaThorx/otterbase/blob/main/docs/ROADMAP.md#not-selected),
+        and other databases, which are "Not planned for now" under
+        [Later](https://github.com/MegaThorx/otterbase/blob/main/docs/ROADMAP.md#later).
+  - type: textarea
+    id: what
+    attributes:
+      label: What you want to do
+      description: The task itself, not yet the button or menu for it.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: What it is for, and how you get by without it today.
+    validations:
+      required: true
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database
+      description: Leave it empty if it is about all of them.
+      multiple: true
+      options:
+        - PostgreSQL
+        - MySQL
+        - MariaDB
+        - SQLite

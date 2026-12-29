@@ -16,6 +16,7 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Interface | GPUI | Apache-2.0 | The GPU-drawn toolkit behind the Zed editor; Linux, Windows, and macOS |
 | Components | GPUI Kit | Apache-2.0 | Virtual data table, SQL editor with completion and diagnostics, docking, charts, themes |
 | Core | Rust library without any interface code | | Shared by the app and the command line mode |
+| SQL parsing | Our own lexer and parsers | | Completion needs a reader that never fails on half-typed SQL; checks need one that gives up rather than guess; the server can be asked as well |
 | Postgres driver | tokio-postgres | MIT or Apache-2.0 | Streaming, COPY, and cancel, on connections we open ourselves |
 | MySQL driver | Our own client on mysql_common | MIT or Apache-2.0 | mysql_common does the login; rows, paging, and cancel are ours, as no permissive client takes our streams |
 | SQLite driver | SQLite 3.54.1 with rusqlite, compiled in | Public domain, MIT | No server, so each session has a thread of its own |
@@ -35,12 +36,6 @@ licenses. No Electron, Tauri, or any other webview, including for single panels.
 | Mail | lettre | MIT | SMTP with rustls, so no second TLS |
 | Map tiles | ureq | MIT or Apache-2.0 | Small, uses our rustls; only runs if tiles are turned on |
 | Borders on maps | Natural Earth 1:50m | Public domain | 200 kB, so maps work without the internet |
-
-Planned, not added yet:
-
-| Part | Choice | Why |
-| --- | --- | --- |
-| SQL parsing | libpg_query for exact parsing, tree-sitter for half-typed SQL | Autocomplete has to work on incomplete SQL |
 
 Alternatives considered: Slint is GPL or its own license; Iced and egui are permissive but
 don't come with an SQL-grade editor and data table; Qt means C++ or a bridge to it.
