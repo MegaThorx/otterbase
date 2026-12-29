@@ -185,6 +185,13 @@ impl Parser<'_> {
         found
     }
 
+    /// The name of a variable, if it is typed already.
+    fn skip_name(&mut self) {
+        use TokenKind::{QuotedIdentifier, String, Word};
+        let is_name = matches!(self.kind(self.at), Some(Word | QuotedIdentifier | String));
+        self.at += usize::from(is_name);
+    }
+
     fn done(&self) -> bool {
         self.at >= self.tokens.len()
     }
@@ -308,8 +315,11 @@ impl Parser<'_> {
     }
 
     fn starts_query(&self, at: usize) -> bool {
+        // No further than queries are followed, or a long row of parentheses
+        // is walked along once for each of them.
+        let last = at + MAX_DEPTH;
         let mut at = at;
-        while self.is_at(at, "(") {
+        while self.is_at(at, "(") && at < last {
             at += 1;
         }
         self.is_at(at, "select")
@@ -335,6 +345,13 @@ impl Parser<'_> {
     /// One statement or query, up to a parenthesis that closes it or the end.
     /// Returns the scope that says which columns it has.
     fn statement(&mut self, parent: Option<ScopeId>, start: usize, correlated: bool) -> ScopeId {
+        if self.depth > MAX_DEPTH {
+            // Whatever is nested this deeply is left unread.
+            let id = self.open(ScopeKind::Other, parent, start, correlated);
+            self.at = self.tokens.len();
+            self.close(id);
+            return id;
+        }
         self.depth += 1;
         let first = self.statement_inside(parent, start, correlated);
         // The parts of a `union` get scopes of their own, side by side.
@@ -1150,9 +1167,9 @@ impl Parser<'_> {
                         while self.is("@") {
                             self.at += 1;
                         }
-                        self.at += 1;
+                        self.skip_name();
                         while self.eat(".") {
-                            self.at += 1;
+                            self.skip_name();
                         }
                         value = true;
                     }

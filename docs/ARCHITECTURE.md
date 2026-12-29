@@ -1030,6 +1030,9 @@ where it runs:
 - SQLite: `crates/core/tests/sqlite` and `sqlite_tests.rs` in the app. They need no server and always
   run. `rebuild.rs` makes random tables and changes them at random, there and back, and compares every
   row and definition. `OTTERBASE_TEST_SEEDS=0..5000` runs more of them.
+- Nonsense from outside: `noise_tests.rs` next to the readers of packets, shapes, files, and SQL
+  breaks valid input at random and expects an error or an answer, never a panic or a loop. The
+  helpers are in `crates/core/src/noise.rs`. `OTTERBASE_TEST_SEEDS=0..50000` runs more of them.
 - A million rows: `crates/core/tests/million.rs` also checks the memory of its process. It takes
   about a minute in a debug build.
 - Store: `crates/store/tests`, on a temporary folder or `Store::in_memory()`.

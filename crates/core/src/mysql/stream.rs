@@ -280,7 +280,7 @@ impl Answer {
             }
             let count = packets::Fields(packet).length().ok_or_else(garbled)?;
             self.columns = Some(count);
-            self.to_skip = count + u64::from(self.old_ends);
+            self.to_skip = count.saturating_add(u64::from(self.old_ends));
             return Ok(None);
         };
         if self.to_skip > 0 {

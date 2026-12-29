@@ -117,7 +117,7 @@ fn declared(start: &[u8]) -> Option<String> {
     let (_, value) = declaration.split_once("encoding")?;
     let value = value.trim_start().strip_prefix('=')?.trim_start();
     let quote = value.chars().next()?;
-    let (name, _) = value[1..].split_once(quote)?;
+    let (name, _) = value[quote.len_utf8()..].split_once(quote)?;
     Some(name.to_owned())
 }
 
@@ -346,6 +346,17 @@ mod tests {
         );
         let utf16: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(encoding(&utf16), "UTF-16LE");
+    }
+
+    #[test]
+    fn a_declaration_with_odd_quotes_is_read() {
+        let name = |start: &[u8]| declared(start);
+        assert_eq!(name(b"<?xml encoding='UTF-8'?>").as_deref(), Some("UTF-8"));
+        // The quote takes more than one byte, or isn't text at all.
+        let odd = "<?xml encoding=“UTF-8“?>";
+        assert_eq!(name(odd.as_bytes()).as_deref(), Some("UTF-8"));
+        assert_eq!(name(b"<?xml encoding=\xe8UTF-8\"?>"), None);
+        assert_eq!(name(b"<?xml encoding=?>"), None);
     }
 
     #[test]

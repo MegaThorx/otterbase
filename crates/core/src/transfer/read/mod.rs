@@ -4,6 +4,8 @@ mod csv;
 mod detect;
 mod excel;
 mod json;
+#[cfg(test)]
+mod noise_tests;
 mod xml;
 
 use std::{

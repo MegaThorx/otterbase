@@ -555,6 +555,9 @@ impl WayIn {
         if packets::is_error(&greeting) {
             return Err(refused(&greeting).into());
         }
+        if !has_sound_nonce(&greeting) {
+            return Err(no_mysql().into());
+        }
         let greeting: HandshakePacket<'_> = ParseBuf(&greeting)
             .parse::<HandshakePacket<'_>>(())
             .map(HandshakePacket::into_owned)
@@ -675,7 +678,13 @@ impl WayIn {
                     {
                         self.check_key_is_safe(is_encrypted)?;
                     }
-                    method.run(&secrets, &packet[1..]).map_err(method_failed)?
+                    // Only a key is longer than one byte.
+                    let key = match &packet[1..] {
+                        [] | [_] => None,
+                        key => Some(sound_key(key, password.len()).ok_or_else(broken_key)?),
+                    };
+                    let said = key.as_deref().unwrap_or(&packet[1..]);
+                    method.run(&secrets, said).map_err(method_failed)?
                 }
                 Some(0xfe) if packet.len() > 1 => {
                     let request: AuthSwitchRequest<'_> =
@@ -747,6 +756,63 @@ impl WayIn {
 const MAX_PACKET: u32 = 1 << 30;
 const UTF8MB4: u8 = 45;
 
+/// A greeting says how long its nonce is, in the twenty-first byte behind the
+/// version. The parser can't count with a length above 127, and no server
+/// has one.
+fn has_sound_nonce(greeting: &[u8]) -> bool {
+    let version = greeting.get(1..).unwrap_or_default();
+    let end = version.iter().position(|byte| *byte == 0);
+    let length = end.and_then(|end| version.get(end + 21));
+    length.is_none_or(|length| *length < 0x80)
+}
+
+/// The key a server sends to encrypt the password with, written anew. The
+/// login methods panic over a key that is broken, or too short for a password
+/// of this length, so it is read here first, and they only get what was
+/// understood.
+fn sound_key(pem: &[u8], password: usize) -> Option<Vec<u8>> {
+    use pkcs8::{
+        der::{Decode as _, Document, Reader as _, SliceReader, asn1::UintRef, pem::LineEnding},
+        spki::SubjectPublicKeyInfoRef,
+    };
+    /// The bytes a key must have at least. No server makes one this short.
+    const SHORTEST: usize = 64;
+    /// What the padding takes besides the password and the zero at its end,
+    /// with a little to spare.
+    const PADDING: usize = 45;
+    let text = std::str::from_utf8(pem).ok()?;
+    let text = text.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\0');
+    let (label, document) = Document::from_pem(text).ok()?;
+    let (label, numbers) = match label {
+        "PUBLIC KEY" => {
+            let info = SubjectPublicKeyInfoRef::try_from(document.as_bytes()).ok()?;
+            ("PUBLIC KEY", info.subject_public_key.as_bytes()?)
+        }
+        // The same without saying what kind of key it is.
+        "RSA PUBLIC KEY" => ("RSA PUBLIC KEY", document.as_bytes()),
+        _ => return None,
+    };
+    let mut reader = SliceReader::new(numbers).ok()?;
+    let read = reader.sequence(|numbers| {
+        let modulus = UintRef::decode(numbers)?;
+        UintRef::decode(numbers)?;
+        Ok(modulus)
+    });
+    let modulus = reader.finish(read.ok()?).ok()?;
+    if modulus.as_bytes().len() < SHORTEST.max(password + PADDING) {
+        return None;
+    }
+    let pem = document.to_pem(label, LineEnding::LF).ok()?;
+    Some(pem.into_bytes())
+}
+
+fn broken_key() -> ConnectError {
+    ConnectError::new(
+        ConnectErrorKind::Server,
+        "Logging in went wrong: the server's key for the password can't be read.",
+    )
+}
+
 fn no_encryption() -> ConnectError {
     ConnectError::new(
         ConnectErrorKind::Server,
@@ -797,6 +863,7 @@ fn method_failed(error: plugins::Error) -> ConnectError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::noise::{Dice, damage, each_seed};
 
     #[test]
     fn reads_versions() {
@@ -857,6 +924,217 @@ mod tests {
             ConnectError::from(error)
         };
         tokio::join!(login, serve)
+    }
+
+    /// What a server can say while somebody logs in, in any order.
+    fn greetings(dice: &mut Dice) -> (Vec<Vec<u8>>, usize, bool, bool) {
+        const METHODS: [&str; 9] = [
+            "mysql_native_password",
+            "caching_sha2_password",
+            "sha256_password",
+            "mysql_clear_password",
+            "client_ed25519",
+            "mysql_old_password",
+            "auth_socket",
+            "dialog",
+            "",
+        ];
+        let mut greeting = b"\x0a8.4.0\0\x01\0\0\x0012345678\0".to_vec();
+        let capabilities = match dice.one_in(3) {
+            true => dice.next() as u32,
+            // Every capability except encryption and compression.
+            false => 0x01ff_f7df,
+        };
+        greeting.extend((capabilities as u16).to_le_bytes());
+        greeting.extend([45, 2, 0]);
+        greeting.extend(((capabilities >> 16) as u16).to_le_bytes());
+        greeting.extend([
+            *dice.pick(&[21, 21, 21, 0, 8, 255]),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]);
+        // Mostly as long as it should be.
+        let mut missing = || match dice.one_in(5) {
+            true => dice.below(13),
+            false => 0,
+        };
+        let (first, second) = (12 - missing(), missing());
+        greeting.extend(&b"123456789012"[..first]);
+        greeting.push(0);
+        let known = 2 + dice.below(8);
+        greeting.extend(dice.pick(&METHODS[..known]).as_bytes());
+        greeting.push(0);
+        let mut packets = vec![greeting];
+        let key = *dice.pick(&[KEY, KEY, SHORT_KEY, OLD_KEY]);
+        let key = [&[1][..], key.as_bytes()].concat();
+        let done = vec![0, 0, 0, 2, 0, 0, 0];
+        let switch = |method: &str| {
+            let mut switch = vec![0xfe];
+            switch.extend(method.as_bytes());
+            switch.push(0);
+            let whole = match method {
+                "client_ed25519" => 32,
+                _ => 20,
+            };
+            switch.extend(&b"12345678901234567890123456789012"[..whole - second]);
+            switch.push(0);
+            switch
+        };
+        // Half of the time in an order that makes sense.
+        match dice.below(8) {
+            0 => packets.extend([switch("caching_sha2_password"), vec![1, 3], done]),
+            1 => packets.extend([switch("caching_sha2_password"), vec![1, 4], key, done]),
+            2 => packets.extend([switch("sha256_password"), key, done]),
+            3 => packets.extend([switch(dice.pick(&METHODS)), done]),
+            _ => {
+                for _ in 0..dice.below(5) {
+                    packets.push(match dice.below(8) {
+                        0 => vec![1, 4],
+                        1 => vec![1, 3],
+                        2 => key.clone(),
+                        3 => [&[1][..], &dice.bytes(40)].concat(),
+                        4 => vec![0xfe],
+                        5 => b"\xff\x15\x04#28000Access denied".to_vec(),
+                        6 => done.clone(),
+                        _ => switch(dice.pick(&METHODS)),
+                    });
+                }
+            }
+        }
+        for _ in 0..dice.below(2) * dice.below(3) {
+            let at = dice.below(packets.len());
+            damage(dice, &mut packets[at]);
+        }
+        let password = match dice.one_in(3) {
+            true => dice.below(300),
+            false => 7,
+        };
+        (packets, password, dice.one_in(2), dice.one_in(4))
+    }
+
+    /// Made for these tests.
+    const KEY: &str = "-----BEGIN PUBLIC KEY-----\n\
+        MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApp6Iby/un532DSr5Erua\n\
+        Hxb2NIowwlI5iUn7XKVkgKwlPdCxcfBakegKo2tVzgPsngf3ZQgXQ41et66o3oHY\n\
+        nTTRwyAerJJo2S1bt9E23oVEeRhg0dHYoHS9QVoTBMHiTXq9YusQoiDi4IgaU8tX\n\
+        VcxMex6XFo5nUC72nc6pcH2yzBX3yGV1/6uZo40fYufnAxvy+GBhrijn859K0f3d\n\
+        y1DPDXSGlgsgTAD2WbjXitE3mpdcBVosQPodtTZ9Cg0DadVQoGCT+Pkt6JhzCiWz\n\
+        QarPPVvGg9VmTU0dgzKpvR0lPSf48lRtdKto0xxvdCuGmB7GOoJvlJQvLZ3Mtd9p\n\
+        uQIDAQAB\n\
+        -----END PUBLIC KEY-----\n";
+
+    /// Of 512 bits, the shortest that is taken.
+    const SHORT_KEY: &str = "-----BEGIN PUBLIC KEY-----\n\
+        MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBAPiwKCANJdtTk+lampD1VbHsNBCu5o1K\n\
+        Zzw3fhzhg+0rG7UNpb9pE3Z2OiJU/PzDbqAk9jMP4UoJM/B5VMbAKvECAwEAAQ==\n\
+        -----END PUBLIC KEY-----\n";
+    /// The same kind in the older form.
+    const OLD_KEY: &str = "-----BEGIN RSA PUBLIC KEY-----\n\
+        MEgCQQCtLCTrPzsb14f/WujkuyBKF4zP/8oy2E2n98OGVIyeEnDBBTQsUEe174uE\n\
+        UG3Rc52xrsictpwcC+9C+pBJtK3dAgMBAAE=\n\
+        -----END RSA PUBLIC KEY-----\n";
+
+    #[test]
+    fn only_a_whole_key_gets_to_the_login_methods() {
+        for key in [KEY, SHORT_KEY, OLD_KEY] {
+            let sound = sound_key(key.as_bytes(), 7).unwrap();
+            assert_eq!(sound_key(&sound, 7).as_deref(), Some(&sound[..]));
+            assert_eq!(String::from_utf8_lossy(&sound).trim(), key.trim());
+        }
+        // Cut inside of a number, which is where the methods panic.
+        let cut = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIB\n\
+                   -----END PUBLIC KEY-----\n";
+        // A key of 64 bits, which leaves no room for anything.
+        let tiny = "-----BEGIN PUBLIC KEY-----\n\
+                    MCQwDQYJKoZIhvcNAQEBBQADEwAwEAIJAMLUjE8QjeO5AgMBAAE=\n\
+                    -----END PUBLIC KEY-----\n";
+        let other = KEY.replace("PUBLIC KEY", "PRIVATE KEY");
+        let mixed = KEY.replace("PUBLIC KEY", "RSA PUBLIC KEY");
+        for broken in ["", "key", cut, tiny, &other, &mixed, &KEY[..KEY.len() / 2]] {
+            assert_eq!(sound_key(broken.as_bytes(), 7), None, "{broken}");
+        }
+        for at in 0..KEY.len() {
+            let mut damaged = KEY.as_bytes().to_vec();
+            damaged[at] = b'\t';
+            sound_key(&damaged, 7);
+            sound_key(&damaged[..at], 7);
+        }
+    }
+
+    /// The methods also panic when the password and its padding are exactly
+    /// as long as the key.
+    #[test]
+    fn a_key_must_have_room_for_the_password() {
+        assert!(sound_key(SHORT_KEY.as_bytes(), 19).is_some());
+        assert!(sound_key(SHORT_KEY.as_bytes(), 20).is_none());
+        assert!(sound_key(KEY.as_bytes(), 211).is_some());
+        assert!(sound_key(KEY.as_bytes(), 212).is_none());
+    }
+
+    #[test]
+    fn a_nonce_of_a_length_that_cannot_be_is_refused() {
+        let mut greeting = b"\x0a8.4.0\0\x01\0\0\x0012345678\0".to_vec();
+        greeting.extend([0xdf, 0xf7, 45, 2, 0, 0xff, 0x01]);
+        assert!(has_sound_nonce(&greeting));
+        greeting.extend([21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(has_sound_nonce(&greeting));
+        let length = greeting.len() - 11;
+        for (said, is_sound) in [(0, true), (127, true), (128, false), (135, false)] {
+            greeting[length] = said;
+            assert_eq!(has_sound_nonce(&greeting), is_sound, "{said}");
+        }
+        assert!(has_sound_nonce(b"") && has_sound_nonce(b"\x0a8.4.0"));
+    }
+
+    #[test]
+    fn a_server_that_talks_nonsense_is_left() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        each_seed(
+            1500,
+            greetings,
+            |(packets, password, trusts_key, is_socket)| {
+                let way_in = WayIn {
+                    host: "db.example.com".into(),
+                    tls: None,
+                    user: "me".into(),
+                    password: Some(Password::new("p".repeat(*password))),
+                    is_socket: *is_socket,
+                    trusts_key: *trusts_key,
+                    wire: None,
+                };
+                // Everything the server says fits into the pipe, so it need not
+                // wait for answers.
+                let (client, mut server) = tokio::io::duplex(1 << 16);
+                let serve = async move {
+                    for (sequence, packet) in packets.iter().enumerate() {
+                        let mut framed = (packet.len() as u32).to_le_bytes()[..3].to_vec();
+                        framed.push(sequence as u8 * 2);
+                        framed.extend(packet);
+                        server.write_all(&framed).await.unwrap();
+                    }
+                    server.shutdown().await.unwrap();
+                    let _ = server.read_to_end(&mut Vec::new()).await;
+                };
+                let login = async {
+                    let login = way_in.log_in(Channel::new(Box::new(client)), "shop", true);
+                    let ended = tokio::time::timeout(Duration::from_secs(20), login).await;
+                    drop(ended.expect("the login doesn't end"));
+                };
+                runtime.block_on(async { tokio::join!(login, serve) });
+            },
+        );
     }
 
     #[tokio::test]

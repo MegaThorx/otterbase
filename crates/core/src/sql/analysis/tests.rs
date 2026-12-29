@@ -337,3 +337,20 @@ fn queries_that_grow_without_an_end_are_given_up() {
     sql += " select * from a39";
     assert_eq!(output(&sql), None);
 }
+
+#[test]
+fn what_is_nested_too_deeply_is_left_unread() {
+    // Each of these took a piece of the stack for every level.
+    for open in [
+        "select 1 union (",
+        "explain (",
+        "insert into t (",
+        "with a as (",
+    ] {
+        read(&open.repeat(100_000));
+    }
+    // And this one was walked along once for each parenthesis.
+    read(&"(".repeat(100_000));
+    let sql = format!("{}select a from t", "select 1 union (".repeat(50));
+    assert_eq!(references(&sql), ["c:a", "t:t"]);
+}

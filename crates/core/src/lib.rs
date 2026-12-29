@@ -24,6 +24,8 @@ pub mod geo;
 pub mod mail;
 pub mod model;
 mod mysql;
+#[cfg(test)]
+mod noise;
 mod params;
 mod postgres;
 pub mod private;

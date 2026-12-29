@@ -3,6 +3,8 @@
 
 mod clip;
 mod color;
+#[cfg(test)]
+mod noise_tests;
 mod place;
 mod sketch;
 pub mod tiles;

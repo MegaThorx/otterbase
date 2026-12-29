@@ -69,6 +69,12 @@ impl Place {
 
     /// The request must be about a single statement.
     pub fn find(request: &Request) -> Option<Self> {
+        Self::find_in(request, true)
+    }
+
+    /// `repairs` is false for a text that had its quote closed already, so
+    /// that this is tried once and not forever.
+    fn find_in(request: &Request, repairs: bool) -> Option<Self> {
         let (sql, offset, dialect) = (request.sql, request.offset, request.dialect);
         let rules = dialect.lex_rules();
         let all: Vec<Token> = tokens(sql, rules).collect();
@@ -83,17 +89,24 @@ impl Place {
         // A quote was opened and not closed yet, so all quotes behind it seem to
         // be the wrong way round.
         let is_quoted = |token: &Token| token.kind == TokenKind::QuotedIdentifier;
-        if around.is_some_and(|ix| is_quoted(&all[ix]))
+        if let Some(open) = around.map(|ix| &all[ix]).filter(|token| is_quoted(token))
+            && repairs
             && all
                 .last()
                 .is_some_and(|last| is_quoted(last) && !last.finished)
         {
-            let quote = if rules.backtick_identifiers { '`' } else { '"' };
+            // What closes the quote that was opened.
+            let quote = match sql.as_bytes()[open.range.start] {
+                b'[' => ']',
+                b'`' => '`',
+                _ => '"',
+            };
             let repaired = format!("{}{quote}{}", &sql[..offset], &sql[offset..]);
-            let mut place = Self::find(&Request {
+            let request = Request {
                 sql: &repaired,
                 ..*request
-            })?;
+            };
+            let mut place = Self::find_in(&request, false)?;
             place.replace.end = offset;
             return Some(place);
         }

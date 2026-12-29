@@ -11,6 +11,8 @@ pub mod complete;
 pub mod format;
 pub mod fuzzy;
 pub mod navigate;
+#[cfg(test)]
+mod noise_tests;
 pub mod params;
 
 #[cfg(test)]

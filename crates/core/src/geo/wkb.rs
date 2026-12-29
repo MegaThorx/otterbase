@@ -281,6 +281,10 @@ fn arc_pieces(a: Point, b: Point, c: Point) -> Vec<Point> {
             )
         })
         .collect();
+    if !line.iter().all(|point| point.is_finite()) {
+        // The points are too far apart to count with.
+        return vec![b, c];
+    }
     line.push(c);
     line
 }

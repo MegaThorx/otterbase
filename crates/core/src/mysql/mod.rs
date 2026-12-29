@@ -19,6 +19,8 @@ mod grammar;
 mod introspect;
 mod keywords;
 mod line_ends;
+#[cfg(test)]
+mod noise_tests;
 mod packets;
 mod place;
 mod run;

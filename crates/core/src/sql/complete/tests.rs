@@ -391,3 +391,31 @@ fn the_body_of_a_routine_is_sql_too() {
     let cased = "create function f() as $f$ select case when 1=1 then | end from order_totals $f$";
     assert!(has(cased, "total"));
 }
+
+#[test]
+fn an_open_quote_is_closed_by_what_opened_it() {
+    let labels = |id: &str, sql: &str| {
+        let found = complete(&Request {
+            sql,
+            offset: sql.len(),
+            dialect: crate::driver::by_id(id).unwrap().dialect(),
+            catalog: &catalog(),
+            search_path: &["public".into()],
+            keywords: KeywordCase::Keep,
+            aliases: false,
+        });
+        let labels = found.items.into_iter().map(|item| item.label);
+        labels.collect::<Vec<_>>()
+    };
+    // SQLite has three kinds of quotes, and each needs its own end.
+    for open in ["\"", "`", "["] {
+        let found = labels("sqlite", &format!("select * from {open}cust"));
+        assert_eq!(found, ["customers"], "{open}");
+    }
+    // Quotes that nothing closes.
+    for id in ["postgres", "mysql", "sqlite"] {
+        for sql in ["select [x'", "select \"a`", "select `a\"", "select [a\"`"] {
+            labels(id, sql);
+        }
+    }
+}

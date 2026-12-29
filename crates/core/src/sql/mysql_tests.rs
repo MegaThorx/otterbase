@@ -345,3 +345,12 @@ fn every_cut_of_a_text_is_handled() {
         }
     }
 }
+
+#[test]
+fn a_variable_without_its_name_is_read() {
+    for sql in ["select @", "select @@", "select @@session.", "select @a."] {
+        read(sql);
+    }
+    // The parenthesis is no name.
+    check_names("select (select @) from t", "t:t");
+}

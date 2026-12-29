@@ -288,10 +288,13 @@ impl<'a> Source<'a> {
             }
             _ => Layout::Keep,
         };
-        match layout {
-            Layout::Keep => self.keep(&atoms),
-            _ => {
-                let nodes = nest(&atoms);
+        let nodes = match layout {
+            Layout::Keep => None,
+            _ => nest(&atoms),
+        };
+        match nodes {
+            None => self.keep(&atoms),
+            Some(nodes) => {
                 let mut printer = Printer {
                     atoms: &atoms,
                     options,
@@ -642,7 +645,12 @@ enum Node {
     Case(Vec<Node>),
 }
 
-fn nest(atoms: &[Atom]) -> Vec<Node> {
+/// Parentheses inside of each other, more than anybody types. Laying them out
+/// takes a piece of the stack for each, which has an end.
+const MAX_DEPTH: usize = 100;
+
+/// `None` for what is nested too deeply to lay out.
+fn nest(atoms: &[Atom]) -> Option<Vec<Node>> {
     enum Open {
         Group(usize, Kind),
         Case,
@@ -650,6 +658,9 @@ fn nest(atoms: &[Atom]) -> Vec<Node> {
     let mut stack: Vec<(Open, Vec<Node>)> = Vec::new();
     let mut nodes = Vec::new();
     for (ix, atom) in atoms.iter().enumerate() {
+        if stack.len() > MAX_DEPTH {
+            return None;
+        }
         let closes = match atom.kind {
             Kind::Close => Some(Kind::Open),
             Kind::CloseBracket => Some(Kind::OpenBracket),
@@ -712,7 +723,7 @@ fn nest(atoms: &[Atom]) -> Vec<Node> {
             Open::Case => Node::Case(inside),
         });
     }
-    nodes
+    Some(nodes)
 }
 
 /// What a line break in front of a part of a query is for.
@@ -1381,6 +1392,15 @@ mod tests {
             "select E'\\'' , $x$ a  b $x$",
             "select E'\\'', $x$ a  b $x$",
         );
+    }
+
+    #[test]
+    fn what_is_nested_too_deeply_keeps_its_layout() {
+        // Laid out, this would take more of the stack than there is.
+        let sql = format!("select  {}1{}", "(".repeat(100_000), ")".repeat(100_000));
+        assert_eq!(pretty(&sql), sql);
+        pretty(&"select (".repeat(100_000));
+        pretty(&"select case when ".repeat(100_000));
     }
 
     #[test]
